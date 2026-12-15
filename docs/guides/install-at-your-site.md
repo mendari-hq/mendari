@@ -335,8 +335,16 @@ when going back.
    uploaders and schedules. Drain or terminate every other writer and wait for
    one-off commands to exit. The wrapper controls this Compose project only.
    Keep the queues paused through any interruption and startup checks.
-2. Preserve `MENDARI_INPUT_HASH_KEY` and the original request identifiers. Match
-   unanswered requests and receipts to the audit trail and any external effects.
+2. Preserve `MENDARI_INPUT_HASH_KEY` and the original request identifiers. List what is
+   outstanding with the newer image, read-only. The check prints the exact command:
+
+   ```bash
+   MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari system outstanding --db "$DATABASE_URL"'
+   ```
+
+   It lists unanswered requests, actions with no receipt, claimed jobs and temporary
+   uploads, by id ([upgrades](../operations/upgrades.md#listing-what-is-outstanding)).
+   Match unanswered requests and receipts to the audit trail and any external effects.
    A replay of an earlier action is never permission to run it. Obtain a fresh
    authorization for an unresolved action after checking what actually happened.
 3. For a lost job advance, check `GET /api/store/jobs/{job_id}`, usage and provider
@@ -483,6 +491,8 @@ If a restore is pending, finish it with `./mendari-site restore --resume` as abo
 
 Before reopening, reconcile post-backup holds, revocations, erasures, actions,
 receipts and requests with the database the restore kept (`mendari_before_<time>`).
+Across a retry change, the rollback also prints the `mendari system outstanding`
+command that lists that database's unanswered requests, receipts, jobs and uploads.
 Reapply required protections. Check job usage and upload outcomes separately.
 Never blindly repeat operations whose keys or effects may be missing from the
 restored database. Follow the [incident runbook](../operations/incident-runbook.md#backup-and-restore).

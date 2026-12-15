@@ -252,6 +252,26 @@ def _wait_left(left: float | None, waits: int) -> float | None:
     return None if left is None else left / max(1, waits)
 
 
+# The name every Postgres connection of Mendari's gives itself (`application_name`), and the
+# name of those of the stores opened in a block of `connections_named`: a command that counts
+# the other connections named `APPLICATION_NAME` names its own apart, so as not to count them.
+APPLICATION_NAME = "mendari"
+_CONNECTION_NAME: ContextVar[str] = ContextVar(
+    "mendari_db_connection_name", default=APPLICATION_NAME
+)
+
+
+@contextmanager
+def connections_named(name: str) -> Iterator[None]:
+    """Every Postgres connection of the stores opened in the block, those their pools open
+    later included, is named `name` (`application_name`) instead of `APPLICATION_NAME`."""
+    token = _CONNECTION_NAME.set(name)
+    try:
+        yield
+    finally:
+        _CONNECTION_NAME.reset(token)
+
+
 # The instant (`time.monotonic`) by which the sessions opened in a block must end their waits
 # (`within`), read as each wait begins: a function, so that an instant that moves (a stop's
 # drain, `providers/deadline.py` `within_stop`) is read as it is then.
@@ -4110,6 +4130,9 @@ class PostgresBackend(Backend):
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
 
+        # Its connections' name, as the store is opened (`connections_named`).
+        named = _CONNECTION_NAME.get()
+
         def pool(size: int, name: str, connect_s: float | None = None, *, least: int = 1) -> Any:
             # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
             # prepare_threshold=None: prepared statements break behind transaction-mode poolers
@@ -4127,7 +4150,7 @@ class PostgresBackend(Backend):
                 kwargs={
                     "row_factory": dict_row,
                     "prepare_threshold": None,
-                    "application_name": "mendari",
+                    "application_name": named,
                     "autocommit": True,
                     **client_options(url, bounds),
                 },

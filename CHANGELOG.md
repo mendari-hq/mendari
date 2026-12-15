@@ -8,6 +8,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Outstanding work before a cutover.** `mendari system outstanding` lists,
+  read-only and by id, what to reconcile before a retry-protocol cutover or
+  after a rollback's restore: unanswered requests, actions with no receipt,
+  claimed jobs and temporary uploads. `--strict` exits 3 when anything is
+  outstanding, 1 on an error. The site wrapper prints the command with its
+  retry advice. See
+  [upgrades](docs/operations/upgrades.md#listing-what-is-outstanding).
+
 ## 0.5.1
 
 - **Upgrade order.** Stop all old writers, including engine jobs and scheduled

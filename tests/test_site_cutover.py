@@ -35,6 +35,22 @@ DUMP = "jobs upgrade-backup 123-42"
 SWITCH = "mendari.install image"
 
 
+def listing(image: str, database: str) -> str:
+    """The line that lists what `database` (as the engine's shell reads it) holds outstanding,
+    read with `image`: the newer of the two, whichever way the switch goes."""
+    return (
+        f"  MENDARI_IMAGE={image} docker compose run --rm --no-deps -T engine sh -c "
+        f"'mendari system outstanding --db \"{database}\"'"
+    )
+
+
+def listings(output: str) -> list[str]:
+    return [line for line in output.splitlines() if "mendari system outstanding" in line]
+
+
+KEPT = "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/"
+
+
 def engine_only(tmp_path: Path, **state: Any) -> Site:
     return Site(tmp_path, image=PREVIOUS, marks="5.0", writers=WRITERS, **state)
 
@@ -58,6 +74,7 @@ def test_engine_only_check_reports_the_maintenance_window_without_taking_it(tmp_
     advice = checked.stdout.lower()
     for phrase in ("0.5.0", "0.5.1", "retry", "drain", "backup", "paid", "upload"):
         assert phrase in advice
+    assert listings(checked.stdout) == [listing(CURRENT, "$DATABASE_URL")]
     assert not list(site.backups.iterdir())
     no_switch(site)
 
@@ -291,6 +308,7 @@ def test_retry_rollback_uses_the_original_dump_and_takes_a_stopped_copy_of_the_n
     refusal = site.run("rollback")
     assert refusal.returncode == 1 and "rollback --restore backups/" + original in refusal.stderr
     assert "retry" in refusal.stderr.lower()
+    assert listings(refusal.stdout) == [listing(CURRENT, "$DATABASE_URL")]
     assert site.run("rollback", "--restore", original, stdin="no\n").returncode == 1
     no_switch(site)
     ran = site.run("rollback", "--restore", original, "--yes")
@@ -302,6 +320,8 @@ def test_retry_rollback_uses_the_original_dump_and_takes_a_stopped_copy_of_the_n
     assert "paid" in ran.stdout.lower() and "upload" in ran.stdout.lower()
     (receipt,) = site.backups.glob(".restore-*.json")
     plan = json.loads(receipt.read_text())["plan"]
+    assert listings(ran.stdout)[-1] == listing(CURRENT, f"{KEPT}mendari_before_{plan['stamp']}")
+    assert all(f"MENDARI_IMAGE={CURRENT} " in line for line in listings(ran.stdout))
     assert plan["name"] == original and plan["safety"] != original
     assert (
         plan["safety_sha256"]

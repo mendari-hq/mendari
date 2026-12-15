@@ -200,6 +200,7 @@ OWN: tuple[str, ...] = (
     "hub/admin_keys.py",  # the middleware's typed claim and the database clock
     "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
     "core/upload_lease.py",  # generated upload IDs and server-owned lease rows
+    "core/outstanding.py",  # the stores' own rows, read for the operator: ids and counts
     "server/evaluation_replay.py",  # stored key bindings and the chosen evaluation configuration
     "server/cds_cards.py",  # reconstruct cards from stored decisions and ordered references
     "core/audit/__init__.py",
