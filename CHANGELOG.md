@@ -15,6 +15,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   outstanding, 1 on an error. The site wrapper prints the command with its
   retry advice. See
   [upgrades](docs/operations/upgrades.md#listing-what-is-outstanding).
+- **Replay scan of a store.** `mendari audit replay --db DB --org ORG` (or
+  `--all-orgs`) reads each decision's stored record without writing anything.
+  It checks the bytes against the digest the decision's creation event chained
+  and against a verified chain prefix up to a pinned end. A broken chain, or a
+  decision whose row and event name different organizations, is reported in the
+  summary and the scan exits 2. Records written by this release and earlier are
+  counted as `legacy`, and the scan exits 2. A stopped scan resumes with
+  `--resume` and `--end`. See
+  [offline policy replay](docs/spec/replay.md#scanning-a-store).
 
 ## 0.5.1
 

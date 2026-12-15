@@ -21,8 +21,12 @@ def number(value: float | None) -> str | None:
     return None if value is None else math64.bits(float(value))
 
 
-def projection(agent: Agent, result: DecisionResult) -> bytes:
-    """Construct a vector from the exact operands and independently observed judgment."""
+def projection(agent: Agent, result: DecisionResult, arithmetic: str | None = None) -> bytes:
+    """Construct a vector from the exact operands and independently observed judgment.
+
+    `arithmetic` names another profile than the interpreter's only where no saved mass sums
+    more than one term: then both reducers give the live bits, and only the label differs."""
+    live = math64.LEFT if sys.version_info[:2] == (3, 11) else math64.COMPENSATED
     m = agent.manifest
     p = m.policy
     inputs = result.policy_inputs
@@ -97,6 +101,7 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
         mass = None
         if order and answer:
             mass = sum(answer.probabilities.get(name, 0.0) for name in order)
+            assert arithmetic in (None, live) or len(order) == 1
         rules.append(
             {
                 "question": questions.index(cond.question),
@@ -158,7 +163,7 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
         "format": wire.FORMAT,
         "policy": wire.POLICY,
         "engine": __version__,
-        "arithmetic": math64.LEFT if sys.version_info[:2] == (3, 11) else math64.COMPENSATED,
+        "arithmetic": live if arithmetic is None else arithmetic,
         "spec": m.spec_version,
         "agent_digest": agent.digest,
         "branch": "policy",

@@ -1,0 +1,335 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A read-only replay scan of a store (ADR-0040, section 1): each decision's original record
+bytes, tied to the digest its `decision.created` chained and to a verified chain prefix, then
+checked by the offline reader (`core/replay.py`).
+
+The scan is scoped at its first read of a decision: the decision joined to its creation event, the
+organization matched in that event's payload and in the row. One that only one of the two gives to
+the organization is counted, never shown. It pages by the creation event's place in the chain up to
+a pinned end, at most `PAGE_ROWS` rows or `PAGE_BYTES` of records a page, with gaps allowed, and
+reads each record alone in bounded byte ranges, hashing as it reads. It writes nothing: no DDL, no
+mark, no chained read, no setting, ledger or key row. It opens no note, no sealed input and no
+provider. A row is reported by its decision's id and closed codes only, never its content or an
+exception's text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from typing import Any
+
+from mendari.core.audit._base import _Base
+from mendari.core.audit._chain import _chain_hash
+from mendari.core.audit._schema import GENESIS
+from mendari.core.audit._verify import _chain_pages
+from mendari.core.canonical import canonical
+from mendari.core.db import SCHEMA_ROW, _busy, _unanswered
+from mendari.core.db import Session as _Session
+from mendari.core.replay_wire import MAX_BYTES, MAX_RECORD
+from mendari.errors import NotMigrated, StoreBusy
+
+# A page of the scan: whichever bound it reaches first (ADR-0040, the limits table).
+PAGE_ROWS = 128
+PAGE_BYTES = 8 * MAX_BYTES
+# The most of a record read in one statement. A record past `MAX_RECORD` (the detached
+# reader's own bound) is never read.
+CHUNK_BYTES = MAX_BYTES
+
+# Why a row's bytes never reached the reader: closed codes only.
+EVIDENCE = ("chain", "digest", "missing", "organization", "size")
+
+_SIZE = {
+    "sqlite": "length(CAST(d.record AS BLOB))",
+    "postgres": "octet_length(d.record)",
+}
+_PART = {
+    "sqlite": "SELECT substr(CAST(record AS BLOB), ?, ?) AS part FROM decisions WHERE id = ?",
+    "postgres": (
+        "SELECT substr(convert_to(record, 'UTF8'), ?, ?) AS part FROM decisions WHERE id = ?"
+    ),
+}
+_FOUND = {"sqlite": "instr(e.payload, ?) > 0", "postgres": "strpos(e.payload, ?) > 0"}
+
+# The classes of SQLSTATE in which the server gave up a transaction that another can repeat: a
+# rollback (a serialization failure, a deadlock) and a snapshot too old.
+_GAVE_UP = ("40", "72")
+
+
+class ScanRefused(Exception):
+    """A scan that cannot start: `code` is closed (`end`, `position`)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ScanRow:
+    decision: str
+    report: Any  # replay.Report
+    evidence: str | None = None
+
+    def public(self) -> dict[str, Any]:
+        return {"decision": self.decision, "evidence": self.evidence, **self.report.public()}
+
+
+class _ReplayScan(_Base):
+    def replay_scan(
+        self,
+        *,
+        org: str | None,
+        all_orgs: bool = False,
+        candidate: bool = False,
+        resume: int | None = None,
+        end: str | None = None,
+        budget: int | None = None,
+        emit: Callable[[ScanRow], None] = lambda row: None,
+    ) -> dict[str, Any]:
+        """Scan the decisions of `org` (or, with `all_orgs`, every organization's), each
+        handed to `emit` as it is checked, and return the summary: `rows`, `counts` by status,
+        `authenticated`, the last place checked (`position`) and the pinned `end` hash.
+
+        Without `end` the scan pins the chain's head as it finds it; with it (a resumed scan,
+        or a head held elsewhere such as a signed checkpoint's) that event must still be in
+        the chain, or the scan is refused (`ScanRefused("end")`). `resume` is a previous
+        summary's `position`, which must name an event before the end. The chain is checked
+        from its start to the end each time: a break is `broken_at`, whosever event it is, and a
+        row from there on is `invalid` with evidence `chain`. `mismatched` counts the decisions
+        that only their row or only their creation event gives to `org`: either may be one of its
+        own, so neither is left out unsaid, and none is named.
+
+        A scan that ends early is `incomplete`, with the position to resume from and why it
+        `stopped`: its `budget` of rows, a lost `snapshot`, or a `database` fault that running
+        again does not cure (`error`: the database's own code for it)."""
+        if all_orgs == (org is not None):
+            raise ValueError("a scan names one organization or, explicitly, every organization")
+        counts: Counter[str] = Counter()
+        candidates: Counter[str] = Counter()
+        summary: dict[str, Any] = {"rows": 0, "counts": counts, "authenticated": 0}
+        worst = 0
+        if candidate:
+            summary.update(candidates=candidates, policy_changes=0, runtime_changes=0)
+        position, broken = resume, None
+        summary["end"] = end  # as given, until it is found in the chain
+        try:
+            with self._db.snapshot(long=True) as db, db.text_as_found():
+                self._current_mark(db)
+                end_seq, end_hash, broken = _pinned(db, end)
+                summary["end"] = end_hash
+                if resume is not None and (
+                    end_seq is None or resume > end_seq or not _is_event(db, resume)
+                ):
+                    raise ScanRefused("position")
+                for row in _rows(db, org, position or 0, end_seq):
+                    if org is not None and not _agreed(row, org):
+                        summary["mismatched"] = summary.get("mismatched", 0) + 1
+                        position = int(row["seq"])
+                        continue
+                    if budget is not None and summary["rows"] >= budget:
+                        summary.update(incomplete=True, stopped="budget")
+                        break
+                    checked = _checked(db, row, broken, candidate)
+                    emit(checked)
+                    position = int(row["seq"])
+                    summary["rows"] += 1
+                    counts[checked.report.status] += 1
+                    worst = max(worst, checked.report.exit_code)
+                    summary["authenticated"] += checked.report.authenticated
+                    if candidate:
+                        candidates[checked.report.candidate or "not_run"] += 1
+                        summary["policy_changes"] += bool(checked.report.candidate_differences)
+                        summary["runtime_changes"] += bool(checked.report.runtime_differences)
+        except (ScanRefused, NotMigrated):
+            raise
+        except Exception as error:
+            stopped = _stopped_by(error)
+            if stopped is None:
+                raise
+            reason, code = stopped
+            summary.update(incomplete=True, stopped=reason)
+            if code is not None:
+                summary["error"] = code
+        if broken is not None:
+            summary["broken_at"] = broken
+        summary["position"] = position
+        summary["counts"] = dict(counts)
+        if candidate:
+            summary["candidates"] = dict(candidates)
+        # A skipped or unread row is never agreement: an empty or cut scan exits 2, as does one
+        # of a chain that does not hold or of rows it could only count.
+        partial = {"incomplete", "broken_at", "mismatched"} & summary.keys()
+        summary["exit"] = 2 if partial or not summary["rows"] else worst
+        return summary
+
+    def _current_mark(self, db: _Session) -> None:
+        """A store an older release made, not migrated, is refused: its records are read by the
+        release that wrote them until `mendari migrate` runs."""
+        baseline = self._db.baseline
+        found = db.one(
+            f"SELECT value FROM {baseline.table} WHERE {baseline.key} = ?", (SCHEMA_ROW,)
+        )
+        mark = None if found is None else str(found["value"])
+        if mark != baseline.mark:
+            version = mark.rpartition("/")[2] if mark else ""
+            raise NotMigrated(
+                baseline.name, int(version) if version.isdigit() else 0, baseline.version
+            )
+
+
+def _stopped_by(error: Exception) -> tuple[str, str | None] | None:
+    """Why a database's error ended the scan: `snapshot` for a busy store, a connection lost or
+    a transaction the server gave up, where a later run can go on; `database`, with the
+    database's own code, for any other (a damaged file, a statement it refuses). None where the
+    error is not a database's."""
+    import sqlite3
+
+    local = isinstance(error, sqlite3.Error)
+    if isinstance(error, StoreBusy):
+        return "snapshot", None
+    if not local and not type(error).__module__.startswith("psycopg"):
+        return None
+    state = getattr(error, "sqlite_errorname" if local else "sqlstate", None)
+    if _busy(error) is not None or (
+        not local and (_unanswered(error) or str(state).startswith(_GAVE_UP))
+    ):
+        return "snapshot", None
+    return "database", str(state or type(error).__name__)
+
+
+def _pinned(db: _Session, end: str | None) -> tuple[int | None, str | None, int | None]:
+    """The end's place and hash, and where the chain first breaks before it (None: it holds).
+    Every link from the start is recomputed, as `verify` does, up to the end."""
+    found = db.one("SELECT MAX(seq) AS top FROM audit_events")
+    top = None if found is None or found["top"] is None else int(found["top"])
+    if top is None:
+        if end is not None:
+            raise ScanRefused("end")
+        return None, None, None
+    prev, broken = GENESIS, None
+    last: tuple[int, str] | None = None
+    for page in _chain_pages(db, None, top):
+        for event in page:
+            seq, link = int(event["seq"]), event["hash"]
+            texts = (event[k] for k in ("decision_id", "event", "payload", "created_at"))
+            if broken is None and (
+                not all(isinstance(text, str) for text in texts)
+                or event["prev_hash"] != prev
+                or link
+                != _chain_hash(
+                    prev,
+                    event["decision_id"],
+                    event["event"],
+                    event["payload"],
+                    event["created_at"],
+                )
+            ):
+                broken = seq
+            prev = link if isinstance(link, str) else ""
+            last = (seq, prev)
+            if end is not None and link == end:
+                return seq, end, broken
+    if end is not None or last is None:
+        raise ScanRefused("end")
+    return last[0], last[1], broken
+
+
+def _is_event(db: _Session, seq: int) -> bool:
+    return db.one("SELECT 1 AS found FROM audit_events WHERE seq = ?", (seq,)) is not None
+
+
+def _rows(db: _Session, org: str | None, after: int, end: int | None) -> Iterator[Any]:
+    """Each decision's creation, in chain order after `after` up to `end`, a bounded page at a
+    time: its place, id, payload, its row's id and organization, and its record's size in
+    bytes. An organization's scan reads only the decisions whose payload or row names it, and
+    parses each payload to be sure before the row is seen."""
+    if end is None:
+        return
+    size = _SIZE[db.kind]
+    scope: str = ""
+    scoped: tuple[str, ...] = ()
+    if org is not None:
+        named = '"org":' + canonical(org)
+        found = _FOUND[db.kind]
+        scope = f" AND ({found} OR {found} OR d.org = ?)"
+        scoped = (named + ",", named + "}", org)
+    while True:
+        page = db.all(
+            "SELECT e.seq AS seq, e.decision_id AS decision_id, e.payload AS payload, "
+            f"d.id AS row_id, d.org AS org, {size} AS size "
+            "FROM audit_events e LEFT JOIN decisions d ON d.id = e.decision_id "
+            f"WHERE e.event = 'decision.created' AND e.seq > ? AND e.seq <= ?{scope} "
+            "ORDER BY e.seq LIMIT ?",
+            (after, end, *scoped, PAGE_ROWS),
+        )
+        held = 0
+        full = len(page) == PAGE_ROWS
+        for row in page:
+            # At least one row a page, however large; the rest within the page's bytes.
+            held += min(int(row["size"] or 0), MAX_RECORD + 1)
+            if held > PAGE_BYTES and row is not page[0]:
+                full = True
+                break
+            after = int(row["seq"])
+            if org is None or org in (row["org"], _payload_org(row["payload"])):
+                yield row
+        if not full:
+            return
+
+
+def _agreed(row: Mapping[str, Any], org: str) -> bool:
+    """Whether a decision is `org`'s by its creation event and, where it has one, by its row."""
+    return _payload_org(row["payload"]) == org and (row["row_id"] is None or row["org"] == org)
+
+
+def _payload_org(payload: Any) -> Any:
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return parsed.get("org") if isinstance(parsed, dict) else None
+
+
+def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate: bool) -> ScanRow:
+    from mendari.core import replay
+
+    decision = str(row["decision_id"])
+    invalid = replay.Report("invalid")
+    payload_org = _payload_org(row["payload"])
+    if broken is not None and int(row["seq"]) >= broken:
+        return ScanRow(decision, invalid, "chain")
+    if row["row_id"] is None or row["size"] is None:
+        return ScanRow(decision, invalid, "missing")
+    if row["org"] != payload_org:
+        return ScanRow(decision, invalid, "organization")
+    if int(row["size"]) > MAX_RECORD:
+        return ScanRow(decision, invalid, "size")
+    data, digest = _record_bytes(db, decision, int(row["size"]))
+    chained = json.loads(row["payload"]).get("record_sha256")
+    if data is None or not isinstance(chained, str) or digest != chained:
+        return ScanRow(decision, invalid, "digest")
+    report = replay.document(data, candidate=candidate)
+    return ScanRow(decision, replace(report, authenticated=True))
+
+
+def _record_bytes(db: _Session, decision: str, size: int) -> tuple[bytes | None, str]:
+    """A record's bytes, read alone in ranges of `CHUNK_BYTES`, and their SHA-256, computed as
+    they arrive. None where the row no longer holds `size` bytes."""
+    digest = hashlib.sha256()
+    parts: list[bytes] = []
+    read = 0
+    while read < size:
+        found = db.one(_PART[db.kind], (read + 1, min(CHUNK_BYTES, size - read), decision))
+        part = None if found is None else found["part"]
+        if not isinstance(part, bytes | bytearray | memoryview) or not part:
+            return None, digest.hexdigest()
+        chunk = bytes(part)
+        digest.update(chunk)
+        parts.append(chunk)
+        read += len(chunk)
+    if read != size:
+        return None, digest.hexdigest()
+    return b"".join(parts), digest.hexdigest()
