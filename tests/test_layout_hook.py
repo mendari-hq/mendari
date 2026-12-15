@@ -5,6 +5,7 @@ whose opens nobody accounts for fails the run."""
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sqlite3
@@ -18,12 +19,13 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore
-from mendari.core import db
+from mendari.core import db, preflight
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests import conftest
 from tests.support import layout_hook as hook
 from tests.support import queue_layout
+from tests.support.released import execute, postgres
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = "tests/test_example.py::test_one"
@@ -45,10 +47,10 @@ def on(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[hook.Hook]:
 # -- off ------------------------------------------------------------------------------------------
 
 
-def _python(code: str, **more: str) -> subprocess.CompletedProcess[str]:
+def _python(code: str, *args: str, **more: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("MENDARI_TEST_")}
     return subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", code, *args],
         cwd=ROOT,
         env={**env, **more},
         capture_output=True,
@@ -192,6 +194,53 @@ def test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_excepti
     assert hook.cohort(seen, None) == ("ordinary-store", None)
 
 
+def test_a_preflight_s_reading_is_judged_as_an_open_is(on: hook.Hook, db_target: str) -> None:
+    """The preflight holds the store's check by name. It is read through the hook like the rest."""
+    AuditStore(db_target).close()
+    on.owner = reader = "tests/test_example.py::test_two"
+    preflight.inspect_database(db_target, expected=preflight.SETS["engine"])
+    assert set(on.nodes[reader]["reads"]) <= hook.ON_TEMPLATE and on.nodes[reader]["reads"]
+    assert hook.cohort(on.nodes[reader], None) == ("ordinary-store", None)
+    execute(db_target, "CREATE INDEX e6_more ON decisions (id)")
+    preflight.inspect_database(db_target, expected=preflight.SETS["engine"])
+    seen = on.nodes[reader]
+    assert "other" in seen["reads"] and not seen["opens"]
+    assert hook.cohort(seen, None) == ("unclassified", "reads other")
+
+
+def test_every_module_that_holds_the_stores_check_by_name_is_wrapped() -> None:
+    """One that imports it and is not in `hook.READERS` would read catalogs unseen."""
+    holders = {
+        "mendari." + ".".join(path.relative_to(ROOT / "src/mendari").with_suffix("").parts)
+        for path in (ROOT / "src/mendari").rglob("*.py")
+        if "_checked_layout" in path.read_text(encoding="utf-8")
+    }
+    assert holders == set(hook.READERS)
+
+
+def test_a_catalog_this_release_makes_itself_is_told_from_any_other(
+    on: hook.Hook, db_target: str
+) -> None:
+    """What a Python child leaves: this release's own layout, not the template and not damage."""
+    on.names = {NODE: ("absent-database", "Makes the store itself, as a child would.")}
+    AuditStore(db_target).close()
+    on.owner = reader = "tests/test_example.py::test_two"
+    AuditStore(db_target).close()
+    backend = "postgres" if postgres(db_target) else "sqlite"
+    own = "own" if on.template.stores["engine"]["layout"] else "template"
+    assert on.nodes[reader]["opens"] == {f"{backend} engine {own}": 1}
+    # With its peer there too, whose marks an open does not read.
+    on.owner = NODE
+    RegistryStore(db_target).close()
+    on.owner = reader
+    AuditStore(db_target).close()
+    assert on.nodes[reader]["opens"] == {f"{backend} engine {own}": 2}
+    execute(db_target, "CREATE INDEX e6_more ON decisions (id)")
+    with pytest.raises(MendariError):
+        AuditStore(db_target)
+    assert on.nodes[reader]["opens"][f"{backend} engine other"] == 1
+
+
 def test_a_template_that_does_not_make_what_it_declares_stops_the_test(tmp_path: Path) -> None:
     document = hook.build(tmp_path)
     document["stores"]["engine"]["sqlite"]["statements"].pop()  # the writer's fence
@@ -206,20 +255,24 @@ def test_a_template_that_does_not_make_what_it_declares_stops_the_test(tmp_path:
 
 def _node(*opens: str, **more: Any) -> dict[str, Any]:
     found = {f"sqlite engine {state}": 1 for state in opens}
-    base = {"opens": found, "reads": [], "children": 0, "shared": False, "outcome": "passed"}
-    return {**base, **more}
+    base = {"opens": found, "reads": [], "prepared": 0, "children": 0, "fixtures": []}
+    return {**base, "outcome": "passed", **more}
 
 
 @pytest.mark.parametrize(
     ("node", "named", "cohort"),
     [
         (_node("template"), None, "ordinary-store"),
-        (_node(shared=True), None, "ordinary-store"),
+        (_node(reads=["template", "peer"]), None, "ordinary-store"),
         (_node(), None, "no-database"),
         (_node("unreached"), None, "no-database"),
         (_node("template", "other"), None, "unclassified"),
         (_node("mark"), None, "unclassified"),
         (_node("absent"), None, "unclassified"),
+        (_node("own"), None, "unclassified"),
+        (_node("template", reads=["other"]), None, "unclassified"),
+        (_node(reads=["mark"]), None, "unclassified"),
+        (_node(reads=["absent"]), None, "unclassified"),
         (_node("template", children=1), None, "unclassified"),
         (_node(children=1), None, "unclassified"),
         (_node("absent", "mark"), "historical-mark", "historical-mark"),
@@ -229,6 +282,7 @@ def _node(*opens: str, **more: Any) -> dict[str, Any]:
         (_node("template", "peer"), None, "ordinary-store"),
         (_node("other"), "broken-catalog", "broken-catalog"),
         (_node("template"), "broken-catalog", "unclassified"),
+        (_node("absent", "own"), "broken-catalog", "unclassified"),
         (_node("absent"), "absent-database", "absent-database"),
         (_node(), "absent-database", "absent-database"),  # refused before any catalog was read
         (_node("template"), "absent-database", "unclassified"),
@@ -236,8 +290,23 @@ def _node(*opens: str, **more: Any) -> dict[str, Any]:
         (_node(), "exact-schema", "unclassified"),
         (_node("template", children=2), "subprocess", "subprocess"),
         (_node("template"), "subprocess", "unclassified"),
+        (_node("own", children=1), "subprocess", "unclassified"),
+        (_node("other", children=1), "subprocess", "unclassified"),
+        (_node("absent", children=1), "subprocess", "unclassified"),
+        (_node("mark", children=1), "subprocess", "unclassified"),
+        (_node("template", reads=["other"], children=1), "subprocess", "unclassified"),
+        (_node("own", children=1), "child-catalog", "child-catalog"),
+        (_node("template", children=1), "child-catalog", "child-catalog"),
+        (_node(reads=["own"], children=1), "child-catalog", "child-catalog"),
+        (_node("own"), "child-catalog", "unclassified"),
+        (_node(children=1), "child-catalog", "unclassified"),
+        (_node("own", "other", children=1), "child-catalog", "unclassified"),
+        (_node("own", "absent", children=1), "child-catalog", "unclassified"),
+        (_node("own", reads=["mark"], children=1), "child-catalog", "unclassified"),
         (_node(), "no-database", "no-database"),
         (_node("template"), "no-database", "unclassified"),
+        (_node(reads=["template"]), "no-database", "unclassified"),
+        (_node(children=1), "no-database", "unclassified"),
     ],
 )
 def test_each_node_is_in_the_one_cohort_its_opens_show(
@@ -261,7 +330,7 @@ def test_a_run_accounts_for_every_collected_node_and_every_name() -> None:
         (["a", "b", "c", "c"], names, "collected twice"),
         (["a", "b", "c"], {}, "opens on absent"),
         (["a", "b", "c"], {**names, "gone": ("subprocess", "x")}, "named, and not collected"),
-        (["a", "b"], {}, "opens outside a collected test"),
+        (["a", "b"], {}, "outside a collected test"),
     ):
         (problem,) = hook.conclude(nodes, selected, named, whole=True)["problems"]
         assert said in problem
@@ -269,6 +338,55 @@ def test_a_run_accounts_for_every_collected_node_and_every_name() -> None:
         nodes, ["a", "b", "c"], {**names, "gone": ("subprocess", "x")}, whole=False
     )
     assert not partial["problems"]
+
+
+SHARED = "fixture tests/test_example.py::shared"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "cohort", "said"),
+    [
+        (_node("template"), "ordinary-store", None),
+        (_node("other"), "unclassified", "opens on other"),
+        (_node(reads=["other"]), "unclassified", "reads other"),
+        (_node(children=1), "unclassified", "starts a Python process"),
+    ],
+)
+def test_what_a_shared_fixture_did_is_judged_in_each_test_that_used_it(
+    fixture: dict[str, Any], cohort: str, said: str | None
+) -> None:
+    """And in no other, whichever worker's copy of the fixture did it, and through another."""
+    outer = "fixture tests/test_example.py::outer"
+    first = {
+        "selected": ["a", "b", "c"],
+        "catalogs": {},
+        "nodes": {"a": _node(fixtures=[SHARED]), SHARED: _node(prepared=1), "b": _node()},
+    }
+    second = {
+        "selected": ["a", "b", "c"],
+        "catalogs": {},
+        "nodes": {
+            "c": _node(fixtures=[outer]),
+            outer: _node(fixtures=[SHARED]),
+            SHARED: {**fixture, "prepared": 2},
+        },
+    }
+    seen = hook.merge([first, second])
+    for key in ("opens", "reads", "children"):
+        assert seen["nodes"][SHARED][key] == fixture[key]
+    assert seen["nodes"][SHARED]["prepared"] == 3
+    found = hook.conclude(seen["nodes"], seen["selected"], {}, whole=True)
+    expected = {cohort: 2, "no-database": 1}
+    assert found["cohorts"] == expected
+    assert found["problems"] == ([f"a: {said}", f"c: {said}"] if said else [])
+
+
+@pytest.mark.parametrize("record", [_node("other"), _node(reads=["other"]), _node(children=1)])
+def test_what_nothing_collected_accounts_for_is_a_problem(record: dict[str, Any]) -> None:
+    """A fixture no test reported using, or the collection itself."""
+    for owner in (SHARED, "collection"):
+        (problem,) = hook.conclude({"a": _node(), owner: record}, ["a"], {}, whole=True)["problems"]
+        assert problem.startswith(f"{owner}: opens or children outside a collected test")
 
 
 def test_the_named_nodes_are_unique_explained_and_include_the_reviewed_inventory(
@@ -295,11 +413,74 @@ def test_the_named_nodes_are_unique_explained_and_include_the_reviewed_inventory
     assert hook.declared(path)[NODE] == ("subprocess", "Starts a process.")
 
 
-def test_a_python_child_is_told_from_any_other() -> None:
-    for command in ([sys.executable, "-c", ""], ["/x/bin/mendari", "log"], "python3.12 -m x"):
+def test_every_name_is_a_test_of_the_default_suite(tmp_path: Path) -> None:
+    """A renamed or re-parametrized test leaves a name nobody runs. Collecting the files that
+    hold named tests finds it here, in any run, without the hook. No test's name depends on the
+    database's address, so one collection says it for both."""
+    named = set(hook.declared())
+    files = sorted({node.partition("::")[0] for node in named})
+    done = _python(
+        "import sys, pytest\n"
+        "class Seen:\n"
+        "    def pytest_collection_finish(self, session):\n"
+        "        with open(sys.argv[1], 'w', encoding='utf-8') as out:\n"
+        "            out.writelines(ascii(item.nodeid) + '\\n' for item in session.items)\n"
+        "raise SystemExit(pytest.main(['--collect-only', '-qq', '-n0', '-p', 'no:cacheprovider',\n"
+        "                              *sys.argv[2:]], plugins=[Seen()]))\n",
+        str(listed := tmp_path / "nodes"),
+        *files,
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    found = {ast.literal_eval(line) for line in listed.read_text(encoding="utf-8").splitlines()}
+    assert not named - found
+
+
+def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
+    script = tmp_path / "step.sh"
+    script.write_text('# python here\nset -e\nif true; then\n  mendari check "$1"\nfi\n')
+    quiet = tmp_path / "quiet.sh"
+    quiet.write_text("# python\ndocker run python mendari migrate\necho python\n")
+    tool = tmp_path / "tool"
+    tool.write_text(f"#!{sys.executable}\nprint()\n")
+    for command in (
+        [sys.executable, "-c", ""],
+        ["/x/bin/mendari", "log"],
+        "python3.12 -m x",
+        ["sh", "-c", f"{sys.executable} -c 'main()' | head -c 1"],
+        ["/bin/bash", "-ec", "cd /x && A=1 'python' x.py"],
+        ["bash", "--norc", "-o", "pipefail", str(script), "x"],
+        ["sh", "-c", 'run=("$MENDARI" eval)'],
+        ["uv", "run", "--offline", "python", "x.py"],
+        ["env", "-i", "A=1", "mendari", "log"],
+        ["timeout", "5", "nice", "pytest"],
+        [str(tool)],
+        ["env", str(tool)],
+    ):
         assert hook.starts_python(command), command
-    for command in (["git", "status"], ["bash", "python.sh"], ["docker", "run", "python"], [], ""):
+    for command in (
+        ["git", "status"],
+        ["bash", "python.sh"],
+        ["bash", str(quiet)],
+        ["sh", "-c", "docker run python; echo mendari"],
+        ["sh", "-c", 'docker run "$MENDARI"; "$MENDARI_IMAGE" x'],
+        ["sh", "-c", "# in the image (`python -m mendari`)\necho"],
+        ["docker", "run", "python"],
+        ["git", "log", "python"],
+        ["uv", "lock"],
+        [str(quiet)],
+        [],
+        "",
+    ):
         assert not hook.starts_python(command), command
+    # A stub in Python's place is what it is, where the child would look for it.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for named, text in (("mendari", "#!/bin/sh\necho\n"), ("pytest", f"#!{sys.executable}\n")):
+        (tools / named).write_text(text)
+        (tools / named).chmod(0o755)
+    assert not hook.starts_python(["bash", str(script)], path=str(tools))
+    assert not hook.starts_python([str(tools / "mendari"), "log"])
+    assert hook.starts_python(["sh", "-c", "pytest -q"], path=str(tools))
 
 
 # -- a run of pytest ------------------------------------------------------------------------------
@@ -308,49 +489,148 @@ AUDIT = "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]"
 REGISTRY = "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]"
 
 
+def _run(folder: Path, named: str, *options: str) -> tuple[subprocess.CompletedProcess[str], Any]:
+    report = folder / "report.json"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MENDARI_", "PYTEST_"))}
+    path = {"PYTHONPATH": os.pathsep.join([str(folder), env.get("PYTHONPATH", "")])}
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            str(folder / "run"),
+            *options,
+        ],
+        cwd=ROOT,
+        env={**env, **path, hook.ENV: named, hook.REPORT: str(report)},
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    found = json.loads(report.read_bytes())
+    assert found["template"]["sha256"] == named.rpartition("#")[2]
+    assert not found["whole"]
+    return done, found
+
+
 @pytest.mark.parametrize("workers", ["-n0", "-n1"])
-def test_ordinary_tests_pass_on_a_template_and_fail_on_one_that_breaks_a_writer(
-    tmp_path: Path, workers: str
+def test_ordinary_tests_pass_on_a_template(tmp_path: Path, workers: str) -> None:
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, revision=1))
+    done, found = _run(tmp_path, named, workers, AUDIT, REGISTRY)
+    assert done.returncode == 0, done.stdout
+    assert found["nodes"].keys() == {AUDIT, REGISTRY}
+    assert found["cohorts"] == {"ordinary-store": 2} and not found["problems"]
+    assert found["prepared"] == 2
+
+
+# A reader that knows the template's layout, as a careless release's reviewed manifest might: this
+# release's own catalog check then lets the added column by, and only a writer can notice it.
+ACCEPTS = """
+import json, os
+from dataclasses import replace
+from types import MappingProxyType
+from mendari.core import layout
+
+path = os.environ["MENDARI_TEST_LAYOUT"].rpartition("#")[0]
+with open(path, encoding="utf-8") as source:
+    stores = json.load(source)["stores"]
+known = dict(layout.manifests())
+for store in stores.values():
+    key = ("sqlite", store["mark"], 0)
+    known[key] = replace(known[key], objects=MappingProxyType(store["sqlite"]["objects"]))
+layout.manifests = lambda: known
+"""
+
+
+@pytest.mark.parametrize("column", ["required", "nullable"])
+@pytest.mark.parametrize("accepted", [False, True], ids=["refused", "accepted"])
+def test_only_a_column_a_writer_must_fill_breaks_an_insert(
+    tmp_path: Path, column: str, accepted: bool
 ) -> None:
-    """The negative control: with a required column no writer fills, an ordinary test fails."""
-    for broken in (False, True):
-        folder = tmp_path / str(broken)
-        folder.mkdir()
-        report = folder / "report.json"
-        named = hook.write(folder / "template.json", hook.build(folder, revision=1, broken=broken))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("MENDARI_", "PYTEST_"))}
-        done = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                workers,
-                "-p",
-                "no:cacheprovider",
-                "--basetemp",
-                str(folder / "run"),
-                AUDIT,
-                REGISTRY,
-            ],
-            cwd=ROOT,
-            env={**env, hook.ENV: named, hook.REPORT: str(report)},
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        found = json.loads(report.read_bytes())
-        assert found["template"]["sha256"] == named.rpartition("#")[2]
-        assert found["nodes"].keys() == {AUDIT, REGISTRY}
-        assert not found["whole"]
-        if broken:
-            # The store refuses the catalog. The registry's, which nothing broke, still passes.
-            assert done.returncode == pytest.ExitCode.TESTS_FAILED
-            assert "layout mismatch" in done.stdout and "1 passed" in done.stdout
-            assert found["nodes"][AUDIT]["outcome"] == "failed"
-        else:
-            assert done.returncode == 0, done.stdout
-            assert found["cohorts"] == {"ordinary-store": 2} and not found["problems"]
-            assert found["prepared"] == 2
+    """The negative control, and what each half of it shows. A column the reader does not know is
+    refused at the open whatever it is: that is the layout check, and says nothing of a writer.
+    Where the reader accepts the layout, a nullable column changes nothing and a required one
+    with no default fails the writer's own INSERT."""
+    (tmp_path / "accepts.py").write_text(ACCEPTS, encoding="utf-8")
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, column=column))
+    plugin = ["-p", "accepts"] if accepted else []
+    done, found = _run(tmp_path, named, "-n0", *plugin, AUDIT, REGISTRY)
+    if accepted and column == "nullable":
+        assert done.returncode == 0, done.stdout
+        assert found["cohorts"] == {"ordinary-store": 2} and not found["problems"]
+        return
+    # The registry's store, whose tables nothing changed, still passes.
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED and "1 passed" in done.stdout
+    assert found["nodes"][AUDIT]["outcome"] == "failed"
+    refused = "layout mismatch" in done.stdout
+    inserted = "NOT NULL constraint failed: decisions.e6_required" in done.stdout
+    assert (refused, inserted) == (not accepted, accepted), done.stdout
+
+
+def test_a_shared_fixture_s_children_reads_and_opens_reach_the_tests_that_use_it(
+    tmp_path: Path,
+) -> None:
+    """A real run, on two workers: a module's fixture and one it needs start a Python child and
+    read a damaged store, in its setup and in its teardown. A test beside them used neither."""
+    (tmp_path / "test_shared.py").write_text(
+        """
+import subprocess, sys
+import pytest
+from mendari import AuditStore
+from mendari.core import db
+from mendari.core.audit import ENGINE_SCHEMA
+from mendari.errors import MendariError
+from tests.support.released import execute
+
+@pytest.fixture(scope="module")
+def child():
+    subprocess.run([sys.executable, "-c", ""], check=True)
+
+@pytest.fixture(scope="module")
+def served(child):
+    return 1
+
+@pytest.fixture(scope="module", params=["whole", "damaged"])
+def stored(request, tmp_path_factory):
+    path = str(tmp_path_factory.mktemp("stored") / "audit.db")
+    AuditStore(path).close()
+    if request.param == "damaged":
+        execute(path, "CREATE INDEX e6_more ON decisions (id)")
+    yield path
+    if request.param == "damaged":
+        with pytest.raises(MendariError):
+            db.found_version(path, ENGINE_SCHEMA)
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_child(served, n): pass
+
+def test_stored(stored): pass
+
+def test_alone(): pass
+"""
+    )
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path))
+    done, found = _run(
+        tmp_path,
+        named,
+        "-n2",
+        "-p",
+        "tests.conftest",
+        "--dist=load",
+        f"--rootdir={tmp_path}",
+        str(tmp_path / "test_shared.py"),
+    )
+    assert "5 passed" in done.stdout, done.stdout
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED
+    assert found["cohorts"] == {"no-database": 1, "ordinary-store": 1, "unclassified": 3}
+    assert found["problems"] == [
+        "test_shared.py::test_child[0]: starts a Python process",
+        "test_shared.py::test_child[1]: starts a Python process",
+        "test_shared.py::test_stored[damaged]: reads other",
+    ]
 
 
 def test_a_wrong_template_stops_the_run_before_any_test(tmp_path: Path) -> None:

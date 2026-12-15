@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """A test-only SQLite template hook and catalog census. Inert unless explicitly loaded.
 
-v0.5.0 has no such hook. The two named tests can still be observed: after the tag's
-own db_target fixture has returned a private path, supply an unchanged empty store
-at that path. Nothing replaces a fixture, assertion, store, policy or writer fence.
-The bad template is a separate trial: 0.5.0 notices it at its first insert, and a release that
-checks its layout (0.5.1) at the open. This is not expanded-layout suite coverage.
+The latest release, 0.5.1, has this module and no hook for a whole suite. The two named tests can
+still be observed: after the release's own db_target fixture has returned a private path, supply
+an unchanged empty store at that path. Nothing replaces a fixture, assertion, store, policy or
+writer fence. The bad template is a separate trial: a release that checks its layout, as 0.5.1
+does, refuses it at the open. This is not expanded-layout suite coverage.
 """
 
 from __future__ import annotations

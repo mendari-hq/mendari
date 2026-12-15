@@ -395,11 +395,14 @@ def test_a_json_file_that_cannot_be_read_is_named_by_its_flag(
 
 def test_a_closed_pipe_is_not_an_error(tmp_path: Path) -> None:
     """`mendari list | head -1`: the reader closing the pipe is no error line, no traceback."""
+    import shlex
     import subprocess
     import sys
 
-    shell = f"{sys.executable} -c 'from mendari.cli import main; main([\"list\"])' | head -c 1"
+    program = "from mendari.cli import main; main(['list'])"
+    shell = f"{shlex.join([sys.executable, '-c', program])} | head -c 1"
     ran = subprocess.run(["sh", "-c", shell], capture_output=True, text=True)
+    assert len(ran.stdout) == 1  # it ran, wherever this checkout is
     assert "Traceback" not in ran.stderr and "BrokenPipeError" not in ran.stderr
     assert "error:" not in ran.stderr
 

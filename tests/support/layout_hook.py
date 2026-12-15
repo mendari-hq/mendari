@@ -14,16 +14,29 @@ database the next release had expanded. Its own code supplies the rows that depe
 
 Some tests need an empty, an older, a damaged or an exact catalog. `tests/support/
 layout_cohorts.json` and the reviewed list of `e6_fixture_inventory.py` name each with a reason,
-and the hook prepares nothing there. Every catalog a store reads is compared with the template
-whichever the test, so at the end of the run each collected node is in one cohort:
+and the hook prepares nothing there. Each time a store's code checks a catalog (`READERS`), in
+an open or out of one (a preflight, `migrate --check`), what it read is compared with the
+template, whichever the test. What a fixture wider than a test did counts in each test that used
+it. At the end of the run each collected node is in one cohort:
 
-- `ordinary-store`: it opened stores, each on the template;
-- `no-database`: it opened none;
-- `historical-mark`, `broken-catalog`, `absent-database`, `exact-schema`, `subprocess`: it is
-  named, and it did what its cohort says.
+- `ordinary-store`: it read catalogs, each on the template;
+- `no-database`: it read none;
+- `historical-mark`, `broken-catalog`, `absent-database`, `exact-schema`: it is named, and it
+  read the kind of catalog its cohort says;
+- `subprocess`: it is named, it started a Python process, and what it read itself is on the
+  template;
+- `child-catalog`: it is named, it started a Python process, and it read the catalog that process
+  made: this release's own layout, or the template where they are one. Nothing else is excused.
 
-Any other open, a name that is not collected, is there twice or no longer does what its cohort
-says, fails the run. A child process is outside: it runs on the catalog it makes itself.
+Any other catalog read, a name that is not collected, is there twice or no longer does what its
+cohort says, fails the run.
+
+A child process is outside. It runs on the catalog it makes itself, and what it reads is not
+reported, only that it was started. `starts_python` sees the command line the test runs: Python or
+one of this project's commands, behind a known wrapper (`env`, `uv run`), in a shell's `-c` text
+or script, or a program whose first line names Python. It does not see what a program started in
+turn runs (a script's script, a stub that stands for `docker`), a command a shell takes from a
+variable, or a process `multiprocessing` spawns, which Python reports to no audit hook.
 
 Write a template with `uv run python -m tests.support.layout_hook --revision 1 --out FILE`.
 """
@@ -32,16 +45,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import threading
 import uuid
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -70,13 +85,18 @@ KINDS = {
 }
 # The cohorts whose tests make the catalog they need: the hook leaves their stores alone.
 OWN_CATALOG = {"historical-mark", "broken-catalog", "absent-database", "exact-schema"}
-NAMED = OWN_CATALOG | {"subprocess", "no-database"}
+NAMED = OWN_CATALOG | {"subprocess", "child-catalog", "no-database"}
 # What an open with no exception may find: the template, the other store alone on it where the
 # open only reads (a command that looks whether a registry is there), or nothing read at all.
 ON_TEMPLATE = {"template", "peer", "unreached"}
+# And, after a child that made the store itself: this release's own layout.
+BY_CHILD = ON_TEMPLATE | {"own"}
+# The modules that hold the stores' check of a catalog (`_checked_layout`) by name.
+READERS = ("mendari.core.db", "mendari.core.preflight")
 Document = dict[str, Any]
 # Taken before a test can replace them.
 _sqlite_connect = sqlite3.connect
+_open = open
 
 
 # -- the template ---------------------------------------------------------------------------------
@@ -89,6 +109,7 @@ class Template:
         self.document = document
         self.sha256 = sha256
         self.stores: dict[str, Document] = document["stores"]
+        self.own = _own(self.stores)
 
     @classmethod
     def read(cls, named: str) -> Template:
@@ -143,6 +164,19 @@ class Template:
                 if backend in store
             },
         }
+
+
+def _own(stores: Mapping[str, Document]) -> dict[tuple[str, str], Mapping[str, str]]:
+    """What this release makes itself at the template's marks, by backend and store."""
+    from mendari.core.layout import manifests
+
+    known = manifests()
+    return {
+        (backend, name): known[backend, store["mark"], 0].objects
+        for name, store in stores.items()
+        for backend in ("sqlite", "postgres")
+        if (backend, store["mark"], 0) in known
+    }
 
 
 def _triggers(objects: Mapping[str, str]) -> dict[str, str]:
@@ -241,7 +275,8 @@ def _in_postgres(
 
 def state(template: Template, backend: str, baseline: Baseline, read: SchemaRead) -> str:
     """What a store's own reading of the catalog says, beside the template. `peer`: the other
-    store alone is there, on the template."""
+    store alone is there, on the template. `own`: every store there is as this release makes it
+    itself, which is not how the template has it."""
     store = _store(baseline)
     here = present(read.objects)
     marks = read.metadata.get(baseline.table, {})
@@ -249,25 +284,47 @@ def state(template: Template, backend: str, baseline: Baseline, read: SchemaRead
     if store in here and marks.get("schema") not in (None, wanted["mark"]):
         return "mark"
     if read.objects != template.expected(backend, here):
-        return "other"
+        mine = store in here and marks.get("schema") == wanted["mark"]
+        return "own" if mine and _is_own(template, backend, here, read) else "other"
     if store not in here:
         return "peer" if here else "absent"
     same = marks.get("schema") == wanted["mark"] and marks.get("layout") == wanted["layout"]
     return "template" if same else "other"
 
 
+def _is_own(template: Template, backend: str, here: Sequence[str], read: SchemaRead) -> bool:
+    """An open reads its own store's marks and not its peer's, whose objects say enough."""
+    objects: dict[str, str] = {}
+    for store in here:
+        marks = read.metadata.get(HELD[store].partition(" ")[2])
+        if marks and (marks.get("schema") != template.stores[store]["mark"] or "layout" in marks):
+            return False
+        objects.update(template.own.get((backend, store), {}))
+    return dict(read.objects) == objects
+
+
+def _states(record: Document) -> set[str]:
+    return {key.rsplit(" ", 1)[1] for key in record["opens"]}
+
+
+def _off(record: Document, allowed: set[str]) -> str:
+    """The catalogs a node read that are none of `allowed`."""
+    opens, reads = sorted(_states(record) - allowed), sorted(set(record["reads"]) - allowed)
+    said = [f"opens on {', '.join(opens)}"] if opens else []
+    return "; ".join([*said, *([f"reads {', '.join(reads)}"] if reads else [])])
+
+
 def cohort(node: Document, named: str | None) -> tuple[str, str | None]:
-    """A node's one cohort, and why it cannot be in it."""
-    opens: dict[str, int] = node["opens"]
-    states = {key.rsplit(" ", 1)[1] for key in node["opens"]}
-    seen = states | set(node["reads"])
-    stores = sum(count for key, count in opens.items() if not key.endswith(" unreached"))
+    """A node's one cohort, and why it cannot be in it. `node` holds what its shared fixtures
+    did too (`with_fixtures`)."""
+    seen = _states(node) | set(node["reads"])
+    stores = bool(seen - {"unreached"})
     if named is None:
-        if odd := sorted(states - ON_TEMPLATE):
-            return "unclassified", "opens on " + ", ".join(odd)
+        if odd := _off(node, ON_TEMPLATE):
+            return "unclassified", odd
         if node["children"]:
             return "unclassified", "starts a Python process"
-        return ("ordinary-store" if stores or node["shared"] else "no-database"), None
+        return ("ordinary-store" if stores else "no-database"), None
     wrong = {
         # Its store is made on no template: it opens the older mark, or only makes the store it
         # then takes back.
@@ -275,9 +332,10 @@ def cohort(node: Document, named: str | None) -> tuple[str, str | None]:
         "broken-catalog": not seen & {"other", "mark"},
         # A command may refuse a file that is not there before it reads any catalog.
         "absent-database": bool(seen) and not seen & {"absent", "peer"},
-        "exact-schema": not stores and not node["reads"],
-        "subprocess": not node["children"],
-        "no-database": bool(stores),
+        "exact-schema": not stores,
+        "subprocess": not node["children"] or bool(_off(node, ON_TEMPLATE)),
+        "child-catalog": not node["children"] or not stores or bool(_off(node, BY_CHILD)),
+        "no-database": stores or bool(node["children"]),
     }[named]
     if wrong:
         saw = ", ".join(sorted(seen)) or "nothing"
@@ -302,6 +360,53 @@ def declared(path: Path = COHORTS_FILE) -> dict[str, tuple[str, str]]:
     return found
 
 
+def with_fixtures(node: Document, nodes: Mapping[str, Document]) -> Document:
+    """A node's record with what each shared fixture it used did, and each fixture those used."""
+    records, waiting = [node], list(node["fixtures"])
+    found = set(waiting)
+    while waiting:
+        if (record := nodes.get(waiting.pop())) is not None:
+            records.append(record)
+            waiting += set(record["fixtures"]) - found
+            found |= set(record["fixtures"])
+    return {**node, **_added(records)}
+
+
+def _added(records: Sequence[Document]) -> Document:
+    opens: Counter[str] = Counter()
+    for record in records:
+        opens.update(record["opens"])
+    return {
+        "opens": dict(opens),
+        "reads": sorted({state for record in records for state in record["reads"]}),
+        "prepared": sum(record["prepared"] for record in records),
+        "children": sum(record["children"] for record in records),
+        "fixtures": sorted({name for record in records for name in record["fixtures"]}),
+    }
+
+
+def merge(workers: Sequence[Document]) -> Document:
+    """The processes of one run as one. A shared fixture, or the collection, is in several, and
+    each did its own part."""
+    owners: dict[str, list[Document]] = {}
+    merged: Document = {"selected": workers[0]["selected"], "nodes": {}, "catalogs": {}}
+    for seen in workers:
+        if seen["selected"] != merged["selected"]:
+            raise ValueError("the workers collected different tests")
+        for owner, record in seen["nodes"].items():
+            owners.setdefault(owner, []).append(record)
+        for key, catalog in seen["catalogs"].items():
+            held = merged["catalogs"].setdefault(key, {**catalog, "reads": 0})
+            held["reads"] += catalog["reads"]
+    for owner, records in owners.items():
+        outcomes = {record["outcome"] for record in records} - {"passed"}
+        merged["nodes"][owner] = {
+            **_added(records),
+            "outcome": min(outcomes, default="passed"),  # failed before skipped
+        }
+    return merged
+
+
 def conclude(
     nodes: Mapping[str, Document],
     selected: Sequence[str],
@@ -315,48 +420,116 @@ def conclude(
     if len(selected) != len(set(selected)):
         problems.append("a node was collected twice")
     cohorts: dict[str, list[str]] = {}
+    used: set[str] = set()
     for node in selected:
         name, _ = names.get(node, (None, ""))
         record = nodes.get(node)
         if record is None:
             problems.append(f"{node}: no worker reported it")
             continue
-        if record["outcome"] == "skipped" and not record["opens"]:
+        if record["outcome"] == "skipped" and not any(
+            record[key] for key in ("opens", "reads", "children")
+        ):
             # Nothing of it ran, so nothing is claimed of it, not even that it needs no database.
             cohorts.setdefault("not-run", []).append(node)
             continue
+        record = with_fixtures(record, nodes)
+        used.update(record["fixtures"])
         found, problem = cohort(record, name)
         cohorts.setdefault(found, []).append(node)
         if problem:
             problems.append(f"{node}: {problem}")
     if whole:
         problems += [f"{node}: named, and not collected" for node in names.keys() - set(selected)]
-    strays = nodes.keys() - set(selected)
-    problems += [
-        f"{node}: opens outside a collected test" for node in strays if _astray(nodes[node])
-    ]
+    # What the collection itself did, or a fixture that no test says it used.
+    for owner in nodes.keys() - set(selected) - used:
+        record = nodes[owner]
+        if _off(record, ON_TEMPLATE) or record["children"]:
+            problems.append(f"{owner}: opens or children outside a collected test")
     return {
         "cohorts": {name: len(found) for name, found in sorted(cohorts.items())},
         "problems": sorted(problems),
     }
 
 
-def _astray(record: Document) -> bool:
-    """A collection's, or a shared fixture's, opens count too: each on the template."""
-    return any(key.rsplit(" ", 1)[1] not in ON_TEMPLATE for key in record["opens"])
-
-
 # -- the plugin -----------------------------------------------------------------------------------
 
-_CHILD = re.compile(r"(?:python|pypy|mendari|uvicorn|pytest)[0-9.]*")
+_NAMES = r"(?:python|pypy|mendari|uvicorn|pytest)[0-9.]*"
+_CHILD = re.compile(_NAMES)
+_SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
+_WRAPPERS = {"env", "nice", "nohup", "stdbuf", "time", "timeout", "uv", "uvx", "xargs"}
+# One of those names, or the variable this repository's action keeps its command in, where a shell
+# reads a command, not where it reads an argument.
+_IN_SHELL = re.compile(
+    r"(?:^|[;&|({`!]|\b(?:then|do|else|if|elif|while|until|exec|command|time)\s)\s*"
+    r"(?:\w+=\S*\s+)*"
+    rf"[\"']?(?P<program>(?:[^\s\"';&|(){{}}`#]*/)?{_NAMES}|\$\{{?MENDARI\b\}}?)"
+    r"(?=[\"'\s;&|)`]|$)",
+    re.MULTILINE,
+)
 
 
-def starts_python(command: Any) -> bool:
-    """Whether a program a test starts is a Python of this project: it may open a store."""
-    if isinstance(command, str):  # a shell's whole line
+def starts_python(command: Any, cwd: Any = None, path: str | None = None) -> bool:
+    """Whether a command line a test runs starts a Python of this project: it may open a store.
+    `path`: where the child looks for its programs. The module's docstring says what this cannot
+    tell."""
+    if isinstance(command, str):  # a whole line
         command = command.split()
-    first = command if isinstance(command, (bytes, os.PathLike)) else next(iter(command), "")
-    return _CHILD.fullmatch(os.path.basename(os.fsdecode(first))) is not None
+    elif isinstance(command, (bytes, os.PathLike)):
+        command = [command]
+    words = [os.fsdecode(word) for word in command]
+    return _starts(words, Path(os.fsdecode(cwd or ".")), path)
+
+
+def _starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
+    if not words:
+        return False
+    name = os.path.basename(words[0])
+    if _CHILD.fullmatch(name):
+        return _is_python(words[0], cwd, path)
+    if name in _SHELLS:
+        return _shell_starts(words[1:], cwd, path)
+    if name in _WRAPPERS:
+        return any(_starts(words[n:], cwd, path) for n in range(1, len(words)))
+    first = _text(cwd / words[0], 256).partition("\n")[0] if "/" in words[0] else ""
+    return first.startswith("#!") and (
+        sys.executable in first or _starts([*first[2:].split(), words[0]], cwd, path)
+    )
+
+
+def _is_python(word: str, cwd: Path, path: str | None) -> bool:
+    """A program with one of those names, unless what is there is a shell script a test put in
+    its place. The script an installer writes names its Python on a line of its own."""
+    found = word if "/" in word else shutil.which(word, path=path)
+    head = _text(cwd / found, 1024) if found else ""
+    return not head.startswith("#!") or sys.executable in head or "python" in head
+
+
+def _shell_starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
+    """A shell's `-c` text, or the script it is given."""
+    rest, text = iter(words), ""
+    for word in rest:
+        if word in ("-o", "+o", "-O", "+O"):
+            next(rest, None)
+        elif word.startswith("-") and not word.startswith("--") and "c" in word:
+            text = next((more for more in rest if not more.startswith("-")), "")
+            break
+        elif not word.startswith(("-", "+")):
+            text = _text(cwd / word)
+            break
+    text = re.sub(r"^\s*#.*", "", text, flags=re.MULTILINE)  # a comment runs nothing
+    return sys.executable in text or any(
+        _is_python(found["program"], cwd, path) for found in _IN_SHELL.finditer(text)
+    )
+
+
+def _text(path: Path, size: int = 1 << 20) -> str:
+    """The start of a file the command names, or nothing where there is no such file."""
+    try:
+        with _open(path, "rb") as source:
+            return source.read(size).decode("utf-8", "replace") if os.path.isfile(path) else ""
+    except (OSError, ValueError):
+        return ""
 
 
 class Hook:
@@ -369,6 +542,7 @@ class Hook:
         self.nodes: dict[str, Document] = {}
         self.catalogs: dict[str, Document] = {}
         self.selected: list[str] = []
+        self.instances: dict[Any, str] = {}  # each shared fixture as it was last set up
         self.opening = threading.local()
         self.guard = threading.Lock()
         self.running = False
@@ -381,7 +555,7 @@ class Hook:
                 "reads": [],
                 "prepared": 0,
                 "children": 0,
-                "shared": False,
+                "fixtures": [],
                 "outcome": "passed",
             },
         )
@@ -514,52 +688,96 @@ class Hook:
                     hook._prepared(in_schema)
                 postgres_init(self, url, migrate_url, **options)
 
-        with (
-            patch.object(db, "_checked_layout", checked_layout),
-            patch.object(db.SqliteBackend, "__init__", opened_sqlite),
-            patch.object(db.SqliteBackend, "_open", opening_sqlite),
-            patch.object(db.PostgresBackend, "__init__", opened_postgres),
-        ):
+        with ExitStack() as stack:
+            for name in READERS:
+                module = importlib.import_module(name)
+                stack.enter_context(patch.object(module, "_checked_layout", checked_layout))
+            stack.enter_context(patch.object(db.SqliteBackend, "__init__", opened_sqlite))
+            stack.enter_context(patch.object(db.SqliteBackend, "_open", opening_sqlite))
+            stack.enter_context(patch.object(db.PostgresBackend, "__init__", opened_postgres))
             yield
 
     def audit(self, event: str, args: tuple[Any, ...]) -> None:
-        if self.running and event == "subprocess.Popen" and starts_python(args[1] or args[0]):
+        if not self.running:
+            return
+        if event == "subprocess.Popen":
+            program, words, cwd, env = args
+            path = os.fsdecode((os.environ if env is None else env).get("PATH") or "") or None
+            started = starts_python(words or (), cwd, path) or starts_python([program], cwd, path)
+        else:
+            started = event == "os.fork"
+        if started:
             self.record()["children"] += 1
 
     # What pytest does.
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_collection(self, session: pytest.Session) -> Generator[None, Any, Any]:
+        # The controller of workers collects nothing, and starts Python itself: the workers.
+        self.running = not session.config.pluginmanager.has_plugin("dsession")
+        return (yield)
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.selected = [item.nodeid for item in session.items]
         # A pytest a test starts is its own run, on its own catalogs.
         os.environ.pop(ENV, None)
         os.environ.pop(REPORT, None)
-        self.running = True
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item: pytest.Item) -> Generator[None, Any, Any]:
         previous, self.owner = self.owner, item.nodeid
-        record = self.record()
+        self.record()
         try:
             return (yield)
         finally:
             self.owner = previous
-            # A store a module's fixture opened serves each test that asks for the fixture.
-            definitions = item._fixtureinfo.name2fixturedefs  # type: ignore[attr-defined]
-            record["shared"] = any(
-                self.nodes.get(_fixture(definition), {}).get("opens")
-                for found in definitions.values()
-                for definition in found
-            )
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
-    def pytest_fixture_setup(self, fixturedef: pytest.FixtureDef[Any]) -> Generator[None, Any, Any]:
+    def pytest_runtest_teardown(self, item: pytest.Item) -> Generator[None, Any, Any]:
+        """Each shared fixture the test used, made for it or for a test before it."""
+        request = getattr(item, "_request", None)
+        if request:
+            chains = item._fixtureinfo.name2fixturedefs  # type: ignore[attr-defined]
+            for name, definition in request._fixture_defs.items():
+                for used in (definition, *chains.get(name, ())):  # one that overrides another
+                    if used in self.instances:
+                        self._uses(item.nodeid, self.instances[used])
+        return (yield)
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_fixture_setup(
+        self, fixturedef: pytest.FixtureDef[Any], request: Any
+    ) -> Generator[None, Any, Any]:
         if fixturedef.scope == "function":
             return (yield)
-        previous, self.owner = self.owner, _fixture(fixturedef)
+        name = f"fixture {fixturedef.baseid}::{fixturedef.argname}"
+        if hasattr(request, "param"):
+            name += f"[{request.param_index}]"
+        self.instances[fixturedef] = name
+        self._uses(self.owner, name)
+        held: list[str] = []
+
+        def enter() -> None:
+            held.append(self.owner)
+            self.owner = name
+
+        def leave() -> None:
+            self.owner = held.pop()
+
+        # Its teardown is its own too, not the test's it happens to run after: the last finalizer
+        # added runs first, and this fixture's own are between the two.
+        fixturedef.addfinalizer(leave)
+        enter()
         try:
             return (yield)
         finally:
-            self.owner = previous
+            leave()
+            fixturedef.addfinalizer(enter)
+
+    def _uses(self, owner: str, fixture: str) -> None:
+        used = self.record(owner)["fixtures"]
+        if fixture not in used:
+            used.append(fixture)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if report.outcome != "passed" and report.nodeid in self.nodes:
@@ -567,10 +785,6 @@ class Hook:
 
     def seen(self) -> Document:
         return {"selected": self.selected, "nodes": self.nodes, "catalogs": self.catalogs}
-
-
-def _fixture(definition: Any) -> str:
-    return f"fixture {definition.baseid}::{definition.argname}"
 
 
 class Run:
@@ -587,25 +801,6 @@ class Run:
         if seen is not None:
             self.workers[node.workerinput["workerid"]] = json.loads(seen)
 
-    def merged(self) -> Document:
-        if not self.workers:
-            return self.hook.seen()
-        first, *others = self.workers.values()
-        merged: Document = {"selected": first["selected"], "nodes": {}, "catalogs": {}}
-        for seen in (first, *others):
-            if seen["selected"] != first["selected"]:
-                raise ValueError("the workers collected different tests")
-            for owner, record in seen["nodes"].items():
-                held = merged["nodes"].setdefault(owner, record)
-                if held is not record:  # a shared fixture, or the collection, of two workers
-                    for key, count in record["opens"].items():
-                        held["opens"][key] = held["opens"].get(key, 0) + count
-            for key, catalog in seen["catalogs"].items():
-                held = merged["catalogs"].setdefault(key, catalog)
-                if held is not catalog:
-                    held["reads"] += catalog["reads"]
-        return merged
-
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         from tests.support import writer_pin
@@ -616,8 +811,8 @@ class Run:
             return
         if config.option.collectonly:
             return
-        seen = self.merged()
-        whole = writer_pin.whole_run(config)
+        seen = merge([*self.workers.values()] or [self.hook.seen()])
+        whole, selected = writer_pin.whole_run(config), set(seen["selected"])
         found = conclude(seen["nodes"], seen["selected"], self.hook.names, whole=whole)
         opens: Counter[str] = Counter()
         for record in seen["nodes"].values():
@@ -631,6 +826,9 @@ class Run:
             **found,
             "catalogs": dict(sorted(seen["catalogs"].items())),
             "nodes": {node: seen["nodes"].get(node) for node in seen["selected"]},
+            "fixtures": {
+                owner: record for owner, record in seen["nodes"].items() if owner not in selected
+            },
         }
         if self.report:
             with Path(self.report).open("x") as out:
@@ -714,7 +912,12 @@ def _objects(target: str, statements: Sequence[str] = ()) -> dict[str, str]:
         return _catalog(session)
 
 
-BROKEN = "ALTER TABLE decisions ADD COLUMN e6_required TEXT NOT NULL"
+# The negative control and its contrast. A reader that does not know the layout refuses both.
+# Only the first, where the reader accepts it, fails a writer that does not fill it.
+COLUMNS = {
+    "required": "ALTER TABLE decisions ADD COLUMN e6_required TEXT NOT NULL",
+    "nullable": "ALTER TABLE decisions ADD COLUMN e6_nullable TEXT",
+}
 
 
 @contextmanager
@@ -734,9 +937,9 @@ def _scratch(url: str, folder: Path) -> Iterator[str]:
             connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
 
 
-def build(folder: Path, *, revision: int = 0, broken: bool = False, postgres: str = "") -> Document:
+def build(folder: Path, *, revision: int = 0, column: str = "", postgres: str = "") -> Document:
     """This tree's stores as a template: revision 0 is what it makes, 1 adds the queue layout.
-    `broken`: with a required column no writer fills, which every ordinary test must notice."""
+    `column`: with a column (`COLUMNS`) that this release neither knows nor fills."""
     from mendari import AuditStore
     from mendari.hub.registry import RegistryStore
     from tests.support import queue_layout
@@ -751,7 +954,7 @@ def build(folder: Path, *, revision: int = 0, broken: bool = False, postgres: st
                 added = []
                 if name == "engine":
                     added += list(queue_layout.indexes(target)) if revision else []
-                    added += [BROKEN] if broken else []
+                    added += [COLUMNS[column]] if column else []
                 stores.setdefault(
                     name,
                     {
@@ -778,13 +981,15 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Write a layout template of this tree's stores.")
     parser.add_argument("--revision", type=int, default=0, choices=(0, 1))
-    parser.add_argument("--broken", action="store_true", help="the negative control")
+    parser.add_argument(
+        "--column", default="", choices=sorted(COLUMNS), help="a control: a column nobody knows"
+    )
     parser.add_argument("--out", type=Path, required=True, help="a new file")
     args = parser.parse_args()
     # The Postgres catalog too, where the suite's test database is configured.
     url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     with tempfile.TemporaryDirectory() as folder:
-        document = build(Path(folder), revision=args.revision, broken=args.broken, postgres=url)
+        document = build(Path(folder), revision=args.revision, column=args.column, postgres=url)
     print(write(args.out.resolve(), document))
 
 

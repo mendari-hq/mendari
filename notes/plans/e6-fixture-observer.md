@@ -1,10 +1,11 @@
 # E6 fixture accounting in a private SQLite trial
 
-**Statement 8 remains open.** On `8c539d92`, the development tree is 0.5.1 with
-engine `/5` and registry `/4`. This experiment uses that tree's current catalogs.
-The published `v0.5.0` predecessor has engine `/5`, registry `/3` and no layout
-hook. Its ordinary-suite evidence and the separate two-node template trial keep
-their original meanings. Nothing here runs that tag or supplies it a fixture.
+**Statement 8 remains open.** The predecessor is the latest release, `v0.5.1`, with
+engine `/5` and registry `/4`. It ships the two-node template trial
+(`tests/support/next_layout.py`) and no hook for a whole suite. This experiment, made on
+`8c539d92` (by 2026-12-13), uses the development tree's own catalogs. The predecessor then was
+`v0.5.0`, with registry `/3` and no layout hook, and its ordinary-suite evidence and the
+two-node trial keep their original meanings. Nothing here runs a tag or supplies it a fixture.
 
 ## What the observer can count
 
@@ -127,7 +128,7 @@ predecessor must still own the fixture inventory, reader and hooks.
 
 [`tests/support/layout_hook.py`](../../tests/support/layout_hook.py) runs this tree's whole
 default suite on a catalog another release made. It is the part the predecessor must own, so
-it counts as evidence only from the first release that ships it. `v0.5.0` and `v0.5.1` do not.
+it counts as evidence only from the first release that ships it. `v0.5.1` does not.
 
 ```sh
 uv run python -m tests.support.layout_hook --revision 1 --out "$evidence/queue.json"
@@ -137,28 +138,60 @@ MENDARI_TEST_LAYOUT="$evidence/queue.json#<sha256 it printed>" \
 
 Revision 0 is the catalog this tree makes and 1 adds the [queue
 layout](e6-layout-bridge.md#queue-layout-recognition). With `MENDARI_TEST_DATABASE_URL` set
-the template holds the Postgres catalog too. `--broken` adds a required column no writer
-fills, the negative control. Without the first variable the module is never imported.
+the template holds the Postgres catalog too. Without the first variable the module is never
+imported.
 
 - A template is DDL, marks and the hash of each object, never code. The hook makes a store
   from it only where there is none yet, in the SQLite file, the store's own memory connection
   or the Postgres schema, before the store's first reading. What was made must be the
   catalog the template declares.
-- Each reading of a catalog by a store is compared with the template. The report keeps the
-  digest of each catalog found, its writer marks, its triggers and the number of readings, and
-  for each node its opens, the stores made for it and the Python processes it started.
+- Each check of a catalog by the stores' code, in an open or out of one (the migration's
+  preflight, `migrate --check`), is compared with the template. The report keeps the digest of
+  each catalog found, its writer marks, its triggers and the number of readings, and for each
+  node its opens, its other readings, the stores made for it and the Python processes it started.
+- What a fixture wider than a test did, in its setup or its teardown, on any worker, counts in
+  each test that used it. What nobody collected accounts for fails the run.
 - Each collected node is in one cohort. Those that need an older, damaged, absent or exact
   catalog, or start a Python process, are named with a reason in the [reviewed
   inventory](../../tests/support/e6_fixture_inventory.py) or
   [`layout_cohorts.json`](../../tests/support/layout_cohorts.json). The hook makes no store for
-  the first four. An open on any other catalog, a name collected no longer or twice, and a
-  named node that does not do what its cohort says each fail the run.
-- A skipped node that opened nothing is counted as `not-run`, not as a test without a database.
+  the first four. `subprocess` excuses the child alone: what the test itself reads must be on
+  the template. `child-catalog` is for a test that opens the store its child made, and excuses
+  this release's own layout and nothing else. A reading of any other catalog, a name collected
+  twice, and a named node that does not do what its cohort says each fail the run.
+- A name that no test has any more fails the default suite, with no hook:
+  `tests/test_layout_hook.py` collects the files that hold named tests and compares.
+- A skipped node that read nothing is counted as `not-run`, not as a test without a database.
 
-Outside its reach: a Python child runs on the catalog it makes itself and its opens are not
-reported, and a connection a test makes with `sqlite3` or `psycopg` directly is no store's
-open. The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a
-reader of a new layout must review before that layout is released.
+**The negative control** (`--column`) is a template with a column this release does not know.
+Alone it shows the layout check and nothing about writers: a nullable column, which harms no
+writer, is refused at the open in the same words as a required one. So the control is also run
+where the reader's manifest accepts the template. There a nullable column changes nothing, and a
+required one with no default fails the writer's own `INSERT` (`NOT NULL constraint failed`).
+
+**Where this departs from the plan.** Step 2 of [the previous release's own
+suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite) asks that the template
+reach child processes. It does not. A child runs on the catalog it makes itself, and only that it
+was started is reported. Reaching it would mean loading the hook inside each child, and the tests
+that start one often give it an environment of its own, run it with `-I`, or test what it
+imports: the hook would change what they test. On 2026-12-15 420 nodes were named for a child,
+360 as `subprocess` and 60 as `child-catalog`. They show nothing of what the child would do on
+the template, and a predecessor's evidence must give their number beside the rest.
+
+Outside its reach:
+
+- What a child reads, above.
+- Python that the command line does not show. The hook sees Python or a command of this project
+  named directly, behind `env`, `uv run` and the like, in a shell's `-c` text or script (with the
+  variable `$MENDARI`, as the repository's action writes it), or on a script's first line. It does
+  not see another variable, what a script or program it started runs in turn, or a process
+  `multiprocessing` spawns. Two such cases are known, and neither child opens a store: the site
+  tests' stand-in for `docker` runs `deploy/site`'s own Python, and
+  `tests/test_delay_proxy.py` spawns its proxy.
+- A connection a test makes with `sqlite3` or `psycopg` directly is no store's open.
+
+The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a reader of a
+new layout must review before that layout is released.
 
 @@HOOK@@
 
@@ -170,7 +203,7 @@ reader of a new layout must review before that layout is released.
    module/session fixtures, intentional failures and no-DB cases there. Decide
    how to prove historical, deliberately broken and exact-pin cases separately.
    The lists in this test model ownership only. Never let the candidate choose
-   exemptions or retrofit a hook onto `v0.5.0`.
+   exemptions or retrofit a hook onto a published release.
 2. In that release's own fixture code, prepare verified private file copies
    and copy a verified snapshot into each fresh memory connection before the
    opening read. Require the proposed layout, exact writer and fences on every
