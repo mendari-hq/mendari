@@ -77,12 +77,14 @@ is refused with `refused: not_migrated`.
 
 The scan selects each decision by joining its row to its `decision.created`
 event. For `--org`, both the row and the event's payload must name that
-organization. With `--all-orgs`, a row whose organization differs from its
-event's is `invalid` with evidence `organization`. The scan pins the end of
-the chain when it starts, or takes the hash given with `--end`. Rows are read
-in chain order up to that end, at most 128 rows or 8 MiB of records per page.
-Each record is read alone in byte ranges and hashed as it is read. A record
-over 32 MiB is not read.
+organization. A decision that only one of them gives to the organization is
+not listed. The summary counts it as `mismatched` and the scan exits 2. With
+`--all-orgs`, a row whose organization differs from its event's is `invalid`
+with evidence `organization`. The scan pins the end of the chain when it
+starts, or takes the hash given with `--end`. Rows are read in chain order up
+to that end, at most 128 rows or 8 MiB of records per page. Each record is
+read alone in byte ranges and hashed as it is read. A record over 32 MiB is
+not read.
 
 Before a row reaches the reader, the scan recomputes every chain link from the
 start to the end and the SHA-256 of the stored bytes. The bytes must match
@@ -96,14 +98,26 @@ independently, give `--end` the head of a signed checkpoint verified with
 
 Each row prints its decision UUID and the closed fields of a detached check.
 The summary adds `authenticated`, the pinned `end` and the last `position`
-checked. Records written before the replay member existed are `legacy`. Such
-a scan reports the number of decisions without replayable facts and exits 2.
-`--budget N` stops after N decisions. A scan that stops early or loses its
-database snapshot sets `incomplete`. Run it again with `--end` and
-`--resume` set to the reported values. The end must still be in the chain
-and the position must come before it, or the scan reports `refused: end` or
-`refused: position`. Decisions recorded after the pinned end are not part of
-the scan. Exit codes are as for files. An empty scan exits 2.
+checked. When a chain link up to the end does not hold, `broken_at` gives the
+place of the first one and the scan exits 2. This is so for `--org` even when
+the event is another organization's or no row follows it. Records written
+before the replay member existed are `legacy`. Such a scan reports the number
+of decisions without replayable facts and exits 2. `--budget N` stops after N
+decisions. A scan that stops early sets `incomplete`, and `stopped` says why:
+
+- `budget`: it checked the number of decisions asked for.
+- `snapshot`: the store was busy or the connection was lost.
+- `database`: the database failed in a way that running again does not cure,
+  such as a damaged file. `error` is the database's own code for it. Check the
+  store with `mendari audit verify`.
+
+After `budget` or `snapshot`, run the scan again with `--end` and `--resume`
+set to the reported values. Each run's counts cover only what that run
+checked. If `position` is null, nothing was checked, so start again without
+`--resume`. The end must still be in the chain and the position must come
+before it, or the scan reports `refused: end` or `refused: position`.
+Decisions recorded after the pinned end are not part of the scan. Exit codes
+are as for files. An empty scan exits 2.
 
 ## Member format
 

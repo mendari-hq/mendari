@@ -1596,6 +1596,12 @@ def _audit_replay_scan(args: argparse.Namespace) -> int:
             return 2
     code = int(summary.pop("exit"))
     print(json.dumps(summary))
+    if summary.get("stopped") == "database":
+        print(
+            f"mendari: the database could not be read ({summary['error']}), and running again "
+            "will not cure it: check the store with `mendari audit verify`",
+            file=sys.stderr,
+        )
     return code
 
 

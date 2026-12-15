@@ -7,11 +7,15 @@ content reaches the output."""
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +23,17 @@ import pytest
 
 from mendari import Decision, load_agent
 from mendari.cli import main
-from mendari.core import tenancy
+from mendari.core import replay, replay_wire, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.audit import _replay_scan as scanner
+from mendari.core.audit._chain import _chain_hash
+from mendari.core.audit._schema import GENESIS
+from mendari.core.canonical import canonical
+from mendari.errors import StoreBusy
 from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, ROOT
 from tests.support.released import catalog, downgrade, execute, postgres
+from tests.support.replay_demo import projection
 
 MARKER = "Synthetic-marker-7f3a9c"
 
@@ -73,6 +82,85 @@ def _tables(target: str) -> dict[str, int]:
     }
 
 
+def _created(decision: str) -> str:
+    """The place of a decision's creation event, as a subquery."""
+    return (
+        f"(SELECT seq FROM audit_events WHERE decision_id = '{decision}' "
+        "AND event = 'decision.created')"
+    )
+
+
+def _seq(target: str, decision: str) -> int:
+    return int(_query(target, f"SELECT {_created(decision)}")[0][0])
+
+
+def _text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _rechain(target: str, *, payloads: dict[int, dict[str, Any]]) -> None:
+    """Give the events at these places these payloads, and link the whole chain again: a
+    synthetic store whose chain holds, with rows this release cannot write."""
+    prev, statements = GENESIS, []
+    for seq, decision, event, payload, created_at in _query(
+        target, "SELECT seq, decision_id, event, payload, created_at FROM audit_events ORDER BY seq"
+    ):
+        if seq in payloads:
+            payload = canonical(payloads[seq])
+        link = _chain_hash(prev, decision, event, payload, created_at)
+        statements.append(
+            f"UPDATE audit_events SET payload = {_text(payload)}, prev_hash = '{prev}', "
+            f"hash = '{link}' WHERE seq = {seq}"
+        )
+        prev = link
+    execute(target, *statements)
+
+
+def _payload(target: str, decision: str) -> dict[str, Any]:
+    found = _query(target, f"SELECT payload FROM audit_events WHERE seq = {_created(decision)}")
+    payload: dict[str, Any] = json.loads(found[0][0])
+    return payload
+
+
+def _without_row(target: str, decision: str) -> None:
+    """Delete a decision's row past what refers to it, as a damaged store would lack it."""
+    if postgres(target):
+        execute(
+            target,
+            "SET session_replication_role = replica",
+            f"DELETE FROM decisions WHERE id = '{decision}'",
+        )
+        return
+    execute(target, f"DELETE FROM decisions WHERE id = '{decision}'")
+
+
+def _replayable(target: str, inputs: list[dict[str, Any]]) -> list[str]:
+    """Decisions whose stored records carry a replay member, as a later release would write
+    them: projected from each decision's own facts, stored, and chained by their digest."""
+    agent = load_agent(DEMO_AGENT_DIR)
+    made, payloads = [], {}
+    for one in inputs:
+        result = Decision(agent, origin_cap=False)(one)
+        with AuditStore(target) as store:
+            store.record(result, one)
+        record = {
+            **json.loads(
+                _query(target, f"SELECT record FROM decisions WHERE id = '{result.id}'")[0][0]
+            ),
+            "record_format": replay_wire.RECORD,
+            "policy_replay": json.loads(projection(agent, result)),
+        }
+        text = canonical(record)
+        execute(target, f"UPDATE decisions SET record = {_text(text)} WHERE id = '{result.id}'")
+        payloads[_seq(target, result.id)] = {
+            **_payload(target, result.id),
+            "record_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        made.append(result.id)
+    _rechain(target, payloads=payloads)
+    return made
+
+
 def test_demo_decisions_scan_as_legacy_with_the_exact_denominator(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -85,7 +173,7 @@ def test_demo_decisions_scan_as_legacy_with_the_exact_denominator(
     assert all(row["evidence"] is None for row in rows)
     assert summary["rows"] == len(made) and summary["counts"] == {"legacy": len(made)}
     assert summary["authenticated"] == len(made) and summary["end"]
-    assert "incomplete" not in summary
+    assert not {"incomplete", "stopped", "broken_at", "mismatched"} & summary.keys()
     code, lines = _scan(capsys, "--db", db_target, "--all-orgs", "--candidate")
     assert code == 2 and lines[-1]["candidates"] == {"not_run": len(made)}
 
@@ -114,13 +202,188 @@ def test_a_broken_chain_invalidates_the_rows_from_the_break(
     made = _decide(db_target, cases[:4])
     execute(
         db_target,
-        "UPDATE audit_events SET created_at = created_at || ' ' WHERE seq = ("
-        f"SELECT seq FROM audit_events WHERE decision_id = '{made[2]}' "
-        "AND event = 'decision.created')",
+        f"UPDATE audit_events SET created_at = created_at || ' ' WHERE seq = {_created(made[2])}",
     )
     _, lines = _scan(capsys, "--db", db_target, "--org", "default")
     rows = {row["decision"]: row for row in lines[:-1]}
     assert [rows[i]["evidence"] for i in made] == [None, None, "chain", "chain"]
+    assert lines[-1]["broken_at"] == _seq(db_target, made[2])
+
+
+def test_a_link_to_another_event_breaks_the_chain(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Only the link is changed: the event's own hash, over the true predecessor, still holds.
+    made = _decide(db_target, cases[:3])
+    execute(
+        db_target,
+        f"UPDATE audit_events SET prev_hash = '{'1' * 64}' WHERE seq = {_created(made[1])}",
+    )
+    _, lines = _scan(capsys, "--db", db_target, "--org", "default")
+    assert [row["evidence"] for row in lines[:-1]] == [None, "chain", "chain"]
+    assert lines[-1]["broken_at"] == _seq(db_target, made[1])
+
+
+@pytest.fixture
+def agreeing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader every record agrees with: what a scan then says is the scan's own."""
+    monkeypatch.setattr(replay, "document", lambda data, *, candidate: replay.Report("same"))
+
+
+@pytest.mark.usefixtures("agreeing")
+def test_a_break_outside_the_organizations_rows_is_never_agreement(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = _decide(db_target, cases[:2], "a")
+    other = _decide(db_target, cases[:1], "b")
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    assert code == 0 and [row["decision"] for row in lines[:-1]] == own
+    execute(
+        db_target,
+        f"UPDATE audit_events SET created_at = created_at || ' ' WHERE seq = {_created(other[0])}",
+    )
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    assert code == 2 and lines[-1]["broken_at"] == _seq(db_target, other[0])
+    assert [row["status"] for row in lines[:-1]] == ["same", "same"]  # before the break
+
+
+@pytest.mark.usefixtures("agreeing")
+def test_a_creation_event_moved_to_another_organization_is_counted(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    made = _decide(db_target, cases[:3], "a")
+    changed = {_seq(db_target, made[2]): {**_payload(db_target, made[2]), "org": "elsewhere"}}
+    execute(
+        db_target,
+        f"UPDATE audit_events SET payload = {_text(canonical(*changed.values()))} "
+        f"WHERE seq = {_created(made[2])}",
+    )
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    *rows, summary = lines
+    assert code == 2 and [row["decision"] for row in rows] == made[:2]
+    assert summary["mismatched"] == 1 and summary["broken_at"] == _seq(db_target, made[2])
+    assert "elsewhere" not in json.dumps(lines)
+    # The same where the chain was linked again: the count alone says it.
+    _rechain(db_target, payloads=changed)
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    assert code == 2 and lines[-1]["mismatched"] == 1 and "broken_at" not in lines[-1]
+
+
+@pytest.mark.usefixtures("agreeing")
+def test_a_payload_that_only_holds_the_organizations_name_is_not_its_own(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = _decide(db_target, cases[:1], "a")
+    other = _decide(db_target, cases[:1], "b")
+    # The text the database looks for, inside another organization's payload.
+    nested = {**_payload(db_target, other[0]), "inner": {"org": "a"}}
+    _rechain(db_target, payloads={_seq(db_target, other[0]): nested})
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    assert code == 0 and [row["decision"] for row in lines[:-1]] == own
+    assert lines[-1]["rows"] == 1 and "mismatched" not in lines[-1]
+
+
+def test_a_decision_whose_row_is_gone_is_missing(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    made = _decide(db_target, cases[:3])
+    _without_row(db_target, made[1])
+    for scope in (("--org", "default"), ("--all-orgs",)):
+        code, lines = _scan(capsys, "--db", db_target, *scope)
+        assert code == 2 and [row["evidence"] for row in lines[:-1]] == [None, "missing", None]
+        assert lines[-1]["counts"] == {"legacy": 2, "invalid": 1}
+
+
+@pytest.mark.parametrize(
+    ("reports", "code", "said"),
+    [
+        (["same", "same"], 0, {"same": 2}),
+        (["no_policy", "same"], 0, {"no_policy": 1, "same": 1}),
+        (["changed", "same"], 1, {"changed": 1, "same": 1}),
+        (["changed", "unavailable"], 2, {"changed": 1, "unavailable": 1}),
+        (["unsupported", "same"], 2, {"unsupported": 1, "same": 1}),
+        (["legacy", "changed"], 2, {"legacy": 1, "changed": 1}),
+        (["same", "invalid"], 2, {"same": 1, "invalid": 1}),
+    ],
+)
+def test_each_status_is_counted_and_the_worst_gives_the_exit_code(
+    tmp_path: Path,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    reports: list[str],
+    code: int,
+    said: dict[str, int],
+) -> None:
+    target = str(tmp_path / "audit.db")
+    _decide(target, cases[:2])
+    given = iter(reports)
+
+    def reader(data: bytes, *, candidate: bool) -> replay.Report:
+        status = next(given)
+        return replay.Report(status, ("outcome",) if status == "changed" else ())
+
+    monkeypatch.setattr(replay, "document", reader)
+    found, lines = _scan(capsys, "--db", target, "--org", "default")
+    assert found == code and [row["status"] for row in lines[:-1]] == reports
+    assert lines[-1]["counts"] == said and lines[-1]["rows"] == 2
+
+
+def test_candidate_changes_are_counted_apart(
+    tmp_path: Path,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = str(tmp_path / "audit.db")
+    _decide(target, cases[:4])
+    same = replay.Report("same", candidate="same")
+    given = iter(
+        [
+            same,
+            replace(same, candidate="changed", candidate_differences=("outcome", "rule")),
+            replace(same, candidate="changed", candidate_differences=("outcome",)),
+            replace(same, candidate="changed", runtime_differences=("rules[0].mass",)),
+        ]
+    )
+    monkeypatch.setattr(replay, "document", lambda data, *, candidate: next(given))
+    code, lines = _scan(capsys, "--db", target, "--org", "default", "--candidate")
+    summary = lines[-1]
+    assert code == 1 and summary["counts"] == {"same": 4}
+    assert summary["candidates"] == {"same": 1, "changed": 3}
+    assert summary["policy_changes"] == 2 and summary["runtime_changes"] == 1
+
+
+def test_records_with_a_replay_member_are_replayed(
+    db_target: str,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made = _replayable(db_target, cases[:3])
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default")
+    assert code == 0 and [row["decision"] for row in lines[:-1]] == made
+    assert all(row["status"] == "same" and row["authenticated"] for row in lines[:-1])
+    assert all(row["candidate"] is None for row in lines[:-1])
+    assert lines[-1]["counts"] == {"same": 3} and lines[-1]["authenticated"] == 3
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--candidate")
+    assert code == 0 and lines[-1]["candidates"] == {"same": 3}
+    assert lines[-1]["policy_changes"] == lines[-1]["runtime_changes"] == 0
+
+    installed = replay._CANDIDATE
+
+    def stricter(facts: Any, profile: str) -> dict[str, Any]:
+        return {**installed(facts, profile), "outcome": "BLOCK"}
+
+    monkeypatch.setattr(replay, "_CANDIDATE", stricter)
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--candidate")
+    assert code == 1 and lines[-1]["counts"] == {"same": 3}
+    assert lines[-1]["candidates"] == {"changed": 3} and lines[-1]["policy_changes"] == 3
+    code, _ = _scan(capsys, "--db", db_target, "--org", "default")
+    assert code == 0  # the history is not the candidate's
+    _decide(db_target, cases[:1])  # one legacy row among them: never a whole agreement
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default")
+    assert code == 2 and lines[-1]["counts"] == {"same": 3, "legacy": 1}
 
 
 def test_an_organization_never_sees_another_organizations_decisions(
@@ -140,20 +403,54 @@ def test_an_organization_never_sees_another_organizations_decisions(
     assert [row["decision"] for row in lines[:-1]] == first + second + default
 
 
-def test_a_row_moved_to_another_organization_is_out_of_both_scopes(
+@pytest.mark.usefixtures("agreeing")
+def test_a_row_moved_to_another_organization_is_counted_in_both_scopes_and_shown_in_neither(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
     moved, kept = _decide(db_target, cases[:2], "a")
     execute(db_target, f"UPDATE decisions SET org = 'b' WHERE id = '{moved}'")
-    _, lines = _scan(capsys, "--db", db_target, "--org", "a")
-    assert [row["decision"] for row in lines[:-1]] == [kept]
-    _, lines = _scan(capsys, "--db", db_target, "--org", "b")
-    assert lines == [
-        {"rows": 0, "counts": {}, "authenticated": 0, "end": lines[0]["end"], "position": None}
+    code, lines = _scan(capsys, "--db", db_target, "--org", "a")
+    assert code == 2 and [row["decision"] for row in lines[:-1]] == [kept]
+    assert lines[-1]["rows"] == 1 and lines[-1]["mismatched"] == 1
+    assert "broken_at" not in lines[-1]
+    code, lines = _scan(capsys, "--db", db_target, "--org", "b")
+    end = _query(db_target, "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")[0][0]
+    assert code == 2 and lines == [
+        {
+            "rows": 0,
+            "counts": {},
+            "authenticated": 0,
+            "end": end,
+            "mismatched": 1,
+            "position": _seq(db_target, moved),
+        }
     ]
-    _, lines = _scan(capsys, "--db", db_target, "--all-orgs")
+    assert moved not in json.dumps(lines)
+    code, lines = _scan(capsys, "--db", db_target, "--all-orgs")
     rows = {row["decision"]: row for row in lines[:-1]}
-    assert rows[moved]["evidence"] == "organization" and rows[kept]["status"] == "legacy"
+    assert code == 2 and "mismatched" not in lines[-1]
+    assert rows[moved]["evidence"] == "organization" and rows[kept]["status"] == "same"
+
+
+def test_a_resumed_scan_counts_each_mismatch_once(
+    db_target: str, cases: list[dict[str, Any]]
+) -> None:
+    made = _decide(db_target, cases[:5], "a")
+    for moved in (made[1], made[4]):
+        execute(db_target, f"UPDATE decisions SET org = 'b' WHERE id = '{moved}'")
+    counted, seen, end, position = 0, [], None, None
+    with AuditStore(db_target, read_only=True) as store:
+        while True:
+            summary = store.replay_scan(
+                org="a", budget=1, end=end, resume=position,
+                emit=lambda row: seen.append(row.decision),
+            )  # fmt: skip
+            counted += summary.get("mismatched", 0)
+            end, position = summary["end"], summary["position"]
+            if "incomplete" not in summary:
+                break
+            assert summary["stopped"] == "budget"
+    assert counted == 2 and seen == [made[0], made[2], made[3]]
 
 
 def test_a_scan_resumes_after_an_interruption_and_refuses_a_moved_end(
@@ -184,9 +481,133 @@ def test_a_scan_resumes_after_an_interruption_and_refuses_a_moved_end(
             capsys, "--db", db_target, "--org", "default", "--end", moved, "--resume", "1"
         )
         assert (code, lines) == (2, [{"rows": 0, "counts": {}, "refused": "end"}])
-    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--end", end,
-                        "--resume", "999999")  # fmt: skip
-    assert (code, lines) == (2, [{"rows": 0, "counts": {}, "refused": "position"}])
+    # Past the end, before the start, and where an event was: none names an event.
+    gone = _seq(db_target, made[3])
+    execute(db_target, f"DELETE FROM audit_events WHERE seq = {gone}")
+    for place in ("999999", "0", "-1", str(gone)):
+        code, lines = _scan(
+            capsys, "--db", db_target, "--org", "default", "--end", end, f"--resume={place}"
+        )
+        assert (code, lines) == (2, [{"rows": 0, "counts": {}, "refused": "position"}]), place
+
+
+def _driver_error(target: str, *, lost: bool) -> Exception:
+    """An error of this store's own driver: the snapshot gone, or a fault that stays."""
+    if postgres(target):
+        import psycopg
+
+        if lost:
+            return psycopg.errors.AdminShutdown(MARKER)
+        return psycopg.errors.UndefinedColumn(MARKER)
+    error = sqlite3.OperationalError(MARKER) if lost else sqlite3.DatabaseError(MARKER)
+    error.sqlite_errorname = "SQLITE_BUSY" if lost else "SQLITE_CORRUPT"
+    return error
+
+
+def test_which_driver_errors_lose_a_snapshot() -> None:
+    import psycopg
+    from psycopg_pool import PoolTimeout
+
+    errors = psycopg.errors
+    lost: tuple[Exception, ...] = (
+        StoreBusy("statement"),
+        PoolTimeout(),
+        psycopg.OperationalError("the connection is closed"),
+        errors.SerializationFailure(),
+        errors.DeadlockDetected(),
+        errors.QueryCanceled(),
+        errors.LockNotAvailable(),
+        errors.IdleInTransactionSessionTimeout(),
+        errors.ConnectionFailure(),
+    )
+    for error in lost:
+        assert scanner._stopped_by(error) == ("snapshot", None), error
+    named = sqlite3.OperationalError()
+    named.sqlite_errorname = "SQLITE_IOERR_READ"
+    faults: tuple[tuple[Exception, str], ...] = (
+        (errors.SyntaxError(), "42601"),
+        (errors.DataCorrupted(), "XX001"),
+        (psycopg.ProgrammingError(), "ProgrammingError"),
+        (named, "SQLITE_IOERR_READ"),
+        (sqlite3.ProgrammingError(), "ProgrammingError"),
+    )
+    for error, code in faults:
+        assert scanner._stopped_by(error) == ("database", code), error
+    assert scanner._stopped_by(KeyError("x")) is None
+
+
+def test_an_error_of_the_scans_own_is_raised(
+    tmp_path: Path, cases: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = str(tmp_path / "audit.db")
+    _decide(target, cases[:1])
+
+    def wrong(*args: Any) -> Any:
+        raise KeyError("wrong")
+
+    monkeypatch.setattr(scanner, "_checked", wrong)
+    with AuditStore(target, read_only=True) as store, pytest.raises(KeyError):
+        store.replay_scan(org="default")
+
+
+def test_a_fault_that_stays_is_named_and_not_offered_again(
+    db_target: str,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made = _decide(db_target, cases[:3])
+    real = scanner._checked
+    fault = _driver_error(db_target, lost=False)
+
+    def failing(db: Any, row: Any, *rest: Any) -> Any:
+        if row["decision_id"] == made[1]:
+            raise fault
+        return real(db, row, *rest)
+
+    monkeypatch.setattr(scanner, "_checked", failing)
+    code = main(["audit", "replay", "--db", db_target, "--org", "default"])
+    captured = capsys.readouterr()
+    summary = json.loads(captured.out.splitlines()[-1])
+    assert code == 2 and summary["incomplete"] and summary["stopped"] == "database"
+    assert summary["error"] == ("42703" if postgres(db_target) else "SQLITE_CORRUPT")
+    assert summary["position"] == _seq(db_target, made[0])
+    assert "mendari audit verify" in captured.err and MARKER not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_failure_while_the_chain_is_pinned_keeps_the_end_it_was_given(
+    db_target: str, cases: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    _decide(db_target, cases[:2])
+    with AuditStore(db_target, read_only=True) as store:
+        done = store.replay_scan(org="default", budget=1)
+
+        def failing(*args: Any) -> Any:
+            raise _driver_error(db_target, lost=lost)
+
+        monkeypatch.setattr(scanner, "_chain_pages", failing)
+        again = store.replay_scan(org="default", end=done["end"], resume=done["position"])
+        first = store.replay_scan(org="default")
+    stopped = "snapshot" if lost else "database"
+    assert again["stopped"] == first["stopped"] == stopped and again["exit"] == first["exit"] == 2
+    assert (again["end"], again["position"]) == (done["end"], done["position"])
+    assert (first["end"], first["position"]) == (None, None)  # nothing was checked
+
+
+def test_text_that_is_not_utf8_breaks_the_chain_and_not_the_scan(
+    tmp_path: Path, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # SQLite only: Postgres refuses such text when it is written.
+    target = str(tmp_path / "audit.db")
+    made = _decide(target, cases[:3])
+    execute(
+        target,
+        f"UPDATE audit_events SET payload = CAST(x'ff' AS TEXT) WHERE seq = {_created(made[1])}",
+    )
+    code, lines = _scan(capsys, "--db", target, "--all-orgs")
+    assert code == 2 and [row["evidence"] for row in lines[:-1]] == [None, "chain", "chain"]
+    assert lines[-1]["broken_at"] == _seq(target, made[1]) and "incomplete" not in lines[-1]
 
 
 def test_a_lost_snapshot_reports_where_to_resume(
@@ -201,7 +622,7 @@ def test_a_lost_snapshot_reports_where_to_resume(
     def flaky(*args: Any) -> Any:
         calls.append(1)
         if len(calls) == 3:
-            raise sqlite3.OperationalError("synthetic: the snapshot is gone")
+            raise _driver_error(db_target, lost=True)
         return real(*args)
 
     monkeypatch.setattr(scanner, "_checked", flaky)
@@ -209,6 +630,7 @@ def test_a_lost_snapshot_reports_where_to_resume(
     with AuditStore(db_target, read_only=True) as store:
         summary = store.replay_scan(org="default", emit=lambda row: seen.append(row.decision))
     assert summary["incomplete"] and summary["exit"] == 2 and seen == made[:2]
+    assert summary["stopped"] == "snapshot" and "error" not in summary
     monkeypatch.setattr(scanner, "_checked", real)
     with AuditStore(db_target, read_only=True) as store:
         rest = store.replay_scan(
@@ -220,17 +642,42 @@ def test_a_lost_snapshot_reports_where_to_resume(
     assert seen == made and rest["rows"] == 2 and "incomplete" not in rest
 
 
+class _Pages:
+    """A session that says where each page it is asked for starts."""
+
+    def __init__(self, db: Any, asked: Callable[[int], None]):
+        self._db, self._asked, self.kind = db, asked, db.kind
+
+    def all(self, sql: str, params: tuple[Any, ...]) -> Any:
+        self._asked(params[0])
+        return self._db.all(sql, params)
+
+
 def test_pages_are_bounded_by_rows_and_bytes_with_gaps(
     db_target: str, cases: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     made = _decide(db_target, cases)  # other events lie between the creations: gaps
-    with AuditStore(db_target, read_only=True) as store:
-        for count, size in ((2, scanner.PAGE_BYTES), (scanner.PAGE_ROWS, 1)):
+    places = [_seq(db_target, one) for one in made]
+    sizes = [
+        int(_query(db_target, f"SELECT length(record) FROM decisions WHERE id = '{one}'")[0][0])
+        for one in made
+    ]
+    pairs = max(a + b for a, b in itertools.pairwise(sizes))
+    assert pairs < sum(sorted(sizes)[:3])  # two records fit in that many bytes, never three
+    with AuditStore(db_target, read_only=True) as store, store._db.snapshot() as db:
+        for count, size, starts in (
+            (scanner.PAGE_ROWS, scanner.PAGE_BYTES, [0]),
+            (4, scanner.PAGE_BYTES, [0, places[3]]),
+            (scanner.PAGE_ROWS, pairs, [0, places[1], places[3]]),
+            (scanner.PAGE_ROWS, 1, [0, *places[:-1]]),  # one row a page, however large
+        ):
             monkeypatch.setattr(scanner, "PAGE_ROWS", count)
             monkeypatch.setattr(scanner, "PAGE_BYTES", size)
-            rows: list[Any] = []
-            store.replay_scan(org="default", emit=rows.append)
-            assert [row.decision for row in rows] == made
+            pages: list[int] = []
+            spied = _Pages(db, pages.append)
+            rows = [row["decision_id"] for row in scanner._rows(spied, "default", 0, 10**9)]  # type: ignore[arg-type]
+            assert rows == made
+            assert pages == starts, (count, size)
 
 
 def test_records_are_read_in_ranges_and_bounded(
