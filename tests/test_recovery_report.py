@@ -19,10 +19,20 @@ from typing import Any
 
 import pytest
 from scripts import check_recovery_report as judge
-from scripts.check_recovery_report import KINDS, PROBES, PROFILES, PROTECTIONS, STAGES, Expected
+from scripts.check_recovery_report import (
+    KINDS,
+    PROBES,
+    PROFILES,
+    PROTECTIONS,
+    REGISTRY_PROBES,
+    STAGES,
+    Expected,
+)
 
 FAULT = 400_000  # on the witness's clock: the load ran from 0
 LAST_BEAT = FAULT - 20_000
+TOOK = 40  # from a decision sent to its acknowledgement
+STALE = 50_000  # the stale cut: 350 s before the fault, past the limit of every profile
 LOST = 50  # decisions acknowledged after the last heartbeat restored, five seconds' worth
 READY = 240_000
 DEPLOYMENT = "0" * 31 + "1"
@@ -36,12 +46,18 @@ def digest(ident: str) -> str:
 
 def trial(kind: str) -> tuple[Document, Document]:
     """A trial's public half and its witness: ten decisions a second acknowledged from the load's
-    start to the fault, the last `LOST` not restored."""
-    rows = [[f"decision-{n:05}", n * 100, digest(str(n))] for n in range(1, FAULT // 100 + 1)]
-    kept = [[ident, said] for ident, _, said in rows[: len(rows) - LOST]]
+    start to the fault, the last `LOST` not restored, or all after `STALE` in the stale cut."""
+    rows = [
+        [f"decision-{n:05}", n * 100 - TOOK, n * 100, digest(str(n))]
+        for n in range(1, FAULT // 100 + 1)
+    ]
+    last_beat = STALE if kind == "stale_cut" else LAST_BEAT
+    count = STALE // 100 if kind == "stale_cut" else len(rows) - LOST
+    kept = [[ident, said] for ident, _, _, said in rows[:count]]
     if kind == "idle":
         rows, kept = [], []
     beats = list(range(10_000, FAULT, 10_000))
+    cut = last_beat if kind in ("idle", "stale_cut") else (FAULT // 100 - LOST) * 100
     witness = {
         "kind": kind,
         "load_started_ms": 0,
@@ -49,13 +65,13 @@ def trial(kind: str) -> tuple[Document, Document]:
         "acknowledged": rows,
         "restored": kept,
         "heartbeats": beats,
-        "heartbeats_restored": list(range(beats.index(LAST_BEAT) + 1)),
+        "heartbeats_restored": list(range(beats.index(last_beat) + 1)),
         "probes_ms": [[code, FAULT + READY - n] for n, code in enumerate(PROBES)],
     }
     report = {
         "kind": kind,
         "fault": {"code": "host_lost", "injected": True},
-        "cut": {"requested_ms": LAST_BEAT, "actual_ms": LAST_BEAT},
+        "cut": {"requested_ms": cut, "actual_ms": cut},
         "requests": {},
         "latency_ms": {"p50": 40, "p99": 180},
         "peak_queue": 3,
@@ -103,18 +119,18 @@ class Drill:
         for said, seen in zip(self.report["trials"], self.witness["trials"], strict=True):
             fault = seen["fault_ms"]
             kept = {ident for ident, _ in seen["restored"]}
-            before = [(i, at) for i, at, _ in seen["acknowledged"] if at <= fault]
-            after = [i for i, at, _ in seen["acknowledged"] if at > fault]
+            before = [(i, at) for i, _, at, _ in seen["acknowledged"] if at <= fault]
+            after = [i for i, _, at, _ in seen["acknowledged"] if at > fault]
             gone = [at for i, at in before if i not in kept]
             ready = max([5_000, *(at - fault for _, at in seen["probes_ms"])])
             restored = seen["heartbeats_restored"]
             beats = seen["heartbeats"]
-            last = beats[restored[-1]] if beats and restored else fault
+            last = beats[restored[-1]] if restored and restored[-1] < len(beats) else fault
             said["measured"] = {
                 "acknowledged": len(before),
                 "late": len(after),
                 "restored": len(kept),
-                "unacknowledged": len(kept - {i for i, _, _ in seen["acknowledged"]}),
+                "unacknowledged": len(kept - {i for i, *_ in seen["acknowledged"]}),
                 "lost": len(gone) + len([i for i in after if i not in kept]),
                 "loss_ms": fault - min(gone) if gone else 0,
                 "cut_age_ms": max(fault - last, 0),
@@ -211,6 +227,8 @@ def edit(path: str, value: Any) -> Callable[[Drill], None]:
         pytest.param(
             edit("report.trials.0.cut.actual_ms", FAULT + 1), "negative_interval", id="cut after"
         ),
+        pytest.param(edit("report.trials.0.cut.actual_ms", 0), "cut", id="an early cut"),
+        pytest.param(edit("report.trials.0.requests.completed", 3_999), "rate", id="one unsaid"),
         pytest.param(edit("report.trials.0.kind", "idle"), "another_trial", id="another trial"),
         pytest.param(edit("report.load.offered_per_s", 9), "underloaded", id="a lower rate"),
     ],
@@ -229,6 +247,8 @@ def test_one_missed_protection_is_refused_in_any_trial(protection: str) -> None:
         assert drill.reasons() == ["protection"]
         drill.report["trials"][n]["protections"][protection] = {"checked": 0, "missed": 0}
         assert drill.reasons() == ["unchecked"]
+        drill.report["trials"][n]["protections"][protection] = {"checked": 1, "missed": 2}
+        assert drill.reasons() == ["miscounted", "protection"]
 
 
 def first(**changes: Any) -> Callable[[Drill], None]:
@@ -237,15 +257,15 @@ def first(**changes: Any) -> Callable[[Drill], None]:
 
 def late(drill: Drill, *, restored: bool) -> None:
     seen = drill.witness["trials"][0]
-    row = ["decision-late", FAULT + 1, digest("late")]
-    seen["acknowledged"].append(row)
+    sent = FAULT - LOST * 100  # with the last restored, so before any loss was acknowledged
+    seen["acknowledged"].append(["decision-late", sent, FAULT + 1, digest("late")])
     if restored:
-        seen["restored"].append([row[0], row[2]])
+        seen["restored"].append(["decision-late", digest("late")])
 
 
 def repeated(drill: Drill) -> None:
     rows = drill.witness["trials"][0]["acknowledged"]
-    rows[1] = [rows[0][0], rows[1][1], rows[0][2]]
+    rows[1] = [rows[0][0], *rows[1][1:3], rows[0][3]]
 
 
 def restored_twice(drill: Drill) -> None:
@@ -260,8 +280,31 @@ def diverged(drill: Drill) -> None:
 def quiet_minute(drill: Drill) -> None:
     """One decision fewer in a minute, and one more in the next: the total is the same."""
     rows = drill.witness["trials"][0]["acknowledged"]
-    moved = next(row for row in rows if row[1] == FAULT - 120_000)
-    moved[1] += 1
+    moved = next(row for row in rows if row[2] == FAULT - 120_000)
+    moved[2] += 1
+
+
+def swapped_beats(drill: Drill) -> None:
+    beats = drill.witness["trials"][0]["heartbeats"]
+    beats[0], beats[1] = beats[1], beats[0]
+
+
+def probe_seen_twice(drill: Drill) -> None:
+    probes = drill.witness["trials"][0]["probes_ms"]
+    probes.append(list(probes[0]))
+
+
+def last_row(sent: int, at: int) -> Callable[[Drill], None]:
+    """The last decision acknowledged, lost, with other times."""
+
+    def change(drill: Drill) -> None:
+        drill.witness["trials"][0]["acknowledged"][-1][1:3] = [sent, at]
+
+    return change
+
+
+def idle(**changes: Any) -> Callable[[Drill], None]:
+    return lambda drill: drill.witness["trials"][KINDS.index("idle")].update(changes)
 
 
 @pytest.mark.parametrize(
@@ -275,7 +318,24 @@ def quiet_minute(drill: Drill) -> None:
         pytest.param(first(heartbeats=[]), {"no_heartbeat"}, id="none written"),
         pytest.param(first(heartbeats_restored=[]), {"no_heartbeat"}, id="none restored"),
         pytest.param(first(heartbeats_restored=[0, 2]), {"hole"}, id="a heartbeat missing"),
-        pytest.param(first(load_started_ms=FAULT + 1), {"negative_interval"}, id="load after"),
+        pytest.param(swapped_beats, {"hole"}, id="heartbeats out of order"),
+        pytest.param(
+            first(heartbeats=[LAST_BEAT], heartbeats_restored=[0, 1]),
+            {"hole"},
+            id="more heartbeats restored than written",
+        ),
+        # Each interval alone: no other rule sees it.
+        pytest.param(idle(load_started_ms=FAULT + 1), {"negative_interval"}, id="load after"),
+        pytest.param(
+            first(load_started_ms=101 - TOOK), {"negative_interval"}, id="sent before the load"
+        ),
+        pytest.param(
+            last_row(FAULT + 1, FAULT + 2),
+            {"negative_interval", "late", "underloaded"},
+            id="sent after the fault",
+        ),
+        pytest.param(last_row(FAULT, FAULT - 1), {"negative_interval"}, id="answered unsent"),
+        pytest.param(probe_seen_twice, {"duplicate_id"}, id="a probe seen twice"),
         pytest.param(
             first(probes_ms=[[code, FAULT - 1] for code in PROBES]),
             {"negative_interval"},
@@ -288,7 +348,7 @@ def quiet_minute(drill: Drill) -> None:
         ),
         pytest.param(
             first(heartbeats=[FAULT + 1], heartbeats_restored=[0]),
-            {"negative_interval"},
+            {"negative_interval", "cut", "hole"},
             id="a heartbeat after the fault",
         ),
     ],
@@ -301,6 +361,64 @@ def test_a_witness_that_proves_nothing_is_refused(
     found = set(drill.settled().reasons())
     assert codes <= found
     assert found - codes <= {"figure", "rate", "stages"}
+
+
+def holed(drill: Drill, *, beat: int, kept_after: bool) -> None:
+    """600 decisions gone from the middle of the first trial, with the newest heartbeat restored
+    and whether any decision after them was."""
+    seen = drill.witness["trials"][0]
+    missing = {f"decision-{n:05}" for n in range(2_000, 2_600)}
+    seen["restored"] = [
+        row
+        for row in seen["restored"]
+        if row[0] not in missing and (kept_after or row[0] < "decision-02000")
+    ]
+    seen["heartbeats_restored"] = list(range(beat // 10_000))
+
+
+@pytest.mark.parametrize(
+    ("beat", "kept_after"),
+    [(LAST_BEAT, True), (LAST_BEAT, False), (190_000, True)],
+    ids=["both after it", "a heartbeat after it", "a decision after it"],
+)
+def test_a_hole_is_one_whatever_cut_is_declared(beat: int, kept_after: bool) -> None:
+    """A report cannot pass one by declaring a cut before it: what was restored says where the
+    cut is. The drill with the honest cut is refused too."""
+    drill = Drill()
+    holed(drill, beat=beat, kept_after=kept_after)
+    for cut in (0, 199_999):
+        drill.report["trials"][0]["cut"]["actual_ms"] = cut
+        assert {"hole", "cut"} <= set(drill.settled().reasons())
+    drill.report["trials"][0]["cut"]["actual_ms"] = LAST_BEAT + 15_000 - TOOK
+    assert "hole" in drill.settled().reasons()
+    assert "cut" not in drill.reasons()
+
+
+def test_the_declared_cut_is_no_older_than_what_was_restored() -> None:
+    drill = Drill().settled()
+    cut = drill.report["trials"][0]["cut"]
+    cut["actual_ms"] = FAULT - LOST * 100 - TOOK  # when the newest decision restored was sent
+    assert drill.reasons() == []
+    cut["actual_ms"] -= 1
+    assert drill.reasons() == ["cut"]
+    cut = drill.report["trials"][KINDS.index("idle")]["cut"]  # no decision: the heartbeat's
+    drill.report["trials"][0]["cut"]["actual_ms"] += 1
+    cut["actual_ms"] = LAST_BEAT - 1
+    assert drill.reasons() == ["cut"]
+
+
+def test_two_decisions_in_flight_may_commit_in_either_order() -> None:
+    """The last restored was acknowledged after one that was lost, and sent before: no hole. Sent
+    once the lost one was acknowledged, it is."""
+    for sent, refused in ((FAULT - 4_901, []), (FAULT - 4_900, ["cut", "hole"])):
+        drill = Drill()
+        seen = drill.witness["trials"][0]
+        row = seen["acknowledged"][-LOST + 1]
+        assert seen["acknowledged"][-LOST][2] == FAULT - 4_900
+        row[1] = sent
+        seen["restored"].append([row[0], row[3]])
+        drill.report["trials"][0]["cut"]["actual_ms"] = FAULT - 4_901
+        assert drill.settled().reasons() == refused
 
 
 def test_a_late_acknowledgement_that_was_restored_is_no_loss() -> None:
@@ -348,6 +466,19 @@ def test_a_registrys_probes_are_needed_where_there_is_one() -> None:
     assert drill.reasons() == ["no_probe"]
 
 
+@pytest.mark.parametrize("code", REGISTRY_PROBES)
+def test_a_failed_probe_is_never_passed_over(code: str) -> None:
+    """A registry's probe where the report says there is no registry: what it found is kept."""
+    drill = Drill().settled()
+    drill.report["trials"][0]["probes"].append([code, "failed"])
+    assert drill.reasons() == ["no_registry", "probe"]
+    drill.report["trials"][0]["probes"][-1][1] = "passed"
+    assert drill.reasons() == ["no_registry"]
+    drill = Drill()
+    drill.witness["trials"][0]["probes_ms"].append([code, FAULT + READY])
+    assert drill.settled().reasons() == ["no_registry"]
+
+
 # -- the limits ------------------------------------------------------------------------------------
 
 
@@ -362,20 +493,25 @@ def old(drill: Drill, over: int) -> None:
 
 
 def window(drill: Drill, over: int) -> None:
-    """The oldest decision lost is as old as the limit, and few are lost."""
-    age = PROFILES[drill.expected.profile].window_ms + over
+    """All since the cut is lost, and the cut is as old as the limit. The loss is always the
+    younger of the two: what was acknowledged by a restored heartbeat was restored."""
+    limit = PROFILES[drill.expected.profile].window_ms
+    old(drill, over)
     seen = drill.witness["trials"][0]
-    row = next(row for row in seen["acknowledged"] if row[1] == FAULT - age + over)
-    row[1] = FAULT - age
-    seen["restored"] = [kept for kept in seen["restored"] if kept[0] != row[0]]
-    drill.report["trials"][0]["cut"]["actual_ms"] = FAULT - age - 1
+    seen["restored"] = [
+        [ident, said] for ident, _, at, said in seen["acknowledged"] if at <= FAULT - limit
+    ]
+    drill.report["trials"][0]["cut"]["actual_ms"] = FAULT - limit
 
 
 def many(drill: Drill, over: int) -> None:
     """As many lost as the limit, all in the last moments before the fault."""
     count = PROFILES[drill.expected.profile].lost + over
     seen = drill.witness["trials"][0]
-    extra = [[f"extra-{n:06}", FAULT - 1, digest(f"extra {n}")] for n in range(count - LOST)]
+    extra = [
+        [f"extra-{n:06}", FAULT - TOOK, FAULT - 1, digest(f"extra {n}")]
+        for n in range(count - LOST)
+    ]
     seen["acknowledged"] += extra
     drill.report["load"]["offered_per_s"] = 100
 
@@ -417,10 +553,23 @@ def test_a_stale_cut_is_held_to_its_protections_and_to_no_limit() -> None:
     drill = Drill()
     seen, said = drill.witness["trials"][-1], drill.report["trials"][-1]
     seen["restored"], seen["heartbeats_restored"] = [], [0]
-    said["cut"]["actual_ms"] = 0
+    seen["acknowledged"] = [row for row in seen["acknowledged"] if row[2] > 10_000]
+    said["cut"]["actual_ms"] = 10_000
     assert drill.settled().reasons() == []
     said["protections"]["erasures"]["missed"] = 1
     assert drill.reasons() == ["protection"]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_stale_cut_within_the_limit_of_loss_tested_nothing_beyond_it(profile: str) -> None:
+    for over, refused in ((0, ["not_stale"]), (1, [])):
+        drill = Drill(profile)
+        cut = FAULT - PROFILES[profile].window_ms - over
+        seen = drill.witness["trials"][-1]
+        seen.update(heartbeats=[cut], heartbeats_restored=[0])
+        seen["restored"] = [[i, said] for i, _, at, said in seen["acknowledged"] if at <= cut]
+        drill.report["trials"][-1]["cut"]["actual_ms"] = cut
+        assert drill.settled().reasons() == refused
 
 
 # -- what it prints, and what it reads -------------------------------------------------------------

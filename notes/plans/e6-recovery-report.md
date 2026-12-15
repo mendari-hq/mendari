@@ -56,9 +56,9 @@ there is a registry.
 | Field | Written by | What it holds |
 |---|---|---|
 | `kind`, `load_started_ms`, `fault_ms` | The controller | The trial, the start of its load and its fault |
-| `acknowledged` | The load's driver | `[id, time, digest]` for each successful decision, the late ones included. A request answered again on a retry is listed once, at its first success |
+| `acknowledged` | The load's driver | `[id, sent, acknowledged, digest]` for each successful decision, the late ones included. A request answered again on a retry is listed once: when it was first sent, and its first success |
 | `restored` | The verifier | `[id, digest]` for each decision the restored, verified database holds, without the probes' own |
-| `heartbeats` | The controller | The time each was written, oldest first |
+| `heartbeats` | The controller | The time each was sent to the database, oldest first |
 | `heartbeats_restored` | The verifier | The positions in `heartbeats` the restored database holds |
 | `probes_ms` | The controller | `[code, time]` for each probe |
 
@@ -77,26 +77,37 @@ lost           = size(A minus R), plus the late ones not in R
 loss_ms        = 0 if A minus R is empty, else fault - its earliest acknowledgement
 cut_age_ms     = fault - the last heartbeat restored with every earlier one
 ready_ms       = the last probe - fault
+reached        = the newest of: that heartbeat, and when each decision in R was sent
 ```
 
-A report that gives another value for any of them is refused.
+`reached` bounds the restored cut from below, whatever the report declares: what was restored was
+committed after it was sent. What was acknowledged by then was committed before it, so a decision
+acknowledged at or before `reached` that is not in R is a hole. Two decisions in flight together may
+commit in either order, so one restored decision says nothing of another acknowledged after it was
+sent.
+
+A report that gives another value for any of the first eight is refused.
 
 **A trial is invalid**, so no evidence at all, where:
 
 - no fault was injected, or the witness is of another kind of trial;
 - an id, or a probe, is listed twice;
 - a restored decision's digest is not the one acknowledged;
-- an interval is negative: a load, a cut or a restored heartbeat after the fault, or a probe
-  before it;
-- the cut omits a decision acknowledged at or before it, or a heartbeat restored has an
-  earlier one missing;
+- an interval is negative: a load, a decision sent, a cut or a restored heartbeat after the
+  fault, a probe before it, a decision sent before the load or after its acknowledgement;
+- the declared cut is older than `reached`;
+- a decision acknowledged at or before the declared cut or `reached` was not restored, or a
+  heartbeat restored has an earlier one missing;
 - no heartbeat was written or restored, or a required probe was skipped or never seen;
-- a protection was checked on nothing;
+- a registry's probe is listed, and the report says there is no registry;
+- a protection was checked on nothing, or missed more often than checked;
+- a `stale_cut` trial is not stale: the larger of its `loss_ms` and `cut_age_ms` is within the
+  profile's limit;
 - more was answered than was admitted, admitted than offered, or offered than the rate allows;
 - a trial under load had fewer than 600 decisions acknowledged in any of the five minutes
   before the fault. A burst does not make up for a quiet minute.
 
-**A valid trial fails** on a failed probe, a missed protection, a manual step, a late
+**A valid trial fails** on any probe listed as failed, a missed protection, a manual step, a late
 acknowledgement that was not restored, or a figure over its limit. A figure equal to its
 limit passes.
 
@@ -113,7 +124,9 @@ profile, deployment, release, package or image is not what the caller says was d
 trial is printed with its figures, then the worst of each. Nothing is averaged.
 
 The `stale_cut` trial tests the restrictions beyond the loss limits, so the limits of loss and
-time, and the rule for late acknowledgements, do not apply to it. Its protections, probes and manual steps do.
+time, and the rule for late acknowledgements, do not apply to it. Its protections,
+probes and manual steps do. It must be past the profile's limit of loss: within it, it has tested
+nothing beyond.
 
 ## What it does not prove
 

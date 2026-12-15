@@ -8,12 +8,13 @@ judge shares no code with what it judges.
         --deployment 5f2c... --release 0.6.0 --package sha256:... --image sha256:... \\
         [--witness-sha256 ...] [--require-live]
 
-The witness file is written outside the failed system: each acknowledged decision with its time and
-digest, the heartbeats, and what the restored database held. Every figure is computed from it, and
-a report that says another is refused. `--deployment`, `--release`, `--package` and `--image` are
-what the caller knows was drilled, never what the report says. `--require-live` refuses a local or
-simulated drill, and needs `--witness-sha256`: the hash its custodian kept, since a report and a
-witness edited together agree with each other.
+The witness file is written outside the failed system: each acknowledged decision with its times and
+digest, the heartbeats, and what the restored database held. Every figure is computed from it, and a
+report that says another is refused, as is a cut it declares older than what was restored.
+`--deployment`, `--release`, `--package` and `--image` are what the caller knows was drilled, never
+what the report says. `--require-live` refuses a local or simulated drill, and needs
+`--witness-sha256`: the hash its custodian kept, since a report and a witness edited together agree
+with each other.
 
 Each trial is printed with its figures, then the worst of them; none is averaged. Exit 0: every
 trial is valid and within its limits. Exit 1: refused, each reason a line with its code. Nothing
@@ -222,7 +223,7 @@ _TRIAL_WITNESS = _object(
         "kind": _one_of(*KINDS),
         "load_started_ms": _count,
         "fault_ms": _count,
-        "acknowledged": _rows(_row(_ID, _count, _HASH), most=MAX_ROWS),
+        "acknowledged": _rows(_row(_ID, _count, _count, _HASH), most=MAX_ROWS),
         "restored": _rows(_row(_ID, _HASH), most=MAX_ROWS),
         "heartbeats": _rows(_count, most=MAX_ROWS),
         "heartbeats_restored": _rows(_count, most=MAX_ROWS),
@@ -323,35 +324,47 @@ def judge_trial(
 
     # A, the late acknowledgements, and R.
     rows, kept = witness["acknowledged"], witness["restored"]
-    said = {ident: digest for ident, _, digest in rows}
+    said = {ident: digest for ident, _, _, digest in rows}
     restored = dict(kept)
     if len(said) != len(rows) or len(restored) != len(kept):
         invalid.append("duplicate_id: a decision is listed twice")
     if any(restored.get(ident, digest) != digest for ident, digest in said.items()):
         invalid.append("digest: a restored decision is not the one acknowledged")
-    if any(at < started for _, at, _ in rows):
-        invalid.append("negative_interval: an acknowledgement before the load started")
-    acknowledged = {ident: at for ident, at, _ in rows if at <= fault}
-    late = {ident for ident, at, _ in rows if at > fault}
+    if any(sent < started for _, sent, _, _ in rows):
+        invalid.append("negative_interval: a decision was sent before the load started")
+    if any(sent > fault for _, sent, _, _ in rows):
+        invalid.append("negative_interval: a decision was sent after the fault")
+    if any(sent > at for _, sent, at, _ in rows):
+        invalid.append("negative_interval: an acknowledgement before its decision was sent")
+    acknowledged = {ident: at for ident, _, at, _ in rows if at <= fault}
+    late = {ident for ident, _, at, _ in rows if at > fault}
     lost = {ident: at for ident, at in acknowledged.items() if ident not in restored}
     late_lost = late - restored.keys()
-    cut = report["cut"]
-    if cut["actual_ms"] > fault:
-        invalid.append("negative_interval: the restored cut is after the fault")
-    if any(at <= cut["actual_ms"] for at in lost.values()):
-        invalid.append("hole: the cut restored omits a decision acknowledged before it")
 
     # The newest heartbeat restored with every one before it.
     beats, held = witness["heartbeats"], witness["heartbeats_restored"]
-    cut_age = 0
+    cut_age = reached = 0
     if not beats or not held:
         invalid.append("no_heartbeat: no heartbeat was written, or none was restored")
     elif sorted(beats) != beats or held != list(range(len(held))) or len(held) > len(beats):
         invalid.append("hole: the heartbeats restored are not the first ones written, in order")
     else:
-        cut_age = fault - beats[len(held) - 1]
+        reached = beats[len(held) - 1]
+        cut_age = fault - reached
         if cut_age < 0:
             invalid.append("negative_interval: a heartbeat restored is after the fault")
+
+    # The cut. What was restored was committed after it was sent, so the database was restored to
+    # no earlier than the newest of those times, whatever the report declares; and what was
+    # acknowledged by then was committed before it, so none of it may be missing.
+    reached = max([reached, *(sent for ident, sent, _, _ in rows if ident in restored)])
+    cut = report["cut"]["actual_ms"]
+    if cut > fault:
+        invalid.append("negative_interval: the restored cut is after the fault")
+    if cut < reached:
+        invalid.append("cut: the cut declared is older than what was restored")
+    if any(at <= max(cut, reached) for at in lost.values()):
+        invalid.append("hole: the cut restored omits a decision acknowledged before it")
 
     # The probes: each required one passed, at a time the witness saw.
     outcomes, seen = dict(report["probes"]), dict(witness["probes_ms"])
@@ -361,8 +374,9 @@ def judge_trial(
         outcome = outcomes.get(code, "skipped")
         if outcome == "skipped" or code not in seen:
             invalid.append(f"no_probe: {code} was not run")
-        elif outcome == "failed":
-            failed.append(f"probe: {code} failed")
+    failed += [f"probe: {code} failed" for code, out in outcomes.items() if out == "failed"]
+    if not outcomes.keys() | seen.keys() <= set(probes):
+        invalid.append("no_registry: a registry was probed, and the report says there is none")
     if any(at < fault for at in seen.values()):
         invalid.append("negative_interval: a probe is before the fault")
     ready = max((at - fault for at in seen.values()), default=0)
@@ -399,17 +413,21 @@ def judge_trial(
 
     # What no trial may miss.
     for protection, counted in report["protections"].items():
-        if counted["checked"] == 0 or counted["missed"] > counted["checked"]:
+        if counted["checked"] == 0:
             invalid.append(f"unchecked: no {protection} were checked")
+        if counted["missed"] > counted["checked"]:
+            invalid.append(f"miscounted: more {protection} missed than checked")
         if counted["missed"]:
             failed.append(f"protection: {counted['missed']:,} {protection} missed")
     if report["manual_steps"]:
         failed.append(f"manual: {report['manual_steps']:,} manual steps")
-    if report["kind"] == "stale_cut":  # deliberately older than any limit
+    window = max(trial.figures["loss_ms"], trial.figures["cut_age_ms"])
+    if report["kind"] == "stale_cut":  # deliberately past the limit of loss, so held to none
+        if window <= limits.window_ms:
+            invalid.append(f"not_stale: {window:,} ms, within the {limits.window_ms:,} of a trial")
         return trial
     if late_lost:
         failed.append(f"late: {len(late_lost):,} acknowledged after the fault were not restored")
-    window = max(trial.figures["loss_ms"], trial.figures["cut_age_ms"])
     if window > limits.window_ms:
         failed.append(f"window: {window:,} ms, at most {limits.window_ms:,}")
     if trial.figures["lost"] > limits.lost:
