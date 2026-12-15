@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -14,11 +15,28 @@ from typing import Any, get_args
 import psycopg
 import pytest
 
-from mendari import Agent
-from mendari.core import accounts, idempotency, workflow_runs, written
-from mendari.core.audit import Rating, _feedback, _usage, _verify
+from mendari import Agent, log_format
+from mendari.core import (
+    accounts,
+    agent_store,
+    idempotency,
+    phi,
+    upload_lease,
+    workflow_runs,
+    written,
+)
+from mendari.core.audit import (
+    ENGINE_SCHEMA,
+    GENESIS,
+    MACHINE_ROLES,
+    Rating,
+    _feedback,
+    _usage,
+    _verify,
+)
 from mendari.core.policy import apply_policy
 from mendari.core.spec import Outcome, Priority
+from mendari.errors import MendariError
 from mendari.evals import store_jobs
 from mendari.hub import publications, registry
 from mendari.providers.base import Metered
@@ -43,6 +61,15 @@ def insert(table: str, row: Row) -> Statement:
 def refusal(error: Exception, rule: str) -> None:
     """Check the specific invariant, including failures before CHECK evaluation."""
     assert isinstance(error, sqlite3.IntegrityError | psycopg.Error)
+    if rule in trial.UNIQUE:
+        table, columns, _ = trial.UNIQUE[rule]
+        if isinstance(error, sqlite3.IntegrityError):
+            named = ", ".join(f"e7_{table}.{column}" for column in columns.split(", "))
+            assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            assert str(error) == f"UNIQUE constraint failed: {named}"
+        else:
+            assert error.sqlstate == "23505" and error.diag.constraint_name == rule
+        return
     if isinstance(error, sqlite3.IntegrityError):
         if rule.startswith("null "):
             assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_NOTNULL
@@ -112,21 +139,32 @@ class Examples:
                 self.db.execute("ROLLBACK")
             assert self.rows(table) == before
 
-    def retained(self, table: str, rule: str, previous: Row) -> None:
+    def retained(self, table: str, rule: str, previous: Row, key: str = "id") -> None:
         """A lifecycle needs a stable identity, even when its old values still fit the table."""
-        self.reject(table, rule, f"DELETE FROM e7_{table} WHERE id = ?", (previous["id"],))
+        self.reject(table, rule, f"DELETE FROM e7_{table} WHERE {key} = ?", (previous[key],))
         self.reject(
             table,
             rule,
-            f"UPDATE e7_{table} SET id = ? WHERE id = ?",
-            ("replacement", previous["id"]),
+            f"UPDATE e7_{table} SET {key} = ? WHERE {key} = ?",
+            ("replacement", previous[key]),
         )
         if not self.db.pg:
             sql, params = insert(table, previous)
             self.reject(table, rule, sql.replace("INSERT", "INSERT OR REPLACE"), params)
 
-    def example(self, table: str, good: Row, *faults: tuple[str, Row], key: str = "id") -> None:
-        """Break a new row and a previously good one. Roll back the staged insert too."""
+    def example(
+        self,
+        table: str,
+        good: Row,
+        *faults: tuple[str, Row],
+        key: str = "id",
+        changed: str | None = None,
+    ) -> None:
+        """Break a new row and a previously good one. Roll back the staged insert too.
+
+        `changed` is the rule that refuses every such update, where no later version of a
+        row is legal and the fault itself is only ever an insert's."""
+        trial.finite(good)
         if table == "decision":
             assert workflow_runs.DECISION_ID.fullmatch(good["id"])
             assert accounts.is_org_id(good["org"])
@@ -138,7 +176,7 @@ class Examples:
             change = ", ".join(f"{field} = ?" for field in patch)
             self.reject(
                 table,
-                rule,
+                changed or rule,
                 f"UPDATE e7_{table} SET {change} WHERE {key} = ?",
                 (*patch.values(), good[key]),
                 stage=seed,
@@ -147,6 +185,15 @@ class Examples:
         assert self.observer.execute(
             f"SELECT {', '.join(good)} FROM e7_{table} WHERE {key} = ?", (good[key],)
         ).fetchall() == [tuple(good.values())]
+
+    def write(self, sql: str, params: tuple[Any, ...], table: str, expected: Row) -> None:
+        """A legal write on the writer the refusals used, read back by the observer."""
+        assert self.db.execute(sql, params).rowcount == 1
+        where = " AND ".join(f"{field} IS NOT DISTINCT FROM ?" for field in expected)
+        found = self.observer.execute(
+            f"SELECT count(*) FROM e7_{table} WHERE {where}", tuple(expected.values())
+        )
+        assert found.fetchone() == (1,)
 
 
 @pytest.fixture
@@ -813,3 +860,813 @@ def test_registry_private_transitions_allow_recall_then_deletion(cases: Examples
     cases.example("version", key | {"version": "1.0.4", "last_event": submitted}, key="version")
     db.execute(step, (removed, "1.0.4"))
     assert [r[3] for r in cases.rows("version")] == [removed, removed]
+
+
+DIGEST = "sha256:" + "a" * 64
+OTHER = "sha256:" + "b" * 64
+MALFORMED = ("", "a" * 64, "sha256:" + "a" * 63, "sha256:" + "A" * 64, "sha256:" + "g" * 64)
+
+
+def test_a_number_is_checked_before_it_is_bound(cases: Examples) -> None:
+    for upload in (A, B):
+        cases.db.execute(*insert("upload", {"id": upload, "org": ORG}))
+    reserved = dict(org=ORG, upload_id=A, state="reserved", generation=0, claim="first")
+    for number in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="status is not a finite number"):
+            trial.finite(reserved | {"status": number})
+        assert cases.rows("reservation") == []
+    unchecked = insert("reservation", reserved | {"upload_id": B, "status": float("nan")})
+    if cases.db.pg:
+        with pytest.raises(psycopg.errors.NumericValueOutOfRange):
+            cases.db.execute(*unchecked)
+        assert cases.rows("reservation") == []
+    else:  # even an integer column takes NaN, as no value at all
+        cases.db.execute(*unchecked)
+        assert cases.rows("reservation") == [(ORG, B, "reserved", 0, "first", None)]
+    cases.example("reservation", reserved, key="upload_id")
+
+
+def test_holds_and_risk_approvals(cases: Examples) -> None:
+    hold: Row = dict(
+        id=A,
+        scope="organization",
+        org=ORG,
+        agent_id=AGENT,
+        agent_digest=DIGEST,
+        lifted_by=None,
+        lifted_at=None,
+    )
+    cases.example(
+        "hold",
+        hold,
+        ("hold_agent", {"agent_id": None}),
+        *(("hold_digest", {"agent_digest": digest}) for digest in MALFORMED),
+        ("hold_lift", {"lifted_by": "ada"}),
+        ("hold_lift", {"lifted_at": NOW}),
+        ("hold_org", {"org": " "}),
+        ("hold_org", {"org": "a/b"}),
+        # An organization's hold never loses its owner, and never becomes everyone's.
+        ("hold_scope", {"org": None}),
+        ("hold_scope", {"scope": "deployment"}),
+        ("hold_scope", {"scope": "everyone"}),
+        ("null scope", {"scope": None}),
+    )
+    # The deployment's hold is the one row with no organization, and it says which it is.
+    everyone = hold | dict(id=B, scope="deployment", org=None, agent_id=None, agent_digest=None)
+    cases.example(
+        "hold",
+        everyone,
+        ("hold_scope", {"org": ORG}),
+        ("hold_scope", {"scope": "organization"}),
+        ("hold_agent", {"agent_digest": DIGEST}),
+    )
+    cases.example("hold", everyone | {"id": C, "agent_id": AGENT})
+    for change in ({"scope": "organization", "org": ORG}, {"agent_id": AGENT}):
+        fields = ", ".join(f"{field} = ?" for field in change)
+        cases.reject(
+            "hold",
+            "hold_step",
+            f"UPDATE e7_hold SET {fields} WHERE id = ?",
+            (*change.values(), B),
+        )
+    cases.retained("hold", "hold_identity", everyone)
+    lift = "UPDATE e7_hold SET lifted_by = ?, lifted_at = ? WHERE id = ?"
+    lifted = {"lifted_by": "ada", "lifted_at": NOW}
+    cases.write(lift, ("ada", NOW, A), "hold", hold | lifted)
+    cases.reject("hold", "hold_step", lift, (None, None, A))
+    cases.reject("hold", "hold_step", lift, ("bea", NOW, A))
+    cases.write(lift, ("ada", NOW, B), "hold", everyone | lifted)
+
+    approval = dict(id=A, org=ORG, agent_id=AGENT, agent_digest=DIGEST, risk_level=2)
+    cases.example(
+        "approval",
+        approval,
+        *(("approval_risk", {"risk_level": level}) for level in (-1, 0, 1, 4, 5)),
+        ("null risk_level", {"risk_level": None}),
+        ("datatype", {"risk_level": "high"}),
+        ("approval_digest", {"agent_digest": "a" * 64}),
+        ("null agent_digest", {"agent_digest": None}),
+        ("approval_revocation", {"revoked_at": NOW}),
+        ("approval_revocation", {"revoked_by": "ada"}),
+        ("approval_org", {"org": ""}),
+        ("null org", {"org": None}),
+    )
+    cases.example("approval", approval | {"id": B, "risk_level": 3})
+    cases.reject("approval", "approval_step", "UPDATE e7_approval SET agent_digest = ?", (OTHER,))
+    cases.reject("approval", "approval_step", "UPDATE e7_approval SET org = 'clinic-b'")
+    cases.retained("approval", "approval_identity", approval)
+    revoke = "UPDATE e7_approval SET revoked_at = ?, revoked_by = ? WHERE id = ?"
+    cases.write(revoke, (NOW, "ada", A), "approval", approval | {"revoked_by": "ada"})
+    cases.reject("approval", "approval_step", revoke, (None, None, A))
+    cases.write(revoke, (NOW, "ada", B), "approval", {"id": B, "revoked_at": NOW})
+
+
+def test_invitations_memberships_and_machines(cases: Examples) -> None:
+    first, second = (
+        accounts.person_id("https://idp.example.org", subject) for subject in ("ann", "ben")
+    )
+    invitation = dict(id=A, org=ORG, email="ann@example.org")
+    both = dict(accepted_at=NOW, accepted_by=first, revoked_at=NOW, revoked_by="ada")
+    cases.example(
+        "invitation",
+        invitation,
+        ("invitation_accept", {"accepted_at": NOW}),
+        ("invitation_accept", {"accepted_by": first}),
+        ("invitation_revoke", {"revoked_at": NOW}),
+        ("invitation_revoke", {"revoked_by": "ada"}),
+        ("invitation_end", both),
+        ("invitation_org", {"org": "Clinic"}),
+        ("null org", {"org": None}),
+    )
+    cases.example("invitation", invitation | {"id": B})
+    accept = "UPDATE e7_invitation SET accepted_at = ?, accepted_by = ? WHERE id = ?"
+    revoke = "UPDATE e7_invitation SET revoked_at = ?, revoked_by = ? WHERE id = ?"
+    cases.write(accept, (NOW, first, A), "invitation", {"id": A, "accepted_by": first})
+    cases.reject("invitation", "invitation_end", revoke, (NOW, "ada", A))
+    cases.reject("invitation", "invitation_step", accept, (None, None, A))
+    cases.write(revoke, (NOW, "ada", B), "invitation", {"id": B, "revoked_by": "ada"})
+    cases.reject("invitation", "invitation_end", accept, (NOW, first, B))
+    cases.retained("invitation", "invitation_identity", invitation)
+
+    fields = ("id", "org", "user_id", "pending_email", "removed_at", "removed_by")
+    frozen = [{k: row[k] for k in fields} for row in cases.frozen("memberships")]
+    assert {row["removed_at"] is None for row in frozen} == {True, False}
+    for member in frozen:
+        in_force = member["removed_at"] is None
+        cases.example(
+            "membership",
+            member,
+            *((("membership_member", {"user_id": None}),) if in_force else ()),
+            *((("membership_member", {"pending_email": "ann@example.org"}),) if in_force else ()),
+            ("membership_removal", {"removed_by": None if member["removed_by"] else "ada"}),
+            ("membership_org", {"org": "a"}),
+        )
+    pending: Row = dict(
+        id=A, org=ORG, user_id=None, pending_email="ann@example.org", removed_at=None
+    )
+    taken = next(row["user_id"] for row in frozen if row["removed_at"] is None)
+    cases.example(
+        "membership",
+        pending,
+        ("membership_member", {"pending_email": None}),
+        ("membership_member", {"user_id": first}),
+        # Bound on sign-in to a person who is already a member.
+        ("one_member", {"user_id": taken, "pending_email": None}),
+    )
+    other = pending | {"id": B, "pending_email": "ben@example.org"}
+    cases.example("membership", other, ("one_pending", {"pending_email": "ann@example.org"}))
+    cases.example("membership", pending | {"id": C, "org": "clinic-b"})
+    bind = "UPDATE e7_membership SET user_id = ?, pending_email = NULL WHERE id = ?"
+    cases.write(bind, (first, A), "membership", pending | dict(user_id=first, pending_email=None))
+    cases.reject("membership", "membership_step", bind, (second, A))
+    cases.reject(
+        "membership",
+        "membership_step",
+        "UPDATE e7_membership SET org = 'clinic-c' WHERE id = ?",
+        (A,),
+    )
+    remove = "UPDATE e7_membership SET removed_at = ?, removed_by = ? WHERE id = ?"
+    cases.write(remove, (NOW, "ada", A), "membership", {"id": A, "removed_by": "ada"})
+    cases.reject("membership", "membership_step", remove, (None, None, A))
+    cases.retained("membership", "membership_identity", pending)
+    # Removed, then given again: the old row is history and takes no one's place.
+    cases.example("membership", pending | dict(id="again", user_id=first, pending_email=None))
+
+    people = sorted(set(accounts.MEMBERSHIP_ROLES) - set(MACHINE_ROLES))
+    assert {"reviewer", "governance", "admin"} <= set(people)
+    for n, role in enumerate(MACHINE_ROLES):
+        cases.example(
+            "machine",
+            dict(id=f"key-{n}", org=ORG, role=role),
+            *(("machine_role", {"role": wrong}) for wrong in (*people, "", role.upper())),
+            ("null role", {"role": None}),
+            ("null org", {"org": None}),
+            ("machine_org", {"org": " "}),
+        )
+
+
+def test_one_promotion_is_in_force_for_an_agent(cases: Examples) -> None:
+    fields = ("id", "org", "agent_id", "digest", "retired_at", "retired_by")
+    retired = [{k: row[k] for k in fields} for row in cases.frozen("store_promotions")]
+    assert len(retired) == 2 and all(row["retired_at"] for row in retired)
+    for row in retired:
+        cases.example("promotion", row, ("promotion_end", {"retired_by": None}))
+    back = "UPDATE e7_promotion SET retired_at = NULL, retired_by = NULL WHERE id = ?"
+    cases.reject("promotion", "promotion_step", back, (retired[0]["id"],))
+    live = dict(id=A, org=ORG, agent_id=AGENT, digest=DIGEST, retired_at=None, retired_by=None)
+    cases.example(
+        "promotion",
+        live,
+        ("promotion_digest", {"digest": "a" * 64}),
+        ("promotion_end", {"retired_at": NOW}),
+        ("null org", {"org": None}),
+        ("promotion_org", {"org": "a/b"}),
+    )
+    # Another organization's, and another agent's, stand beside it.
+    for n, scope in enumerate(({"org": "clinic-b"}, {"agent_id": "clinic-a/other"})):
+        cases.example(
+            "promotion",
+            live | {"id": f"beside-{n}"} | scope,
+            ("one_promotion", {"org": ORG, "agent_id": AGENT}),
+        )
+    following = live | {"id": B, "digest": OTHER}
+    sql, args = insert("promotion", following)
+    cases.reject("promotion", "one_promotion", sql, args)
+    retire = "UPDATE e7_promotion SET retired_at = ?, retired_by = ? WHERE id = ?"
+    cases.reject("promotion", "promotion_step", "UPDATE e7_promotion SET digest = ?", (OTHER,))
+    cases.db.execute("BEGIN")
+    cases.db.execute(retire, (NOW, "ada", A))
+    cases.db.execute(sql, args)
+    cases.db.execute("COMMIT")
+    in_force = cases.observer.execute(
+        "SELECT id FROM e7_promotion WHERE org = ? AND agent_id = ? AND retired_at IS NULL",
+        (ORG, AGENT),
+    ).fetchall()
+    assert in_force == [(B,)]
+    cases.retained("promotion", "promotion_identity", following)
+
+
+def test_a_claim_is_decided_once_and_a_publisher_key_stays_its_own(cases: Examples) -> None:
+    claims = cases.frozen("hub_claims", hub=True)
+    keys = cases.frozen("hub_keys", hub=True)
+    (revoked,) = cases.frozen("hub_key_revocations", hub=True)
+    for name in sorted({row["namespace"] for row in (*claims, *keys)}):
+        cases.example("namespace", {"name": name}, key="name")
+    assert {row["status"] for row in claims} == {"pending", "approved", "refused"}
+    decide = "UPDATE e7_claim SET status = ?, decided_by = ?, decided_at = ? WHERE namespace = ?"
+    for row in claims:
+        pending = dict(
+            namespace=row["namespace"],
+            org=row["org"],
+            status="pending",
+            decided_by=None,
+            decided_at=None,
+        )
+        cases.example(
+            "claim",
+            pending,
+            ("claim_status", dict(status="reopened", decided_by="rev", decided_at=NOW)),
+            ("claim_decision", {"status": "approved"}),
+            ("claim_decision", {"decided_by": "rev"}),
+            ("claim_decision", {"decided_at": NOW}),
+            ("claim_org", {"org": ""}),
+            ("null org", {"org": None}),
+            key="namespace",
+        )
+        if row["status"] == "pending":
+            continue
+        settled = {k: row[k] for k in ("status", "decided_by", "decided_at")}
+        cases.write(decide, (*settled.values(), row["namespace"]), "claim", pending | settled)
+        # Neither reopened, nor decided the other way, nor by another reviewer.
+        opposite = "refused" if row["status"] == "approved" else "approved"
+        for again in (("pending", None, None), (opposite, "rev", NOW), (row["status"], "ada", NOW)):
+            cases.reject("claim", "claim_step", decide, (*again, row["namespace"]))
+        cases.retained("claim", "claim_identity", pending, key="namespace")
+    claim = dict(namespace="acme", org="acme-org", status="pending")
+    cases.reject("claim", "fk_claim", *insert("claim", claim | {"namespace": "nowhere"}))
+    cases.reject(
+        "claim",
+        "claim_step",
+        *insert("claim", claim | dict(status="approved", decided_by="rev", decided_at=NOW)),
+    )
+    cases.example("claim", claim, key="namespace")
+
+    for row in keys:
+        cases.example(
+            "publisher_key",
+            {k: row[k] for k in ("key_id", "namespace")},
+            ("fk_publisher_key", {"namespace": "nowhere"}),
+            ("publisher_key_id", {"key_id": row["key_id"].upper()}),
+            ("null namespace", {"namespace": None}),
+            key="key_id",
+            changed="publisher_key_final",
+        )
+    cases.reject(
+        "publisher_key",
+        "publisher_key_final",
+        "UPDATE e7_publisher_key SET namespace = 'north' WHERE namespace = 'acme'",
+    )
+    cases.reject("publisher_key", "publisher_key_final", "DELETE FROM e7_publisher_key")
+    cases.example(
+        "revocation",
+        {k: revoked[k] for k in ("key_id", "namespace", "revoked_by")},
+        ("fk_revocation", {"namespace": "north"}),
+        ("fk_revocation", {"key_id": "ed25519:" + "0" * 16}),
+        ("null revoked_by", {"revoked_by": None}),
+        key="key_id",
+        changed="revocation_final",
+    )
+    cases.reject("revocation", "revocation_final", "DELETE FROM e7_revocation")
+    cases.example("namespace", {"name": "after"}, key="name")
+
+
+SHARED = ("site", "namespace", "name", "version", "digest", "configuration")
+
+
+def test_tickets_reports_and_corrections_agree(cases: Examples) -> None:
+    db = cases.db
+    tickets = {row["id"]: row for row in cases.frozen("hub_tickets", hub=True)}
+    reports = {row["ticket"]: row for row in cases.frozen("hub_site_reports", hub=True)}
+    (opened,) = cases.frozen("hub_ticket_corrections", hub=True)
+    first = next(row for row in reports.values() if row["supersedes"] is None)
+    second = reports[opened["ticket"]]
+    assert second["supersedes"] == opened["supersedes"] == first["id"]
+    withdrawn = next(row for row in tickets.values() if row["status"] == "withdrawn")
+    terms = {k: first[k] for k in SHARED}
+    version = {k: terms[k] for k in ("namespace", "name", "version")}
+    for number in (terms["version"], "1.0.1"):
+        db.execute(*insert("version", version | dict(version=number, last_event="agent.submitted")))
+    site_key = dict(key_id=first["key_id"], site=first["site"])
+    cases.example(
+        "site_key",
+        site_key,
+        ("site_key_id", {"key_id": "ed25519:"}),
+        ("site_id", {"site": "north"}),
+        ("null site", {"site": None}),
+        key="key_id",
+    )
+    elsewhere = dict(key_id="ed25519:" + "1" * 16, site="f" * 16)
+    cases.example("site_key", elsewhere, key="key_id")
+    publisher = cases.frozen("hub_keys", hub=True)[0]["key_id"]
+
+    def ticket(row: Row) -> Row:
+        return dict(id=row["id"], key_id=row["key_id"], **terms, status="open")
+
+    def report(row: Row) -> Row:
+        return {k: row[k] for k in ("id", "key_id", "ticket", *SHARED, "supersedes")}
+
+    cases.example(
+        "ticket", ticket(tickets[first["ticket"]]), ("ticket_status", {"status": "expired"})
+    )
+    good = ticket(tickets[second["ticket"]])
+    for rule, patch in (
+        ("ticket_digest", {"digest": "a" * 64}),
+        ("fk_ticket_version", {"version": "9.9.9"}),
+        ("fk_ticket_key", {"key_id": "ed25519:" + "0" * 16}),
+        ("fk_ticket_key", {"key_id": elsewhere["key_id"]}),  # another site's
+        ("fk_ticket_key", {"key_id": publisher}),  # a publisher's, which signs agents only
+    ):
+        cases.reject("ticket", rule, *insert("ticket", good | patch))
+        ((field, value),) = patch.items()
+        cases.reject(
+            "ticket",
+            "ticket_terms",
+            f"UPDATE e7_ticket SET {field} = ? WHERE id = ?",
+            (value, good["id"]),
+            stage=insert("ticket", good),
+        )
+    cases.reject("ticket", "ticket_step", *insert("ticket", good | {"status": "reported"}))
+    cases.reject("ticket", "null site", *insert("ticket", good | {"site": None}))
+    cases.example("ticket", good)
+    # Both changes are to rows that exist. A ticket's terms still never move.
+    cases.reject(
+        "ticket",
+        "ticket_terms",
+        "UPDATE e7_ticket SET site = ?, key_id = ?",
+        (elsewhere["site"], elsewhere["key_id"]),
+    )
+    cases.reject("ticket", "ticket_terms", "UPDATE e7_ticket SET version = '1.0.1'")
+
+    move = "UPDATE e7_ticket SET status = ? WHERE id = ?"
+    cases.reject("ticket", "ticket_report", move, ("reported", first["ticket"]))
+    cases.example(
+        "report",
+        report(first),
+        ("fk_report_ticket", {"ticket": "0" * 16}),
+        ("fk_report_ticket", {"digest": OTHER}),
+        ("fk_report_ticket", {"configuration": "{}"}),
+        ("fk_report_ticket", {"site": elsewhere["site"], "key_id": elsewhere["key_id"]}),
+        ("fk_report_key", {"key_id": elsewhere["key_id"]}),
+        ("fk_report_key", {"key_id": publisher}),
+        ("report_correction", {"supersedes": first["id"]}),
+        ("null ticket", {"ticket": None}),
+        changed="report_final",
+    )
+    again = report(first) | {"id": "0" * 16}
+    cases.reject("report", "one_report", *insert("report", again))
+    reported = {"id": first["ticket"], "status": "reported"}
+    cases.write(move, ("reported", first["ticket"]), "ticket", reported)
+    for status in ("open", "withdrawn"):
+        cases.reject("ticket", "ticket_step", move, (status, first["ticket"]))
+
+    cases.example("ticket", ticket(withdrawn))
+    correction = dict(ticket=withdrawn["id"], supersedes=first["id"], **terms)
+    late = report(second) | dict(id="0" * 16, ticket=withdrawn["id"])
+    other = ticket(withdrawn) | dict(id="e" * 16, version="1.0.1")
+    cases.example("ticket", other)
+    cases.example(
+        "correction",
+        correction,
+        ("fk_correction_report", {"supersedes": "0" * 16}),
+        ("fk_correction_ticket", {"ticket": "0" * 16}),
+        # A correction of one version never supersedes another's report, on either side.
+        ("fk_correction_ticket", {"ticket": other["id"]}),
+        ("fk_correction_report", {"ticket": other["id"], "version": "1.0.1"}),
+        ("null supersedes", {"supersedes": None}),
+        key="ticket",
+        changed="correction_final",
+    )
+    # Withdrawn, its correction ends with it and another may be opened for the same report.
+    cases.write(move, ("withdrawn", withdrawn["id"]), "ticket", {"id": withdrawn["id"]})
+    cases.reject("ticket", "ticket_step", move, ("open", withdrawn["id"]))
+    cases.reject("report", "report_open", *insert("report", late))
+    cases.example("correction", correction | {"ticket": second["ticket"]}, key="ticket")
+    cases.example(
+        "report",
+        report(second),
+        ("report_correction", {"supersedes": None}),
+        ("report_correction", {"supersedes": second["id"]}),
+        changed="report_final",
+    )
+    cases.write(move, ("reported", second["ticket"]), "ticket", {"id": second["ticket"]})
+    # A third correction left open cannot supersede the same report twice.
+    third = ticket(withdrawn) | {"id": "d" * 16}
+    cases.example("ticket", third)
+    cases.example("correction", correction | {"ticket": third["id"]}, key="ticket")
+    twice = report(second) | dict(id="0" * 16, ticket=third["id"])
+    cases.reject("report", "one_superseding", *insert("report", twice))
+    for table in ("report", "correction"):
+        cases.reject(table, f"{table}_final", f"DELETE FROM e7_{table}")
+    cases.retained("ticket", "ticket_identity", third)
+    cases.write(move, ("withdrawn", third["id"]), "ticket", third | {"status": "withdrawn"})
+
+
+def test_upload_parts_and_the_reservation_that_consumes_them(cases: Examples) -> None:
+    db = cases.db
+    upload = {"id": A, "org": ORG}
+    cases.example("upload", upload, ("upload_org", {"org": "a"}), ("null org", {"org": None}))
+    cases.example("upload", {"id": B, "org": "clinic-b"})
+    part = dict(org=ORG, upload_id=A, n=0, data=b"synthetic")
+    cases.example(
+        "upload_part",
+        part,
+        ("upload_part_n", {"n": -1}),
+        ("upload_part_n", {"n": agent_store.MAX_PARTS}),
+        ("upload_part_data", {"data": b""}),
+        ("null data", {"data": None}),
+        ("fk_upload_part", {"upload_id": C}),
+        ("fk_upload_part", {"upload_id": B}),  # another organization's
+        ("fk_upload_part", {"org": "clinic-b"}),
+        ("null org", {"org": None}),
+        key="n",
+    )
+    cases.example("upload_part", part | {"n": agent_store.MAX_PARTS - 1}, key="n")
+    again = insert("upload_part", part | {"data": b"sent again"})
+    cases.write(
+        again[0] + " ON CONFLICT (upload_id, n) DO UPDATE SET data = excluded.data",
+        again[1],
+        "upload_part",
+        part | {"data": b"sent again"},
+    )
+    reserved: Row = dict(
+        org=ORG, upload_id=A, state="reserved", generation=0, claim="first", status=None
+    )
+    for stray in ({"upload_id": C}, {"upload_id": B}):
+        cases.reject("reservation", "reservation_upload", *insert("reservation", reserved | stray))
+    for started in ({"generation": 1}, {"state": "released"}):
+        cases.reject("reservation", "reservation_step", *insert("reservation", reserved | started))
+    cases.example(
+        "reservation",
+        reserved,
+        ("reservation_state", {"state": "partial"}),  # a key's state, never an upload's
+        ("reservation_state", {"state": "expired"}),
+        ("reservation_generation", {"generation": -1}),
+        ("reservation_status", {"status": 201}),
+        ("reservation_status", {"state": "committed"}),
+        ("reservation_status", {"state": "committed", "status": 500}),
+        ("null claim", {"claim": None}),
+        key="upload_id",
+    )
+    step = "UPDATE e7_reservation SET state = ?, generation = ?, claim = ?, status = ?"
+    cases.reject("reservation", "reservation_step", step, ("reserved", 0, "next", None))
+    cases.write(step, ("released", 0, "first", None), "reservation", {"state": "released"})
+    for skipped in (
+        ("reserved", 0, "first", None),
+        ("committed", 0, "first", 201),
+        ("reserved", 2, "next", None),
+        ("released", 1, "next", None),
+    ):
+        cases.reject("reservation", "reservation_step", step, skipped)
+    cases.write(step, ("reserved", 1, "next", None), "reservation", {"generation": 1})
+    cases.reject("reservation", "reservation_step", step, ("reserved", 0, "first", None))
+    # A takeover while the lease is held is the clock's to refuse. This one had run out.
+    cases.write(step, ("reserved", 2, "last", None), "reservation", {"generation": 2})
+    guarded = " WHERE generation = ? AND claim = ? AND state = 'reserved'"
+    stale = ("committed", 1, "next", 201, 1, "next")
+    assert db.execute(step + guarded, stale).rowcount == 0
+    cases.reject("reservation", "reservation_kept", "DELETE FROM e7_reservation")
+    sql, args = insert("reservation", reserved)
+    if not db.pg:
+        cases.reject(
+            "reservation", "reservation_kept", sql.replace("INSERT", "INSERT OR REPLACE"), args
+        )
+    spent = ("committed", 2, "last", 201)
+    cases.write(step + guarded, (*spent, 2, "last"), "reservation", {"state": "committed"})
+    for code in (201, *upload_lease._REJECTED):
+        cases.reject("reservation", "reservation_step", step, ("reserved", 3, "more", None))
+        cases.reject("reservation", "reservation_step", step, (*spent[:3], code))
+    cases.reject("upload", "fk_upload_part", "DELETE FROM e7_upload WHERE id = ?", (A,))
+    # Cleanup removes the bytes. The spent reservation stays, and no other follows it.
+    db.execute("BEGIN")
+    db.execute("DELETE FROM e7_upload_part WHERE upload_id = ?", (A,))
+    db.execute("DELETE FROM e7_upload WHERE id = ?", (A,))
+    db.execute("COMMIT")
+    assert cases.rows("upload") == [(B, "clinic-b")] and cases.rows("upload_part") == []
+    assert cases.rows("reservation") == [(ORG, A, *spent)]
+    db.execute("DELETE FROM e7_reservation")  # its own lifetime over
+    cases.reject("reservation", "reservation_upload", sql, args)
+    cases.example("reservation", reserved | dict(org="clinic-b", upload_id=B), key="upload_id")
+
+
+def test_a_connection_token_keeps_its_owner_and_its_endpoint(cases: Examples) -> None:
+    fields = (
+        "id",
+        "org",
+        "agent_id",
+        "endpoint",
+        "token",
+        "token_set_by",
+        "token_set_at",
+    )
+    frozen = [{k: row[k] for k in fields} for row in cases.frozen("agent_connections")]
+    cleared = next(row for row in frozen if row["token"] is None)
+    sealed = next(row for row in frozen if row["token"] is not None)
+    cases.example(
+        "connection",
+        cleared,
+        ("connection_token", {"token_set_by": "ada"}),
+        ("connection_token", {"token": sealed["token"]}),
+        ("connection_org", {"org": " "}),
+        ("null org", {"org": None}),
+    )
+    cases.example(
+        "connection",
+        sealed,
+        ("connection_token", {"endpoint": None}),
+        ("connection_token", {"token_set_by": None}),
+        ("connection_token", {"token_set_at": None}),
+        ("connection_envelope", {"token": "a-bearer-token"}),
+        ("connection_envelope", {"token": sealed["token"][:-1]}),
+        ("one_connection", {"org": cleared["org"], "agent_id": cleared["agent_id"]}),
+    )
+    change = "UPDATE e7_connection SET {} = ? WHERE id = ?"
+    for field, value in (("org", "clinic-c"), ("agent_id", "clinic-b/other"), ("id", "moved")):
+        cases.reject("connection", "connection_owner", change.format(field), (value, sealed["id"]))
+    moved = "https://agents.example.org/elsewhere"
+    cases.reject("connection", "connection_moved", change.format("endpoint"), (moved, sealed["id"]))
+    cases.write(
+        "UPDATE e7_connection SET endpoint = ?, token = NULL, token_set_by = NULL, "
+        "token_set_at = NULL WHERE id = ?",
+        (moved, sealed["id"]),
+        "connection",
+        {"endpoint": moved, "token": None},
+    )
+
+
+def test_chain_rows_and_public_statements(cases: Examples) -> None:
+    fields = ("seq", "event", "prev_hash", "hash", "writer")
+    first, second, third = (
+        {**{k: row[k] for k in fields}, "subject": row["decision_id"]}
+        for row in sorted(cases.frozen("audit_events"), key=lambda row: int(row["seq"]))[:3]
+    )
+    assert first["prev_hash"] == GENESIS and second["prev_hash"] == first["hash"]
+    assert first["writer"] == ENGINE_SCHEMA.version
+    digest = second["hash"]
+    malformed = (
+        "",
+        digest[:-1],
+        digest + "0",
+        digest.upper(),
+        "sha256:" + digest,
+        "é" + digest[1:],
+    )
+    cases.example("event", first, key="seq")
+    cases.example(
+        "event",
+        second,
+        *(("event_hash", {"hash": wrong}) for wrong in malformed),
+        *(("event_predecessor", {"prev_hash": wrong}) for wrong in malformed),
+        ("null hash", {"hash": None}),
+        ("null prev_hash", {"prev_hash": None}),
+        ("event_kind", {"event": "decision.rewritten"}),
+        ("event_kind", {"event": log_format.AGENT_PUBLISHED}),  # the registry's
+        ("null event", {"event": None}),
+        ("null writer", {"writer": None}),
+        ("event_writer", {"writer": ENGINE_SCHEMA.version - 1}),
+        ("event_writer", {"writer": ENGINE_SCHEMA.version + 1}),
+        # A second successor of one event is a fork, and so is a second beginning.
+        ("one_successor", {"prev_hash": GENESIS}),
+        key="seq",
+    )
+    if not cases.db.pg:  # libpq refuses a NUL in a text before it is sent
+        hidden = third | {"hash": third["hash"] + "\0"}
+        cases.reject("event", "event_hash", *insert("event", hidden))
+    # Well formed is not enough: an event is never repaired, removed or written over.
+    cases.reject("event", "event_final", "UPDATE e7_event SET hash = ? WHERE seq = 2", ("0" * 64,))
+    cases.reject("event", "event_final", "DELETE FROM e7_event WHERE seq = 2")
+    sql, args = insert("event", second | {"hash": "0" * 64})
+    cases.reject(
+        "event",
+        "event_final",
+        sql + " ON CONFLICT (seq) DO UPDATE SET hash = excluded.hash",
+        args,
+    )
+    if not cases.db.pg:
+        cases.reject("event", "event_final", sql.replace("INSERT", "INSERT OR REPLACE"), args)
+    cases.example("event", third, key="seq")
+
+    names = (log_format.AGENT_PUBLISHED, log_format.AGENT_YANKED)
+    statements = [
+        {k: row[k] for k in ("seq", "subject", "event", "writer")}
+        for row in cases.frozen("hub_events", hub=True)
+        if row["event"] in names
+    ]
+    recalled = next(row["subject"] for row in statements if row["event"] == names[1])
+    published, yanked = (
+        next(row for row in statements if (row["subject"], row["event"]) == (recalled, name))
+        for name in names
+    )
+    # Before the public log, the same names were private records and could repeat.
+    for seq, writer in ((1, None), (2, 3)):
+        cases.example(
+            "publication", dict(seq=seq, subject=recalled, event=names[1], writer=writer), key="seq"
+        )
+    cases.example("publication", published, key="seq")
+    cases.example("publication", yanked, key="seq")
+    review: Row = dict(
+        seq=100, subject=recalled, event="agent.reviewed", writer=registry.REGISTRY_SCHEMA.version
+    )
+    cases.example(
+        "publication",
+        review,
+        *(("one_statement", {"event": name}) for name in names),
+        ("publication_kind", {"event": "agent.withdrawn"}),
+        key="seq",
+    )
+    cases.reject("publication", "publication_final", "DELETE FROM e7_publication WHERE seq = 1")
+    cases.example("publication", review | {"seq": 101}, key="seq")  # reviews repeat
+
+
+def test_log_leaves_and_tiles(cases: Examples) -> None:
+    (bridge,) = cases.frozen("log_leaves")
+    cases.example(
+        "leaf",
+        bridge,
+        ("leaf_shape", {"seq": None}),
+        ("leaf_shape", {"seq": -1}),
+        ("leaf_shape", {"org": ORG}),
+        ("leaf_shape", {"introduction": "synthetic"}),
+        key="leaf",
+    )
+    nonce = b"n" * log_format.NONCE_BYTES
+    event = dict(leaf=1, seq=1, org=ORG, org_prev=0, org_n=0, nonce=nonce, introduction=None)
+    cases.example(
+        "leaf",
+        event,
+        ("leaf_shape", {"nonce": nonce[:-1]}),
+        ("leaf_shape", {"nonce": None}),
+        ("leaf_shape", {"org": None}),
+        ("leaf_shape", {"org_prev": None}),
+        ("leaf_shape", {"org_prev": 1}),
+        ("leaf_shape", {"org_n": -1}),
+        ("leaf_shape", {"seq": None}),
+        ("leaf_shape", {"introduction": "synthetic"}),
+        ("leaf_shape", {"seq": 0}),  # the bridge alone may stand for an empty chain
+        key="leaf",
+    )
+    following = event | dict(leaf=2, seq=2, org="", org_prev=0)  # the deployment's own stream
+    cases.example("leaf", following, ("one_leaf", {"seq": 1}), key="leaf")
+    key = dict(leaf=3, seq=None, org=None, org_prev=None, org_n=None, nonce=None)
+    cases.example(
+        "leaf",
+        key | {"introduction": "a signed note"},
+        ("leaf_shape", {"introduction": ""}),
+        ("leaf_shape", {"introduction": None}),
+        ("leaf_shape", {"nonce": nonce}),
+        key="leaf",
+    )
+    cases.reject("leaf", "leaf_final", "UPDATE e7_leaf SET org = 'clinic-b' WHERE leaf = 1")
+    cases.reject("leaf", "leaf_final", "DELETE FROM e7_leaf WHERE leaf = 3")
+
+    size, full = log_format.HASH_BYTES, log_format.TILE_WIDTH
+    hashes = b"".join(n.to_bytes(size) for n in range(full + 1))
+    tile = dict(level=0, idx=0, width=2, hashes=hashes[: 2 * size])
+    cases.example(
+        "tile",
+        tile,
+        ("tile_width", {"width": 0, "hashes": b""}),
+        ("tile_width", {"width": full + 1, "hashes": hashes}),
+        ("tile_hashes", {"width": 3}),
+        ("tile_hashes", {"hashes": hashes[: 2 * size - 1]}),
+        ("tile_hashes", {"hashes": b""}),
+        ("tile_place", {"level": 8}),
+        ("tile_place", {"level": -1}),
+        ("tile_place", {"idx": -1}),
+        ("null width", {"width": None}),
+        ("datatype", {"width": "wide"}),
+        key="idx",
+    )
+    widen = "UPDATE e7_tile SET width = ?, hashes = ? WHERE idx = 0"
+    cases.reject("tile", "tile_step", widen, (1, hashes[:size]))
+    cases.reject("tile", "tile_step", widen, (3, hashes[size : 4 * size]))
+    whole = {"width": full, "hashes": hashes[: full * size]}
+    cases.write(widen, tuple(whole.values()), "tile", tile | whole)
+    cases.reject("tile", "tile_step", widen, (full, hashes[size:]))
+    cases.reject("tile", "tile_step", "DELETE FROM e7_tile")
+    cases.example("tile", tile | {"idx": 1}, key="idx")
+
+
+def test_protected_values_and_their_write_epoch(cases: Examples) -> None:
+    # Two synthetic keys a purpose, as ADR-0041 would hold them. Their bytes protect nothing.
+    old, new, notes, stranger = (phi.PhiPolicy("encrypt", bytes([n]) * 32) for n in range(1, 5))
+    old_id, new_id, notes_id, stranger_id = (
+        phi.key_id(policy.key) for policy in (old, new, notes, stranger)
+    )
+    epoch = dict(org=ORG, purpose="input", key_id=old_id, state="active")
+    cases.example(
+        "epoch",
+        epoch,
+        ("epoch_state", {"state": "current"}),
+        ("epoch_purpose", {"purpose": "signing"}),
+        ("epoch_key", {"key_id": old_id[:-1]}),
+        ("epoch_org", {"org": " "}),
+        ("null org", {"org": None}),
+        key="key_id",
+    )
+    following = epoch | dict(key_id=new_id, state="provisioned")
+    cases.example("epoch", following, ("one_active_epoch", {"state": "active"}), key="key_id")
+    cases.example("epoch", epoch | dict(purpose="note", key_id=notes_id), key="key_id")
+
+    sealed = old.seal("input", {"note": "synthetic"}, A)
+    value: Row = dict(
+        id=A, org=ORG, purpose="input", key_id=old_id, sealed=sealed, erased_at=None, erased_by=None
+    )
+    prefix, body = sealed[:20], base64.b64decode(sealed[20:])
+    short = base64.b64encode(body[: phi._MIN_SEALED - 1]).decode()
+    faults = (
+        ("value_envelope", {"sealed": '{"note":"synthetic"}'}),
+        ("value_envelope", {"sealed": ""}),
+        ("value_envelope", {"sealed": "v1" + sealed[2:]}),
+        ("value_envelope", {"sealed": prefix + short}),
+        ("value_envelope", {"sealed": sealed[:-1]}),
+        ("value_envelope", {"sealed": sealed[:-4] + "a=bc"}),
+        ("value_envelope", {"sealed": sealed[:-4] + "a-_c"}),
+        ("value_envelope", {"sealed": sealed + "===="}),
+    )
+    for _, wrong in faults:  # the reader agrees with every shape the table refuses
+        with pytest.raises(MendariError):
+            old.open("input", wrong["sealed"], A)
+    cases.example(
+        "value",
+        value,
+        *faults,
+        ("value_key", {"sealed": stranger.seal("input", {}, A)}),
+        ("fk_value_epoch", {"key_id": stranger_id, "sealed": stranger.seal("input", {}, A)}),
+        ("value_epoch", {"key_id": new_id, "sealed": new.seal("input", {}, A)}),
+        ("value_body", {"erased_at": NOW, "erased_by": "ada"}),  # still live
+        ("value_body", {"erased_by": "ada"}),
+        ("value_body", {"sealed": None}),
+        ("value_body", {"sealed": None, "erased_at": NOW}),
+        ("null key_id", {"key_id": None}),
+    )
+    beside = value | {"id": B, "sealed": old.seal("input", {}, B)}
+    for owner in ({"org": "clinic-b"}, {"purpose": "note"}):
+        cases.reject("value", "fk_value_epoch", *insert("value", beside | owner))
+    cases.reject("value", "value_purpose", *insert("value", beside | {"purpose": "signing"}))
+    for owner in ({"org": "clinic-b"}, {"purpose": "note"}):
+        ((field, changed),) = owner.items()
+        cases.reject("value", "value_owner", f"UPDATE e7_value SET {field} = ?", (changed,))
+    # The table sees a shape, a purpose and a key. Only the reader can authenticate.
+    misplaced = beside | {"sealed": old.seal("dataset", {}, B)}
+    cases.example("value", misplaced)
+    with pytest.raises(MendariError, match="does not decrypt"):
+        old.open("input", misplaced["sealed"], B)
+
+    activate = "UPDATE e7_epoch SET state = ? WHERE key_id = ?"
+    cases.reject("epoch", "one_active_epoch", activate, ("active", new_id))
+    db = cases.db
+    db.execute("BEGIN")
+    db.execute(activate, ("retired", old_id))
+    db.execute(activate, ("active", new_id))
+    db.execute("COMMIT")
+    cases.reject("epoch", "epoch_step", activate, ("provisioned", old_id))
+    # Even with no other epoch active, a retired one never seals again.
+    last = (activate, ("retired", new_id))
+    cases.reject("epoch", "epoch_step", activate, ("active", old_id), stage=last)
+    cases.reject("epoch", "epoch_step", activate, ("provisioned", new_id))
+    cases.reject("value", "value_epoch", *insert("value", value | {"id": C}))
+    seal = "UPDATE e7_value SET key_id = ?, sealed = ? WHERE id = ?"
+    cases.reject("value", "value_epoch", seal, (old_id, old.seal("input", {}, A), A))
+    cases.reject("epoch", "fk_value_epoch", "DELETE FROM e7_epoch WHERE key_id = ?", (old_id,))
+    # What the old epoch sealed still opens, is resealed under the new one, or is erased.
+    (held,) = cases.observer.execute("SELECT sealed FROM e7_value WHERE id = ?", (A,)).fetchone()
+    content, _ = old.open("input", held, A)
+    resealed = new.seal("input", content, A)
+    cases.write(seal, (new_id, resealed, A), "value", {"id": A, "sealed": resealed})
+    assert new.open("input", resealed, A) == ({"note": "synthetic"}, new_id)
+    erase = "UPDATE e7_value SET sealed = ?, erased_at = ?, erased_by = ? WHERE id = ?"
+    gone = {"id": A, "sealed": None, "erased_by": "ada"}
+    cases.write(erase, (None, NOW, "ada", A), "value", gone)
+    cases.reject("value", "value_erased", erase, (resealed, None, None, A))
+    cases.retained("value", "value_identity", value | {"key_id": new_id, "sealed": resealed})
+    cases.write(erase, (None, NOW, "ada", B), "value", gone | {"id": B, "key_id": old_id})
