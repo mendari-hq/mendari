@@ -14,7 +14,8 @@ import os
 import signal
 import threading
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -26,6 +27,7 @@ from fastapi import FastAPI
 from mendari.server import security_log
 from tests.support import load_job as job
 from tests.support import load_stalls
+from tests.support.delay_proxy import proxy
 from tests.support.load_job import (
     ROOT,
     Answer,
@@ -266,17 +268,23 @@ def test_stopping_a_watch_keeps_the_stall_its_thread_is_still_in(
     assert watch.take()["late"]
 
 
-def _paused(pid: int) -> None:
-    """Hold a whole process for longer than a tick may be late."""
+@contextmanager
+def _stopped(pid: int) -> Iterator[None]:
+    """Hold a whole process while the block runs, and for longer than a tick may be late."""
     os.kill(pid, signal.SIGSTOP)
-    time.sleep(0.2)
-    os.kill(pid, signal.SIGCONT)
+    try:
+        yield
+        time.sleep(0.2)
+    finally:
+        os.kill(pid, signal.SIGCONT)
 
 
 def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen(
     tmp_path: Path,
 ) -> None:
-    """The job's own server and client processes, each stopped for a while by a signal."""
+    """The job's own server and client processes, each stopped for a while by a signal. The client
+    is stopped while the server is, once it has connected: waiting for an answer nobody can give
+    yet, it is at work whatever the machine's speed, and cannot have ended."""
     run = Run(
         tree=ROOT,
         database=str(tmp_path / "load.db"),
@@ -285,19 +293,19 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
         env={},
         logs=tmp_path,
     )
-    with servers(run, 1):
+    with servers(run, 1), proxy(("127.0.0.1", run.ports[0])) as between:
         run.take()
         began = time.perf_counter()
-        offer = Offer(run.ports, "", "org", [(began, 20.0)], began + 4.0, workers=2)
-        (log,) = tmp_path.glob("server-*.log")
-        # Its schedule is offered whole however late the client starts.
-        deadline = time.monotonic() + 60
-        while '"method":"POST"' not in log.read_text() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        client = offer._running[0][0]
-        assert client.pid is not None
-        _paused(client.pid)
-        _paused(run.processes[0].pid)
+        with _stopped(run.processes[0].pid):
+            offer = Offer([between.port], "", "org", [(began, 20.0)], began + 4.0, workers=2)
+            client = offer._running[0][0]
+            deadline = time.monotonic() + 60
+            while not between.counts().connections:
+                assert client.is_alive() and time.monotonic() < deadline, "it never connected"
+                time.sleep(0.02)
+            assert client.pid is not None
+            with _stopped(client.pid):
+                pass
         answers = offer.collect()
         (server,) = [each["stalls"] for each in run.take()]
     assert answers and {each.error for each in answers} == {None}  # whatever each was told
@@ -307,8 +315,9 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
     # Each of the two callers opens its connection once, and keeps it.
     assert 1 <= sum(each.opened for each in answers) <= 2 < len(answers)
     (told,) = offer.stalls
-    for stalled in (server, told):
-        assert max(each["woke"] - each["due"] for each in stalled["late"]) >= 0.1
+    for whose, stalled in (("server", server), ("client", told)):
+        late = [each["woke"] - each["due"] for each in stalled["late"]]
+        assert max(late, default=0.0) >= 0.1, (whose, late, len(answers))
         assert sum(stalled["collections"].values()) > 0
 
 
