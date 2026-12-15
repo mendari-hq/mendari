@@ -62,6 +62,27 @@
   "problem": "an archive is not the bytes its name hashes",
   "seq": null
  },
+ "archive with a NUL byte, of two versions": {
+  "events": 76,
+  "head": "d57757d97ef275c1c003ac2667645f786229cea55583c0e9001730ece1fce19a",
+  "nul_bytes": [
+   {
+    "agent": "acme/router",
+    "digest": "sha256:677277d5b715324e7a7536d62054aa7e401487c2527d9322468e3ea7b67cd96e",
+    "path": "agent.yaml",
+    "version": "0.9.0"
+   },
+   {
+    "agent": "acme/router",
+    "digest": "sha256:677277d5b715324e7a7536d62054aa7e401487c2527d9322468e3ea7b67cd96e",
+    "path": "agent.yaml",
+    "version": "1.0.0"
+   }
+  ],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
  "archives removed": {
   "events": 75,
   "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
@@ -319,6 +340,14 @@
   "nul_bytes": [],
   "ok": false,
   "problem": "the registry log does not verify (fork)",
+  "seq": null
+ },
+ "log head earlier than a smaller one": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (time)",
   "seq": null
  },
  "log head's recalls": {
@@ -626,6 +655,14 @@
  "statement of a version": {
   "events": 76,
   "head": "af1d7703f82d23211188ea1a36618847305dc343e91d4fe5a3977c47c6f74db0",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "statement of a version no grammar names": {
+  "events": 76,
+  "head": "d8b1c2dda0ca2451d77a67e85588d30182853749a370072bb995e46c7362a9b3",
   "nul_bytes": [],
   "ok": false,
   "problem": "the registry's public statements are incomplete",

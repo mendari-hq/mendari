@@ -111,9 +111,9 @@ single snapshot (`hub/paging.py`, `hub/registry.py`):
 5. the signed heads, 500 at a time (`check_history`, `hub/log.py`).
 
 The answers, the first failure and the messages are the ones it gave before.
-They were frozen on the whole-read code for 75 planted databases
+They were frozen on the whole-read code for 78 planted databases
 (`tests/fixtures/registry_verify.json`) and are compared at page sizes 1, 2,
-3, 7 and the default. Two things differ outside an answer. A database whose
+3, 7 and the default. Beside the column added later, two things differ. A database whose
 text SQLite cannot decode used to raise always, and now raises only if no
 earlier check fails first. Two rows that the chain would name alike, which
 only names outside the grammar could be, used to count as one and hide the

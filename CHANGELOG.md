@@ -26,7 +26,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   [offline policy replay](docs/spec/replay.md#scanning-a-store).
 - **Registry verification.** `mendari registry verify` reads the chain, the
   rows and the archives a page at a time, with one archive's bytes in memory,
-  where it used to hold them all. Its answers are the same.
+  where it used to hold them all. Its answers are the same for a database with
+  this release's columns, with two exceptions in a damaged one: two rows with
+  names the registry does not allow, which the chain cannot tell apart, are now
+  refused, and text that does not decode is an error only if no earlier check
+  fails. A column added later to a registry table is now ignored, and its
+  values are not checked. It used to make every row count as changed.
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.

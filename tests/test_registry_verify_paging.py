@@ -187,14 +187,42 @@ def _unstated_recall(db: Session) -> None:
     )  # fmt: skip
 
 
-def _unstated_version(db: Session) -> None:
+def _unstated_version(version: str) -> Plant:
     """A version of a listed namespace submitted on the chain with no public statement."""
-    row = next(row for row in _rows(db, "hub_versions") if row["namespace"] == "acme")
-    _insert(db, "hub_versions", {**row, "version": "9.9.9"})
-    record_event(
-        db, "agent.submitted", "acme/router@9.9.9", {"agent": "acme/router", "version": "9.9.9"},
-        row=("versions", "namespace = ? AND version = ?", ("acme", "9.9.9")),
-    )  # fmt: skip
+
+    def plant(db: Session) -> None:
+        row = next(row for row in _rows(db, "hub_versions") if row["namespace"] == "acme")
+        _insert(db, "hub_versions", {**row, "version": version})
+        record_event(
+            db, "agent.submitted", f"acme/router@{version}",
+            {"agent": "acme/router", "version": version},
+            row=("versions", "namespace = ? AND version = ?", ("acme", version)),
+        )  # fmt: skip
+
+    return plant
+
+
+def _ungrammatical_version(db: Session) -> None:
+    """The same of a version whose name is outside the grammar: this release's writer refuses
+    its event (`check_event`), so it is chained past that check, as a tampered store can hold it."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(registry_module.publications, "check_event", lambda *_: None)
+        _unstated_version("not a version")(db)
+
+
+def _later_smaller_head(db: Session) -> None:
+    """A head of one leaf less, true of the tree and signed by the log's own key, a millisecond
+    after the last one: every larger head is then earlier than the head before it."""
+    last = db.all("SELECT size, time, note FROM hub_log_heads ORDER BY size, time")[-1]
+    origin, recalls = (last["note"].split("\n")[at] for at in (0, 4))
+    tree = log_module.stored_tiles(db, last["size"], layout=log_module.REGISTRY)
+    size = last["size"] - 1
+    said = fmt.Head(origin, size, log_module.Tiles(size, tree.tile).root(), last["time"] + 1,
+                    base64.b64decode(recalls.split()[1]))  # fmt: skip
+    with_key = [Ed25519PrivateKey.from_private_bytes(LOG_SEED)]
+    note = fmt.signed(fmt.head_text(said), origin, with_key)
+    _insert(db, "hub_log_heads",
+            {"size": said.size, "time": said.time, "root": said.root, "note": note})  # fmt: skip
 
 
 _EIGHTH = "(SELECT seq FROM hub_events ORDER BY seq LIMIT 1 OFFSET 7)"
@@ -225,16 +253,20 @@ PLANTS: dict[str, Plant] = {
     **{f"{kind} removed": _removed(kind) for kind in ROWS},
     **{f"{kind} unchained": _unchained(kind) for kind in ROWS},
     "statements": _unlisted,
-    "statement of a version": _unstated_version,
+    "statement of a version": _unstated_version("9.9.9"),
+    "statement of a version no grammar names": _ungrammatical_version,
     "statement of a recall": _unstated_recall,
     "archive": _BAD_ARCHIVE,
     "archive with a NUL byte": _nul_archive,
+    # The last version written is the first by key: the count names them by key.
+    "archive with a NUL byte, of two versions": _both(_unstated_version("0.9.0"), _nul_archive),
     "archives removed": _NO_ARCHIVE,
     "key under another's id": _rechained("hub_keys", "key.added"),
     "key that does not read": _misread_key,
     "site key under another's id": _rechained("hub_site_keys", "site.key_added"),
     "log origin": _NO_ORIGIN,
     "log head": _HEAD_TIME,
+    "log head earlier than a smaller one": _later_smaller_head,
     "log heads removed": _sql(("DELETE FROM hub_log_heads", ())),
     "log head's root": _resigned(root=bytes(32)),
     "log head's recalls": _resigned(recalls=bytes(32)),
