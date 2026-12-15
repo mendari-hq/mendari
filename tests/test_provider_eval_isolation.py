@@ -384,6 +384,8 @@ def test_a_stored_job_cut_during_a_case_and_resumed_beside_an_open_circuit_is_th
     its every call is sent. One slice is stopped while a case's call is under way: that case is
     not kept, and is asked again, under the same upstream key, when the job resumes."""
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", -1.0)  # one case a slice, on a still clock
+    # Before the stop, so that the test's end puts back a process that serves, not the stop.
+    monkeypatch.setattr(deadline, "_STOP", None)
 
     def decide() -> dict[str, Any]:
         answer = world.client.post(TRIAGE_DECIDE, json=CASE, headers=world.as_(ORG_A, "reviewer"))
@@ -419,7 +421,7 @@ def test_a_stored_job_cut_during_a_case_and_resumed_beside_an_open_circuit_is_th
     assert stopped.status_code == 503, stopped.text
     interrupted = service.keys[before:]
     assert interrupted and not service.stop_next  # cut with a call of the case under way
-    monkeypatch.setattr(deadline, "_STOP", None)
+    deadline._STOP = None  # served again: a server started after the stop
     job = world.client.get(f"/api/store/jobs/{cut}", headers=_author(world)).json()
     assert job["done"] == 1  # the case under way was not kept
     # That case had a call paid for, so the job resumes only where its author agrees to pay again.
