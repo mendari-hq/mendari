@@ -248,18 +248,18 @@ def test_evidence_counts_distinguish_observations_links_and_distinct_fields() ->
     # A field can have several observations under one status and several statuses.
     assert Counter(o["status"] for o in data["observations"].values()) == {
         "covered": 13,
-        "retained": 22,
+        "retained": 24,
         "unsupported": 1,
     }
     assert Counter(o.status for r in observed.values() for o in r.evidence) == {
         "covered": 35,
-        "retained": 114,
+        "retained": 118,
         "unsupported": 1,
     }
     assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
-        ("covered",): 17,
+        ("covered",): 16,
         ("retained",): 85,
-        ("covered", "retained"): 9,
+        ("covered", "retained"): 10,
         ("covered", "retained", "unsupported"): 1,
     }
 

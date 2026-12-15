@@ -15,7 +15,7 @@
     "sqlite": {
       "custodian": "SQLite file custodian",
       "expiry": "Journal, WAL and temporary index lifetime depends on transactions and file reuse",
-      "unknowns": "Logical deletion does not prove old pages or journal bytes have expired"
+      "unknowns": "Logical deletion leaves old bytes in the log until a checkpoint and, where secure_delete is off, in freed page space after it. How long they last there, and copies of the file or its disk, are not measured"
     },
     "postgres": {
       "custodian": "Database and replica operators",
@@ -25,7 +25,7 @@
     "backup": {
       "custodian": "Backup and restore operator",
       "expiry": "Expire snapshots and point-in-time branches under the separate media policy",
-      "unknowns": "No pre-erasure restore or independent denial replay"
+      "unknowns": "A pre-erasure backup restores the erased item and verifies, with nothing to say it was erased. No independent denial replay. Provider snapshots and point-in-time branches not exercised"
     },
     "journal": {
       "custodian": "Recovery operator",
@@ -401,6 +401,16 @@
       "status": "retained",
       "fields": ["settings.name", "settings.value"],
       "scope": "Two rotations re-sealed the input under the third key and moved the target to it. One setting for each of the two retired keys stayed, its id in the name. The first seal was on no row and each rotation's event named its key"
+    },
+    "sqlite_pages": {
+      "status": "retained",
+      "fields": ["notes.sealed", "decision_inputs.ciphertext"],
+      "scope": "SQLite alone, plain and encrypted, with secure_delete off as stock builds leave it and on. Off, the beginning of an erased note or of its seal stayed in the main file after the checkpoint and the last close, and a deleted input's whole seal still opened with the key. On, neither stayed after the checkpoint. In every trial the main file held both until that checkpoint"
+    },
+    "restore": {
+      "status": "retained",
+      "fields": ["decision_inputs.ciphertext", "notes.sealed"],
+      "scope": "A backup made before the erasure, restored, opened both texts and passed the full verification with no sign of the erasure. The same held for a raw copy of the SQLite files. Erasing again in the copy removed both. There is no independent denial replay"
     }
   },
   "tables": {
@@ -773,7 +783,7 @@
         "ciphertext": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "omission", "attachment"],
+          "proofs": ["source", "cutoff", "omission", "attachment", "sqlite_pages", "restore"],
           "encoding": "AES-GCM over JSON",
           "key": "Input seal bound to decision id",
           "max_bytes": "Part of core.db._record_bytes, no independent field limit",
@@ -2151,7 +2161,7 @@
         "sealed": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "younger_note", "action_note", "verdict", "held_erasure", "hash_outputs"],
+          "proofs": ["source", "cutoff", "younger_note", "action_note", "verdict", "held_erasure", "hash_outputs", "sqlite_pages", "restore"],
           "encoding": "Clear JSON or an AES-GCM envelope, nullable",
           "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",

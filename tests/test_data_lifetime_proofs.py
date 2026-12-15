@@ -30,6 +30,7 @@ from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
 from tests import test_data_lifetime_grading as grading
 from tests import test_data_lifetime_identity as identity
+from tests import test_data_lifetime_media as media
 from tests import test_data_lifetime_text as prose
 from tests import test_data_lifetime_uploads as uploads
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
@@ -822,6 +823,8 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "alert_deliveries.last_status",
         },
         identity.test_retained_rotation_settings.__name__: {"settings.name", "settings.value"},
+        media.test_retained_sqlite_pages.__name__: {"notes.sealed", "decision_inputs.ciphertext"},
+        media.test_retained_restore.__name__: {"decision_inputs.ciphertext", "notes.sealed"},
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
 
