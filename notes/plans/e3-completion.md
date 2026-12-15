@@ -1960,9 +1960,11 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     runs say. On this Mac thousands of refusals were late in every run, before and after, nearly
     all behind the event loop's other waits (28 threads of work and the machine's load), so no
     figure here says the 100 ms is met.
-  - *The first second of an overload* (2026-12-15): in a reproduction, the late refusals of the
-    first second come with the connections opened in it. No fix tried was shown to hold, so the
-    server is unchanged; whether that is CI's cause, its next reports say.
+  - *The first second of an overload* (2026-12-15): in a reproduction, opening the
+    callers' connections beforehand took away most of the first second's late refusals, but their
+    number does not simply follow the connections opened in it, and a part is not explained. No
+    fix tried was shown to hold, so the server is unchanged; CI's cause is open, for its next
+    reports.
     **What CI said.** The first run with the stall report (job 152326647002) failed on 33 late
     refusals, the latest 125.8 ms, all put down to the server's loop. The five latest were sent
     0.44 to 0.69 s after the overload began. The client's 288 callers each keep a connection and
@@ -1988,14 +1990,21 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
 
     Run by run: as it is 1 of 12 runs had no late
     refusal in its first second, with the connections opened
-    before it 9 of 12 (some had been closed again, idle past uvicorn's 5 s).
-    **What that separates.** (c), the burst of new connections: shown here. asyncio takes a new
+    before it 9 of 12 (some had been closed again, idle past uvicorn's 5 s). An arm is compared
+    only with the unchanged one of its own series: that one's median went from 11.5 late to 61.5
+    to 138 between the series, which is more than most arms differ by.
+    **What that separates.** (c), the burst of new connections: a part of it here, not shown to be
+    all. Opening them beforehand took the median from 11.5 late to none. asyncio takes a new
     connection up over several turns of its loop before its request is read, and under load each
     turn waits for the others' work and for the interpreter's lock; the loop's CPU for a
     refusal on one was also more (1.3 to 2.0 ms against 1.0 to 1.2 on an open connection, the
-    real application alone in the container). (b), work done once: not the cause here. Opening
-    the connections alone, with nothing else warmed, was enough; the full burst before it did no
-    better. (a), the switch interval: a shorter one did not help the server (nor with the
+    real application alone in the container). But the arm that opened the fewest in that second
+    (8, after the full rate in the warm-up) had a p99 of 99 ms and 2 late, worse than the 38 ms
+    and none of the arm that still opened 43.5. So the lateness does not follow the number
+    opened, and what made the rest of it was not found. (b), work done once: not shown to
+    matter. Opening the connections alone, with nothing else warmed, left none late at the
+    median, and the full burst before it, which warms more, did worse than that. (a), the
+    switch interval: a shorter one did not help the server (nor with the
     interval alternated every 2 s inside one run), though it did help a toy server
     beside threads that only compute, at up to 17% of their work.
     **What was not done.** uvloop with httptools is the one change that looked better: in the
@@ -2005,8 +2014,10 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     another HTTP parser in front of everything: a decision of its own, to be measured on CI's
     runners first.
     **The report** now counts the late refusals of each second and how many of them, and of all
-    refusals, opened their connection, and gives the loop's late ticks second by second with the
-    CPU and the wait for one. No bound, rate or schedule of the job moved.
+    refusals, opened their connection, and gives the loop's late ticks second by second: how
+    late, the span each was measured over (its 10 ms of sleep too), and the CPU and the wait for
+    one in that span, unknown where the system does not say. No bound, rate or schedule of the
+    job moved.
   The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
   4.4 rising to 17.8 from other work): every test passed but
   `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's

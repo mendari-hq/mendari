@@ -8,8 +8,9 @@ process and the driver, which is otherwise idle (on a thread). A watch records
 
 - each time its tick woke later than `LATE_S` after it was due, with what the ticking thread had
   of it: the CPU, and on Linux the wait for one (`/proc/thread-self/schedstat`: the runner gave
-  the thread no CPU). The rest is neither: the thread waited for the interpreter's lock (or in a
-  system call);
+  the thread no CPU). Both are counted from before the tick slept, `TICK_S` before it was due.
+  The rest of that span is neither: the thread slept its tick, or waited for the interpreter's
+  lock (or in a system call);
 - each pause of the garbage collector of `PAUSE_S` or more, which holds that lock from its start
   to its end, so that no thread of the process runs Python meanwhile, with the CPU it took.
 
@@ -260,20 +261,33 @@ def summary(watched: Sequence[Watched], began: float, ends: float) -> dict[str, 
     }
 
 
-def by_second(watched: Sequence[Watched], began: float, ends: float) -> dict[str, list[float]]:
-    """In each second from `began` (by when each was due), how late the late ticks were in all,
-    and what the ticking thread had of it: its CPU and, on Linux, the wait for one. What is left
-    is the wait for the interpreter's lock, or for a system call. So the first second's stalls
-    can be read beside every other's."""
+def by_second(
+    watched: Sequence[Watched], began: float, ends: float
+) -> dict[str, list[float] | list[float | None]]:
+    """In each second from `began` to `ends` (by when each was due), how late the late ticks were
+    in all, the span they were measured over, and what the ticking thread had of that span: its
+    CPU and the wait for one (None where a tick of that second does not say, as off Linux). Both
+    are counted from before the tick slept, so the span is the lateness and `TICK_S` more a tick.
+    What is left of the span is the wait for the interpreter's lock or for a system call, and as
+    much of the ticks' own sleep as the thread had nothing to do in: at most `TICK_S` a tick."""
     seconds = max(1, round(ends - began))
-    told = {name: [0.0] * seconds for name in ("late_ms", "cpu_ms", "runqueue_ms")}
+    late_ms, span_ms, cpu_ms = ([0.0] * seconds for _ in range(3))
+    runqueue_ms: list[float | None] = [0.0] * seconds
     for each in (each for one in watched for each in one["late"]):
         second = int((each["due"] - began) // 1)
-        if 0 <= second < seconds:
-            told["late_ms"][second] += (each["woke"] - each["due"]) * 1000
-            told["cpu_ms"][second] += each["cpu_ms"]
-            told["runqueue_ms"][second] += each["runqueue_ms"] or 0.0
-    return {name: [round(value, 1) for value in values] for name, values in told.items()}
+        if 0 <= second < seconds:  # a later one is of the take after the last answer
+            late = each["woke"] - each["due"]
+            late_ms[second] += late * 1000
+            span_ms[second] += (late + TICK_S) * 1000
+            cpu_ms[second] += each["cpu_ms"]
+            waited, queued = runqueue_ms[second], each["runqueue_ms"]
+            runqueue_ms[second] = None if waited is None or queued is None else waited + queued
+    return {
+        "late_ms": [round(value, 1) for value in late_ms],
+        "span_ms": [round(value, 1) for value in span_ms],
+        "cpu_ms": [round(value, 1) for value in cpu_ms],
+        "runqueue_ms": [None if value is None else round(value, 1) for value in runqueue_ms],
+    }
 
 
 def attribute(

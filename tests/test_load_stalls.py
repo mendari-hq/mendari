@@ -136,6 +136,8 @@ def test_a_failed_run_says_whose_stall_it_was_and_the_summary_reports_every_run(
 
 def test_the_report_counts_the_late_refusals_by_second_and_by_new_connection() -> None:
     taken = [{"stalls": watched([(9.5, 9.6), (10.2, 10.35), (10.9, 11.1), (12.4, 12.5)])}]
+    # Recorded by the take after the last answer, and due once the run had ended: not the run's.
+    taken[0]["stalls"] = joined(taken[0]["stalls"], watched([(13.0, 13.1), (14.2, 14.3)]))
     late, opened = refusal(10.2, 0.16), refusal(10.4, 0.12)
     opened.opened = True
     quick, later = refusal(10.5, 0.01), refusal(12.4, 0.11)
@@ -147,16 +149,34 @@ def test_the_report_counts_the_late_refusals_by_second_and_by_new_connection() -
     assert stalls["late_refusals"]["opened_a_connection"] == {"late": 1, "refused": 2}
     assert stalls["server_loop_by_second"] == {
         "late_ms": [350.0, 0.0, 100.0],  # the one due before the run began is not the run's
+        "span_ms": [370.0, 0.0, 110.0],
         "cpu_ms": [2.0, 0.0, 1.0],
-        "runqueue_ms": [0.0, 0.0, 0.0],
+        "runqueue_ms": [None, 0.0, None],  # unknown where a tick does not say
     }
 
 
 def test_the_stalls_of_a_second_say_what_the_thread_had_of_them() -> None:
-    one = watched([(10.0, 10.1), (10.3, 10.4)])
-    one["late"][0]["runqueue_ms"] = 30.0
-    told = by_second([one, watched([(10.6, 10.7)])], 10.0, 11.0)
-    assert told == {"late_ms": [300.0], "cpu_ms": [3.0], "runqueue_ms": [30.0]}
+    one, other = watched([(10.0, 10.1), (10.3, 10.4)]), watched([(10.6, 10.7), (11.2, 11.3)])
+    for each, queued in zip([*one["late"], *other["late"]], (30.0, 0.0, 5.0, None), strict=True):
+        each["runqueue_ms"] = queued
+    assert by_second([one, other], 10.0, 12.0) == {
+        "late_ms": [300.0, 100.0],
+        "span_ms": [330.0, 110.0],
+        "cpu_ms": [3.0, 1.0],
+        "runqueue_ms": [35.0, None],
+    }
+    # One tick that does not say leaves its whole second unknown, whichever comes first.
+    one["late"][0]["runqueue_ms"] = None
+    assert by_second([one, other], 10.0, 11.0)["runqueue_ms"] == [None]
+
+
+def test_a_ticks_cpu_is_never_more_than_the_span_it_is_counted_over() -> None:
+    """The CPU and the wait for one are counted from before the tick slept, not from when it was
+    due: a tick 20 ms late whose thread ran all along had 30 ms."""
+    one = watched([(10.01, 10.03)])
+    one["late"][0] |= {"cpu_ms": 30.0, "runqueue_ms": 0.0}
+    told = by_second([one], 10.0, 11.0)
+    assert (told["late_ms"], told["span_ms"], told["cpu_ms"]) == ([20.0], [30.0], [30.0])
 
 
 def test_a_watch_keeps_a_loop_held_past_its_tick_and_a_collections_pause(
