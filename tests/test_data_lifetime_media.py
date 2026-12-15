@@ -176,7 +176,7 @@ def test_retained_restore(db_target: str, tmp_path: Path, triage_agent: Agent) -
     marks = {"input": INPUT, "note": HEAD}
     with encrypted_store(db_target) as store:
         case = Decision(triage_agent, store=store)(message(INPUT))
-        store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+        store.record_feedback(case.id, rating="up", reporter="rater", note=HEAD)
         before = inspect_store(db_target, store.phi, marks)
         assert before == {"input": ["decision_inputs.ciphertext"], "note": ["notes.sealed"]}
         with _backups(db_target, tmp_path) as copies:
@@ -188,7 +188,7 @@ def test_retained_restore(db_target: str, tmp_path: Path, triage_agent: Agent) -
                     assert inspect_store(copy, restored.phi, marks) == before
                     shown = restored.get(case.id, reader="reviewer")
                     assert shown and shown["record"]["input"] == message(INPUT)
-                    assert [e["note"] for e in shown["events"] if e.get("note")] == [NOTE]
+                    assert [e["note"] for e in shown["events"] if e.get("note")] == [HEAD]
                     assert not of(restored, case.id, "input.erased")
                     verified = restored.verify(notes=True)
                     assert verified["ok"] and verified["notes"] == {

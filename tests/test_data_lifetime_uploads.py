@@ -379,6 +379,7 @@ def test_retained_withdrawal(tmp_path: Path, db_target: str, millisecond: int) -
     shared = "synthetic-common-content-82"
     (root / filename).write_text(private)
     (root / "common.md").write_text(shared)
+    (root / "CHANGELOG.md").unlink()  # no more files than the suite's largest agent has
     agent = load_agent(root)
     key = Ed25519PrivateKey.generate()
     raw = archive.build(agent, key)
