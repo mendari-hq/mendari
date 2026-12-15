@@ -677,3 +677,86 @@ def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
     monkeypatch.setattr(metadata, "version", lambda name: "0.0.0")
     with pytest.raises(ValueError, match="lock"):
         observe.source(config)
+
+
+LAYOUT = {"sha256": "e" * 64, "stores": {"engine-sqlite": {"mark": "mendari-engine/5"}}}
+
+
+def on_the_template() -> Document:
+    """What a release that ships the hook would report of the same small session."""
+    run = session()
+    run["layout"] = {
+        "format": "mendari.layout-run/1",
+        "template": copy.deepcopy(LAYOUT),
+        "whole": True,
+        "problems": [],
+        "cohorts": {"ordinary-store": 1, "not-run": 1},
+        "prepared": 2,
+        "opens": {"sqlite engine template": 2},
+        "nodes": {FIRST: {}, SECOND: {}},
+    }
+    return run
+
+
+def test_no_released_predecessor_can_be_given_a_template(tmp_path: Path) -> None:
+    """0.5.0 and 0.5.1 ship no hook for a whole suite. Nothing supplies them one."""
+    assert suite.release()["layout_hook"] is False
+    for version in contract_snapshot.PREDECESSORS:
+        assert suite.check_contracts.index(version)["release"]["layout_hook"] is False
+    out = tmp_path / "evidence"
+    with pytest.raises(ValueError, match="ships no layout hook"):
+        suite.capture(
+            tmp_path / "tag", out, 0, layout="template#" + "0" * 64, ordinary=tmp_path / "s.json"
+        )
+    with pytest.raises(ValueError, match="go together"):
+        suite.capture(tmp_path / "tag", out, 0, layout="template#" + "0" * 64)
+    assert not out.exists()
+
+
+def test_a_run_on_a_template_is_whole_classified_and_the_same_as_the_ordinary_one() -> None:
+    reference = session(collect=True)
+    runs = [on_the_template(), on_the_template()]
+    summary = suite.compare(reference, runs, workers=0, layout=LAYOUT)
+    assert summary["fixtures"] == "template"
+    assert summary["layout"]["template_sha256"] == LAYOUT["sha256"]
+    assert summary["layout"]["cohorts"] == {"ordinary-store": 1, "not-run": 1}
+    ordinary = compare(session(), session())
+    assert "layout" not in ordinary
+    suite.check_ordinary(summary, ordinary)
+    changes: list[Document] = [
+        {"results_sha256": "0" * 64},
+        {"fixtures": "template"},
+        {"release": {}},
+    ]
+    for change in changes:
+        with pytest.raises(ValueError):
+            suite.check_ordinary(summary, {**ordinary, **change})
+    with pytest.raises(ValueError, match="given no template"):
+        compare(*runs)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"template": {"sha256": "f" * 64}},
+        {"whole": False},
+        {"problems": ["tests/test_example.py::test_one: opens on other"]},
+        {"cohorts": {"ordinary-store": 1, "unclassified": 1}},
+        {"cohorts": {"ordinary-store": 1}},
+        {"cohorts": {"no-database": 2}},
+        {"prepared": 0},
+        {"nodes": {FIRST: {}}},
+        {"nodes": {FIRST: {}, SECOND: None}},
+        {"format": "mendari.layout-run/0"},
+        None,
+    ],
+)
+def test_a_vacuous_or_partial_layout_report_is_refused(change: Document | None) -> None:
+    runs = [on_the_template(), on_the_template()]
+    for run in runs:
+        if change is None:
+            del run["layout"]
+        else:
+            run["layout"].update(change)
+    with pytest.raises(ValueError):
+        suite.compare(session(collect=True), runs, workers=0, layout=LAYOUT)

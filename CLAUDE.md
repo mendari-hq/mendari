@@ -49,6 +49,11 @@ export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:5643
 uv run pytest tests/test_round_trips.py   # a request's round trips and statements under the chain's lock, direct and pooled
 MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write that baseline from a run
 MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
+# The whole suite on another layout's catalog (tests/support/layout_hook.py; --revision 0 or 1): a
+# test whose store must start empty, older, damaged or exact, or that starts a Python process, is
+# named in tests/support/layout_cohorts.json, and any other store off the template fails the run.
+uv run python -m tests.support.layout_hook --revision 1 --out /tmp/queue.json   # prints FILE#SHA256
+MENDARI_TEST_LAYOUT=FILE#SHA256 uv run pytest -n 6
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 # Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in

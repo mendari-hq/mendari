@@ -123,6 +123,45 @@ declared as layout zero are both refused.
 This checks preloading in the synthetic cases only. The compatible
 predecessor must still own the fixture inventory, reader and hooks.
 
+## The whole-suite hook
+
+[`tests/support/layout_hook.py`](../../tests/support/layout_hook.py) runs this tree's whole
+default suite on a catalog another release made. It is the part the predecessor must own, so
+it counts as evidence only from the first release that ships it. `v0.5.0` and `v0.5.1` do not.
+
+```sh
+uv run python -m tests.support.layout_hook --revision 1 --out "$evidence/queue.json"
+MENDARI_TEST_LAYOUT="$evidence/queue.json#<sha256 it printed>" \
+  MENDARI_TEST_LAYOUT_REPORT="$evidence/queue-run.json" uv run pytest -n 4
+```
+
+Revision 0 is the catalog this tree makes and 1 adds the [queue
+layout](e6-layout-bridge.md#queue-layout-recognition). With `MENDARI_TEST_DATABASE_URL` set
+the template holds the Postgres catalog too. `--broken` adds a required column no writer
+fills, the negative control. Without the first variable the module is never imported.
+
+- A template is DDL, marks and the hash of each object, never code. The hook makes a store
+  from it only where there is none yet, in the SQLite file, the store's own memory connection
+  or the Postgres schema, before the store's first reading. What was made must be the
+  catalog the template declares.
+- Each reading of a catalog by a store is compared with the template. The report keeps the
+  digest of each catalog found, its writer marks, its triggers and the number of readings, and
+  for each node its opens, the stores made for it and the Python processes it started.
+- Each collected node is in one cohort. Those that need an older, damaged, absent or exact
+  catalog, or start a Python process, are named with a reason in the [reviewed
+  inventory](../../tests/support/e6_fixture_inventory.py) or
+  [`layout_cohorts.json`](../../tests/support/layout_cohorts.json). The hook makes no store for
+  the first four. An open on any other catalog, a name collected no longer or twice, and a
+  named node that does not do what its cohort says each fail the run.
+- A skipped node that opened nothing is counted as `not-run`, not as a test without a database.
+
+Outside its reach: a Python child runs on the catalog it makes itself and its opens are not
+reported, and a connection a test makes with `sqlite3` or `psycopg` directly is no store's
+open. The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a
+reader of a new layout must review before that layout is released.
+
+@@HOOK@@
+
 ## Next integration steps
 
 1. Ship the inert observer API, approved fixture inventory and child entry points

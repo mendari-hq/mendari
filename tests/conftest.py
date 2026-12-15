@@ -53,6 +53,10 @@ from tests.support import stored_contracts, suite_parts, writer_pin
 # MENDARI_LOCK_RATCHET is set. And, under a mutant, the report of what pytest says of the session,
 # from which alone the mutation check takes a verdict (tests/support/mutant_sessions.py).
 pytest_plugins = ["tests.lock_ratchet", "tests.support.mutant_sessions"]
+# The whole suite on a catalog another release made (tests/support/layout_hook.py): only where
+# MENDARI_TEST_LAYOUT names a template and its digest. Not even imported otherwise.
+if os.environ.get("MENDARI_TEST_LAYOUT"):
+    pytest_plugins.append("tests.support.layout_hook")
 ROOT = Path(__file__).resolve().parents[1]
 # The synthetic agents the tests decide with (`tests/support/fixture_agents.py` writes their data)
 # are fixtures, not part of the product: here they stand where a release's bundled agents do, so

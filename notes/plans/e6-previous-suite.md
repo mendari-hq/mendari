@@ -3,33 +3,39 @@
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
 It records what the predecessor's own default tests did twice. **Expanded-layout
-compatibility and engineering statement 8 remain open.** No full-suite result is
-included here.
+compatibility and engineering statement 8 remain open.** The results so far are under
+[Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
 | --- | --- | --- | --- |
 | Published `v0.5.0`, commit `99732607858e146aa3134bd4bef9c67493974b1b` | `/5` | `/3` | No `tests/support/next_layout.py` in the tag. Ordinary predecessor fixtures only. |
+| Published `v0.5.1`, commit `f5a3b8fce90e82dbf152132caff9f716568ad886` | `/5` | `/4` | It has `tests/support/next_layout.py` and checks its own layout, and no whole-suite hook. Ordinary predecessor fixtures only. |
 | Local bridge dependency `4e61ad1d` | `/5` | `/4` | The bridge's layout reader and separate two-node SQLite trial do not change the tag's fixtures. |
 
-The bridge checkout reports development version 0.5.1. Production stays at 0.5.0.
-The collector supplies no registry at `/4` to the predecessor. The
+The collector observes the newest release whose [contract evidence](../../tests/contracts/README.md)
+was reviewed, which is 0.5.1 since that evidence was added. The
 [existing trial](../../tests/contracts/README.md#comparison-and-layout-boundaries)
 checks a baseline template and a deliberately broken insert separately. This
-command accepts no template, manifest, test paths, marker override or fixture list.
+command accepts no test paths, marker override or fixture list. It accepts a template
+(`--layout FILE#SHA256`, with `--ordinary SUMMARY`) only where the predecessor's own tag ships
+[the whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook). 0.5.0 and 0.5.1 ship none
+and none is added to them, so the option takes effect with the first release that has it.
 
 ## Parent run
 
 Use only synthetic data and an offline host with the project's dependencies cached.
 Start at the bridge root. Set `PREVIOUS` to a dedicated, clean, full-history Git
-checkout already at `v0.5.0` with the annotated tag and a merge base with
-`origin/main` or `main`. The installation step prepares the tag's own editable
+checkout already at `v0.5.1` with the annotated tag and a merge base with
+`origin/main` or `main`. No part of its path may hold the word `private`
+(so not macOS's `/private/tmp`): one of the tag's tests reads a report that names the
+checkout, and refuses that word in it. The installation step prepares the tag's own editable
 project and development dependencies. Omit that step if already prepared. Use
 a fresh output directory for every invocation. No fetch or installation occurs
 inside the collector.
 
 ```sh
 set -eu
-: "${PREVIOUS:?set PREVIOUS to the local v0.5.0 checkout}"
+: "${PREVIOUS:?set PREVIOUS to the local v0.5.1 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
 printf 'Evidence directory %s\n' "$evidence"
@@ -122,6 +128,10 @@ The following attempt stopped after collection. No completed pair
 meets the stricter evidence requirement yet. The ordinary runs use
 registry `/3`. The [prepared SQLite cases](e6-fixture-observer.md#prepared-sqlite-trial)
 exercise a separate development reader at registry `/4`.
+
+### Version 0.5.1
+
+@@RUNS@@
 
 ## Focused checks
 
