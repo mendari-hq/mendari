@@ -270,6 +270,7 @@ older retry code can release a newer worker's reservation.
    explains their roles. A copied preview database must never sign with the live key.
 3. Pause admission, queued retries and schedules. Stop all old writers and reconcile
    unanswered requests, paid jobs and unfinished uploads before resuming them.
+   [`mendari system outstanding`](#listing-what-is-outstanding) lists them.
    Take and verify the final backup and signed checkpoint. For a paired Postgres
    deployment, run `mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both --check-direct`
    with the **serving** URL and `DATABASE_URL_UNPOOLED` set to the direct URL.
@@ -453,6 +454,35 @@ once: each of its turns reads the mark first (on Postgres with a share lock, whi
 waits on), so it never writes into a log a newer release migrated. A turn under way when the
 migration starts finishes first; every later one is refused (`WriterFenced`).
 
+### Listing what is outstanding
+
+Before a retry-protocol cutover, once the writers are drained, and after a rollback's
+restore, list what is left to reconcile with the newer of the two releases. The command
+first appears in the release after 0.5.1.
+
+```bash
+mendari system outstanding --db "$DATABASE_URL"
+```
+
+It opens the database read-only: nothing is created, migrated or marked, so a store an
+older or newer release made is read as it is. It prints ids and counts only, never a key,
+an input or an argument:
+
+- idempotency keys not committed and not expired, by organization, route and state, with
+  how many still hold a live lease;
+- online actions started with no receipt, or released with no start, for over an hour:
+  decision ids and action names;
+- evaluation jobs holding a claim, with their progress and whether the claim expired;
+- temporary uploads, this release's apart from an earlier release's, with part counts and
+  whether each is still within its lifetime;
+- on Postgres, how many other Mendari connections the database has. This is an observation,
+  not proof that every writer stopped.
+
+`--json` prints the report as JSON. `--strict` exits 1 when anything is outstanding. A
+registry in the same database is read too. Name one elsewhere with `--registry-db`. The
+list says what to look at. It authorizes nothing: an action listed still needs a fresh
+authorization after you check what happened.
+
 ## Going back
 
 For a registry that has signed a log head or whose signing history is unknown,
@@ -469,7 +499,8 @@ Follow the [incident runbook](incident-runbook.md#backup-and-restore).
   the exact images and dump recorded by the upgrade. It asks for confirmation,
   verifies the staged database with the previous image, restores and starts it with
   automation held, then prints the commands to list what to re-apply from the
-  database it kept, using the newer image
+  database it kept, using the newer image, and across a retry change the
+  [outstanding list](#listing-what-is-outstanding) of that database
   ([the runbook](incident-runbook.md#backup-and-restore), step 3). Elsewhere: restore
   the backup into a new database ([the runbook](incident-runbook.md#backup-and-restore)) and
   run the older release on it.
