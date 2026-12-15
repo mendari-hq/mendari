@@ -118,13 +118,14 @@ def test_every_request_the_engine_sends_is_valid(agents: Path, matrix: list[wire
     "change",
     [
         {"service_id": "https://service.test/x y"},
+        {"service_id": "router\n"},
         {"questions": []},
         {"input": []},
         {"actions": []},
         {"outputs": []},
         {"system_prompt": None},
     ],
-    ids=lambda change: next(iter(change)),
+    ids=lambda change: repr(change),
 )
 def test_a_request_the_engine_would_not_send_is_not(agents: Path, change: dict[str, Any]) -> None:
     body, _, _ = _request(agents, wire.Wire("any", {}))

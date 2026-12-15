@@ -206,6 +206,10 @@ BODY: Document = {
 }
 ANSWERS: Document = {"route": {"z": 2, "a": 7, "m": 1}, "rank": ["mid", 0.75]}
 PLAIN: Document = {"route": ["a", 0.8], "urgent": ["no", 0.95], "rank": ["low", 0.6]}
+PLAIN_BODY: Document = {
+    "answers": {key: {"value": label, "confidence": sure} for key, (label, sure) in PLAIN.items()},
+    "service_version": "r1",
+}
 
 
 def body(path: str = "", value: Any = None) -> Document:
@@ -222,6 +226,8 @@ def body(path: str = "", value: Any = None) -> Document:
 
 
 LEFT_OUT = object()
+LONG_REASON = "r" * (provider.MAX_RATIONALE_CHARS + 1)
+LONG_TOOL = "t" * (provider.MAX_TOOL_NAME_CHARS + 1)
 UNSEEN_DRAFT = "Take\N{RIGHT-TO-LEFT OVERRIDE}01 \N{LATIN SMALL LETTER E WITH ACUTE}"
 
 
@@ -299,6 +305,41 @@ def _valid(agents: Path) -> list[Wire]:
         Wire(
             "probabilities within the tolerance",
             {"raw": body("answers.route.probabilities", {"z": 0.2, "a": 0.7, "m": 0.109})},
+        ),
+        Wire(
+            "a value less probable within the tolerance",
+            {"raw": body("answers.route.probabilities", {"z": 0.499999, "a": 0.499995, "m": 6e-6})},
+        ),
+        Wire(
+            "a confidence at chance within the tolerance",
+            {"raw": body("answers.rank.confidence", 1 / 3 - 5e-7)},
+        ),
+        # The model a decision records: the service's id and version when the reply names none.
+        Wire("a version and no model", {"raw": body("model", LEFT_OUT)}),
+        Wire(
+            "a version too long to join",
+            {"raw": {**body("model", LEFT_OUT), "service_version": "r" * 128}},
+        ),
+        Wire("a version without a service", {"raw": PLAIN_BODY}, agent="plain"),
+        # Evidence is cut at its limits: by the engine as it arrives, by the kit as it is sent.
+        Wire(
+            "evidence past its limits",
+            {
+                "raw": {
+                    **body("answers.rank.rationale", LONG_REASON),
+                    "tool_calls": [LONG_TOOL, {"name": LONG_TOOL}, {"tool": "look_up"}],
+                }
+            },
+        ),
+        Wire(
+            "evidence past its limits, from the kit",
+            {
+                "answers": ANSWERS,
+                "with": {
+                    "rationales": {"rank": LONG_REASON},
+                    "tool_calls": [LONG_TOOL, {"name": LONG_TOOL}, {"tool": "look_up"}],
+                },
+            },
         ),
         Wire(
             "usage by its other names",
@@ -418,6 +459,23 @@ def _broken() -> list[Wire]:
         ),
         ("a value less probable", body(f"{route}.value", "z"), "value-most-probable"),
         (
+            "a value less probable past the tolerance",
+            body(f"{route}.probabilities", {"z": 0.49999, "a": 0.49997, "m": 4e-5}),
+            "value-most-probable",
+        ),
+        (
+            "confidence unlike its share",  # 0.009 from what it is beside, 0.017 from its share
+            body(
+                route,
+                {
+                    "value": "a",
+                    "probabilities": {"z": 0.05, "a": 0.909, "m": 0.05},
+                    "confidence": 0.918,
+                },
+            ),
+            "confidence-matches",
+        ),
+        (
             "confidence unlike its probability",
             body(f"{route}.confidence", 0.5),
             "confidence-matches",
@@ -426,14 +484,28 @@ def _broken() -> list[Wire]:
         ("a confidence above 1", body(f"{rank}.confidence", 1.5), None),
         ("a confidence that is true", body(f"{rank}.confidence", True), None),
         ("a confidence below chance", body(f"{rank}.confidence", 0.3), "confidence-above-chance"),
+        (
+            "a confidence below chance past the tolerance",
+            body(f"{rank}.confidence", 1 / 3 - 2e-6),
+            "confidence-above-chance",
+        ),
         ("a rationale that is a number", body(f"{rank}.rationale", 3), None),
         ("a model that is an address", body("model", "https://model.test"), None),
         ("a version with a space", body("service_version", "r 1"), None),
+        ("a model that ends in a newline", body("model", "abc\n"), None),
+        ("a version that ends in a newline", body("service_version", "r1\n"), None),
         ("too many tool calls", body("tool_calls", ["t"] * (provider.MAX_TOOL_CALLS + 1)), None),
         ("a tool call that is a number", body("tool_calls", [1]), None),
         ("a blank tool call", body("tool_calls", [" "]), None),
         ("tokens below 0", body("usage.output_tokens", -1), None),
         ("tokens as a string", body("usage.output_tokens", "3"), None),
+        ("tokens with a fraction", body("usage.output_tokens", 3.5), None),
+        ("tokens written 3.0", body("usage.output_tokens", 3.0), "tokens-written-as-integers"),
+        (
+            "tokens by another name written 3.0",
+            body("usage", {"prompt_tokens": 3.0}),
+            "tokens-written-as-integers",
+        ),
         (
             "too many tokens",
             body("usage", {"input_tokens": provider.MAX_CALL_TOKENS, "output_tokens": 1}),
@@ -448,6 +520,7 @@ def _broken() -> list[Wire]:
         ("an action without a name", body("actions", [{"arguments": {}}]), None),
         ("an action with another key", body("actions", [{"name": "nudge", "why": "x"}]), None),
         ("an action's name in capitals", body("actions", [{"name": "Nudge"}]), None),
+        ("an action's name ends in a newline", body("actions", [{"name": "nudge\n"}]), None),
         (
             "arguments too large",
             body(

@@ -40,13 +40,20 @@ def _or_null(schema: Schema) -> Schema:
     return {"anyOf": [schema, {"type": "null"}]}
 
 
+def _matching(pattern: str, *never: str) -> Schema:
+    """A string the whole of which matches `pattern`, and no part of which matches one of `never`.
+    A newline is refused by itself: in some dialects, Python's among them, `$` also matches before
+    a last one, and no one way to write the end of a text is in every dialect."""
+    return {"type": "string", "pattern": pattern, "not": {"pattern": "|".join((r"\n", *never))}}
+
+
 def _id() -> Schema:
-    """A model, service or version id: never an address."""
-    return {"type": "string", "pattern": agent.SERVICE_ID_PATTERN, "not": {"pattern": "://"}}
+    """A model or version id: never an address."""
+    return _matching(agent.SERVICE_ID_PATTERN, "://")
 
 
 def _named() -> Schema:
-    return {"type": "string", "pattern": proposals.NAME_PATTERN}
+    return _matching(proposals.NAME_PATTERN)
 
 
 def _rule(text: str, limit: float | None = None) -> Schema:
@@ -139,7 +146,7 @@ def request_schema() -> Schema:
         "properties": {
             "agent_id": {"type": "string", "minLength": 1},
             "slot": {"type": "string", "minLength": 1},
-            "service_id": _or_null({"type": "string", "pattern": agent.SERVICE_ID_PATTERN}),
+            "service_id": _or_null(_matching(agent.SERVICE_ID_PATTERN)),
             "questions": {
                 "type": "array",
                 "items": _question(),
@@ -275,13 +282,24 @@ def response_schema() -> Schema:
             "probabilities-sum": _rule(
                 "`probabilities` sum to 1, within this.", agent.PROBABILITY_SUM_TOLERANCE
             ),
-            "value-most-probable": _rule("No choice is more probable than `value`."),
+            "value-most-probable": _rule(
+                "No choice is more probable than `value` by more than this, each probability "
+                "divided by their sum.",
+                agent.MOST_PROBABLE_TOLERANCE,
+            ),
             "confidence-matches": _rule(
-                "`confidence` beside `probabilities` is the probability of `value`, within this.",
+                "`confidence` beside `probabilities` is the probability of `value` divided by "
+                "their sum, within this.",
                 agent.PROBABILITY_SUM_TOLERANCE,
             ),
             "confidence-above-chance": _rule(
-                "`confidence` without `probabilities` is at least 1 / the number of choices."
+                "`confidence` without `probabilities` is at least 1 / the number of choices, less "
+                "this.",
+                agent.CHANCE_TOLERANCE,
+            ),
+            "tokens-written-as-integers": _rule(
+                "A token count is written without a fraction or an exponent: 3, never 3.0 or 3e0, "
+                "which JSON Schema takes for the same integer."
             ),
             "tokens-total": _rule(
                 "Input and output tokens together are at most this.", MAX_CALL_TOKENS

@@ -12,6 +12,9 @@
                 "type": "object"
               },
               "name": {
+                "not": {
+                  "pattern": "\\n"
+                },
                 "pattern": "^[a-z][a-z0-9_]{0,63}$",
                 "type": "string"
               }
@@ -107,7 +110,7 @@
       "anyOf": [
         {
           "not": {
-            "pattern": "://"
+            "pattern": "\\n|://"
           },
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$",
           "type": "string"
@@ -135,7 +138,7 @@
       "anyOf": [
         {
           "not": {
-            "pattern": "://"
+            "pattern": "\\n|://"
           },
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$",
           "type": "string"
@@ -283,11 +286,12 @@
       "rule": "`answers` has each question of the request, by its key, and no other."
     },
     "confidence-above-chance": {
-      "rule": "`confidence` without `probabilities` is at least 1 / the number of choices."
+      "limit": 1e-06,
+      "rule": "`confidence` without `probabilities` is at least 1 / the number of choices, less this."
     },
     "confidence-matches": {
       "limit": 0.01,
-      "rule": "`confidence` beside `probabilities` is the probability of `value`, within this."
+      "rule": "`confidence` beside `probabilities` is the probability of `value` divided by their sum, within this."
     },
     "output-max-chars": {
       "rule": "A text is no longer than its output's `max_chars`."
@@ -310,11 +314,15 @@
       "limit": 10000000,
       "rule": "Input and output tokens together are at most this."
     },
+    "tokens-written-as-integers": {
+      "rule": "A token count is written without a fraction or an exponent: 3, never 3.0 or 3e0, which JSON Schema takes for the same integer."
+    },
     "value-declared": {
       "rule": "`value` is one of the question's choices; for a boolean question, true and false are yes and no."
     },
     "value-most-probable": {
-      "rule": "No choice is more probable than `value`."
+      "limit": 1e-05,
+      "rule": "No choice is more probable than `value` by more than this, each probability divided by their sum."
     }
   }
 }

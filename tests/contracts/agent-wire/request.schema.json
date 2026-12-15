@@ -20,6 +20,9 @@
             ]
           },
           "name": {
+            "not": {
+              "pattern": "\\n"
+            },
             "pattern": "^[a-z][a-z0-9_]{0,63}$",
             "type": "string"
           },
@@ -63,6 +66,9 @@
             "type": "integer"
           },
           "name": {
+            "not": {
+              "pattern": "\\n"
+            },
             "pattern": "^[a-z][a-z0-9_]{0,63}$",
             "type": "string"
           }
@@ -193,6 +199,9 @@
     "service_id": {
       "anyOf": [
         {
+          "not": {
+            "pattern": "\\n"
+          },
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$",
           "type": "string"
         },

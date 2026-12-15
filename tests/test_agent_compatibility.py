@@ -131,6 +131,19 @@ def test_what_crosses_is_what_was_meant(run: Run, engine: str, kit: str) -> None
         assert (gave(name)["actions"], gave(name)["outputs"]) == ([], {}), name
     plain = found.seen["nothing optional"][0]
     assert '"actions"' not in plain["body"] and '"outputs"' not in plain["body"]
+    # The model recorded: the one reported, else what there is of the service's id and version.
+    models = {
+        "everything declared": "synthetic/model-1",
+        "a version and no model": "router@r1",
+        "a version too long to join": "router",
+        "a version without a service": "r1",
+    }
+    for name, model in models.items():
+        assert {item["model"] for item in gave(name)["answers"]} == {model}, name
+    # The evidence kept, cut at the limits 0.5.0 documents.
+    tools = [f"tool:{'t' * 128}"] * 2 + ["tool:look_up"]
+    for name in ("evidence past its limits", "evidence past its limits, from the kit"):
+        assert gave(name)["answers"][1]["evidence"] == ["r" * 500, *tools], name
     # Choices as declared, levels by score: a tie is the first of them, an even split the rest.
     assert labels("ties") == {"route": "z", "rank": "low"}
     rank = gave("everything declared")["answers"][1]
