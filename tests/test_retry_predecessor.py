@@ -7,6 +7,7 @@ which the v0.5.0 process and this tree both open. A path whose variable is unset
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import socket
@@ -14,12 +15,13 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,9 +35,9 @@ from mendari.core.migration import migrate_database
 from mendari.errors import NotMigrated
 from mendari.hub.registry import RegistryStore
 from mendari.server.app import create_app
-from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
-from tests.support import older
-from tests.support.log_tables import direct
+from tests.conftest import _BASE_POSTGRES_URL, _WORKER_DB_LOCK, POSTGRES_URL
+from tests.support import log_tables, older
+from tests.support.log_tables import Direct, direct
 from tests.support.retry_effects_app import _loopback
 from tests.test_idempotency import POOLER_URL
 from tests.test_record_write import cut
@@ -120,9 +122,10 @@ def fresh(path: str, home: Path) -> Iterator[Database]:
     def named(base: str) -> str:
         return _loopback(re.sub(r"/[^/?]+(\?|$)", f"/{name}\\1", base, count=1))
 
-    server = _loopback(POSTGRES_URL)
+    # One at a time: two CREATE DATABASE at once can each find the template in use. The lock is
+    # its database's alone, so it is taken where every pytest-xdist worker takes it (`conftest`).
+    server = _loopback(_BASE_POSTGRES_URL)
     with direct(server) as admin:
-        # One at a time: two CREATE DATABASE at once can each find the template in use.
         admin.all("SELECT pg_advisory_lock(?)", (_WORKER_DB_LOCK,))
         try:
             admin.all(f'CREATE DATABASE "{name}"')
@@ -145,10 +148,23 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Database]:
 @pytest.fixture
 def restored(db: Database, tmp_path: Path) -> Iterator[Database]:
     """Another empty database on the same path, for the trial's backup."""
+    if db.path != "sqlite":
+        client_tools()  # before the trial begins
     home = tmp_path / "restored"
     home.mkdir()
     with fresh(db.path, home) as made:
         yield made
+
+
+def client_tools() -> tuple[str, str]:
+    """`pg_dump` and `pg_restore`. Without them CI fails and another machine skips the trial, as
+    `tests/test_restore.py` does."""
+    dump, restore = shutil.which("pg_dump"), shutil.which("pg_restore")
+    if dump is None or restore is None:
+        if os.environ.get("CI"):
+            pytest.fail("CI runs the registry trial: pg_dump and pg_restore must be installed")
+        pytest.skip("pg_dump and pg_restore are not installed")
+    return dump, restore
 
 
 def back_up(live: Database, into: Database, archive: Path) -> None:
@@ -161,10 +177,48 @@ def back_up(live: Database, into: Database, archive: Path) -> None:
         ):
             src.backup(to)
         return
-    dump, restore = shutil.which("pg_dump"), shutil.which("pg_restore")
-    assert dump and restore, "the trial backs Postgres up: pg_dump and pg_restore must be installed"
+    dump, restore = client_tools()
     subprocess.run([dump, "--format=custom", f"--file={archive}", live.unpooled], check=True)
     subprocess.run([restore, "--no-owner", f"--dbname={into.unpooled}", str(archive)], check=True)
+
+
+def test_databases_are_made_under_the_lock_every_worker_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An advisory lock is its database's alone, and a pytest-xdist worker's tests have a database
+    of their own: one made from there is made under the lock of the one every worker shares."""
+    held: list[int] = []
+
+    class Watched(Direct):
+        def all(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
+            if sql.startswith("CREATE DATABASE"):
+                locks = super().all(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+                    "WHERE l.locktype = 'advisory' AND l.granted AND l.pid = pg_backend_pid() "
+                    "AND l.objid::bigint = ? AND d.datname = ?",
+                    (_WORKER_DB_LOCK, urlsplit(_BASE_POSTGRES_URL).path.lstrip("/")),
+                )
+                held.append(locks[0][0])
+            return super().all(sql, params)
+
+    with fresh("postgres", tmp_path) as worker:
+        monkeypatch.setattr(sys.modules[__name__], "POSTGRES_URL", worker.unpooled)
+        monkeypatch.setattr(log_tables, "Direct", Watched)
+        with fresh("postgres", tmp_path) as made:
+            assert made.unpooled != worker.unpooled
+    assert held == [1]
+
+
+@pytest.mark.parametrize(
+    ("ci", "outcome"), [("", pytest.skip.Exception), ("true", pytest.fail.Exception)]
+)
+def test_missing_client_tools_skip_here_and_fail_in_ci(
+    ci: str, outcome: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI", ci)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(outcome, match="pg_dump and pg_restore"):
+        client_tools()
 
 
 @contextmanager

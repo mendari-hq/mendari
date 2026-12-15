@@ -129,7 +129,7 @@ With neither variable below set, the five trials run on SQLite and the other
 twelve cases are skipped. The PostgreSQL cases need `MENDARI_TEST_DATABASE_URL`,
 the PgBouncer cases both variables (the containers are in `CLAUDE.md`), and the
 registry trial on either needs `pg_dump` and `pg_restore` of the server's major
-version on the path.
+version on the path: without them it is skipped, and fails in CI.
 
 ```sh
 export MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test
@@ -138,7 +138,8 @@ GIT_NO_LAZY_FETCH=1 UV_OFFLINE=1 .venv/bin/python -m pytest -n0 -m older -p no:c
 ```
 
 Observed on one Mac, Python 3.12.12 and SQLite 3.50.4, on 2026-12-15: SQLite
-alone, 5 passed and 12 skipped; with both variables, 17 passed. CI's
+alone, 5 passed and 12 skipped; with both variables, 17 passed. The file's three
+tests of its own setup are besides (one needs PostgreSQL). CI's
 `older-releases` and `postgres-hosted` jobs set only the first variable, so they
 run the SQLite and direct PostgreSQL cases and skip the five PgBouncer trials
 and its cut commit.
