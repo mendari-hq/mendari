@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import closing, suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
+from datetime import datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from queue import Empty
@@ -18,19 +20,24 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from scripts import bench_mixed, bench_soak
 from starlette.testclient import httpx
 
 from mendari import AuditStore
-from tests.support import bench_data, bench_mounted
+from mendari.core import checkpoint
+from mendari.hub.registry import RegistryStore
+from tests.support import bench_data, bench_data_engine, bench_mounted
 from tests.support import e7_soak_driver as soak
 from tests.support.bench_data import JSON
-from tests.support.bench_scale_limits import Limits
+from tests.support.bench_scale_limits import Guard, Limits, Stopped
 from tests.support.child_env import measured
+from tests.support.e7_mixed_evidence import Effects
 from tests.support.e7_soak import Observation, Offer, Plan, Sample
 from tests.support.e7_soak_driver import Driven, Event, Inbox, drive
 from tests.support.e7_soak_plan import MINUTE, NS, Minute
 
 MIB = 1 << 20
+REAL_RSS = soak._rss  # the tests of the mixed control replace it
 SMALL = Fraction(5, 9)  # 20 requests a minute
 
 
@@ -206,6 +213,7 @@ def test_lost_replies_are_charged_whether_the_call_failed_or_never_ended() -> No
     assert (cells["scheduled"], cells["observed"], cells["useful"]) == (20, 19, 18)
     assert cells["outcome"] == cells["missing"] == 1
     assert {"missing", "outcome"} <= set(driven.score["failures"])
+    assert (driven.offered, driven.answered) == (100, 98)
     assert not driven.complete and "synthetic private" not in str(driven)
     with clock.moved:  # let the one worker still asleep end
         clock.at = clock_end
@@ -365,9 +373,30 @@ def clone(
         yield db
 
 
+def rows(clone: bench_mounted.Copy, sql: str, *arguments: object) -> list[tuple[object, ...]]:
+    with closing(sqlite3.connect(Path(clone.target).as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(sql, arguments).fetchall()
+
+
+def changed(clone: bench_mounted.Copy, sql: str, *arguments: object) -> int:
+    with closing(sqlite3.connect(clone.target)) as db, db:
+        return db.execute(sql, arguments).rowcount
+
+
 def test_a_development_run_keeps_the_mix_the_jobs_and_both_chains(
-    clone: bench_mounted.Copy, capsys: pytest.CaptureFixture[str]
+    clone: bench_mounted.Copy,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    ended = jobs_ended(monkeypatch)
+    inputs = "SELECT decision_id FROM decision_inputs"
+    days = timedelta(days=bench_data_engine.DAYS)
+    cut = max(datetime.fromisoformat(clone.fixture[p]["cut_utc"]) for p in bench_data.PROFILES)
+    old = set(rows(clone, inputs + " WHERE created_at < ?", (cut - days).isoformat()))
+    kept = set(rows(clone, inputs)) - old
+    recorded = set(rows(clone, "SELECT seq FROM audit_checkpoints"))
+    signed = set(rows(clone, "SELECT day FROM checkpoint_statements"))
+    assert old and kept
     # As fast as any machine could be found to be: the fixture's whole load, whose hot owner
     # decides more often than a person's allowance holds at once and so needs it to refill.
     made = soak.development(clone, Fraction(1000), 5, clock=Virtual())
@@ -376,20 +405,41 @@ def test_a_development_run_keeps_the_mix_the_jobs_and_both_chains(
     assert made["qualifying"] is made["observed_soak"] is False and made["reconciled"]
     assert made["offered"] == made["answered"] == made["counts"]["work"] == 300
     assert made["capacity"]["bounded_by_fixture"]
+    assert ended == [("integration", "retention", "checkpoint"), *[("integration",)] * 4]
     minutes = made["score"]["minutes"]
-    assert minutes[0]["jobs"] == ["integration", "retention", "checkpoint"]
     sizes = [m["sample"]["engine_events"] for m in minutes]
     assert sizes == sorted(sizes) and sizes[-1] > clone.fixture["engine"]["events"]
-    with closing(sqlite3.connect(Path(clone.target).as_uri() + "?mode=ro", uri=True)) as db:
-        swept = "SELECT count(*) FROM audit_events WHERE event = 'retention.purged'"
-        assert db.execute(swept).fetchone() == (1,)
+    # What each job left in the file, whatever it said of itself. Retention: one sweep, which
+    # removed exactly the inputs that were due.
+    swept = "SELECT count(*) FROM audit_events WHERE event = 'retention.purged'"
+    assert rows(clone, swept) == [(1,)]
+    left = set(rows(clone, inputs))
+    assert not old & left and kept <= left
+    # A checkpoint: one more, of an event of this run, and the day's statement, signed.
+    counts = made["counts"]
+    new = set(rows(clone, "SELECT seq FROM audit_checkpoints")) - recorded
+    assert [counts["engine_ready"] < seq < counts["engine_end"] for (seq,) in new] == [True]
+    ((day, seq, statement),) = (
+        row
+        for row in rows(clone, "SELECT day, seq, statement FROM checkpoint_statements")
+        if row[:1] not in signed
+    )
+    assert {(seq,)} == new and json.loads(str(statement))["date"] == day
+    key = clone.engine.signer("checkpoint").public_key()
+    assert checkpoint.problem(json.loads(str(statement)), key) is None
+    # Integration: both logs signed larger cuts between the first request and the last drain.
+    for prefix, profile in (("", "engine"), ("hub_", "registry")):
+        first, last = (counts[f"{profile}_{at}"] + 2 for at in ("ready", "end"))
+        grown = f"SELECT count(*) FROM {prefix}log_heads WHERE size > ? AND size < ?"
+        ((cuts,),) = rows(clone, grown, first, last)
+        assert isinstance(cuts, int) and cuts >= 3, profile
     text = bench_data.encoded(made).decode() + "".join(capsys.readouterr())
     for marker in ("E7-SYNTHETIC", "e7-00", "cookie", "user:", "request_id", clone.target):
         assert marker not in text
 
 
-def planted(clone: bench_mounted.Copy) -> JSON:
-    made = soak.development(clone, SMALL, 5, clock=Virtual(), jobs=False)
+def planted(clone: bench_mounted.Copy, *, jobs: bool = False) -> JSON:
+    made = soak.development(clone, SMALL, 5, clock=Virtual(), jobs=jobs)
     assert not made["checks_ok"] and not made["reconciled"]
     assert "unreconciled" in made["failures"]
     return made
@@ -433,14 +483,206 @@ def test_a_decision_lost_after_its_answer_fails_the_report(
     assert made["failures"] == ["unreconciled"] and made["score"]["checks_ok"]
 
 
+def jobs_ended(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Each minute's jobs as the witness was told them: the score keeps only the plan's."""
+    ended, sample = [], soak.Lane.sample
+
+    def told(
+        self: soak.Lane, minute: Minute, jobs: tuple[str, ...], violations: set[str]
+    ) -> Sample:
+        ended.append(jobs)
+        return sample(self, minute, jobs, violations)
+
+    monkeypatch.setattr(soak.Lane, "sample", told)
+    return ended
+
+
+def test_a_sweep_that_takes_another_input_than_the_one_due_is_a_failed_job(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    purge = AuditStore.purge
+
+    def wrong(self: AuditStore, days: int, **kwargs: object) -> JSON:
+        ends = "SELECT decision_id, created_at FROM decision_inputs ORDER BY created_at {} LIMIT 1"
+        ((due, old),), ((fresh, new),) = (rows(clone, ends.format(o)) for o in ("ASC", "DESC"))
+        # The same number go, and nothing overdue is left: only which one went is wrong.
+        for item, at in ((due, new), (fresh, old)):
+            redated = "UPDATE decision_inputs SET created_at = ? WHERE decision_id = ?"
+            assert changed(clone, redated, at, item) == 1
+        return purge(self, days, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditStore, "purge", wrong)
+    the_sweep_fails(clone, monkeypatch)
+
+
+def test_a_sweep_whose_event_names_another_decision_is_a_failed_job(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take = Effects.take
+
+    def misnamed(self: Effects, *kinds: str, registry: bool = False) -> list[JSON]:
+        found = take(self, *kinds, registry=registry)
+        for event in found:
+            if event["event"] == "input.purged":
+                event["decision_id"] = "0" * 12
+                break
+        return found
+
+    monkeypatch.setattr(Effects, "take", misnamed)
+    the_sweep_fails(clone, monkeypatch)
+
+
+def the_sweep_fails(clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch) -> None:
+    ended = jobs_ended(monkeypatch)
+    made = planted(clone, jobs=True)
+    assert "failed_job" in made["score"]["minutes"][0]["failures"]
+    assert ended[0] == ("integration", "checkpoint")
+
+
+@pytest.mark.parametrize("short", ["unsigned", "stale"])
+def test_a_checkpoint_not_signed_or_not_of_the_newest_head_is_a_failed_job(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch, short: str
+) -> None:
+    if short == "unsigned":
+        record = AuditStore.record_checkpoint
+        monkeypatch.setattr(
+            AuditStore, "record_checkpoint", lambda s, signer: {**record(s), "signed": None}
+        )
+    else:
+        monkeypatch.setattr(RegistryStore, "checkpoint", lambda s: {"head": "0" * 64})
+    ended = jobs_ended(monkeypatch)
+    made = soak.development(clone, SMALL, 5, clock=Virtual())
+    assert made["reconciled"] and made["failures"] == ["failed_job", "jobs"]
+    assert ended[0] == ("integration", "retention")
+
+
+# What each sample reads of the process and its files, against one lane at rest.
+
+
+@contextmanager
+def lane(clone: bench_mounted.Copy) -> Iterator[tuple[soak.Lane, Callable[[], Sample]]]:
+    """One declared decision behind the lane, sent at the end if the test did not."""
+    from tests.support.e7_mixed import mixed
+
+    clock = Virtual()
+    plan = small(clock, 5)
+    offer = next(o for o in plan.offers(0) if o.operation == "decision")
+    declared = replace(offer, due_ns=offer.due_ns - plan.start_ns)
+    with mixed(clone, [declared], clock_ns=clock.now) as trial:
+        made = soak.Lane(trial, clone, plan, clock)
+        with made.serving():
+            yield made, lambda: made.sample(plan.minute(0), (), set())
+            if trial._offers:
+                made.dispatch(offer)
+            made.finish()
+
+
+def test_a_sample_at_rest_is_clean_and_carries_the_process_own_memory(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with lane(clone) as (_, sample):
+        rest = sample()
+        assert (rest.backlog, rest.leaked_connections, rest.abandoned_leases) == (0, 0, 0)
+        assert rest.violations == ()
+        monkeypatch.setattr(soak, "_rss", lambda: 300 * MIB)
+        assert sample().rss_bytes == sample().peak_bytes == (300 * MIB,)
+        monkeypatch.setattr(soak, "peak_bytes", lambda: 400 * MIB)
+        assert (sample().rss_bytes, sample().peak_bytes) == ((300 * MIB,), (400 * MIB,))
+
+
+def test_the_resident_size_is_this_process_own_in_bytes() -> None:
+    now = REAL_RSS()
+    # The counters a kernel answers from may trail each other a little. Never by a tenth.
+    assert 4 * MIB < now < bench_data.peak_bytes() * 11 // 10
+
+
+def test_an_event_no_log_has_signed_yet_is_backlog_until_integration(
+    clone: bench_mounted.Copy,
+) -> None:
+    with lane(clone) as (made, sample):
+        before = sample()
+        (declared,) = made.trial._offers
+        made.dispatch(replace(declared, due_ns=declared.due_ns + made.plan.start_ns))
+        after = sample()
+        assert after.engine_events - before.engine_events == after.backlog == 1
+        made.job("integration", made.plan.minute(0))
+        assert sample().backlog == 0
+
+
+def test_handles_on_the_database_beyond_what_the_pools_keep_are_leaks(
+    clone: bench_mounted.Copy,
+) -> None:
+    with lane(clone) as (made, sample):
+        assert 0 < soak._descriptors().count(made.database) <= made.kept
+        with closing_all() as held:
+            # Counted, not computed: SQLite gives a new handle a descriptor a closed one left.
+            while soak._descriptors().count(made.database) < made.kept + 2:
+                assert len(held) < made.kept + 2
+                held.append(sqlite3.connect(clone.target))
+                held[-1].execute("SELECT count(*) FROM hub_sites").fetchone()
+            assert sample().leaked_connections == 2
+
+
+@contextmanager
+def closing_all() -> Iterator[list[sqlite3.Connection]]:
+    held: list[sqlite3.Connection] = []
+    try:
+        yield held
+    finally:
+        for connection in held:
+            connection.close()
+
+
+def test_a_reservation_nobody_ends_is_an_abandoned_lease(clone: bench_mounted.Copy) -> None:
+    with lane(clone) as (_, sample):
+        names = [str(row[1]) for row in rows(clone, "PRAGMA table_info(idempotency_keys)")]
+        copied = ", ".join("'planted'" if n == "key_hash" else n for n in names)
+        plant = (
+            f"INSERT INTO idempotency_keys ({', '.join(names)}) SELECT {copied} "
+            "FROM idempotency_keys WHERE state = 'reserved' LIMIT 1"
+        )
+        assert changed(clone, plant) == 1
+        assert sample().abandoned_leases == 1
+        assert changed(clone, "DELETE FROM idempotency_keys WHERE key_hash = 'planted'") == 1
+        assert sample().abandoned_leases == 0
+
+
+@pytest.mark.parametrize(
+    ("limits", "violation"),
+    [(Limits(1024, 1, 1, 120), "scratch"), (Limits(1024, 256, 2**30, 120), "disk")],
+)
+def test_files_or_a_disk_past_their_limit_are_violations(
+    clone: bench_mounted.Copy, limits: Limits, violation: str
+) -> None:
+    with lane(clone) as (made, sample):
+        made.clone = replace(clone, guard=Guard(clone.guard.root, limits))
+        assert sample().violations == (violation,)
+
+
+def test_descriptors_far_beyond_those_at_the_start_are_a_violation(
+    clone: bench_mounted.Copy,
+) -> None:
+    with lane(clone) as (_, sample):
+        held = [os.open(os.devnull, os.O_RDONLY) for _ in range(soak.DESCRIPTORS + 16)]
+        try:
+            assert sample().violations == ("descriptors",)
+        finally:
+            for descriptor in held:
+                os.close(descriptor)
+        assert sample().violations == ()
+
+
+class Ticks(Virtual):
+    """Each reading is a millisecond after the one before."""
+
+    def now(self) -> int:
+        self.at += NS // 1000
+        return self.at
+
+
 def test_the_unpaced_control_gives_an_exact_rate_and_its_own_evidence(
     clone: bench_mounted.Copy,
 ) -> None:
-    class Ticks(Virtual):
-        def now(self) -> int:
-            self.at += NS // 1000
-            return self.at
-
     rate, control = soak.measure(clone, Ticks())
     # Three readings a request: the trial's own two, and the one after its evidence.
     assert isinstance(rate, Fraction) and rate == Fraction(1000, 3)
@@ -485,3 +727,165 @@ def test_the_command_refuses_before_creating_anything(
     assert result.returncode and result.stdout == ""
     assert result.stderr.strip() in ("soak trial refused", "soak trial incomplete")
     assert not list(tmp_path.iterdir())
+
+
+def refused(reason: str, minutes: int = 5, seconds: int = 420, seed: int = 41) -> None:
+    with pytest.raises(ValueError, match=reason):
+        bench_soak.run(Limits(1024, 128, 256, seconds), minutes, seed, True)
+
+
+def test_each_refusal_of_the_command_stands_on_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith(bench_data.SETTINGS):
+            monkeypatch.delenv(name)
+    clean = ("0" * 40, False)
+    monkeypatch.setattr(bench_mounted, "_checkout", lambda: clean)
+
+    def reached(*_: object, **__: object) -> None:
+        raise ValueError("reached the fixture")
+
+    monkeypatch.setattr(bench_mounted, "prepare", reached)
+    refused("reached the fixture")
+    refused("reached the fixture", 10, 660)
+    refused("needs the paced minutes", 10, 659)
+    refused("needs the paced minutes", 5, 359)
+    refused("invalid development run", 15, 5000)
+    refused("invalid development run", seed=42)
+    for setting in ("DATABASE_URL", "MENDARI_DB"):
+        with monkeypatch.context() as inherited:
+            inherited.setenv(setting, "synthetic-private-setting")
+            refused("inherited settings")
+    monkeypatch.setattr(bench_mounted, "_checkout", lambda: ("0" * 40, True))
+    refused("a clean revision")
+
+
+@pytest.fixture
+def command(
+    mounted: bench_mounted.Prepared, monkeypatch: pytest.MonkeyPatch
+) -> bench_mounted.Prepared:
+    """The command's own code on this module's fixture, from a checkout said to be clean."""
+    for name in list(os.environ):
+        if name.startswith(bench_data.SETTINGS):
+            monkeypatch.delenv(name)
+    commit = bench_mounted._checkout()[0]
+    monkeypatch.setattr(bench_mounted, "_checkout", lambda: (commit, False))
+
+    @contextmanager
+    def prepare(
+        recipe: bench_mounted.Recipe, backend: str, *, limits: Limits
+    ) -> Iterator[bench_mounted.Prepared]:
+        assert (recipe, backend) == (mounted.recipe, "sqlite")
+        yield mounted
+
+    monkeypatch.setattr(bench_mounted, "prepare", prepare)
+    return mounted
+
+
+def test_a_fresh_worker_measures_the_capacity_and_a_failed_one_is_no_report(
+    command: bench_mounted.Prepared,
+) -> None:
+    # The real interpreter, pipe, network ban and limits. Its rate is this machine's: any will do.
+    source = bench_soak._code()
+    made = bench_soak._stage(command, source, {"stage": "capacity"})
+    assert set(made) == {"capacity", "control", "peak_rss_bytes"}
+    assert Fraction(*made["capacity"]) > 0 and made["peak_rss_bytes"] > MIB
+    assert made["control"]["counts"]["work"] == 100
+    with pytest.raises(Stopped, match="request-worker"):
+        bench_soak._stage(command, source, {"stage": "paced", "capacity": [1, 1], "minutes": 7})
+    with pytest.raises(Stopped, match="request-worker"):
+        bench_soak._stage(command, "0" * 64, {"stage": "capacity"})
+
+
+class InProcess:
+    """`Guard.run` with the worker's code in this process, on a clock that waits for nobody."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, clocks: Sequence[Virtual]):
+        self.patch, self.clocks = monkeypatch, iter(clocks)
+        self.requests: list[JSON] = []
+
+    def __call__(self, guard: Guard, args: Sequence[str], **given: object) -> bytes:
+        raw, env = given["request"], given["env"]
+        assert args[0] == sys.executable and isinstance(raw, bytes) and isinstance(env, dict)
+        self.requests.append(json.loads(raw))
+        clock = next(self.clocks)
+        with self.patch.context() as worker:
+            worker.setenv("TMPDIR", env["TMPDIR"])
+            worker.setattr(soak, "Monotonic", lambda: clock)
+            # A fresh worker's memory is what is judged, not the suite's.
+            worker.setattr(soak, "_rss", lambda: 100 * MIB)
+            for module in (soak, bench_data):
+                worker.setattr(module, "peak_bytes", lambda: 100 * MIB)
+            return bench_data.encoded(bench_soak._observe(json.loads(raw)))
+
+
+def test_the_command_measures_then_paces_and_prints_one_report(
+    command: bench_mounted.Prepared,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    worker = InProcess(monkeypatch, [Ticks(), Virtual()])
+    started = Guard.run
+
+    def run(guard: Guard, args: Sequence[str], **given: object) -> bytes:
+        if args[-1] == bench_soak.WORKER:
+            return worker(guard, args, **given)
+        return started(guard, args, **given)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Guard, "run", run)
+    monkeypatch.setattr(sys, "argv", ["bench_soak.py", "--minutes", "5", *LIMITS])
+    with pytest.raises(SystemExit) as ended:
+        bench_soak.main()
+    out, err = capsys.readouterr()
+    made = json.loads(out)
+    assert made["checks_ok"], made["failures"]
+    assert ended.value.code == 0 and not err and out.count("\n") == 1
+    first, second = worker.requests
+    assert first["stage"] == "capacity" and second["stage"] == "paced"
+    # The measured rate, exactly, is what the second stage was given and what the report says.
+    assert second["capacity"] == made["capacity"]["measured"] == [1000, 3]
+    assert (second["minutes"], second["seed"], second["jobs"]) == (5, 41, True)
+    assert made["offered"] == made["answered"] == soak.MOST_OFFERS and made["reconciled"]
+    assert made["control"]["counts"]["work"] == 100
+    assert made["qualifying"] is made["observed_soak"] is False
+    assert made["revision"] == bench_mounted._checkout()[0]
+    assert made["source"] == bench_soak._code()
+    assert made["limits"]["worker_seconds"] == 420 and made["peak_rss_bytes"] == 100 * MIB
+    assert len(out) < bench_soak.MAX_BYTES
+
+
+def test_a_report_whose_checks_failed_is_printed_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    given: list[object] = []
+
+    def run(*arguments: object) -> JSON:
+        given.extend(arguments)
+        return {"checks_ok": False}
+
+    monkeypatch.setattr(bench_soak, "run", run)
+    options = ["--minutes", "10", "--seed", "4101", "--jobs", "off", *LIMITS]
+    monkeypatch.setattr(sys, "argv", ["bench_soak.py", *options])
+    with pytest.raises(SystemExit) as ended:
+        bench_soak.main()
+    assert ended.value.code == 1 and json.loads(capsys.readouterr().out) == {"checks_ok": False}
+    assert given == [Limits(1024, 128, 256, 420), 10, 4101, False]
+
+
+@pytest.mark.parametrize("changed_file", ["database", "witness"])
+def test_a_worker_refuses_a_copy_changed_since_its_parent_checked_it(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch, changed_file: str
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(clone.guard.root))
+    request = {
+        "fixture": clone.fixture,
+        "checks": clone.checks,
+        "database": bench_mixed._digest(Path(clone.target)),
+        "witness": bench_mixed._digest(clone.queue),
+        "source": bench_soak._code(),
+        "limits": {"rss_mib": 1024, "scratch_mib": 256, "reserve_mib": 128, "worker_seconds": 120},
+    }
+    assert bench_soak._borrow(request).target == clone.target
+    with Path(clone.target if changed_file == "database" else clone.queue).open("ab") as file:
+        file.write(b"\n")
+    with pytest.raises(ValueError, match="changed mounted worker input"):
+        bench_soak._borrow(request)

@@ -181,7 +181,8 @@ class _Run:
             return
         self.out[event.minute] -= 1
         if event.observation is not None:
-            self.answered += 1
+            # Status 0 is a call that failed: charged by the scorer, and no answer.
+            self.answered += event.observation.status != 0
             self.score.observe(event.observation)
 
     def limit(self) -> int:

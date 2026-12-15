@@ -184,6 +184,8 @@ Know these limits before reading a report.
   the process began. No trend is judged under sixty steady minutes.
 - No fault, rotation, verification under load or burst falls in ten minutes,
   and the driver injects none. A longer plan would fail for them.
+- `offered` counts what was sent and `answered` what came back with a status.
+  A call that failed is offered, never answered, and the scorer charges it.
 - `qualifying` is always false. `observed_soak` is false in every
   development run. Only a whole profile on the real clock could set it.
 
@@ -192,7 +194,10 @@ average was 53 to 76 with other builds, sent and answered all 300 offers and
 reconciled 2,230 engine and 215 registry events. Its `checks_ok` was
 **false**: offers left late in three of five minutes (`lag`) and the slowest
 queue read took 634 ms beside the first minute's jobs (`queue_p99`). A quiet machine has
-not been tried.
+not been tried, so **no real-time run has passed**. The tests' passing run is
+on a virtual clock that stands still during a request, where neither lag nor
+latency can fail: it shows the mix, the jobs' durable effects, the samples and
+the command's two stages, and no speed.
 
 ## Evidence still needed
 
