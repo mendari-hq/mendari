@@ -9,8 +9,9 @@ candidate) and runs the whole stack with Docker, about twenty minutes. Every per
 namespace in it is synthetic, and its project, subnet and ports are its own.
 
 - **The pins are the releases'.** The digest each tag serves anyone is the one pinned here, and
-  where cosign is installed the signature and the provenance on it are `release.yml`'s at that
-  tag (`scripts/verify_release.py`, the identity it holds every release to).
+  the signature and the provenance on it are `release.yml`'s at that tag
+  (`scripts/verify_release.py`, the identity it holds every release to). Without cosign that
+  second check is skipped, and says so.
 - **0.5.1, there and back.** The same marks and retry protocol: the release writes, the candidate
   writes, the release resumes. Both sets of work persist, with no restore.
 - **0.5.1, cut.** The command is killed before and after each durable step, and run again.
@@ -77,7 +78,8 @@ RESTORED = "restored from a backup"
 LISTED = "SELECT count(*) FROM"
 
 
-def test_each_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
+def verifier(version: str, work: Path) -> Any:
+    """The release check's own reader (`scripts/verify_release.py`), for one release."""
     spec = importlib.util.spec_from_file_location(
         "verify_release", ROOT / "scripts" / "verify_release.py"
     )
@@ -85,14 +87,31 @@ def test_each_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
     script = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = script  # its dataclasses look their module up
     spec.loader.exec_module(script)
+    return script.Verifier(version=version, work=work)
+
+
+def test_each_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
     for version, digest in PUBLISHED.items():
-        release = script.Verifier(version=version, work=tmp_path)
+        release = verifier(version, tmp_path)
         image = release.image("mendari-engine")
         assert image == ENGINE
         assert digest in release.index(image, release.tag)
-        if shutil.which("cosign") is not None:
-            assert release.signer in release.signature(image, release.tag)
-            assert release.signer in release.attested(image, release.tag)
+    report("the pins", digests=PUBLISHED)
+
+
+@pytest.mark.skipif(
+    shutil.which("cosign") is None,
+    reason="cosign is not installed: no signature or provenance was checked",
+)
+def test_each_pin_is_signed_by_its_release(tmp_path: Path) -> None:
+    for version, digest in PUBLISHED.items():
+        release = verifier(version, tmp_path)
+        image = release.image("mendari-engine")
+        # What cosign is asked about is the digest this index gives.
+        assert digest in release.index(image, release.tag)
+        assert release.signer in release.signature(image, release.tag)
+        assert release.signer in release.attested(image, release.tag)
+    report("the pins' signatures and provenance", verified=sorted(PUBLISHED))
 
 
 # -- the install, and how its command is cut -------------------------------------------------------
@@ -469,14 +488,21 @@ def test_an_upgrade_in_place_cut_at_each_durable_step_finishes_when_run_again(
         assert not site.pending() and site.marks() == marks
         assert len(site.backups()) == backups + ((when, step) != cuts[0][:2])
         persists(site, operator, hold, work)
-    # The image is recorded and the one before still serves: the same command finishes it.
+    # The image is recorded and the one before still serves: the same command finishes it, and
+    # what does not finish it names what does.
+    for command in ((*upgrade, "--check"), ("rollback",)):
+        assert "./mendari-site start" in site.refused(*command), command
     told = site.done(*upgrade)
     assert f"{candidate} is recorded, and {RELEASED} still serves: starting the one recorded" in (
         told
     )
     site.serves_on(candidate)
     persists(site, operator, hold, work)
-    site.done("rollback")
+    # The way back cut at the same point: run again it names `start`, which finishes it.
+    site.cut("after", switch, "rollback")
+    assert site.recorded() == RELEASED and site.engine_image() == candidate and site.serves()
+    assert "./mendari-site start" in site.refused("rollback")
+    site.done("start")
     site.serves_on(RELEASED)
     # Cut once the new version was asked to start: what is left is only to see that it serves.
     site.cut("after", "up -d --remove-orphans", *upgrade)
@@ -492,7 +518,8 @@ def test_an_upgrade_in_place_cut_at_each_durable_step_finishes_when_run_again(
         source=RELEASED,
         target=candidate,
         marks=marks,
-        cuts=[f"{when} {step}" for when, step, _ in cuts] + ["after up"],
+        cuts=[f"{when} {step}" for when, step, _ in cuts]
+        + [f"after {switch} (rollback)", "after up"],
         events=verified["events"],
     )
 
@@ -618,7 +645,9 @@ def test_a_cutover_cut_at_each_durable_step_is_never_mixed_and_finishes_once(
         ("before", switch, newer, OLDER),
         ("after", switch, newer, candidate),
     ]
-    pinned = ""
+    # The transaction that wrote the registry's mark: another migration would write it again.
+    marked_by = "SELECT xmin FROM hub_meta WHERE key = 'schema'"
+    pinned = migration = ""
     with watched(site) as outage:
         for at, (when, step, registry, recorded) in enumerate(cuts):
             site.cut(when, step, *(resume if at else first))
@@ -638,6 +667,7 @@ def test_a_cutover_cut_at_each_durable_step_is_never_mixed_and_finishes_once(
                 pinned = pinned or site.note()["backup"]
                 assert site.note()["backup"] == pinned and pinned in site.backups(), where
             if registry == newer:
+                migration = migration or site.sql(marked_by)
                 # 0.5.0, started by hand here, is refused and leaves nothing.
                 events = site.sql(f"{LISTED} hub_events")
                 stale = site.with_image(OLDER, claim.format("stale"))
@@ -649,12 +679,12 @@ def test_a_cutover_cut_at_each_durable_step_is_never_mixed_and_finishes_once(
         assert site.running() - {"postgres"} == set()
         told = site.done(*first)
         assert f"Already on {candidate}, which is not serving: starting it." in told
-    assert "migrated from" not in told  # it had been, once
     site.serves_on(candidate)
     assert "Nothing to do" in site.done(*first)
     assert site.note()["backup"] == pinned
     assert site.marks() == (engine, newer) and site.sql(f"{LISTED} hub_events") == claims
-    assert site.sql("SELECT count(*) FROM hub_log_leaves WHERE leaf = 0") == "1"  # opened once
+    assert migration and site.sql(marked_by) == migration  # migrated once, by the cut command
+    assert site.sql("SELECT count(*) FROM hub_log_leaves WHERE leaf = 0") == "1"  # its log is open
     operator = site.sign_in(ADA)
     persists(site, operator, hold, work)
     verified = persists(site, operator, hold, work, write(operator, "after"))

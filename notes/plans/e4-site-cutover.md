@@ -50,6 +50,8 @@ passed in 18.6 minutes:
 
 Each published digest is the one its tag serves with no sign-in. cosign 3.1.6
 verified the signature and provenance on both for `release.yml` at that tag.
+That check is a test of its own, skipped with its reason where cosign is not
+installed.
 
 | Transition | Marks | Front down | Refused | Result |
 |---|---|---|---|---|
@@ -79,6 +81,14 @@ and before its start left the old image serving. The same command then refused,
 and named no way on (`start` was one). It now starts the recorded image when the
 image before it is the one running, both open the stores and both use the same retry
 protocol. Any other mismatch is still refused.
+
+Only that command finishes it. In the same state `upgrade --check`, an upgrade to
+a third image and `rollback` still refuse, and name `./mendari-site start`. So does
+a `rollback` in place run again after a cut at the same point: there a second
+`rollback` would mean the newer image, so `start` is what finishes it.
+The two rehearsals with cuts were run again with Docker on 2026-12-15 with these
+cases and passed. The one across a migration also found the registry's mark still
+written by the transaction of the cut command, so no resumption migrated again.
 
 Not rehearsed here: a kill while a container is in the middle of its step, host
 or Docker failure, a host with a signed registry, amd64, and a candidate with

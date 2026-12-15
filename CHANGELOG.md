@@ -28,7 +28,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   `.env` named the new image and before it started, `./mendari-site upgrade`
   refused to go on while the image before still served. Run again, it now
   starts the recorded image, when that one opens both stores and the two
-  share one retry protocol.
+  share one retry protocol. In that state `upgrade --check` and `rollback`
+  still refuse, and now name `./mendari-site start`, which finishes it.
 
 ## 0.5.1
 

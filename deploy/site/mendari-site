@@ -348,8 +348,12 @@ preflight() {
     if has_database; then
         existing=yes
         need_database
-        engine_matches "$current_id" optional ||
+        if ! engine_matches "$current_id" optional; then
+            if cut_before_start; then
+                die "$current is recorded, and $previous still serves: the switch was cut before its start. Finish it with ./mendari-site start. Nothing was changed."
+            fi
             die "the running engine could not be matched to the installed image. Pause admission and check the deployment before switching."
+        fi
         opens_with "$current"
         database=$db_id
         before_marks=$supported
@@ -876,7 +880,7 @@ expect_marks() {
     [ "$db_id" = "$database" ] && [ "$observed" = "$2" ] && [ "$supported" = "$3" ] && same_logs
 }
 
-# Whether an upgrade in place to $image was cut once it was recorded and before it was started:
+# Whether a switch in place to $current was cut once it was recorded and before it was started:
 # the image before it still runs, and each opens both stores and reads the other's retry records.
 cut_before_start() {
     previous=$(setting MENDARI_IMAGE_PREVIOUS)
@@ -885,7 +889,7 @@ cut_before_start() {
     opens_with "$previous"
     [ "$verdict" = same ] || return 1
     previous_retries=$retries
-    opens_with "$image"
+    opens_with "$current"
     [ "$verdict" = same ] && [ "$retries" = "$previous_retries" ]
 }
 
