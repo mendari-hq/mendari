@@ -120,6 +120,10 @@ export function fromBase64(value: string): Bytes {
   return fromDigits(value.slice(0, value.length - padding), BASE64_VALUES);
 }
 
+/** With no padding. */
+export const toBase64Url = (bytes: Uint8Array): string =>
+  toBase64(bytes).replace(/=+$/, "").replaceAll("+", "-").replaceAll("/", "_");
+
 export const fromBase64Url = (value: string): Bytes => fromDigits(value, BASE64_URL_VALUES);
 
 /** `bytes`, where they are as many as they must be. */

@@ -2,8 +2,8 @@
 // Files on disk, and an export directory among them. In Node only. Whoever made the files may be who
 // is checked: nothing is read that is no regular file, nor more of one than its check needs.
 import { constants } from "node:fs";
-import { type FileHandle, open, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { type FileHandle, lstat, open, rename, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import type { Bytes } from "./bytes.js";
 import type { ExportFiles } from "./directory.js";
@@ -75,3 +75,40 @@ export const directoryFiles = (folder: string): ExportFiles => ({
   read: (path, most) => readRegular(join(folder, path), most),
   parts: (path) => partsOf(join(folder, path)),
 });
+
+/** Whether nothing at all is at `path`: a link that leads nowhere is something. */
+export async function isAbsent(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+/** Writes a file whole or not at all: beside its name, on stable storage, then renamed over it. Its
+ * owner alone may read it. */
+export async function writeWhole(path: string, bytes: Uint8Array): Promise<void> {
+  const folder = dirname(path);
+  const beside = join(folder, `.${basename(path)}.${crypto.randomUUID()}`);
+  const file = await open(beside, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(bytes);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(beside, path);
+  } catch (error) {
+    await unlink(beside).catch(() => undefined); // what went wrong is `error`
+    throw error;
+  }
+  const held = await open(folder, constants.O_RDONLY);
+  try {
+    await held.sync();
+  } finally {
+    await held.close();
+  }
+}

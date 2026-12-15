@@ -5,13 +5,13 @@ import { Refused } from "./refused.js";
 
 const HASH = 32;
 const MAX_INCLUSION = 63;
-const MAX_CONSISTENCY = 64;
+export const MAX_CONSISTENCY = 64;
 const BATCH = 1_024;
 const LEAF = Uint8Array.of(0);
 const NODE = Uint8Array.of(1);
 
 export const leafHash = (entry: Uint8Array): Promise<Bytes> => H(LEAF, entry);
-const nodeHash = (left: Uint8Array, right: Uint8Array): Promise<Bytes> => H(NODE, left, right);
+export const nodeHash = (left: Uint8Array, right: Uint8Array): Promise<Bytes> => H(NODE, left, right);
 
 /** A tree's complete subtrees: level `h` holds the root of each whole run of 2^h leaves. Any
  * size's root is the fold of at most one node a level. */

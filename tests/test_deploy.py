@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -2934,3 +2935,78 @@ def test_the_release_keys_settings_are_in_both_settings_tables() -> None:
     first = f"| `{settings.RELEASE_KEY}`"
     (row,) = [line for line in install.splitlines() if line.startswith(first)]
     assert all(f"`{name}`" in row for name in names)
+
+
+HEAD_NOTE = "log.example/a\n7\nAAAA\ntime 1\n\n-- log.example/a AAAA\n"
+
+
+@posix
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed here")
+@pytest.mark.parametrize(
+    ("head", "note", "asked"),
+    [
+        (json.dumps({"note": HEAD_NOTE}), HEAD_NOTE, ["from=5&to=7", "from=6&to=7"]),
+        # No head at all: the one way the follower is given none.
+        (None, None, ["from=5&to=6"]),
+        # Answers that are no head: `follow` is given each, to refuse, and the export.
+        ("<html>maintenance</html>", "", ["from=5&to=6"]),
+        ("", "", ["from=5&to=6"]),
+        ("[]", "", ["from=5&to=6"]),
+        ("{}", "null", ["from=5&to=6"]),
+        # A second line that is no size goes neither into arithmetic nor into an address.
+        *(
+            (json.dumps({"note": f"o\n{size}\n"}), f"o\n{size}\n", ["from=5&to=6"])
+            for size in ("[1-9]", "{8,9}", "8&to=9", "-1", "08", "9" * 19, "x[$(touch ran)]")
+        ),
+    ],
+)
+def test_the_documented_follower_checks_the_export_whatever_the_engine_answers(
+    tmp_path: Path, head: str | None, note: str | None, asked: list[str]
+) -> None:
+    """The guide's follower (docs/operations/log-export.md), with `curl` and `node` stand-ins: an
+    engine cannot put off the export's check by what it serves as its head."""
+    text = (ROOT / "docs" / "operations" / "log-export.md").read_text()
+    part = text.split("## Following a log from outside", 1)[1]
+    found = re.search(r"```bash\n(#!/bin/sh\n.*?)```", part, re.S)
+    assert found is not None, "the follower's script is in the guide"
+    folder, tools, answers = (tmp_path / name for name in ("follow", "tools", "answers"))
+    for made in (folder, tools, answers):
+        made.mkdir()
+    assert "cd /srv/mendari-follow\n" in found.group(1)
+    script = found.group(1).replace("cd /srv/mendari-follow", f"cd {shlex.quote(str(folder))}")
+    (folder / "kept.txt").write_text("5\n")
+    if head is not None:
+        (answers / "head").write_text(head)
+    (answers / "keys").write_text("{}")
+    (answers / "checkpoint").write_text(HEAD_NOTE.replace("\n7\n", "\n6\n"))
+    (answers / "log-keys.json").write_text("{}")
+    # curl: the answer named as the address's last part, or its exit for a refused request.
+    (tools / "curl").write_text(
+        '#!/bin/sh\nfor url; do :; done\necho "$url" >>"$ASKED"\n'
+        'cat "$ANSWERS/${url##*/}" 2>/dev/null || exit 22\n'
+    )
+    (tools / "node").write_text('#!/bin/sh\necho "$*" >"$FOLLOWED"\nprintf "valid\\nkept: 6\\n"\n')
+    for tool in ("curl", "node"):
+        (tools / tool).chmod(0o755)
+    environment = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "ASKED": str(tmp_path / "asked"),
+        "ANSWERS": str(answers),
+        "FOLLOWED": str(tmp_path / "followed"),
+    }
+    run = subprocess.run(
+        ["sh", "-c", script], env=environment, capture_output=True, text=True, check=False
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == "valid\nkept: 6\n"
+    assert "integer" not in run.stderr and "number" not in run.stderr
+    followed = (tmp_path / "followed").read_text()
+    assert "--export new/export --export-proof new/export-proof" in followed
+    assert ("--head new/head --proof new/proof" in followed) == (note is not None)
+    if note is not None:
+        assert (folder / "new" / "head").read_text() == note
+    requests = (tmp_path / "asked").read_text().splitlines()
+    proofs = [url.split("?", 1)[1] for url in requests if "/proof/consistency?" in url]
+    assert proofs == asked
+    assert (folder / "kept.txt").read_text() == "6\n"
+    assert not (folder / "ran").exists()

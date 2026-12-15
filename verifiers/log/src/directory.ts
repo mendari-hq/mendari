@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sections 8 and 10.4: a whole log, from an export directory and its trust entry alone.
-import { type Bytes, copyOf, equal, joined } from "./bytes.js";
+import { type Bytes, copyOf, equal, joined, whole } from "./bytes.js";
 import { asObject, asString, onlyMembers, parseJson } from "./json.js";
 import {
   type Head,
@@ -13,10 +13,11 @@ import {
   verifyLogKeys,
 } from "./keys.js";
 import { type BridgeLeaf, decodeLeaf, type Leaf, type LogKind } from "./leaf.js";
+import { parseNote } from "./note.js";
 import { recallsHash, recallText, versionParts } from "./recalls.js";
 import { Refused } from "./refused.js";
 import { ms } from "./time.js";
-import { leafHash, Tree } from "./tree.js";
+import { leafHash, nodeHash, Tree } from "./tree.js";
 
 const HASH = 32;
 const TILE = 256n;
@@ -299,6 +300,67 @@ async function checkCovered(heads: readonly Head[], { times, recalls }: Walked):
           .sort(),
       );
     if (!equal(hash, head.recalls)) throw new Refused("recalls", head.size);
+  }
+}
+
+/** The largest power of two smaller than `width`, and its exponent. */
+function splitOf(width: bigint): { readonly k: bigint; readonly height: number } {
+  const height = (width - 1n).toString(2).length - 1;
+  return { k: 1n << BigInt(height), height };
+}
+
+/** The consistency proof (section 6.4) from the first `first` leaves to the `size` a directory's
+ * tiles are of, reading no tile it does not need. Nothing is checked here: the proof is, against two
+ * signed roots. Refused where a tile is not there. */
+async function proofFrom(files: ExportFiles, first: bigint, size: bigint): Promise<Bytes[]> {
+  /** The root of 2^`height` leaves, the `i`th such run: of some hashes of one tile. */
+  const node = async (height: number, i: bigint): Promise<Bytes> => {
+    const level = Math.floor(height / 8);
+    const count = 1n << BigInt(height % 8);
+    const n = (i * count) / TILE;
+    const total = size >> BigInt(8 * level);
+    const length = widthOf(n, total) * HASH;
+    const tile = await files.read(tilePath(`${level}`, n, total), length);
+    if (tile === null || tile.length !== length) throw new Refused("tiles");
+    const start = Number((i * count) % TILE) * HASH;
+    return (await Tree.of(tile.slice(start, start + Number(count) * HASH))).root(count);
+  };
+  const rootOf = async (start: bigint, end: bigint): Promise<Bytes> => {
+    const width = end - start;
+    if (width === 1n) return node(0, start);
+    const { k, height } = splitOf(width);
+    if (2n * k === width) return node(height + 1, start / width);
+    return nodeHash(await rootOf(start, start + k), await rootOf(start + k, end));
+  };
+  const proof = async (
+    m: bigint,
+    start: bigint,
+    end: bigint,
+    isWhole: boolean,
+  ): Promise<Bytes[]> => {
+    if (m === end - start) return isWhole ? [] : [await rootOf(start, end)];
+    const { k } = splitOf(end - start);
+    const middle = start + k;
+    return m <= k
+      ? [...(await proof(m, start, middle, isWhole)), await rootOf(middle, end)]
+      : [...(await proof(m - k, middle, end, false)), await rootOf(start, middle)];
+  };
+  return proof(first, 0n, size, true);
+}
+
+/** The proof from a head of `kept` leaves to a directory's `checkpoint`, made from its tiles. Empty
+ * where they make none: the checkpoint is no larger, or is no head, or a tile is not there. */
+export async function exportedProof(
+  files: ExportFiles,
+  checkpoint: Uint8Array,
+  kept: bigint,
+): Promise<readonly Bytes[]> {
+  try {
+    const size = whole(parseNote(checkpoint).text.split("\n")[1] ?? "", 1n);
+    return size > kept ? await proofFrom(files, kept, size) : [];
+  } catch (error) {
+    if (error instanceof Refused) return [];
+    throw error;
   }
 }
 
