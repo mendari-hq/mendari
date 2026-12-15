@@ -189,7 +189,7 @@ jobs:
         run: >-
           uv run pytest -n auto
           tests/test_round_trips.py tests/test_lock_ratchet.py tests/test_delay_proxy.py
-          tests/test_bench_chain.py
+          tests/test_bench_chain.py tests/test_e7_head_trial.py
       - name: Decisions a second with the database 1 and 5 ms away, straight and through the pooler
         run: >-
           uv run python scripts/bench_chain.py

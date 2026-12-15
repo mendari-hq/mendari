@@ -1081,6 +1081,26 @@ No plan item can be closed merely by changing a reason string.
   path) on a quiet machine, SQLite and Postgres direct and pooled at 0, 1 and
   5 ms. Report throughput, p50, statement counts, lock time, key storage
   per request and purge cost. Explain each baseline change from a run.
+  The keyed path is `--keyed` (2026-12-15). It measures each setting again on a
+  database and servers of its own, a fresh UUID key on every decision, and writes
+  `keyed` beside the unkeyed figures, which it leaves as they were:
+
+  ```sh
+  # SQLite alone, then Postgres direct and pooled at 0, 1 and 5 ms (CLAUDE.md has
+  # the two containers). Replays are timed apart and must add no provider call.
+  uv run python scripts/bench_chain.py --database-url '' --sqlite --keyed --runs 5 --json keyed-sqlite.json
+  uv run python scripts/bench_chain.py --keyed --replays 20 --runs 5 --json keyed-postgres.json
+  ```
+
+  `keyed` holds decisions a second, p50 and p95, a decision's round trips and its
+  statements under the lock, the lock's hold and wait, the key rows and bytes a
+  request, one whole purge batch and the replays. `--check` reads it only where a
+  baseline has it, and neither kept baseline does. `tests/test_bench_chain_keyed.py`
+  runs it small on both stores. **No quiet-machine run has been taken**, so this
+  bullet's measurement is still owed. The one full Postgres run made here was on
+  a host at load 20 to 108 and gives counts only: 18 round trips for a keyed
+  decision against 13 without a key, one statement under the lock for both,
+  one key row of 344 bytes a request.
 * Finish with the full SQLite, Postgres and browser suites, older-release
   jobs, documentation examples, vocabulary, public tree, import contracts,
   lint, types, mutation and coverage gates. The release decision requires

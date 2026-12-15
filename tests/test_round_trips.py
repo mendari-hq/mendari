@@ -259,6 +259,20 @@ def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTr
     assert all(s.held_s > 0 and s.lock_wait_s > 0 for s in measured.exclusive)
 
 
+def test_the_open_connections_are_told_by_their_process_numbers(
+    schema_url: str, trips: RoundTrips
+) -> None:
+    """`backends` names each connection open now by the number the handshake gave it, asking the
+    server nothing: straight to Postgres, the process that serves it."""
+    before = set(trips.backends())
+    with psycopg.connect(schema_url) as connection:
+        row = connection.execute("SELECT pg_backend_pid()").fetchone()
+        sent = trips.round_trips
+        assert row is not None and set(trips.backends()) - before == {row[0]}
+        assert trips.round_trips == sent
+    assert row[0] not in trips.backends()
+
+
 def test_a_session_inside_another_is_counted_apart(schema_url: str, trips: RoundTrips) -> None:
     """A statement belongs to the session whose connection carried it, also while another
     session of the same thread is open."""
