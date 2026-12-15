@@ -93,6 +93,7 @@ from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Mach
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
 from mendari.core.audit._order import OrderFinding, StopOrder, check_stop_order
+from mendari.core.audit._replay_scan import ScanRefused, ScanRow, _ReplayScan
 from mendari.core.audit._reports import _Reports
 from mendari.core.audit._retention import _Retention
 from mendari.core.audit._review import (
@@ -232,6 +233,7 @@ from mendari.errors import (
 
 class AuditStore(
     _Health,
+    _ReplayScan,
     _Review,
     _Feedback,
     _Reports,

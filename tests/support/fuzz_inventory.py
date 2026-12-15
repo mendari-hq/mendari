@@ -222,6 +222,9 @@ OWN: tuple[str, ...] = (
     "core/audit/_order.py",
     # a replay (ADR-0037): the store's own record, events and notes, rebuilt as first answered
     "core/audit/_replay.py",
+    # a replay scan (ADR-0040): the store's own rows, hashed against the chain, then handed to
+    # the fuzzed offline reader (`core/replay.py`)
+    "core/audit/_replay_scan.py",
     "core/audit/_reports.py",
     "core/audit/_retention.py",
     "core/audit/_review.py",

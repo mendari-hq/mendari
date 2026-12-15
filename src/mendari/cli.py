@@ -1468,9 +1468,15 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_replay(args: argparse.Namespace) -> int:
-    """Re-evaluate local policy facts without opening the database or invoking providers."""
+    """Re-evaluate local policy facts without invoking providers: a file's, or, with `--db`, a
+    store's stored records, read only."""
     from mendari.core.replay import Report
 
+    scan_options = (args.org, args.all_orgs or None, args.end, args.resume, args.budget)
+    if args.db is not None:
+        return _audit_replay_scan(args)
+    if any(option is not None for option in scan_options):
+        raise MendariError("--org, --all-orgs, --end, --resume and --budget go with --db")
     try:
         return _audit_replay_file(args)
     except OSError:
@@ -1548,6 +1554,49 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
         except OSError:
             return 2
         return status if n else 2
+
+
+def _audit_replay_scan(args: argparse.Namespace) -> int:
+    """`mendari audit replay --db`: every decision of one organization (`--org`) or, named
+    explicitly, of every one (`--all-orgs`), one line each and a summary. Read only: the store is
+    opened as `audit verify` opens it, and an older one, not migrated, is refused."""
+    from mendari.core.audit import ScanRefused
+    from mendari.errors import NotMigrated
+
+    if args.org is None and not args.all_orgs:
+        raise MendariError("--db scans one organization (--org ORG) or every one (--all-orgs)")
+    if args.resume is not None and args.end is None:
+        raise MendariError("--resume needs the --end its scan pinned")
+    if args.budget is not None and args.budget < 1:
+        raise MendariError("--budget is a number of decisions, at least 1")
+    if args.org is not None and not tenancy.fits(args.org):
+        raise MendariError("--org is not an organization's id")
+    _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
+
+    def emit(row: Any) -> None:
+        print(json.dumps(row.public()))
+
+    with _read_store(args.db) as store:
+        try:
+            summary = store.replay_scan(
+                org=args.org,
+                all_orgs=args.all_orgs,
+                candidate=args.candidate,
+                resume=args.resume,
+                end=args.end,
+                budget=args.budget,
+                emit=emit,
+            )
+        except ScanRefused as refused:
+            print(json.dumps({"rows": 0, "counts": {}, "refused": refused.code}))
+            return 2
+        except NotMigrated as error:
+            print(json.dumps({"rows": 0, "counts": {}, "refused": "not_migrated"}))
+            print(f"mendari: {error}", file=sys.stderr)
+            return 2
+    code = int(summary.pop("exit"))
+    print(json.dumps(summary))
+    return code
 
 
 def cmd_audit_verify(args: argparse.Namespace) -> int:
@@ -4995,9 +5044,28 @@ def build_parser() -> argparse.ArgumentParser:
     choice = replay.add_mutually_exclusive_group(required=True)
     choice.add_argument("--record", help="canonical stored record or replay member, or - for stdin")
     choice.add_argument("--records", help="one replay member per line, or - for stdin")
+    choice.add_argument(
+        "--db",
+        help="scan a store read-only: each decision's stored record, checked against its chain "
+        "(SQLite path or postgresql:// URL; with --org or --all-orgs)",
+    )
     replay.add_argument(
         "--candidate", action="store_true", help="also compare the installed policy and runtime"
     )
+    scanned = replay.add_mutually_exclusive_group()
+    scanned.add_argument("--org", help="with --db: only this organization's decisions")
+    scanned.add_argument(
+        "--all-orgs", action="store_true", help="with --db: every organization (the deployment)"
+    )
+    replay.add_argument(
+        "--end", help="with --db: the chain's hash the scan stops at (default: its head)"
+    )
+    replay.add_argument(
+        "--resume",
+        type=int,
+        help="with --db and --end: a stopped scan's position, to continue after it",
+    )
+    replay.add_argument("--budget", type=int, help="with --db: the most decisions this run checks")
     replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
