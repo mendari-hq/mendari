@@ -386,6 +386,10 @@ retry_advice() {
     say "Reconcile unanswered requests and paid job steps against progress and provider usage. Never send pay_again automatically."
     say "Check for committed versions or datasets. Let earlier temporary uploads expire. Start a new upload only if needed."
     say "Keep MENDARI_INPUT_HASH_KEY unchanged. Seek fresh authorization for unresolved actions."
+    # The newer of the two images reads both stores' retry records. Said, never run here.
+    if [ "$retry_cut" = reverse ]; then outstanding_reader=$current; else outstanding_reader=$image; fi
+    say "Once the writers are drained, list what is outstanding (read-only; the image needs the command, from the release after 0.5.1):"
+    say "  MENDARI_IMAGE=$outstanding_reader docker compose run --rm --no-deps -T engine sh -c 'mendari system outstanding --db \"\$DATABASE_URL\"'"
 }
 
 pending() {
@@ -1214,6 +1218,12 @@ kept_export() {
     printf '%s' "MENDARI_IMAGE=$reader docker compose run --rm --no-deps -T engine sh -c 'mendari audit export ${1:+$1 }--since $since --db \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
 }
 
+# The command that lists what the kept database ($before) holds outstanding: unanswered
+# requests, effects with no receipt, claimed jobs and temporary uploads, read with $reader.
+kept_outstanding() {
+    printf '%s' "MENDARI_IMAGE=$reader docker compose run --rm --no-deps -T engine sh -c 'mendari system outstanding --db \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
+}
+
 # .env without its MENDARI_LOG_ORIGIN line, every other line as it was and the file its owner's
 # only: what a restore does where the restored database holds no log (cmd_restore).
 forget_log_origin() {
@@ -1535,13 +1545,15 @@ EOF
     if [ -n "$rollback_from" ]; then
         say "Back on $image, on the database as it was before the upgrade ($name)."
     fi
-    if [ "$retry_cut" = reverse ]; then
-        say "Keep admission and retry queues paused. Reconcile paid jobs, uploads, receipts and post-backup requests with the newer image before any resend."
-    fi
     since=${name#mendari-}
     since=${since%.dump}
     since=${since%-after-0.5.0}
     reader=${rollback_from:-$(setting MENDARI_IMAGE)}
+    if [ "$retry_cut" = reverse ]; then
+        say "Keep admission and retry queues paused. Reconcile paid jobs, uploads, receipts and post-backup requests with the newer image before any resend."
+        say "What the kept database holds outstanding (read-only; the image needs the command, from the release after 0.5.1):"
+        say "  $(kept_outstanding)"
+    fi
     say ""
     say "Restored from $name. What to do now:"
     say "  - All automation is held: every decision goes to a person. './mendari-site holds'"

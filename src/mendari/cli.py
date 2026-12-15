@@ -1468,9 +1468,15 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_replay(args: argparse.Namespace) -> int:
-    """Re-evaluate local policy facts without opening the database or invoking providers."""
+    """Re-evaluate local policy facts without invoking providers: a file's, or, with `--db`, a
+    store's stored records, read only."""
     from mendari.core.replay import Report
 
+    scan_options = (args.org, args.all_orgs or None, args.end, args.resume, args.budget)
+    if args.db is not None:
+        return _audit_replay_scan(args)
+    if any(option is not None for option in scan_options):
+        raise MendariError("--org, --all-orgs, --end, --resume and --budget go with --db")
     try:
         return _audit_replay_file(args)
     except OSError:
@@ -1550,6 +1556,55 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
         return status if n else 2
 
 
+def _audit_replay_scan(args: argparse.Namespace) -> int:
+    """`mendari audit replay --db`: every decision of one organization (`--org`) or, named
+    explicitly, of every one (`--all-orgs`), one line each and a summary. Read only: the store is
+    opened as `audit verify` opens it, and an older one, not migrated, is refused."""
+    from mendari.core.audit import ScanRefused
+    from mendari.errors import NotMigrated
+
+    if args.org is None and not args.all_orgs:
+        raise MendariError("--db scans one organization (--org ORG) or every one (--all-orgs)")
+    if args.resume is not None and args.end is None:
+        raise MendariError("--resume needs the --end its scan pinned")
+    if args.budget is not None and args.budget < 1:
+        raise MendariError("--budget is a number of decisions, at least 1")
+    if args.org is not None and not tenancy.fits(args.org):
+        raise MendariError("--org is not an organization's id")
+    _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
+
+    def emit(row: Any) -> None:
+        print(json.dumps(row.public()))
+
+    with _read_store(args.db) as store:
+        try:
+            summary = store.replay_scan(
+                org=args.org,
+                all_orgs=args.all_orgs,
+                candidate=args.candidate,
+                resume=args.resume,
+                end=args.end,
+                budget=args.budget,
+                emit=emit,
+            )
+        except ScanRefused as refused:
+            print(json.dumps({"rows": 0, "counts": {}, "refused": refused.code}))
+            return 2
+        except NotMigrated as error:
+            print(json.dumps({"rows": 0, "counts": {}, "refused": "not_migrated"}))
+            print(f"mendari: {error}", file=sys.stderr)
+            return 2
+    code = int(summary.pop("exit"))
+    print(json.dumps(summary))
+    if summary.get("stopped") == "database":
+        print(
+            f"mendari: the database could not be read ({summary['error']}), and running again "
+            "will not cure it: check the store with `mendari audit verify`",
+            file=sys.stderr,
+        )
+    return code
+
+
 def cmd_audit_verify(args: argparse.Namespace) -> int:
     from mendari.core.phi import phi_policy
 
@@ -1601,12 +1656,20 @@ def cmd_audit_checkpoint(args: argparse.Namespace) -> int:
 def _read_store(target: str, *, phi: Any = None) -> AuditStore:
     """The server's audit database opened read-only (LP-15): a missing file or a database that is
     not Mendari's is one line, and nothing is created or written, whatever the command does."""
-    import sqlite3
-
     from mendari.core.audit import AuditStore
 
-    try:
+    with _unreadable(target):
         return AuditStore(target, phi=phi, read_only=True)
+
+
+@contextlib.contextmanager
+def _unreadable(target: str) -> Iterator[None]:
+    """A driver's error reading the database at `target` as one line that names it without its
+    password."""
+    import sqlite3
+
+    try:
+        yield
     except sqlite3.Error as error:
         raise MendariError(
             f"cannot read the database {_shown(target)} ({type(error).__name__}): is it the "
@@ -2164,6 +2227,99 @@ def cmd_system_slo(args: argparse.Namespace) -> int:
             acting.enter_context(tenancy.acting_for(args.org))
         _print_json(store.daily_service_levels(args.days, status_org=status_org()))
     return 0
+
+
+def _outstanding_registry(target: str, given: bool) -> Any:
+    """The registry's store opened read-only, or None where `target` holds none and was not
+    named with `--registry-db` (a site's registry shares the engine's database)."""
+    from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
+
+    try:
+        with _unreadable(target):
+            return RegistryStore(target, read_only=True)
+    except Unavailable:
+        raise
+    except MendariError as error:
+        if not given and str(error) == REGISTRY_SCHEMA.missing:
+            return None
+        raise
+
+
+def _outstanding_lines(report: dict[str, Any]) -> list[str]:
+    """The report as lines a person reads: ids and counts, as `--json` gives them."""
+    engine = report["engine"]
+    lines = [f"read at {engine['read_at']} (the engine's database)"]
+    stores = [("engine", engine)]
+    if report["registry"] is not None:
+        stores.append(("registry", report["registry"]))
+    for name, found in stores:
+        for key in found["keys"]:
+            lines.append(
+                f"{name} key: org {key['org']} route {key['route']} {key['state']}: "
+                f"{key['live']} with a live lease, {key['lapsed']} lapsed"
+            )
+    for org in engine["effects"]:
+        for kind, said in (("started", "started, no receipt"), ("unstarted", "released, no start")):
+            for item in org[kind]:
+                lines.append(
+                    f"effect: org {org['org']} decision {item['decision_id']} "
+                    f"action {item['action']}: {said}"
+                )
+    for job in engine["jobs"]:
+        claim = "paused" if job["paused"] else "expired" if job["expired"] else "held"
+        lines.append(
+            f"job: org {job['org']} {job['id']} {job['state']} {job['done']}/{job['total']}, "
+            f"claim {claim}"
+        )
+    for kind, said in (("issued", "this release's"), ("pre_cutover", "an earlier release's")):
+        for upload in engine["uploads"][kind]:
+            state = "consumed" if upload["consumed"] else "live" if upload["live"] else "expired"
+            lines.append(
+                f"upload ({said}): org {upload['org']} {upload['id']} "
+                f"{upload['parts']} parts, {state}"
+            )
+    for name, found in stores:
+        backends = found["backends"]
+        if backends is not None:
+            others = "unknown" if backends["others"] is None else backends["others"]
+            lines.append(f"{name} other connections: {others} ({backends['note']})")
+    lines.append("outstanding: yes" if report["outstanding"] else "outstanding: nothing")
+    return lines
+
+
+# `system outstanding --strict`'s exit when something is outstanding: apart from an error's 1, so
+# that a script gating a cutover tells "not drained" from "could not read".
+OUTSTANDING_EXIT = 3
+
+
+def cmd_system_outstanding(args: argparse.Namespace) -> int:
+    """What to reconcile before a retry-protocol cutover or after a rollback's restore
+    (`core/outstanding.py`), read-only: nothing is created, migrated or marked, so a store an
+    older or a newer release made is read as it is. Ids and counts only. `--strict` exits
+    `OUTSTANDING_EXIT` when anything is outstanding, 1 on an error. The stores are opened under
+    the command's own connection name, so that its connections are not counted as others'."""
+    from mendari.core import outstanding
+    from mendari.core.db import connections_named
+
+    target = args.db
+    if target is None:
+        target = os.environ.get("DATABASE_URL", "").strip() or None
+    if target is None:
+        raise MendariError("give --db (the server's database) or set DATABASE_URL")
+    with contextlib.ExitStack() as opened:
+        with connections_named(outstanding.CONNECTION_NAME):
+            store = opened.enter_context(_read_store(target))
+            registry = _outstanding_registry(
+                args.registry_db or target, args.registry_db is not None
+            )
+        if registry is not None:
+            opened.callback(registry.close)
+        report = outstanding.inventory(store, registry, now=clock.utc_now())
+    if args.json:
+        _print_json(report)
+    else:
+        print("\n".join(_outstanding_lines(report)))
+    return OUTSTANDING_EXIT if args.strict and report["outstanding"] else 0
 
 
 MAX_EXPORTED = 100_000  # the most decisions one `feedback export` reads
@@ -4995,9 +5151,28 @@ def build_parser() -> argparse.ArgumentParser:
     choice = replay.add_mutually_exclusive_group(required=True)
     choice.add_argument("--record", help="canonical stored record or replay member, or - for stdin")
     choice.add_argument("--records", help="one replay member per line, or - for stdin")
+    choice.add_argument(
+        "--db",
+        help="scan a store read-only: each decision's stored record, checked against its chain "
+        "(SQLite path or postgresql:// URL; with --org or --all-orgs)",
+    )
     replay.add_argument(
         "--candidate", action="store_true", help="also compare the installed policy and runtime"
     )
+    scanned = replay.add_mutually_exclusive_group()
+    scanned.add_argument("--org", help="with --db: only this organization's decisions")
+    scanned.add_argument(
+        "--all-orgs", action="store_true", help="with --db: every organization (the deployment)"
+    )
+    replay.add_argument(
+        "--end", help="with --db: the chain's hash the scan stops at (default: its head)"
+    )
+    replay.add_argument(
+        "--resume",
+        type=int,
+        help="with --db and --end: a stopped scan's position, to continue after it",
+    )
+    replay.add_argument("--budget", type=int, help="with --db: the most decisions this run checks")
     replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
@@ -5069,7 +5244,8 @@ def build_parser() -> argparse.ArgumentParser:
     usage.set_defaults(handler=cmd_usage)
 
     system_cmd = sub.add_parser(
-        "system", help="the deployment's own figures: its daily service levels"
+        "system",
+        help="the deployment's own figures: its daily service levels and what is outstanding",
     ).add_subparsers(dest="system_command", required=True)
     service_levels = system_cmd.add_parser(
         "slo", help="each of the last days' decisions, latency, outcomes and monitoring"
@@ -5082,6 +5258,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     service_levels.add_argument("--org", help="one organization's (default: every one)")
     service_levels.set_defaults(handler=cmd_system_slo)
+    outstanding_cmd = system_cmd.add_parser(
+        "outstanding",
+        help="what to reconcile before a retry cutover or after a rollback (read-only)",
+    )
+    outstanding_cmd.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    outstanding_cmd.add_argument(
+        "--registry-db", help="the registry's database, where it is not the server's"
+    )
+    outstanding_cmd.add_argument("--json", action="store_true", help="print the report as JSON")
+    outstanding_cmd.add_argument(
+        "--strict",
+        action="store_true",
+        help=f"exit {OUTSTANDING_EXIT} when anything is outstanding (1 is an error)",
+    )
+    outstanding_cmd.set_defaults(handler=cmd_system_outstanding)
 
     automation = sub.add_parser(
         "automation", help="hold or lift automation (works with the server down)"
