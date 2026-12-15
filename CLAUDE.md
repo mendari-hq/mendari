@@ -78,6 +78,8 @@ uv run python scripts/check_doc_snippets.py  # the API examples (dashboard/snipp
 uv run mendari demo                       # the bundled demo agent end to end, offline
 uv run python scripts/demo_agent_data.py  # regenerate the demo agent's datasets and simulated grades (--check in CI)
 uv run python scripts/log_vectors.py      # regenerate the log's test vectors, tests/vectors/log (--check in CI)
+uv run python scripts/journal_vectors.py  # regenerate the recovery journal's draft vectors (a trial, ADR-0040; --check; a test runs it)
+uv run python scripts/check_provenance.py --offline  # who published the predecessor's wheel (CI's older-releases job: without --offline, cosign too)
 uv run python -m tests.support.fixture_agents   # regenerate the fixture agents' datasets and cards (--check; the tests run it)
 uv run python -m tests.support.fixture_records  # regenerate the chart-summary fixture's FHIR records (--check; likewise)
 uv run python scripts/agent_wire_schema.py  # regenerate the agent protocol's schemas, tests/contracts/agent-wire (--check; a test runs it)

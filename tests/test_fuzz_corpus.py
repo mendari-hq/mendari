@@ -26,6 +26,7 @@ import pytest
 from tests import (  # the targets register themselves as they are defined
     test_fuzz_core_parsers,
     test_fuzz_log_parsers,
+    test_fuzz_recovery_journal_parsers,
     test_fuzz_server_hub_parsers,
     test_fuzz_standards_parsers,
 )
@@ -38,6 +39,7 @@ FILES = (
     test_fuzz_standards_parsers,
     test_fuzz_server_hub_parsers,
     test_fuzz_log_parsers,
+    test_fuzz_recovery_journal_parsers,
 )
 FIELDS = {"target", "input", "found", "fixed"}
 
@@ -84,4 +86,5 @@ def test_every_target_is_one_the_corpus_can_name() -> None:
     assert all(module.__name__ for module in FILES)
     for path in CORPUS.glob("*.json"):
         assert json.loads(path.read_text(encoding="utf-8"))["target"] in TARGETS, path.name
-    assert {name.split(".")[0] for name in TARGETS} == {"core", "standards", "server_hub", "log"}
+    files = {"core", "standards", "server_hub", "log", "recovery_journal"}
+    assert {name.split(".")[0] for name in TARGETS} == files
