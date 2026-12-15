@@ -43,8 +43,9 @@ raises the mark to `/6`. 0.5.1 (`v0.5.1`, on PyPI 2026-12-14) released its compa
 the layout recognition and the activation controller, but only a trial of the fixture hook (two
 SQLite tests, `tests/support/next_layout.py`). Before the first `/6` write there are still: the
 hook for the whole suite, built and shipped in a release, so that release's own suite can run on
-the expanded layout; the upgrade and rollback rehearsal with the published images; and an
-activation authority operated apart from the engine (ADR-0040, "Before the first writer change"
+the expanded layout; the upgrade and rollback rehearsal with that release's own images (from the
+published 0.5.0 and 0.5.1 to a local build it passed, 2026-12-15, `notes/plans/e4-site-cutover.md`);
+and an activation authority operated apart from the engine (ADR-0040, "Before the first writer change"
 and "Proof and rollback"; `notes/plans/e6-activation-authority.md`).
 
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
