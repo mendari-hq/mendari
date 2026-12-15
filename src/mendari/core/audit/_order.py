@@ -51,7 +51,6 @@ GATED = ("write", "contact", "order")
 STARTED_EFFECTS = ("contact", "order")
 
 Stop = Literal["hold", "registry", "approval"]
-_Scope = tuple[Any, Any, Any]
 
 
 @dataclass(frozen=True)
@@ -76,8 +75,10 @@ class StopOrder:
     """The stops in force as a chain is read in order (`see`), and what was found past them."""
 
     holds: dict[str, Mapping[str, Any]] = field(default_factory=dict)
-    registry: dict[str, _Scope] = field(default_factory=dict)  # approval id -> its scope
-    unvouched: dict[_Scope, str] = field(default_factory=dict)  # scope -> the approval revoked
+    # approval id -> its scope (organization, agent, digest)
+    registry: dict[str, tuple[Any, Any, Any]] = field(default_factory=dict)
+    # scope -> the approval revoked
+    unvouched: dict[tuple[Any, Any, Any], str] = field(default_factory=dict)
     approvals: dict[str, dict[str, Any]] = field(default_factory=dict)  # risk approvals by id
     # The online actions released by automation, by id: what a start of one is held to.
     automated_online: set[str] = field(default_factory=set)
@@ -161,7 +162,9 @@ class StopOrder:
         elif ident in self.approvals:  # governance.revoked
             self.approvals[ident]["revoked"] = True
 
-    def _lapsed(self, governance: Any, scope: _Scope, at: Any, *, renewed: bool) -> str | None:
+    def _lapsed(
+        self, governance: Any, scope: tuple[Any, Any, Any], at: Any, *, renewed: bool
+    ) -> str | None:
         """The id of the stored approval that gave `governance` and is no longer in force at
         `at` (None: one that gives it is in force, or none ever did: a configured override).
 

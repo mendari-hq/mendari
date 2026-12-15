@@ -317,7 +317,7 @@ def test_candidate_policy_changes_only_after_the_historical_check(
         risk = facts.evaluation.model_copy(update={"risk": 4})
         return replay.evaluate(facts.model_copy(update={"evaluation": risk}), arithmetic)
 
-    monkeypatch.setattr(replay, "_CANDIDATE", candidate)
+    monkeypatch.setattr(replay, "_candidate", candidate)
     result = replay.verify(wire(case), candidate=True)
     assert result.status == "same" and result.candidate == "changed"
     assert set(result.candidate_differences) == {"outcome", "review", "reasons"}

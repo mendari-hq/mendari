@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -42,12 +41,25 @@ class Report:
 
     @property
     def exit_code(self) -> int:
-        if self.status not in ("same", "changed", "no_policy"):
-            return 2
-        return int(bool(self.differences or self.candidate_differences or self.runtime_differences))
+        return _exit_code(self)
 
     def public(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _exit_code(report: Report) -> int:
+    """2 for a document not replayed, 1 for one whose replay differs, 0 for one that agrees."""
+    if report.status not in ("same", "changed", "no_policy"):
+        return 2
+    return int(
+        bool(report.differences or report.candidate_differences or report.runtime_differences)
+    )
+
+
+def _padded(number: int, width: int) -> str:
+    """A whole number at least `width` digits long, zeros before it (as the format `0{width}d`
+    writes it)."""
+    return str(number).zfill(width)
 
 
 def _number(number: str | None) -> float | None:
@@ -143,7 +155,7 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
         tuple(map(str, facts.after)),
         tuple(
             workflow.Upstream(
-                f"{e.position if e.prefix is None else e.prefix:08d}-{e.position}",
+                f"{_padded(e.position if e.prefix is None else e.prefix, 8)}-{e.position}",
                 e.state,
                 e.version,
             )
@@ -175,14 +187,14 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
         for group in facts.limits:
             view.bind("limit", f"limit-{group}", "limit", group)
         for group in p.translated:
-            view.bind("translated", f"site-{group:05d}", "translated", group)
+            view.bind("translated", f"site-{_padded(group, 5)}", "translated", group)
         for cap in p.caps:
             view.bind("provider_cap", f"cap-{cap.group}", cap.kind + "_cap", cap.group)
         base = PolicyInputs(
             answers={str(a.question): _answer(a) for a in p.answers},
             failures={str(f.question): f.category for f in p.failures},
             variants={str(v.slot): str(v.running) for v in p.variants if v.running is not None},
-            site_code=tuple(f"site-{n:05d}" for n in p.translated),
+            site_code=tuple(f"site-{_padded(n, 5)}" for n in p.translated),
             not_offered=limits,
             canned="canned" if p.canned else None,
             caps=tuple(f"cap-{cap.group}" for cap in p.caps),
@@ -244,10 +256,16 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
 
 
 # This bridge has one reviewed policy. Freeze its kernel and constants here before
-# changing the installed candidate. A record cannot name code to import or execute.
-Evaluator = Callable[[wire.Facts, str], dict[str, Any]]
-_HISTORICAL: dict[str, Evaluator] = {wire.POLICY: evaluate}
-_CANDIDATE: Evaluator = evaluate
+# changing the installed candidate. A record cannot name code to import or execute: a policy
+# revision selects only among the evaluators written here (`_historical`), never one it names.
+def _historical(facts: wire.Facts, profile: str) -> dict[str, Any]:
+    """The reviewed evaluator of `wire.POLICY`, the one revision this bridge reads."""
+    return evaluate(facts, profile)
+
+
+def _candidate(facts: wire.Facts, profile: str) -> dict[str, Any]:
+    """The installed candidate evaluator, compared with the historical one."""
+    return evaluate(facts, profile)
 
 
 def _compare(ours: dict[str, Any], theirs: dict[str, Any]) -> tuple[str, ...]:
@@ -275,10 +293,8 @@ def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Repor
         original = wire.read(data)
         if stored is not None and not stored.agrees(original):
             return Report("invalid")
-        historical_policy = _HISTORICAL.get(original.policy)
-        if historical_policy is None:
-            return Report("unsupported")
-        historical = historical_policy(original.facts, original.arithmetic)
+        # `wire.read` refuses any policy revision but `wire.POLICY` (`Unsupported`).
+        historical = _historical(original.facts, original.arithmetic)
         differences = _compare(historical, original.observed.model_dump(exclude_defaults=True))
         if differences:
             return Report(
@@ -287,9 +303,9 @@ def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Repor
         status = "same" if original.branch == "policy" else "no_policy"
         if not candidate:
             return Report(status, source_profile=original.arithmetic, branch=original.branch)
-        installed = _CANDIDATE(original.facts, original.arithmetic)
+        installed = _candidate(original.facts, original.arithmetic)
         altered = _compare(installed, historical)
-        runtime = _CANDIDATE(original.facts, math64.NATIVE)
+        runtime = _candidate(original.facts, math64.NATIVE)
         drift = _compare(runtime, installed)
         if original.facts.evaluation is not None:
             drift += _runtime(original.facts.evaluation)

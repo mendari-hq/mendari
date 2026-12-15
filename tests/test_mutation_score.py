@@ -37,9 +37,12 @@ from tests.support.merge_base import merge_bases, text_at, texts_at_merge_bases
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
 GATE = (
+    "src/mendari/core/audit/_order.py",
     "src/mendari/core/policy.py",
     "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay.py",
     "src/mendari/core/replay_arithmetic.py",
+    "src/mendari/core/replay_wire.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -1874,7 +1877,7 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         ], case
     path, source, _ = NAMED_SO["the gate module bound to another name by an assignment"]
     (held,) = handed_on({path: source})
-    policy = ast.parse((ROOT / GATE[0]).read_text(encoding="utf-8")).body
+    policy = ast.parse((ROOT / "src/mendari/core/policy.py").read_text(encoding="utf-8")).body
     named = {node.name for node in policy if isinstance(node, ast.FunctionDef)}
     assert held.endswith(
         f"mendari.core.policy: {', '.join(sorted(named))}; "
@@ -3172,7 +3175,7 @@ def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
             continue  # no records there; or another mutmut, whose mutants are other ones
         compared += 1
         before = check.Baseline.parse(text)
-        assert check.unfounded(before, now, then=functools.partial(text_at, base)) == [], base
+        assert check.unfounded(before, now, then=check.as_gated_at(base)) == [], base
     if not compared:
         pytest.skip("no merge base has mutation records made by this mutmut")
 
@@ -3249,6 +3252,59 @@ def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
     module.write_text("def f(x):\n    return x < 4\n")  # had the change made f, it would stand
     git("commit", "-q", "-am", "B': f changed")
     assert check.held_against(["origin/weak", "origin/main"], now) == (listed, [], [])
+
+
+def test_a_record_of_a_module_the_merge_base_did_not_mutate_is_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module a change adds to `[tool.mutmut]` made no mutant at the merge base, so no test
+    there was held to kill one and no record held one: a record of a mutant of its code, however
+    old the code, stands for no test that got weaker (`as_gated_at`). A module mutated at the
+    merge base is held as before."""
+    git = git_in(tmp_path)
+    (tmp_path / "uv.lock").write_text(lock_of("3.8.1"))
+    for name in ("old", "new"):
+        module = tmp_path / "src" / "m" / f"{name}.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("def f(x):\n    return x < 3\n")
+    pyproject = tmp_path / "pyproject.toml"
+
+    def mutating(*names: str) -> None:
+        files = ", ".join(f'"src/m/{name}.py"' for name in names)
+        pyproject.write_text(f"[tool.mutmut]\nonly_mutate = [{files}]\n")
+
+    records = tmp_path / check.BASELINE_FILE
+    records.parent.mkdir(parents=True)
+
+    def held(*modules: str) -> None:
+        equivalent = [
+            {
+                "function": f"m.{name}.f",
+                "before": "return x < 3",
+                "after": "return x <= 3",
+                "reason": "a reason of a sentence, which no machine can check",
+            }
+            for name in modules
+        ]
+        said = {"format": check.FORMAT, "floor": 100.0, "equivalent": equivalent}
+        records.write_text(json.dumps(said))
+
+    mutating("old")
+    held()
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "main: m.old mutated, m.new not")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    mutating("old", "new")
+    held("new", "old")
+    git("commit", "-q", "-am", "m.new mutated, a record in each module")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    _, failures, _ = check.held_against(["origin/main"], check.Baseline.read(records))
+    assert failures == [
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: m.old.f: return x < 3 -> return x <= 3 (rests on m.old.f)"
+    ]
+    assert check.gated(None) == set() and check.gated("[tool.other]\n") == set()
 
 
 def test_mutmut_s_version_is_read_from_the_lock_however_its_pin_is_spelled(

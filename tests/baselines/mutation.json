@@ -1,6 +1,6 @@
 {
   "format": "mendari-mutation/1",
-  "about": "The gate code's mutation score (core/policy.py, core/policy_view.py, core/replay_arithmetic.py, core/spec.py, core/workflow_runs.py, log_format.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
+  "about": "The gate code's mutation score (core/audit/_order.py, core/policy.py, core/policy_view.py, core/replay.py, core/replay_arithmetic.py, core/replay_wire.py, core/spec.py, core/workflow_runs.py, log_format.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
   "floor": 100.0,
   "equivalent": [
     {
@@ -157,6 +157,667 @@
       "after": "parts = (part.lstrip(\"XX0XX\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
       "reason": "lstrip takes a set of characters: 'XX0XX' strips X and 0, and a run of digits holds no X",
       "hash": "e51d0f5fe782"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "rule_block = False",
+      "after": "rule_block = None",
+      "reason": "`rule_block` is read only in `automated or released or rule_block`, where None and False are alike",
+      "rests_on": [],
+      "hash": "a381aeee4f32"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "rule_block = False",
+      "after": "rule_block = True",
+      "reason": "in the branch of a started action, `automated` and `released` are both True, so `automated or released or rule_block` holds whatever `rule_block` is; nothing else reads it",
+      "rests_on": [],
+      "hash": "a381aeee4f32"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "released = False",
+      "after": "released = None",
+      "reason": "`released` is read only in `automated or released or rule_block`, where None and False are alike",
+      "rests_on": [],
+      "hash": "a381aeee4f32"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "rule_block = False",
+      "after": "rule_block = None",
+      "occurrence": 2,
+      "reason": "`rule_block` is read only in `automated or released or rule_block`, where None and False are alike",
+      "rests_on": [],
+      "hash": "a381aeee4f32"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, strict=True)):",
+      "after": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, strict=None)):",
+      "reason": "`_KEYS` names three keys and `scope` is the three-tuple built just above it, so the two are always of one length and `strict` never decides",
+      "rests_on": [
+        "mendari.core.audit._order._KEYS"
+      ],
+      "hash": "890c057a9207"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, strict=True)):",
+      "after": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, )):",
+      "reason": "`_KEYS` names three keys and `scope` is the three-tuple built just above it, so the two are always of one length and `strict` never decides",
+      "rests_on": [
+        "mendari.core.audit._order._KEYS"
+      ],
+      "hash": "890c057a9207"
+    },
+    {
+      "function": "mendari.core.audit._order.StopOrder.see",
+      "before": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, strict=True)):",
+      "after": "if all(hold.get(k) in (None, v) for k, v in zip(_KEYS, scope, strict=False)):",
+      "reason": "`_KEYS` names three keys and `scope` is the three-tuple built just above it, so the two are always of one length and `strict` never decides",
+      "rests_on": [
+        "mendari.core.audit._order._KEYS"
+      ],
+      "hash": "890c057a9207"
+    },
+    {
+      "function": "mendari.core.audit._order._legacy",
+      "before": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"\"",
+      "after": "text = str(writer).rpartition(\"/\")[2] if (writer is not None) or True else \"\"",
+      "reason": "`str(None)` and \"XXXX\", like \"\", are no digits: `isdigit` is False and the writer is legacy either way",
+      "rests_on": [],
+      "hash": "55d356711d1f"
+    },
+    {
+      "function": "mendari.core.audit._order._legacy",
+      "before": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"\"",
+      "after": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"XXXX\"",
+      "reason": "`str(None)` and \"XXXX\", like \"\", are no digits: `isdigit` is False and the writer is legacy either way",
+      "rests_on": [],
+      "hash": "55d356711d1f"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "str(a.question),",
+      "after": "None,",
+      "reason": "an answer's own `question` field is never read by the policy: `evaluate` keys each answer by `str(a.question)` in `PolicyInputs.answers`, and `apply_policy` reads it from there",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "None,",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "str(a.question),",
+      "after": "str(None),",
+      "reason": "an answer's own `question` field is never read by the policy: `evaluate` keys each answer by `str(a.question)` in `PolicyInputs.answers`, and `apply_policy` reads it from there",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(None, \"offline\", \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", None, \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", \"offline\", None),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"XXofflineXX\", \"offline\", \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"OFFLINE\", \"offline\", \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", \"XXofflineXX\", \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", \"OFFLINE\", \"offline\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", \"offline\", \"XXofflineXX\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._answer",
+      "before": "ProviderInfo(\"offline\", \"offline\", \"offline\"),",
+      "after": "ProviderInfo(\"offline\", \"offline\", \"OFFLINE\"),",
+      "reason": "the provider of an answer is a placeholder: the policy never reads it, and the evaluator's answer (`evaluate`) holds no provider",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "498107c18d48"
+    },
+    {
+      "function": "mendari.core.replay._proposal",
+      "before": "Proposal(\"missing\" if item.action is None else str(item.action), item.disputed),",
+      "after": "Proposal(\"missing\" if (item.action is None) and False else str(item.action), item.disputed),",
+      "reason": "a proposal names no action only where it is refused as undeclared or a composite's member and has no effect (`replay_wire.read`); `policy.action_stops` reads the name of neither: its reasons for those two name no action",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "7af2a7e8951b"
+    },
+    {
+      "function": "mendari.core.replay._proposal",
+      "before": "Proposal(\"missing\" if item.action is None else str(item.action), item.disputed),",
+      "after": "Proposal(\"XXmissingXX\" if item.action is None else str(item.action), item.disputed),",
+      "reason": "a proposal names no action only where it is refused as undeclared or a composite's member and has no effect (`replay_wire.read`); `policy.action_stops` reads the name of neither: its reasons for those two name no action",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "7af2a7e8951b"
+    },
+    {
+      "function": "mendari.core.replay._proposal",
+      "before": "Proposal(\"missing\" if item.action is None else str(item.action), item.disputed),",
+      "after": "Proposal(\"MISSING\" if item.action is None else str(item.action), item.disputed),",
+      "reason": "a proposal names no action only where it is refused as undeclared or a composite's member and has no effect (`replay_wire.read`); `policy.action_stops` reads the name of neither: its reasons for those two name no action",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "7af2a7e8951b"
+    },
+    {
+      "function": "mendari.core.replay._rule",
+      "before": "reason=\"rule\",",
+      "after": "reason=\"XXruleXX\",",
+      "reason": "a rule's reason is a placeholder: the policy writes it only into the text of its reasons, and the evaluator answers each reason by its code and position, never its text",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "ce07497de2f0"
+    },
+    {
+      "function": "mendari.core.replay._rule",
+      "before": "reason=\"rule\",",
+      "after": "reason=\"RULE\",",
+      "reason": "a rule's reason is a placeholder: the policy writes it only into the text of its reasons, and the evaluator answers each reason by its code and position, never its text",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "ce07497de2f0"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "fallback=\"fallback\",",
+      "after": "fallback=\"XXfallbackXX\",",
+      "reason": "a policy's fallback text is a placeholder: the evaluator answers `fallback` from the facts (`facts.fallback`) and the outcome, never from this text",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "fallback=\"fallback\",",
+      "after": "fallback=\"FALLBACK\",",
+      "reason": "a policy's fallback text is a placeholder: the evaluator answers `fallback` from the facts (`facts.fallback`) and the outcome, never from this text",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"offline\")",
+      "after": "policy, Risk(level=RiskLevel(p.risk), category=\"XXofflineXX\", rationale=\"offline\")",
+      "reason": "the risk's category and rationale are placeholders: the policy reads only the level (`RiskLevel(p.risk)`), and the evaluator's answer holds neither",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"offline\")",
+      "after": "policy, Risk(level=RiskLevel(p.risk), category=\"OFFLINE\", rationale=\"offline\")",
+      "reason": "the risk's category and rationale are placeholders: the policy reads only the level (`RiskLevel(p.risk)`), and the evaluator's answer holds neither",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"offline\")",
+      "after": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"XXofflineXX\")",
+      "reason": "the risk's category and rationale are placeholders: the policy reads only the level (`RiskLevel(p.risk)`), and the evaluator's answer holds neither",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay._view",
+      "before": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"offline\")",
+      "after": "policy, Risk(level=RiskLevel(p.risk), category=\"offline\", rationale=\"OFFLINE\")",
+      "reason": "the risk's category and rationale are placeholders: the policy reads only the level (`RiskLevel(p.risk)`), and the evaluator's answer holds neither",
+      "rests_on": [
+        "mendari.core.replay.evaluate"
+      ],
+      "hash": "cc443aed79bc"
+    },
+    {
+      "function": "mendari.core.replay.document",
+      "before": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 65):",
+      "after": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 66):",
+      "reason": "a record 66 deep is refused either way: `wire.bounds` with `member=False` refuses one deeper than 65 before it is read",
+      "rests_on": [
+        "mendari.core.replay_wire.bounds"
+      ],
+      "hash": "10daf64653f3"
+    },
+    {
+      "function": "mendari.core.replay.document",
+      "before": "if wire.bounds(text, member=False):",
+      "after": "if wire.bounds(text, member=None):",
+      "reason": "`bounds` reads `member` only as a truth value, where None and False are alike",
+      "rests_on": [
+        "mendari.core.replay_wire.bounds"
+      ],
+      "hash": "10daf64653f3"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "\"offline\",",
+      "after": "None,",
+      "reason": "a run link's `id` is never read here: `workflow_runs.caps` reads only its `upstream`",
+      "rests_on": [
+        "mendari.core.workflow_runs.caps"
+      ],
+      "hash": "637f6868bfc4"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "tuple(map(str, facts.after)),",
+      "after": "None,",
+      "reason": "a run link's `after` is never read here: `workflow_runs.caps` reads only its `upstream`",
+      "rests_on": [
+        "mendari.core.workflow_runs.caps"
+      ],
+      "hash": "637f6868bfc4"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "\"offline\",",
+      "after": "\"XXofflineXX\",",
+      "reason": "a run link's `id` is never read here: `workflow_runs.caps` reads only its `upstream`",
+      "rests_on": [
+        "mendari.core.workflow_runs.caps"
+      ],
+      "hash": "637f6868bfc4"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "\"offline\",",
+      "after": "\"OFFLINE\",",
+      "reason": "a run link's `id` is never read here: `workflow_runs.caps` reads only its `upstream`",
+      "rests_on": [
+        "mendari.core.workflow_runs.caps"
+      ],
+      "hash": "637f6868bfc4"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "f\"{_padded(e.position if e.prefix is None else e.prefix, 8)}-{e.position}\",",
+      "after": "f\"{_padded(e.position if e.prefix is None else e.prefix, 8)}XX-XX{e.position}\",",
+      "reason": "each earlier decision's id stays unique (its position is in it) and `workflow_runs.caps` uses it only to place each one and to show its first eight characters, which the separator does not reach",
+      "rests_on": [
+        "mendari.core.workflow_runs.caps",
+        "mendari.core.workflow_runs._said"
+      ],
+      "hash": "20884762f0c7"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "proposals: list[CheckedView] = []",
+      "after": "proposals: list[CheckedView] = None",
+      "reason": "with no evaluation `proposals` is read once, as a truth value (`facts.declares_actions or proposals`), where None and an empty list are alike; with one it is assigned again first",
+      "rests_on": [],
+      "hash": "e2193fe83d8f"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "problems = [\"refused\"] * min(facts.rejections, 1)",
+      "after": "problems = [\"XXrefusedXX\"] * min(facts.rejections, 1)",
+      "reason": "`decision.pre_policy` takes a BLOCK from whether there is any problem and writes each into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `refused` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "problems = [\"refused\"] * min(facts.rejections, 1)",
+      "after": "problems = [\"REFUSED\"] * min(facts.rejections, 1)",
+      "reason": "`decision.pre_policy` takes a BLOCK from whether there is any problem and writes each into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `refused` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "problems = [\"refused\"] * min(facts.rejections, 1)",
+      "after": "problems = [\"refused\"] * min(facts.rejections, 2)",
+      "reason": "`decision.pre_policy` takes a BLOCK from whether there is any problem and writes each into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `refused` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "unread = [\"unreadable\"] * min(facts.unreadable, 1)",
+      "after": "unread = [\"XXunreadableXX\"] * min(facts.unreadable, 1)",
+      "reason": "`decision.pre_policy` only copies the unread sources into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `unreadable` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "unread = [\"unreadable\"] * min(facts.unreadable, 1)",
+      "after": "unread = [\"UNREADABLE\"] * min(facts.unreadable, 1)",
+      "reason": "`decision.pre_policy` only copies the unread sources into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `unreadable` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "unread = [\"unreadable\"] * min(facts.unreadable, 1)",
+      "after": "unread = [\"unreadable\"] * min(facts.unreadable, 2)",
+      "reason": "`decision.pre_policy` only copies the unread sources into its reasons' words; the evaluator reads only its outcome, recommendation, priority and rule, and answers `unreadable` once, from whether the list is empty",
+      "rests_on": [
+        "mendari.core.decision.pre_policy"
+      ],
+      "hash": "b70e40beadfc"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "failures={str(f.question): f.category for f in p.failures},",
+      "after": "failures={str(None): f.category for f in p.failures},",
+      "reason": "the policy reads the failures as any or none, and otherwise only for the words of a reason (the primary question's category, or all the categories); the evaluator drops the policy's words and answers each step by the code and position it observed, and a key that is None leaves the mapping as empty or not as it was",
+      "rests_on": [
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy._caps"
+      ],
+      "hash": "077254af9dfa"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "canned=\"canned\" if p.canned else None,",
+      "after": "canned=\"XXcannedXX\" if p.canned else None,",
+      "reason": "the policy reads `canned` as None or not, and otherwise only for the words of its reasons (and whether one already starts with them, which adds words alone); the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy._cap"
+      ],
+      "hash": "2b4c0d728e6f"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "canned=\"canned\" if p.canned else None,",
+      "after": "canned=\"CANNED\" if p.canned else None,",
+      "reason": "the policy reads `canned` as None or not, and otherwise only for the words of its reasons (and whether one already starts with them, which adds words alone); the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy._cap"
+      ],
+      "hash": "2b4c0d728e6f"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "governance = GovernanceOverride(\"offline\", \"offline\", p.governance.allow_auto)",
+      "after": "governance = GovernanceOverride(\"XXofflineXX\", \"offline\", p.governance.allow_auto)",
+      "reason": "an override refuses an empty approver or reference, and these are not; beyond that the policy writes the two only into the words of a reason and decides on `allow_auto`; the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.GovernanceOverride",
+        "mendari.core.policy._caps"
+      ],
+      "hash": "78700ef1cd42"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "governance = GovernanceOverride(\"offline\", \"offline\", p.governance.allow_auto)",
+      "after": "governance = GovernanceOverride(\"OFFLINE\", \"offline\", p.governance.allow_auto)",
+      "reason": "an override refuses an empty approver or reference, and these are not; beyond that the policy writes the two only into the words of a reason and decides on `allow_auto`; the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.GovernanceOverride",
+        "mendari.core.policy._caps"
+      ],
+      "hash": "78700ef1cd42"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "governance = GovernanceOverride(\"offline\", \"offline\", p.governance.allow_auto)",
+      "after": "governance = GovernanceOverride(\"offline\", \"XXofflineXX\", p.governance.allow_auto)",
+      "reason": "an override refuses an empty approver or reference, and these are not; beyond that the policy writes the two only into the words of a reason and decides on `allow_auto`; the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.GovernanceOverride",
+        "mendari.core.policy._caps"
+      ],
+      "hash": "78700ef1cd42"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "governance = GovernanceOverride(\"offline\", \"offline\", p.governance.allow_auto)",
+      "after": "governance = GovernanceOverride(\"offline\", \"OFFLINE\", p.governance.allow_auto)",
+      "reason": "an override refuses an empty approver or reference, and these are not; beyond that the policy writes the two only into the words of a reason and decides on `allow_auto`; the evaluator drops the policy's words and answers each step by the code and position it observed",
+      "rests_on": [
+        "mendari.core.policy.GovernanceOverride",
+        "mendari.core.policy._caps"
+      ],
+      "hash": "78700ef1cd42"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "\"hold\" if p.holds else None,",
+      "after": "\"XXholdXX\" if p.holds else None,",
+      "reason": "`decision._policed` joins the hold's text with the others and the policy reads the result as None or not, and otherwise only for the words of a reason; the evaluator drops the policy's words and answers each step by the code and position it observed, and a hold's causes from the facts",
+      "rests_on": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap"
+      ],
+      "hash": "a9360430c6f7"
+    },
+    {
+      "function": "mendari.core.replay.evaluate",
+      "before": "\"hold\" if p.holds else None,",
+      "after": "\"HOLD\" if p.holds else None,",
+      "reason": "`decision._policed` joins the hold's text with the others and the policy reads the result as None or not, and otherwise only for the words of a reason; the evaluator drops the policy's words and answers each step by the code and position it observed, and a hold's causes from the facts",
+      "rests_on": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap"
+      ],
+      "hash": "a9360430c6f7"
+    },
+    {
+      "function": "mendari.core.replay_wire.Link.agrees",
+      "before": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=True)):",
+      "after": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=None)):",
+      "reason": "the two lists' lengths are compared just above (`len(self.upstream) != len(facts.upstream)`), so `strict` never decides",
+      "rests_on": [],
+      "hash": "07359da63bf2"
+    },
+    {
+      "function": "mendari.core.replay_wire.Link.agrees",
+      "before": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=True)):",
+      "after": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, )):",
+      "reason": "the two lists' lengths are compared just above (`len(self.upstream) != len(facts.upstream)`), so `strict` never decides",
+      "rests_on": [],
+      "hash": "07359da63bf2"
+    },
+    {
+      "function": "mendari.core.replay_wire.Link.agrees",
+      "before": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=True)):",
+      "after": "for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=False)):",
+      "reason": "the two lists' lengths are compared just above (`len(self.upstream) != len(facts.upstream)`), so `strict` never decides",
+      "rests_on": [],
+      "hash": "07359da63bf2"
+    },
+    {
+      "function": "mendari.core.replay_wire.Link.agrees",
+      "before": "first = prefixes.setdefault(old.id[:8], i)",
+      "after": "first = prefixes.setdefault(old.id[:9], i)",
+      "reason": "every name is a `DECISION_ID` (checked above), whose ninth character is always '-': the first nine characters are unique exactly when the first eight are",
+      "rests_on": [
+        "mendari.core.workflow_runs.DECISION_ID"
+      ],
+      "hash": "b2720dd08662"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, binding in zip(names, bindings.questions, strict=True):",
+      "after": "for name, binding in zip(names, bindings.questions, strict=None):",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, binding in zip(names, bindings.questions, strict=True):",
+      "after": "for name, binding in zip(names, bindings.questions, ):",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, binding in zip(names, bindings.questions, strict=True):",
+      "after": "for name, binding in zip(names, bindings.questions, strict=False):",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "bound = dict(zip(sorted(labels), binding.labels, strict=True))",
+      "after": "bound = dict(zip(sorted(labels), binding.labels, strict=None))",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "bound = dict(zip(sorted(labels), binding.labels, strict=True))",
+      "after": "bound = dict(zip(sorted(labels), binding.labels, ))",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "bound = dict(zip(sorted(labels), binding.labels, strict=True))",
+      "after": "bound = dict(zip(sorted(labels), binding.labels, strict=False))",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, index in zip(sorted(written), bindings.outputs, strict=True)",
+      "after": "for name, index in zip(sorted(written), bindings.outputs, strict=None)",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, index in zip(sorted(written), bindings.outputs, strict=True)",
+      "after": "for name, index in zip(sorted(written), bindings.outputs, )",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.Stored._answers_agree",
+      "before": "for name, index in zip(sorted(written), bindings.outputs, strict=True)",
+      "after": "for name, index in zip(sorted(written), bindings.outputs, strict=False)",
+      "reason": "the two sequences' lengths are compared just above it, so `strict` never decides",
+      "rests_on": [],
+      "hash": "503e9534fd0e"
+    },
+    {
+      "function": "mendari.core.replay_wire.bounds",
+      "before": "if atom is None or (atom.end() < len(text) and text[atom.end()] not in \",]}\"):",
+      "after": "if atom is None or (atom.end() < len(text) and text[atom.end()] not in \"XX,]}XX\"):",
+      "reason": "the letter X after an atom is no separator, but where the mutant lets it pass, the scan goes on at it and refuses it as an atom of its own, with the same refusal",
+      "rests_on": [],
+      "hash": "bd6d263c7b14"
     }
   ],
   "unmutated": [
@@ -284,6 +945,11 @@
       "function": "mendari.log_format._not_json",
       "reason": "one statement, `raise ValueError`, in which none of mutmut's operators changes anything; `NaN` and the infinities refused are held by tests/test_log_canonical.py",
       "hash": "0932cec80466"
+    },
+    {
+      "function": "mendari.core.replay.Report.exit_code",
+      "reason": "a property, which mutmut does not mutate since it is decorated: it only hands the report to `_exit_code`, which mutmut mutates",
+      "hash": "a76ca4b46a7d"
     }
   ],
   "hangs": []

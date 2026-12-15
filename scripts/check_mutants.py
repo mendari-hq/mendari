@@ -193,7 +193,8 @@ holds the function's hash too. Then:
   code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor` fails.
   The floor only rises, and a record the merge base (with the branch the change merges into) did
-  not hold must rest on code this change made (`unfounded`; in the job `test (3.12)`, whose
+  not hold must rest on code this change made, or on a module the merge base did not mutate,
+  where no mutant was made to kill (`unfounded`, `as_gated_at`; in the job `test (3.12)`, whose
   whole suite holds `tests/test_mutation_score.py`, which `test (3.11)` and `test (3.13)` do not
   run: they run `-m core`). With `--base` (a pull request's run, given its base and main:
   a pull request retargeted runs nothing again, as GitHub documents it, not tried), each record
@@ -229,7 +230,6 @@ import argparse
 import ast
 import contextlib
 import copy
-import functools
 import hashlib
 import json
 import math
@@ -1243,6 +1243,28 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
+def gated(pyproject: str | None) -> set[str]:
+    """The files `[tool.mutmut]` mutates (`only_mutate`), as the text of a `pyproject.toml`
+    holds them: none where there is no such file or no such table."""
+    if pyproject is None:
+        return set()
+    config = tomllib.loads(pyproject).get("tool", {}).get("mutmut", {})
+    return set(config.get("only_mutate", []))
+
+
+def as_gated_at(commit: str) -> Reader:
+    """`commit`'s tree as the mutation gate held it (`unfounded`'s `then`): each file this
+    checkout mutates that `commit` did not reads as absent there. No mutant of its code was made
+    there, so none was killed or recorded, and a record of one stands for no test that got
+    weaker: it is new however old the code, as for code this change made."""
+    newly = gated(checkout("pyproject.toml")) - gated(shown(commit, "pyproject.toml"))
+
+    def read(path: str) -> str | None:
+        return None if path in newly else shown(commit, path)
+
+    return read
+
+
 def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], list[str], list[str]]:
     """`baseline` against each of `refs` (`--base`), once for each merge base they give: the
     records it adds against any of them, each listed once (`added_records`); those that do not
@@ -1277,7 +1299,7 @@ def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], li
                 "the code it rests on (`unfounded`): each is listed above, whole, for its reviewer"
             )
             continue
-        said = unfounded(before, baseline, then=functools.partial(shown, merge))
+        said = unfounded(before, baseline, then=as_gated_at(merge))
         failures += [f"{where}: {line}" if len(merges) > 1 else line for line in said]
     return added, failures, uncompared
 

@@ -477,8 +477,9 @@ jobs:
 
   mutation:
     # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
-    # mutmut changes core/policy.py, core/spec.py, core/workflow_runs.py and log_format.py one
-    # mutant at a time and runs the tests [tool.mutmut] selects that reach the function it
+    # mutmut changes core/policy.py, core/policy_view.py, core/spec.py, core/workflow_runs.py,
+    # core/replay.py, core/replay_wire.py, core/replay_arithmetic.py, core/audit/_order.py and
+    # log_format.py one mutant at a time and runs the tests [tool.mutmut] selects that reach the function it
     # changed. It runs through
     # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
     # `len` and `isinstance` and of an f-string's words, and a mutants/ made otherwise fails. The
