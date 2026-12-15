@@ -7,6 +7,7 @@ import copy
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,8 +22,8 @@ from tests.support import previous_suite as observe
 MODULE = "tests/test_example.py"
 FIRST, SECOND, OTHER = [f"{MODULE}::test_{name}" for name in ("one", "two", "browser")]
 SOURCE = {
-    "version": "0.5.0",
-    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/3"},
+    "version": "0.5.1",
+    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
     "module": "src/mendari/__init__.py",
     "python": "3.12.12",
     "interpreter": ".venv/bin/python",
@@ -216,7 +217,7 @@ def test_every_worker_must_confirm_the_same_source_collection_and_its_results(pr
     elif problem == "source":
         worker["source"]["module"] = "candidate/src/mendari/__init__.py"
     elif problem == "writer":
-        worker["source"]["writers"]["registry"] = "mendari-registry/4"
+        worker["source"]["writers"]["registry"] = "mendari-registry/5"
     elif problem == "collection":
         worker["collection_sha256"] = "0" * 64
     elif problem == "reports":
@@ -240,7 +241,7 @@ def test_no_empty_reference_no_unrepeated_or_self_baselined_candidate() -> None:
         with pytest.raises(ValueError):
             suite.compare(reference, [session(), session()], workers=0)
     reference = session(collect=True)
-    reference["source"]["writers"]["registry"] = "mendari-registry/4"
+    reference["source"]["writers"]["registry"] = "mendari-registry/5"
     wrong = session()
     wrong["source"] = reference["source"]
     with pytest.raises(ValueError):
@@ -397,18 +398,22 @@ def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
     (tmp_path / ".gitignore").write_text(".venv/\n")
     git("add", ".")
     git("commit", "-qs", "-m", "synthetic release")
-    git("tag", "-a", "v0.5.0", "-m", "synthetic")
+    git("tag", "-a", "v0.5.1", "-m", "synthetic")
     python = tmp_path / ".venv/bin/python"
     python.parent.mkdir(parents=True)
     python.touch()
     pinned = suite.release()
-    for name, key, rev in (
-        ("COMMIT", "commit", "HEAD"),
-        ("TREE", "tree", "HEAD^{tree}"),
-        ("TAG_OBJECT", "tag_object", "refs/tags/v0.5.0"),
-    ):
-        pinned[key] = git("rev-parse", rev)
-        monkeypatch.setattr(contract_snapshot, name, pinned[key])
+    made = {
+        key: git("rev-parse", rev)
+        for key, rev in (
+            ("commit", "HEAD"),
+            ("tree", "HEAD^{tree}"),
+            ("tag_object", "refs/tags/v0.5.1"),
+        )
+    }
+    pinned.update(made)
+    known = contract_snapshot.PREDECESSORS["0.5.1"]
+    monkeypatch.setitem(contract_snapshot.PREDECESSORS, "0.5.1", replace(known, **made))
     pinned["lock_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     monkeypatch.setattr(suite, "release", lambda: pinned)
     monkeypatch.setattr(suite, "version_problems", lambda tag, root: [])

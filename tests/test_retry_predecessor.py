@@ -37,9 +37,8 @@ def tag(tmp_path_factory: pytest.TempPathFactory) -> older.Installed:
     root = tmp_path_factory.mktemp("predecessor") / "source"
     with pytest.MonkeyPatch.context() as env:
         env.setenv("GIT_NO_LAZY_FETCH", "1")  # a partial clone must not fetch missing blobs
-        release = contract_snapshot.identity()
-        assert release["version"] == "0.5.0"
-        contract_snapshot._extract(root)
+        release = contract_snapshot.identity(version="0.5.0")
+        contract_snapshot._extract(root, release["commit"])
     cache = subprocess.check_output(["uv", "cache", "dir"], text=True, timeout=15).strip()
     subprocess.run(
         [

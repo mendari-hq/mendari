@@ -110,6 +110,15 @@ regexTarget = "match"
 regexes = ['''^auth_rules": "7f1d6d9458889650cb74d7b28bc9d095f8f89d43a43933af4790f72235da7e42"$''']
 
 [[allowlists]]
+description = """The v0.5.1 contract hashes its public method, path and role rules, \
+as reproduced by tests/support/contract_http.py. Only that single release digest matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/contracts/releases/0\.5\.1/http\.json$''']
+regexTarget = "match"
+regexes = ['''^auth_rules": "86b3c47a584dd28df20de648d8b74e1f0769288fe0158d804c2e7a2863f25f1e"$''']
+
+[[allowlists]]
 description = """The synthetic registry benchmark dataclass annotates its signer with the \
 Ed25519PrivateKey class (commit c9413ab8). Only that exact parameter annotation matches."""
 targetRules = ["generic-api-key"]
