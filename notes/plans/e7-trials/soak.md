@@ -3,9 +3,10 @@
 [ADR-0041, row 14](../../../docs/decisions/ADR-0041-organization-data-and-scale.md)
 and [the proposed trials, section 6](../e7-organization-data-and-scale.md#soak-and-interruption)
 remain open. This is test support for a future dedicated runner. No service,
-database, timer, capacity measurement or soak is part of these controls.
-Every report sets `observed_soak` and `qualified` to false. `checks_ok` only
-describes the schedule and the aggregate checks below.
+database, timer, capacity measurement or soak is part of the scorer's controls.
+The [paced driver](#paced-development-run) below feeds them for minutes, in
+development only. Every score sets `observed_soak` and `qualified` to false.
+`checks_ok` only describes the schedule and the aggregate checks below.
 
 ## Driver contract
 
@@ -134,6 +135,64 @@ by 1,455 minutes and 291 aligned five-minute windows.
   A restart or missing sample breaks continuity. Restart peaks are separate.
   Short controls can report insufficient trend data. The long profiles
   require an assessable interval per process.
+
+## Paced development run
+
+[`scripts/bench_soak.py`](../../../scripts/bench_soak.py) offers the plan in
+real time to the [mixed control](mixed.md) for 5 or 10 minutes, from a clean
+checkout and a shell without deployment settings. It runs in process with no
+network. It refuses any other length, a target, a 6-hour or a 24-hour run.
+
+```sh
+env -i PATH="$PATH" .venv/bin/python scripts/bench_soak.py --minutes 5 \
+  --rss-mib 1024 --scratch-mib 2048 --reserve-mib 4096 --worker-seconds 500
+```
+
+`--seed 4101` takes the other seed and `--jobs off` the same stream without
+jobs. One JSON report goes to standard output. Exit 0 means `checks_ok`, 1
+with a report means a check failed, 1 without one that the trial did not end.
+
+1. One worker runs the whole unpaced control on a private copy. The 100
+   requests of its cycle over their wall time, evidence included, are the
+   measured capacity, an exact ratio. `Plan` takes its own 60% of it.
+2. A second worker, on another copy, paces the plan with
+   [`tests/support/e7_soak_driver.py`](../../../tests/support/e7_soak_driver.py).
+   Each offer leaves from a pool of eight workers at its absolute `due_ns`,
+   whatever the answers do. The scheduling thread is also the scorer's only
+   consumer. It seals a minute once its answers and sample are in or their
+   deadline has come. An offer still queued at its deadline is not sent.
+3. The jobs of a minute start behind its first offer: integration each
+   minute, retention every five and both stores' checkpoints every fifteen.
+   Each is checked against the witness. An observed job is one that ended.
+4. The end drains both logs, closes the stores, reopens them read-only,
+   verifies both chains and compares every row with the witness.
+
+Know these limits before reading a report.
+
+- The fixture bounds the load, at 300 offers a run. An organization keeps at
+  most 20 sites and a person makes 500 decisions a day, and the hot owner
+  has most of both. `capacity` gives the measured ratio and the one used.
+  Nearly every machine is far above it, so a run says nothing of 60% load.
+- The control takes one caller at a time. Offers and jobs wait for it, so
+  `sent_ns` is when a request really left and a wait shows as lag. There is
+  no concurrent writer. The served clock advances with the run, as an
+  allowance a minute would otherwise never refill.
+- After the sweep, pending decisions whose input is gone stay in the queue.
+  The driver checks that they disclose nothing and add no audited read.
+- Sampled RSS, descriptors, connections and scratch are the worker's own,
+  the test client and the witness among them. `peak_bytes` is the peak since
+  the process began. No trend is judged under sixty steady minutes.
+- No fault, rotation, verification under load or burst falls in ten minutes,
+  and the driver injects none. A longer plan would fail for them.
+- `qualifying` is always false. `observed_soak` is false in every
+  development run. Only a whole profile on the real clock could set it.
+
+On 2026-12-15 one five-minute run, on a development machine whose load
+average was 53 to 76 with other builds, sent and answered all 300 offers and
+reconciled 2,230 engine and 215 registry events. Its `checks_ok` was
+**false**: offers left late in three of five minutes (`lag`) and the slowest
+queue read took 634 ms beside the first minute's jobs (`queue_p99`). A quiet machine has
+not been tried.
 
 ## Evidence still needed
 
