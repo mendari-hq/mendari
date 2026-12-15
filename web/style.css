@@ -157,13 +157,25 @@ code { font: .9em/1.6 var(--mono); }
   background: var(--accent);
   border-radius: .55rem;
 }
-.button:hover { color: var(--on-accent); background: var(--hover); border-color: var(--hover); }
+a.button:hover { color: var(--on-accent); background: var(--hover); border-color: var(--hover); }
 .nav .button { font-size: .9375rem; min-height: 42px; padding: .45rem 1rem; }
 .button.secondary { background: transparent; color: var(--ink); border-color: var(--strong); }
 .button.secondary:hover { background: var(--soft); border-color: var(--ink); }
 .text-link { gap: .5rem; }
-.text-link:hover { text-decoration: underline; }
+a.text-link:hover { text-decoration: underline; }
 :is(.text-link, .button) span { font: 1.2em/1 var(--sans); }
+
+/* Temporary until the Agent Hub launch. */
+button.hub-hold {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--muted);
+  cursor: not-allowed;
+  text-decoration: none;
+}
+.button.hub-hold { background: var(--line); border-color: var(--line); }
+.text-link.hub-hold { padding: 0; border: 0; background: transparent; }
 
 /* The illustration shares the Hub's geometric forms and dotted paper. */
 .hero, .split {
@@ -322,10 +334,10 @@ details .text-link { margin-bottom: 1rem; }
   .nav { display: contents; }
   .nav .button { grid-area: 1 / 2; font-size: .875rem; }
   .nav a:not(.button) { font-size: .875rem; padding-block: .35rem; }
-  .top:has(.nav a:nth-child(4)) { grid-template-columns: auto 1fr auto; }
-  .top:has(.nav a:nth-child(4)) .brand { grid-column: 1 / 3; }
-  .top:has(.nav a:nth-child(4)) .button { grid-column: 3; }
-  .top:has(.nav a:nth-child(4)) .nav a:nth-child(2) { text-align: center; }
+  .top:has(.nav > :nth-child(4)) { grid-template-columns: auto 1fr auto; }
+  .top:has(.nav > :nth-child(4)) .brand { grid-column: 1 / 3; }
+  .top:has(.nav > :nth-child(4)) .button { grid-column: 3; }
+  .top:has(.nav > :nth-child(4)) .nav a:nth-child(2) { text-align: center; }
   .nav a:last-of-type:not(.button), .nav a:nth-last-child(2) { text-align: right; }
   .eyebrow { font-size: .78rem; margin-bottom: 1rem; }
   .hero { padding-block: 2.4rem 2rem; }
@@ -334,6 +346,7 @@ details .text-link { margin-bottom: 1rem; }
   .actions { gap: .5rem; }
 }
 @media (max-width: 365px) {
+  .nav .hub-hold { padding-inline: .5rem; gap: .4rem; }
   .actions .button { flex: 1 1 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
