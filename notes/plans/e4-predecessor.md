@@ -15,7 +15,9 @@ ran the pinned local `v0.5.0` source at
 `99732607858e146aa3134bd4bef9c67493974b1b` under its own isolated Python
 and frozen runtime dependencies. Both applications used the tag's synthetic
 `actions-mini` fixture in open mode with PHI protection off, in-process HTTP
-and private SQLite files. No external effect ran.
+and private SQLite files. No external effect ran. The same trials ran again on
+2026-12-15 on PostgreSQL, directly and through PgBouncer, with one more
+([the database paths](#the-same-trials-on-postgresql-and-through-pgbouncer)).
 
 | Request | Observed result |
 | --- | --- |
@@ -58,6 +60,40 @@ updates aged the lease or the lifetime on that row. Neither case seeded a result
    Both requests returned 503 and zero decisions committed. A fresh retry
    committed once under the replacement ID.
 
+## The same trials on PostgreSQL and through PgBouncer
+
+Local and synthetic, on 2026-12-15, against the candidate at
+`78b39edcc47f2c46f223958a479bb23e1526c183`: each trial on three paths, a
+private SQLite file, PostgreSQL 16.16, and that PostgreSQL through PgBouncer
+1.26.1 in transaction mode. Each case has a fresh database, which the v0.5.0
+process and the candidate both open, and which also holds a registry that
+v0.5.0 made. The five trials kept their assertions and gave the same results
+on every path:
+
+- The old reader replayed the blocked action key as released. The candidate
+  answered both old keys with a terminal 409.
+- The paused v0.5.0 request released the newer reservation of its reused
+  generation. The hazard is the same on PostgreSQL, and the trial documents it
+  and does not fix it.
+- The registry migration alone fenced the running old registry
+  (`WriterFenced`). A cold one refused to open, and the old engine still
+  committed a hold. Behind PgBouncer the migration ran over the direct URL, as
+  a deployment's does. The backup was `pg_dump` and `pg_restore`, and v0.5.0
+  reopened the restored copy on the same path and replayed its decision.
+
+**A commit whose reply is cut** (PostgreSQL and PgBouncer only: a SQLite
+`COMMIT` has no reply to lose). A v0.5.0 request paused on its reservation, its
+lifetime expired, and the candidate reserved the same key at the same
+generation. The candidate's connection was shut after the server had committed
+the keyed decision and before the answer was read (`db.commit.sent`). One
+look-up by transaction id found it committed and the candidate returned 200
+with the reserved ID. The old request then unwound, answered 503, and changed
+no row: the key was already `committed`, which the old release's update does
+not match. Both versions replayed the one decision. The hazard above therefore
+lasts from the reservation to its commit, and a lost reply does not extend it.
+
+After each case both chains verified, the engine's and the registry's.
+
 ## Cutover and rollback
 
 1. Stop admission, pause retry queues and drain or terminate all old writers
@@ -89,9 +125,27 @@ inputs are missing. Default selection excludes the trials.
 GIT_NO_LAZY_FETCH=1 UV_OFFLINE=1 .venv/bin/python -m pytest -n0 -m older -p no:cacheprovider tests/test_retry_predecessor.py
 ```
 
-Five passed in 17.66 seconds on Python 3.12.12 and SQLite 3.50.4, then
-again with a single xdist worker in 17.79 seconds. This exercise covers
-one synthetic namespace, unsigned chains and local backup.
-It leaves published-wheel parity, signed publication history, hosted restore,
-PostgreSQL, PgBouncer, network cuts, lock costs and throughput to their
-separate gates in the [completion plan](e4-replay-completion.md#upgrade-cost-and-rollback).
+With neither variable below set, the five trials run on SQLite and the other
+twelve cases are skipped. The PostgreSQL cases need `MENDARI_TEST_DATABASE_URL`,
+the PgBouncer cases both variables (the containers are in `CLAUDE.md`), and the
+registry trial on either needs `pg_dump` and `pg_restore` of the server's major
+version on the path: without them it is skipped, and fails in CI.
+
+```sh
+export MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test
+export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:56433/mendari_test
+GIT_NO_LAZY_FETCH=1 UV_OFFLINE=1 .venv/bin/python -m pytest -n0 -m older -p no:cacheprovider tests/test_retry_predecessor.py
+```
+
+Observed on one Mac, Python 3.12.12 and SQLite 3.50.4, on 2026-12-15: SQLite
+alone, 5 passed and 12 skipped; with both variables, 17 passed. The file's three
+tests of its own setup are besides (one needs PostgreSQL). CI's
+`older-releases` and `postgres-hosted` jobs set only the first variable, so they
+run the SQLite and direct PostgreSQL cases and skip the five PgBouncer trials
+and its cut commit.
+
+This exercise covers one synthetic namespace, unsigned chains and a local
+backup. The cut is a socket the test shuts, not a network that fails. It leaves
+published-wheel parity, signed publication history, hosted restore, a cut
+between PgBouncer and PostgreSQL, lock costs and throughput to their separate
+gates in the [completion plan](e4-replay-completion.md#upgrade-cost-and-rollback).

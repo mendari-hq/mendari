@@ -189,7 +189,7 @@ jobs:
         run: >-
           uv run pytest -n auto
           tests/test_round_trips.py tests/test_lock_ratchet.py tests/test_delay_proxy.py
-          tests/test_bench_chain.py
+          tests/test_bench_chain.py tests/test_e7_head_trial.py
       - name: Decisions a second with the database 1 and 5 ms away, straight and through the pooler
         run: >-
           uv run python scripts/bench_chain.py
@@ -1373,6 +1373,15 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      # A trial beside 0.5.0 backs its database up and restores it, as the runbook says.
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: |
+          if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - run: uv sync --locked
       - name: Compare contract evidence against the published wheel and tagged source
         run: uv run --frozen python scripts/check_contracts.py

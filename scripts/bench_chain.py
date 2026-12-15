@@ -4,6 +4,7 @@ with the database 0, 1 and 5 ms away, straight to Postgres and through a pooler.
 
     uv run python scripts/bench_chain.py --database-url postgresql://... \\
         [--pooler-url postgresql://...] [--runs 5] [--json out.json] [--check baseline.json]
+    uv run python scripts/bench_chain.py --keyed [--replays 20] [--sqlite] ...
 
 Every decision is recorded in one hash chain, appended to under one lock, so the time the lock
 is held bounds what a deployment records however many processes serve it. Each **setting** here
@@ -72,6 +73,21 @@ of its own, `MENDARI_LOG_BATCH_MS` N), as a deployment with the log runs; withou
 without a key, where no integrator runs. Either is held to the same baseline: the log is turned
 outside the chain's lock and must not take decisions a second below its tolerance.
 
+`--keyed` measures each setting once more, on a database and servers of its own after the unkeyed
+measurement (which it leaves as it was), with a fresh `Idempotency-Key` (a UUID) on every
+decision, and writes it under the row's own key, `keyed`: the same figures, what the keys cost
+(`storage`: rows and bytes a request, read in the database, indexes and dead rows included;
+`row_bytes`, a row's own) and how long the retention job takes to purge one whole batch of
+expired keys over the same path (`purge`; the run's own keys, and copies of one of them up to
+`PURGE_BATCH`). Then it sends `--replays` of its requests again (20; 0 sends none), timed apart
+(`replay`): each must be answered as a replay, with the decision it was first answered with,
+and add no call to the usage ledger. Reported: `--check` compares `keyed` only where the
+baseline's own row has it, and neither kept baseline does.
+
+`--sqlite` measures a SQLite file too, at 0 ms: there is no distance to add, and no round trip or
+lock the counter can read, so its rows hold rates, latencies, the ledger and the keys' cost. Give
+`--database-url ''` for it alone.
+
 Synthetic data only: the demo agent's own example message. Needs Postgres (never another
 project's: `docker ps` first) and, for the pooler rows, PgBouncer; CLAUDE.md has both commands.
 """
@@ -89,6 +105,7 @@ import platform
 import secrets
 import signal
 import socket
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -98,12 +115,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing.connection import Connection
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -117,6 +134,10 @@ from tests.support.round_trips import SessionTrips  # noqa: E402
 
 from mendari.server.capacity import cds_slots  # noqa: E402
 from mendari.settings import DEFAULT_MAX_DECISIONS  # noqa: E402
+
+if TYPE_CHECKING:
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import PhiPolicy
 
 FORMAT = "mendari-bench-chain/1"
 AGENT = "mendari/portal-message-agent"
@@ -154,6 +175,17 @@ TOLERANCE = 0.15
 CHECK_RUNS = 3
 # A round trip this many times the baseline's on the same path says the machine is busier.
 SLOWER_PATH = 1.25
+# How many of a keyed setting's requests are sent again, unless `--replays` says.
+REPLAYS = 20
+SQLITE = "sqlite"  # the target that is a file: no server, no distance
+# What the counter around Postgres reads: no figure of a SQLite row.
+POSTGRES_FIGURES = (
+    "lock_held_ms",
+    "lock_wait_ms",
+    "pool_wait_ms",
+    "lock_share",
+    "round_trips_per_decision",
+)
 # A rate nobody reaches: the limiter still takes from its bucket for every decision.
 RATE_LIMITS = "on,decide=6000000/min:100000"
 LOG_ORIGIN = "bench.example.org/mendari/log"  # the log's name, where `--log-batch-ms` runs it
@@ -200,6 +232,7 @@ class _Taken:
                 "statements": self.statements,
                 "held": self.held,
                 "lock_wait": self.lock_wait,
+                "backends": self.counter.backends(),  # as they are now, not since
             }
             self._clear()
         return taken
@@ -384,6 +417,22 @@ def _routine_message() -> bytes:
     return json.dumps(found["input"]).encode()
 
 
+@dataclass(frozen=True)
+class Reply:
+    """One answer, whatever its status. `resent`: the server had closed the idle connection, and
+    the same request went once more on a new one."""
+
+    status: int
+    headers: http.client.HTTPMessage
+    body: bytes
+    took: float
+    resent: bool
+
+    @property
+    def replayed(self) -> bool:
+        return self.headers.get("Idempotent-Replayed") == "true"
+
+
 class Caller:
     """One caller: a connection kept open to one server, deciding one case at a time. Every
     caller's decisions answered are counted (`Caller.decided`), for the usage ledger's check."""
@@ -396,37 +445,82 @@ class Caller:
         self.headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
         self.body = body
 
-    def decide(self) -> float:
+    def send(self, **more: str) -> Reply:
+        headers, resent = {**self.headers, **more}, False
         started = time.perf_counter()
         try:
-            self.connection.request("POST", DECIDE, body=self.body, headers=self.headers)
+            self.connection.request("POST", DECIDE, body=self.body, headers=headers)
             answer = self.connection.getresponse()
         except (ConnectionError, http.client.RemoteDisconnected):
             # The server closed a connection it had kept open and idle: once more, on a new one.
+            resent = True
             self.connection.close()
-            self.connection.request("POST", DECIDE, body=self.body, headers=self.headers)
+            self.connection.request("POST", DECIDE, body=self.body, headers=headers)
             answer = self.connection.getresponse()
         read = answer.read()
         took = time.perf_counter() - started
-        if answer.status != 200:
-            raise RuntimeError(f"a decision was refused ({answer.status}): {read[:300]!r}")
-        with Caller._counting:
-            Caller.decided += 1
-        decided = json.loads(read)
+        return Reply(answer.status, answer.headers, read, took, resent)
+
+    @staticmethod
+    def automated(reply: Reply) -> dict[str, Any]:
+        """The decision a reply carries, which must be an automated one."""
+        if reply.status != 200:
+            raise RuntimeError(f"a decision was refused ({reply.status}): {reply.body[:300]!r}")
+        decided: dict[str, Any] = json.loads(reply.body)
         if decided["outcome"] != "AUTO":
             raise RuntimeError(f"a decision was not automated: {decided.get('reasons')}")
-        return took
+        return decided
+
+    @staticmethod
+    def count() -> None:
+        with Caller._counting:
+            Caller.decided += 1
+
+    def decide(self) -> float:
+        reply = self.send()
+        self.automated(reply)
+        self.count()
+        return reply.took
 
     def close(self) -> None:
         self.connection.close()
 
 
+class KeyedCaller(Caller):
+    """A caller that gives each decision a key of its own, and writes in `sent` the key with the
+    decision it was answered with, so that a sample can be sent again (`replay`)."""
+
+    def __init__(self, port: int, key: str, body: bytes, sent: list[tuple[str, str]]) -> None:
+        super().__init__(port, key, body)
+        self.sent = sent
+
+    def decide(self) -> float:
+        name = str(uuid.uuid4())
+        reply = self.send(**{"Idempotency-Key": name})
+        decided = self.automated(reply)
+        if reply.replayed and not reply.resent:
+            raise RuntimeError("a key never sent before was answered as a replay")
+        self.count()
+        self.sent.append((name, decided["id"]))
+        return reply.took
+
+    def replay(self, name: str, decision_id: str) -> float:
+        """The request of `name` once more: answered as a replay, with the same decision."""
+        reply = self.send(**{"Idempotency-Key": name})
+        if self.automated(reply)["id"] != decision_id or not reply.replayed:
+            raise RuntimeError("a request sent again was not answered as its first was")
+        return reply.took
+
+
 def _load(
-    servers: Sequence[Server], key: str, body: bytes, callers: int, seconds: float
+    servers: Sequence[Server],
+    callers: int,
+    seconds: float,
+    caller_of: Callable[[int], Caller],
 ) -> dict[str, Any]:
-    """`callers` callers deciding for `seconds`, spread over the servers: what they saw, and
-    what the servers' sessions cost meanwhile."""
-    made = [Caller(servers[n % len(servers)].port, key, body) for n in range(callers)]
+    """`callers` callers deciding for `seconds`, spread over the servers (`caller_of`: one on a
+    server's port): what they saw, and what the servers' sessions cost meanwhile."""
+    made = [caller_of(servers[n % len(servers)].port) for n in range(callers)]
     try:
         # The clock starts for every caller at once, when each has decided twice (its
         # connection, its server's pool) and the servers have forgotten what that cost.
@@ -529,6 +623,111 @@ def _one_decision(server: Server, caller: Caller, wire: Proxy | None) -> dict[st
 # -- one setting, and all of them ------------------------------------------------------------
 
 
+@dataclass
+class Setting:
+    """One target at one delay: a database of its own, and how it is reached."""
+
+    target: str
+    delay_ms: float
+    database: str  # as the servers reach it, through the delay and the pooler
+    straight: str  # Postgres itself, or the file
+    policy: PhiPolicy
+    key: str
+    wire: Proxy | None = None
+    round_trip_ms: float | None = None
+    body: bytes = field(default_factory=_routine_message)
+    calls: int = 0  # what the usage ledger held when it was last read (`metered`)
+
+    @property
+    def counted(self) -> bool:
+        """Whether the counter in the servers (`_Taken`) reads this backend: Postgres."""
+        return self.target != SQLITE
+
+    def store(self, database: str) -> AuditStore:
+        from mendari.core.audit import AuditStore
+
+        return AuditStore(database, phi=self.policy)
+
+    def metered(self) -> int:
+        """The calls the usage ledger gained since it was last read, which must be one, priced,
+        for each decision answered meanwhile (`Caller.decided`, counted from 0 again)."""
+        with self.store(self.straight) as store:
+            calls, priced = ledger_counts(store.usage_ledger())
+        if priced != calls or calls - self.calls != Caller.decided:
+            raise RuntimeError(
+                f"the usage ledger holds {calls} calls, {priced} of them priced, after "
+                f"{self.calls}, for {Caller.decided} decisions: a decision's usage was "
+                "not written, or not priced"
+            )
+        gained, self.calls, Caller.decided = calls - self.calls, calls, 0
+        return gained
+
+    def load(
+        self, servers: Sequence[Server], processes: int, seconds: float, caller_of: Any
+    ) -> dict[str, Any]:
+        """Each number of callers this setting measures (`callers_of`), one after another."""
+        measured = {}
+        numbers = callers_of(processes, self.delay_ms) if self.counted else CALLERS
+        for callers in numbers if processes == 1 else numbers[-1:]:
+            got = _load(servers, callers, seconds, caller_of)
+            if not self.counted:
+                got = {name: got[name] for name in got if name not in POSTGRES_FIGURES}
+            measured[str(callers)] = got
+        return measured
+
+
+@contextmanager
+def _setting(
+    target: str, upstream: str, admin_url: str, delay_ms: float, env: dict[str, str], logs: Path
+) -> Iterator[Setting]:
+    """A database for one setting, dropped after, with a service key made in it."""
+    from mendari.core.phi import PhiPolicy
+
+    policy = PhiPolicy(
+        mode="encrypt",
+        key=base64.b64decode(env["MENDARI_PHI_KEY"]),
+        hash_key=base64.b64decode(env["MENDARI_INPUT_HASH_KEY"]),
+    )
+    with ExitStack() as stack:
+        wire: Proxy | None = None
+        if target == SQLITE:
+            database = straight = str(logs / f"bench-{uuid.uuid4().hex[:12]}.db")
+        else:
+            parts = urlsplit(upstream)
+            name = stack.enter_context(_database(admin_url))
+            database, straight = _with_database(upstream, name), _with_database(admin_url, name)
+            if delay_ms:
+                address = (parts.hostname or "127.0.0.1", parts.port or 5432)
+                wire = stack.enter_context(proxy(address, delay_ms / 1000, process=True))
+                database = _with_database(upstream, name, host="127.0.0.1", port=wire.port)
+        made = Setting(target, delay_ms, database, straight, policy, key="", wire=wire)
+        with made.store(straight) as store:
+            made.key = store.create_api_key(
+                name="bench", role="service", org="default", created_by="bench_chain"
+            )["key"]
+        if made.counted:
+            made.round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
+        yield made
+
+
+def _warm(servers: Sequence[Server], caller_of: Callable[[int], Caller]) -> None:
+    for server in servers:
+        warm = caller_of(server.port)
+        for _ in range(WARM):
+            warm.decide()
+        warm.close()
+
+
+def _counted(
+    server: Server, caller_of: Callable[[int], Caller], wire: Proxy | None
+) -> dict[str, int]:
+    """One decision's round trips and statements under the lock: the least of a few."""
+    one = caller_of(server.port)
+    counted = [_one_decision(server, one, wire) for _ in range(COUNTED)]
+    one.close()
+    return min(counted, key=lambda each: each["decision"])
+
+
 def _measure(
     target: str,
     upstream: str,
@@ -539,73 +738,199 @@ def _measure(
     logs: Path,
 ) -> list[dict[str, Any]]:
     """The rows of one target at one delay: one process with 1 and 8 callers, then two."""
-    from mendari.core.audit import AuditStore
-    from mendari.core.phi import PhiPolicy
-
-    body = _routine_message()
-    parts = urlsplit(upstream)
     rows = []
-    with ExitStack() as stack:
-        name = stack.enter_context(_database(admin_url))
-        wire: Proxy | None = None
-        database = _with_database(upstream, name)
-        if delay_ms:
-            address = (parts.hostname or "127.0.0.1", parts.port or 5432)
-            wire = stack.enter_context(proxy(address, delay_ms / 1000, process=True))
-            database = _with_database(upstream, name, host="127.0.0.1", port=wire.port)
-        policy = PhiPolicy(
-            mode="encrypt",
-            key=base64.b64decode(env["MENDARI_PHI_KEY"]),
-            hash_key=base64.b64decode(env["MENDARI_INPUT_HASH_KEY"]),
-        )
-        with AuditStore(_with_database(admin_url, name), phi=policy) as store:
-            key = store.create_api_key(
-                name="bench", role="service", org="default", created_by="bench_chain"
-            )["key"]
-        round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
-        metered_before = 0
+    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+        wire = setting.wire
+
+        def caller_of(port: int) -> Caller:
+            return Caller(port, setting.key, setting.body)
+
         for processes in PROCESSES:
             Caller.decided = 0
-            with _servers(processes, database, env, logs) as servers:
+            with _servers(processes, setting.database, env, logs) as servers:
                 row: dict[str, Any] = {
                     "target": target,
                     "delay_ms": delay_ms,
                     "processes": processes,
-                    "round_trip_ms": round_trip_ms,
+                    "round_trip_ms": setting.round_trip_ms,
                     "callers": {},
                 }
-                for server in servers:
-                    warm = Caller(server.port, key, body)
-                    for _ in range(WARM):
-                        warm.decide()
-                    warm.close()
-                if processes == 1:
-                    one = Caller(servers[0].port, key, body)
-                    counted = [_one_decision(servers[0], one, wire) for _ in range(COUNTED)]
-                    one.close()
-                    row["round_trips"] = min(counted, key=lambda each: each["decision"])
+                _warm(servers, caller_of)
+                if processes == 1 and setting.counted:
+                    row["round_trips"] = _counted(servers[0], caller_of, wire)
                 if wire is not None:
                     wire.reset()  # what it adds, over this row's callers alone
-                for callers in callers_of(processes, delay_ms):
-                    row["callers"][str(callers)] = _load(servers, key, body, callers, seconds)
+                row["callers"] = setting.load(servers, processes, seconds, caller_of)
                 if wire is not None:
                     added = wire.counts().added
                     row["added_ms"] = {"mean": _ms(added.mean), "p95": _ms(added.p95)}
             # Every call of the setting's decisions is in the usage ledger, priced: one call a
             # decision answered (the warm-up's, the counted ones and the load's).
-            with AuditStore(_with_database(admin_url, name), phi=policy) as store:
-                calls, priced = ledger_counts(store.usage_ledger())
-            if priced != calls or calls - metered_before != Caller.decided:
-                raise RuntimeError(
-                    f"the usage ledger holds {calls} calls, {priced} of them priced, after "
-                    f"{metered_before}, for {Caller.decided} decisions: a decision's usage was "
-                    "not written, or not priced"
-                )
-            row["metered"] = calls - metered_before
-            metered_before = calls
+            row["metered"] = setting.metered()
             rows.append(row)
             _show(row)
     return rows
+
+
+# -- the same with a key on every decision ------------------------------------------------------
+
+
+def _key_storage(setting: Setting) -> dict[str, Any]:
+    """The engine's key rows as they are stored: how many, a row's own bytes (their mean) and
+    the bytes of both tables with their indexes, dead rows and free space included (None where
+    this SQLite was built without `dbstat`)."""
+    from mendari.core.idempotency import ENGINE_TABLES, KEY_COLUMNS
+
+    keys, parts = ENGINE_TABLES
+    with setting.store(setting.straight) as store, store._db.snapshot() as db:
+        if setting.counted:
+            row_bytes = f"SELECT AVG(pg_column_size(k.*)) AS n FROM {keys} k"
+            whole = (
+                f"SELECT pg_total_relation_size('{keys}') + pg_total_relation_size('{parts}') AS n"
+            )
+        else:
+            each = " + ".join(f"COALESCE(LENGTH(CAST({c} AS BLOB)), 0)" for c in KEY_COLUMNS)
+            row_bytes = f"SELECT AVG({each}) AS n FROM {keys}"
+            whole = (
+                "SELECT SUM(pgsize) AS n FROM dbstat WHERE name IN (SELECT name FROM "
+                f"sqlite_master WHERE tbl_name IN ('{keys}', '{parts}'))"
+            )
+            built = "SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB') AS n"
+            if not db.one(built)["n"]:
+                whole = "SELECT NULL AS n"
+        stored = db.one(whole)["n"]
+        return {
+            "rows": sum(int(db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]) for t in (keys, parts)),
+            "row_bytes": float(db.one(row_bytes)["n"] or 0),
+            "bytes": None if stored is None else int(stored),
+        }
+
+
+def _by_hand(setting: Setting, statements: Sequence[str]) -> None:
+    """Statements on this setting's own disposable database, beside the product."""
+    if setting.counted:
+        with psycopg.connect(setting.straight) as connection:
+            for statement in statements:
+                connection.execute(statement)
+        return
+    file = sqlite3.connect(setting.straight, timeout=30)
+    try:
+        with file:
+            for statement in statements:
+                file.execute(statement)
+    finally:
+        file.close()
+
+
+def _purge_one_batch(setting: Setting) -> dict[str, Any]:
+    """How long the retention job's one batch takes over the servers' own path: the setting's
+    keys, all past their day, and copies of one of them up to a whole batch. Then none is
+    left for the next measurement."""
+    from mendari.core.idempotency import ENGINE_TABLES, KEY_COLUMNS, PURGE_BATCH, IdempotencyKeys
+
+    table = ENGINE_TABLES[0]
+    copied = ", ".join(
+        "k.key_hash || '-' || n.i" if c == "key_hash" else f"k.{c}" for c in KEY_COLUMNS
+    )
+    with setting.store(setting.database) as store:
+        keys = IdempotencyKeys(store._db)
+        if keys.purge():  # none is past its day; the pool has its connection now
+            raise RuntimeError("a key of this run was already past its day")
+        _by_hand(
+            setting,
+            [
+                f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < "
+                f"{PURGE_BATCH}) INSERT INTO {table} ({', '.join(KEY_COLUMNS)}) SELECT {copied} "
+                f"FROM (SELECT * FROM {table} LIMIT 1) k CROSS JOIN n",
+                f"UPDATE {table} SET expires_at = 0",
+            ],
+        )
+        started = time.perf_counter()
+        gone = keys.purge(batch=PURGE_BATCH)
+        took = time.perf_counter() - started
+    if gone != PURGE_BATCH:
+        raise RuntimeError(f"a whole batch of {PURGE_BATCH} keys was not purged: {gone}")
+    _by_hand(setting, [f"TRUNCATE {table}" if setting.counted else f"DELETE FROM {table}"])
+    return {"rows": gone, "ms": _ms(took)}
+
+
+def _replayed(
+    setting: Setting, server: Server, sent: Sequence[tuple[str, str]], replays: int
+) -> dict[str, Any]:
+    """A sample of the requests already answered (`sent`), spread over them all, each sent once
+    more: what each took and cost, and no call of a provider (the usage ledger gains none).
+    Where fewer than `replays` were answered, the sample is all of them."""
+    count = min(replays, len(sent))
+    sample = [sent[n * len(sent) // count] for n in range(count)]
+    caller, took, trips = KeyedCaller(server.port, setting.key, setting.body, []), [], []
+    for name, decision_id in sample:
+        server.take()
+        took.append(caller.replay(name, decision_id))
+        cost = server.take()
+        trips.append(
+            {
+                "decision": cost["round_trips"],
+                "sessions": cost["sessions"],
+                "under_lock": sum(cost["statements"]),
+            }
+        )
+    caller.close()
+    took.sort()
+    got: dict[str, Any] = {
+        "replays": len(sample),
+        "p50_ms": _ms(_percentile(took, 0.50)),
+        "p95_ms": _ms(_percentile(took, 0.95)),
+        # `metered` raises unless the ledger gained one call a decision answered: none was.
+        "provider_calls": setting.metered(),
+    }
+    if setting.counted:
+        got["round_trips"] = min(trips, key=lambda each: each["decision"])
+    return got
+
+
+def _measure_keyed(
+    rows: Sequence[dict[str, Any]],
+    target: str,
+    upstream: str,
+    admin_url: str,
+    delay_ms: float,
+    env: dict[str, str],
+    seconds: float,
+    logs: Path,
+    replays: int,
+) -> None:
+    """`rows` (`_measure`'s, of the same target and delay), each given its `keyed` figures: the
+    same callers on a database of their own, a fresh key on every decision."""
+    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+        for row in rows:
+            processes = row["processes"]
+            sent: list[tuple[str, str]] = []
+
+            def caller_of(port: int, sent: list[tuple[str, str]] = sent) -> KeyedCaller:
+                return KeyedCaller(port, setting.key, setting.body, sent)
+
+            Caller.decided = 0
+            before = _key_storage(setting)
+            keyed: dict[str, Any] = {}
+            with _servers(processes, setting.database, env, logs) as servers:
+                _warm(servers, caller_of)
+                if processes == 1 and setting.counted:
+                    keyed["round_trips"] = _counted(servers[0], caller_of, setting.wire)
+                keyed["callers"] = setting.load(servers, processes, seconds, caller_of)
+                keyed["metered"] = setting.metered()
+                if replays:
+                    keyed["replay"] = _replayed(setting, servers[0], sent, replays)
+            after = _key_storage(setting)
+            added = None if after["bytes"] is None else after["bytes"] - before["bytes"]
+            keyed["storage"] = {
+                "requests": len(sent),
+                "rows_per_request": round((after["rows"] - before["rows"]) / len(sent), 3),
+                "row_bytes": round(after["row_bytes"], 1),
+                "bytes_per_request": None if added is None else round(added / len(sent), 1),
+            }
+            keyed["purge"] = _purge_one_batch(setting)
+            row["keyed"] = keyed
+            _show_keyed(row)
 
 
 def _machine() -> dict[str, Any]:
@@ -652,9 +977,11 @@ def server_settings(log_batch_ms: int | None = None) -> dict[str, str]:
 
 def measure(args: argparse.Namespace) -> dict[str, Any]:
     """Every setting, `args.runs` times: each figure the median over the runs."""
-    targets = {"direct": args.database_url}
-    if args.pooler_url:
+    targets = {"direct": args.database_url} if args.database_url else {}
+    if args.database_url and args.pooler_url:
         targets["pooler"] = args.pooler_url
+    if args.sqlite:
+        targets[SQLITE] = ""
     if args.log_batch_ms is not None:  # each database's log is named as it is made, here
         os.environ["MENDARI_LOG_ORIGIN"] = LOG_ORIGIN
     runs: list[list[dict[str, Any]]] = []
@@ -669,10 +996,12 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             rows = []
             began = os.getloadavg()[0]
             for target, upstream in targets.items():
-                for delay_ms in args.delays:
-                    rows += _measure(
-                        target, upstream, args.database_url, delay_ms, env, args.seconds, logs
-                    )
+                for delay_ms in args.delays if target != SQLITE else (0.0,):
+                    where = (target, upstream, args.database_url, delay_ms, env, args.seconds, logs)
+                    measured = _measure(*where)
+                    if args.keyed:
+                        _measure_keyed(measured, *where, args.replays)
+                    rows += measured
             runs.append(rows)
             load.append([round(began, 1), round(os.getloadavg()[0], 1)])
     result = {
@@ -689,6 +1018,12 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
     # Its own tolerances, as a baseline: one given to hold it to another baseline is not one.
     held_by(result, None if args.check else args.tolerance, args.floor)
     return result
+
+
+def kinds(row: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """A row's figures by what its callers sent, as a line names them: the decisions with no key,
+    and, where they were measured (`--keyed`), those with one."""
+    return [("", row), *([("keyed, ", row["keyed"])] if "keyed" in row else [])]
 
 
 def spread(got: dict[str, Any]) -> float | None:
@@ -738,10 +1073,11 @@ def held_by(result: dict[str, Any], given: float | None, floor: float | None = N
     result["tolerance"] = TOLERANCE if given is None else given
     result["floor"] = MIN_TOLERANCE if floor is None else floor
     for row in result["rows"]:
-        for callers, got in row["callers"].items():
-            got.pop("tolerance", None)
-            if given is None and float(row["delay_ms"]) in CHECKED_DELAYS_MS:
-                got["tolerance"] = own_tolerance(result, row["delay_ms"], int(callers), got)
+        for _, figures in kinds(row):
+            for callers, got in figures["callers"].items():
+                got.pop("tolerance", None)
+                if given is None and float(row["delay_ms"]) in CHECKED_DELAYS_MS:
+                    got["tolerance"] = own_tolerance(result, row["delay_ms"], int(callers), got)
 
 
 def tolerance_of(
@@ -787,16 +1123,16 @@ def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
             raise SystemExit("--merge takes measurements of the same settings")
     rows = [_median(list(same)) for same in zip(*(t["rows"] for t in taken), strict=True)]
     for row, same in zip(rows, zip(*(t["rows"] for t in taken), strict=True), strict=True):
-        for callers, got in row["callers"].items():
-            every: list[float] = [
-                float(value)
-                for kept in same
-                for value in kept["callers"][callers].get(
-                    "decisions_per_s_runs", [kept["callers"][callers]["decisions_per_s"]]
-                )
-            ]
-            got["decisions_per_s_runs"] = every
-            got["decisions_per_s"] = round(statistics.median(every), 3)
+        for kind, figures in kinds(row):
+            for callers, got in figures["callers"].items():
+                runs = [dict(kinds(kept))[kind]["callers"][callers] for kept in same]
+                every: list[float] = [
+                    float(value)
+                    for run in runs
+                    for value in run.get("decisions_per_s_runs", [run["decisions_per_s"]])
+                ]
+                got["decisions_per_s_runs"] = every
+                got["decisions_per_s"] = round(statistics.median(every), 3)
     return {
         **taken[-1],
         "load": [run for each in taken for run in each["load"]],
@@ -821,25 +1157,50 @@ def _show(row: dict[str, Any] | None) -> None:
     if row is None:
         print(HEAD)
         return
-    counted = row.get("round_trips")
-    trips = f"{counted['decision']:3} / {counted['under_lock']:<3}" if counted else " " * 9
     added = f"{row['added_ms']['mean']:5.3f}" if row.get("added_ms") else "    -"
-    lead = (
-        f"{row['target']:7} {row['delay_ms']:3.0f} ms  {added}  {row['round_trip_ms']:7.3f} ms  "
-        f"{row['processes']:4}  {trips:11}"
-    )
-    for callers, got in row["callers"].items():
+    path = "        -" if row["round_trip_ms"] is None else f"{row['round_trip_ms']:7.3f} ms"
+    _lines(f"{row['target']:7} {row['delay_ms']:3.0f} ms  {added}  {path:>10}  ", row, row)
+
+
+def _lines(lead: str, row: dict[str, Any], figures: dict[str, Any]) -> None:
+    """The table's lines for one setting's callers (`figures`, a row or its `keyed`)."""
+    counted = figures.get("round_trips")
+    trips = f"{counted['decision']:3} / {counted['under_lock']:<3}" if counted else " " * 9
+    lead = f"{lead}{row['processes']:4}  {trips:11}"
+    for callers, got in figures["callers"].items():
 
         def pair(name: str, got: dict[str, Any] = got) -> str:
+            if name not in got:
+                return f"{'-':>8} {'':8}"
             return f"{got[name]['p50']:8.2f}/{got[name]['p95']:<8.2f}"
 
+        share = f"{got['lock_share']:.3f}" if "lock_share" in got else "-"
         print(
             f"{lead}   {callers:>7}  {got['decisions_per_s']:11.1f}  {got['p50_ms']:8.1f}  "
             f"{got['p95_ms']:8.1f}  {pair('lock_held_ms')}  {pair('lock_wait_ms')}  "
-            f"{pair('pool_wait_ms')}  {got.get('lock_share', 0.0):10.3f}",
+            f"{pair('pool_wait_ms')}  {share:>10}",
             flush=True,
         )
         lead = " " * len(lead)
+
+
+def _show_keyed(row: dict[str, Any]) -> None:
+    """A setting's lines again with a key on every decision, and what the keys cost."""
+    keyed = row["keyed"]
+    _lines(f"{'  keyed':7} {row['delay_ms']:3.0f} ms  {'':5}  {'':10}  ", row, keyed)
+    stored, purged, replay = keyed["storage"], keyed["purge"], keyed.get("replay")
+    size = stored["bytes_per_request"]
+    said = (
+        f"{stored['rows_per_request']:g} key row(s) a request, {stored['row_bytes']:.0f} bytes a "
+        f"row, {'-' if size is None else f'{size:.0f}'} stored a request; a batch of "
+        f"{purged['rows']} keys purged in {purged['ms']:.1f} ms"
+    )
+    if replay:
+        said += (
+            f"; {replay['replays']} replays, p50 {replay['p50_ms']:.1f} ms, p95 "
+            f"{replay['p95_ms']:.1f} ms, {replay['provider_calls']} provider calls"
+        )
+    print(f"          {said}", flush=True)
 
 
 def show(result: dict[str, Any]) -> None:
@@ -850,15 +1211,18 @@ def show(result: dict[str, Any]) -> None:
         _show(None)
         for row in result["rows"]:
             _show(row)
+            if "keyed" in row:
+                _show_keyed(row)
     for row in result["rows"]:
-        for callers, got in row["callers"].items():
-            each, wide = got.get("decisions_per_s_runs", []), spread(got)
-            if wide is not None:
-                print(
-                    f"spread  {row['target']:7} {row['delay_ms']:3.0f} ms  {row['processes']} proc "
-                    f"{callers:>2} callers: {min(each):8.1f} to {max(each):8.1f} decisions/s "
-                    f"({wide:.1%} of the median)"
-                )
+        for kind, figures in kinds(row):
+            for callers, got in figures["callers"].items():
+                each, wide = got.get("decisions_per_s_runs", []), spread(got)
+                if wide is not None:
+                    print(
+                        f"spread  {row['target']:7} {row['delay_ms']:3.0f} ms  "
+                        f"{row['processes']} proc {kind}{callers:>2} callers: {min(each):8.1f} to "
+                        f"{max(each):8.1f} decisions/s ({wide:.1%} of the median)"
+                    )
 
 
 def holds(baseline: dict[str, Any], given: float | None) -> list[str]:
@@ -868,18 +1232,20 @@ def holds(baseline: dict[str, Any], given: float | None) -> list[str]:
     for row in baseline["rows"]:
         if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
             continue
-        for callers, got in row["callers"].items():
-            allowed = tolerance_of(baseline, got, given)
-            name = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc, {callers}"
-            if allowed is None:
-                why = (
-                    "it follows the machine's load"
-                    if (float(row["delay_ms"]), int(callers)) in REPORTED_ONLY
-                    else f"its runs spread wider than {STEADY_SPREAD:.0%}: not steady"
-                )
-                said.append(f"{name} caller(s): reported only ({why})")
-            else:
-                said.append(f"{name} caller(s): held, a fall of {allowed:.0%} passes")
+        setting = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc"
+        for kind, figures in kinds(row):
+            for callers, got in figures["callers"].items():
+                allowed = tolerance_of(baseline, got, given)
+                name = f"{setting}, {kind}{callers}"
+                if allowed is None:
+                    why = (
+                        "it follows the machine's load"
+                        if (float(row["delay_ms"]), int(callers)) in REPORTED_ONLY
+                        else f"its runs spread wider than {STEADY_SPREAD:.0%}: not steady"
+                    )
+                    said.append(f"{name} caller(s): reported only ({why})")
+                else:
+                    said.append(f"{name} caller(s): held, a fall of {allowed:.0%} passes")
     return said
 
 
@@ -899,39 +1265,49 @@ def check(
     reported only); a setting of the baseline that was not measured; and, whatever the
     baseline, a count the server and the wire disagree on, which is no count."""
     now = {_key(row): row for row in measured["rows"]}
-    said = []
-    for row in measured["rows"]:
-        counted = row.get("round_trips", {})
-        if counted.get("wire", counted.get("decision")) != counted.get("decision"):
-            said.append(
-                f"{row['target']}, {row['delay_ms']:g} ms: the server counted "
-                f"{counted['decision']} round trips for a decision and the wire carried "
-                f"{counted['wire']}"
-            )
+    said = [line for row in measured["rows"] for line in _disagree(row, "", row)]
     for row in baseline["rows"]:
         name = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} process(es)"
-        got = now.get(_key(row))
-        if got is None:
+        found = now.get(_key(row))
+        if found is None:
             said.append(f"{name}: in the baseline and not measured")
             continue
-        for figure in ("decision", "under_lock"):
-            was = row.get("round_trips", {}).get(figure)
-            is_now = got.get("round_trips", {}).get(figure)
-            if was is not None and is_now is not None and is_now > was:
-                said.append(f"{name}: round trips, {figure}, rose from {was} to {is_now}")
-        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
-            continue
-        for callers, held in row["callers"].items():
-            allowed = tolerance_of(baseline, held, tolerance)
-            if allowed is None:
+        for kind, figures in kinds(row):  # keyed figures only where the baseline holds them
+            got = dict(kinds(found)).get(kind)
+            if got is None:
+                said.append(f"{name}: {kind}in the baseline and not measured")
                 continue
-            was, is_now = held["decisions_per_s"], got["callers"][callers]["decisions_per_s"]
-            if is_now < was * (1 - allowed):
-                said.append(
-                    f"{name}, {callers} caller(s): {is_now:.1f} decisions a second, more than "
-                    f"{allowed:.0%} below the baseline's {was:.1f}"
-                )
+            if kind:
+                said += _disagree(found, kind, got)
+            for figure in ("decision", "under_lock"):
+                was = figures.get("round_trips", {}).get(figure)
+                is_now = got.get("round_trips", {}).get(figure)
+                if was is not None and is_now is not None and is_now > was:
+                    said.append(f"{name}: {kind}round trips, {figure}, rose from {was} to {is_now}")
+            if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
+                continue
+            for callers, held in figures["callers"].items():
+                allowed = tolerance_of(baseline, held, tolerance)
+                if allowed is None:
+                    continue
+                was, is_now = held["decisions_per_s"], got["callers"][callers]["decisions_per_s"]
+                if is_now < was * (1 - allowed):
+                    said.append(
+                        f"{name}, {kind}{callers} caller(s): {is_now:.1f} decisions a second, "
+                        f"more than {allowed:.0%} below the baseline's {was:.1f}"
+                    )
     return said
+
+
+def _disagree(row: dict[str, Any], kind: str, figures: dict[str, Any]) -> list[str]:
+    """A decision's round trips, where the server and the wire counted differently."""
+    counted = figures.get("round_trips", {})
+    if counted.get("wire", counted.get("decision")) == counted.get("decision"):
+        return []
+    return [
+        f"{row['target']}, {row['delay_ms']:g} ms: {kind}the server counted "
+        f"{counted['decision']} round trips for a decision and the wire carried {counted['wire']}"
+    ]
 
 
 def lower(baseline: dict[str, Any], measured: dict[str, Any]) -> list[str]:
@@ -939,15 +1315,17 @@ def lower(baseline: dict[str, Any], measured: dict[str, Any]) -> list[str]:
     now = {_key(row): row for row in measured["rows"]}
     said = []
     for row in baseline["rows"]:
-        got = now.get(_key(row), {})
-        for figure in ("decision", "under_lock"):
-            was = row.get("round_trips", {}).get(figure)
-            is_now = got.get("round_trips", {}).get(figure)
-            if was is not None and is_now is not None and is_now < was:
-                said.append(
-                    f"{row['target']}, {row['delay_ms']:g} ms: round trips, {figure}, fell from "
-                    f"{was} to {is_now}: write a new baseline (--json) to keep the gain"
-                )
+        found = dict(kinds(now.get(_key(row), {})))
+        for kind, figures in kinds(row):
+            for figure in ("decision", "under_lock"):
+                was = figures.get("round_trips", {}).get(figure)
+                is_now = found.get(kind, {}).get("round_trips", {}).get(figure)
+                if was is not None and is_now is not None and is_now < was:
+                    said.append(
+                        f"{row['target']}, {row['delay_ms']:g} ms: {kind}round trips, {figure}, "
+                        f"fell from {was} to {is_now}: write a new baseline (--json) to keep the "
+                        "gain"
+                    )
     return said
 
 
@@ -958,7 +1336,9 @@ def busier(baseline: dict[str, Any], measured: dict[str, Any]) -> list[str]:
     said = []
     for row in baseline["rows"]:
         got = now.get(_key(row))
-        if got is not None and got["round_trip_ms"] > row["round_trip_ms"] * SLOWER_PATH:
+        if got is None or row["round_trip_ms"] is None:  # a SQLite file has none
+            continue
+        if got["round_trip_ms"] > row["round_trip_ms"] * SLOWER_PATH:
             said.append(
                 f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} process(es): a "
                 f"round trip took {got['round_trip_ms']:.2f} ms, the baseline's "
@@ -992,6 +1372,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=int,
         help="run the log's integrator in every server, a batch every N ms (50 to 1,000)",
     )
+    parser.add_argument(
+        "--keyed",
+        action="store_true",
+        help="each setting once more with a fresh Idempotency-Key on every decision (`keyed`)",
+    )
+    parser.add_argument(
+        "--replays",
+        type=int,
+        help=f"with --keyed: how many requests are sent again, timed apart ({REPLAYS}; 0: none)",
+    )
+    parser.add_argument(
+        "--sqlite", action="store_true", help="a SQLite file as well, at 0 ms (its rates alone)"
+    )
     parser.add_argument("--json", type=Path, help="write the measurement here")
     parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
     parser.add_argument("--tolerance", type=float, help="instead of the baseline's own")
@@ -1001,8 +1394,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"as a baseline: no figure held tighter than this ({MIN_TOLERANCE:g}; a runner's own)",
     )
     args = parser.parse_args(argv)
-    if not args.database_url and not args.merge:
-        parser.error("give --database-url (or MENDARI_TEST_DATABASE_URL)")
+    if not args.database_url and not args.merge and not args.sqlite:
+        parser.error("give --database-url (or MENDARI_TEST_DATABASE_URL), or --sqlite")
+    if args.replays is None:
+        args.replays = REPLAYS if args.keyed else 0
+    if args.replays < 0 or (args.replays and not args.keyed):
+        parser.error("--replays is a number of --keyed requests to send again, 0 or more")
     if args.log_batch_ms is not None and not 50 <= args.log_batch_ms <= 1_000:
         parser.error("--log-batch-ms is 50 to 1,000, as MENDARI_LOG_BATCH_MS is")
     args.delays = [float(delay) for delay in args.delays.split(",")]

@@ -12,6 +12,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   before it listens, so a full garbage collection walks only what is made
   after that. Each used to hold up every answer, refusals and liveness
   included, for as long as it took to walk the whole application.
+- **Whether group commit would help.** `scripts/lock_trigger.py` reads an
+  engine's access lines and says whether the chain's lock binds at your peak
+  (held, commits included, for over half of some second, or waited for longer
+  than it is held), or that the lines cannot tell. See
+  [deploying with PHI](docs/deploying-with-phi.md).
 - **Outstanding work before a cutover.** `mendari system outstanding` lists,
   read-only and by id, what to reconcile before a retry-protocol cutover or
   after a rollback's restore: unanswered requests, actions with no receipt,
