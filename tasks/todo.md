@@ -39,7 +39,13 @@ implementation batches shipped.
 replay command is on `main` (#477 to #479). The "Still to hold" column of
 `docs/engineering-standard.md` lists what is open (10 of 15 statements). Each schema change
 still to come (persisted replay inputs, the rows the database refuses, row-level security)
-waits for the released E6 bridge before any `/6` write.
+raises the mark to `/6`. 0.5.1 (`v0.5.1`, on PyPI 2026-12-14) released its compatible reader,
+the layout recognition and the activation controller, but only a trial of the fixture hook (two
+SQLite tests, `tests/support/next_layout.py`). Before the first `/6` write there are still: the
+hook for the whole suite, built and shipped in a release, so that release's own suite can run on
+the expanded layout; the upgrade and rollback rehearsal with the published images; and an
+activation authority operated apart from the engine (ADR-0040, "Before the first writer change"
+and "Proof and rollback"; `notes/plans/e6-activation-authority.md`).
 
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
