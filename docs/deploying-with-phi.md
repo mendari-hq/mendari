@@ -1355,6 +1355,21 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
   figures are the audit store's share of that lock: the registry's holds count nowhere, and
   under a burst of publishes or claims the wait can look large beside the hold. A log drain
   sums them into the lock's share of each second across every instance.
+  `scripts/lock_trigger.py`, in Mendari's source, reads whether the lock binds at your peak, the
+  second condition of group commit's trigger (ADR-0033, section 5), from these lines alone. Give
+  it the peak's JSON lines of every instance that writes to the database, and what a `COMMIT`
+  costs there in milliseconds, which you measure (it has no default):
+
+  ```bash
+  python3 scripts/lock_trigger.py --commit-ms 1.8 instance-a.jsonl instance-b.jsonl
+  ```
+
+  It prints `condition_2: fired` where the holds, with a `COMMIT` added for each request that
+  held the lock, exceed half of some second, or where the wait exceeds the hold at the median;
+  else `not_fired`, and no answer (exit 2) where no line has the lock's times. A line's `ts` is
+  its request's end, so a hold counts in that second; `--spread` spreads it back over
+  `latency_ms`. `--json` prints one object. It opens no connection, reads no clock and prints no
+  actor, organization or address. Conditions 3 and 4 are not evaluated.
 - **Security events**, each with a fixed `reason` code: `auth.signin.ok|refused`,
   `auth.logout`, `auth.credential.refused`, `auth.permission.refused`, `auth.origin.refused`
   (a request another site started, §2), in memberships mode `auth.organization.selected` (a
