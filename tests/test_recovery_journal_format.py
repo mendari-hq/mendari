@@ -168,11 +168,16 @@ def verify():
     lanes = {lane: io.BytesIO(given[lane].encode()) for lane in rj.LANES}
     return rj.verify(given["cut"].encode(), lanes, given["trusted"].encode())
 verify()  # once, for what the library loads the first time it is used
+verifying = True  # and not at exit, where coverage.py saves what it traced
 def refuse(event, args):
+    if not verifying:
+        return
     if event == "open" or event.partition(".")[0] in ("socket", "subprocess", "os", "import"):
         raise SystemExit("reached outside: " + event)
 sys.addaudithook(refuse)
-print(verify().generation, sorted({"mendari", "tests", "scripts"} & sys.modules.keys()))
+found = verify()
+verifying = False
+print(found.generation, sorted({"mendari", "tests", "scripts"} & sys.modules.keys()))
 """
 
 
