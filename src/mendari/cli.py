@@ -2166,6 +2166,86 @@ def cmd_system_slo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _outstanding_registry(target: str, given: bool) -> Any:
+    """The registry's store opened read-only, or None where `target` holds none and was not
+    named with `--registry-db` (a site's registry shares the engine's database)."""
+    from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
+
+    try:
+        return RegistryStore(target, read_only=True)
+    except MendariError as error:
+        if not given and str(error) == REGISTRY_SCHEMA.missing:
+            return None
+        raise
+
+
+def _outstanding_lines(report: dict[str, Any]) -> list[str]:
+    """The report as lines a person reads: ids and counts, as `--json` gives them."""
+    engine = report["engine"]
+    lines = [f"read at {engine['read_at']} (the engine's database)"]
+    stores = [("engine", engine)]
+    if report["registry"] is not None:
+        stores.append(("registry", report["registry"]))
+    for name, found in stores:
+        for key in found["keys"]:
+            lines.append(
+                f"{name} key: org {key['org']} route {key['route']} {key['state']}: "
+                f"{key['live']} with a live lease, {key['lapsed']} lapsed"
+            )
+    for org in engine["effects"]:
+        for kind, said in (("started", "started, no receipt"), ("unstarted", "released, no start")):
+            for item in org[kind]:
+                lines.append(
+                    f"effect: org {org['org']} decision {item['decision_id']} "
+                    f"action {item['action']}: {said}"
+                )
+    for job in engine["jobs"]:
+        claim = "paused" if job["paused"] else "expired" if job["expired"] else "held"
+        lines.append(
+            f"job: org {job['org']} {job['id']} {job['state']} {job['done']}/{job['total']}, "
+            f"claim {claim}"
+        )
+    for kind, said in (("issued", "this release's"), ("pre_cutover", "an earlier release's")):
+        for upload in engine["uploads"][kind]:
+            state = "consumed" if upload["consumed"] else "live" if upload["live"] else "expired"
+            lines.append(
+                f"upload ({said}): org {upload['org']} {upload['id']} "
+                f"{upload['parts']} parts, {state}"
+            )
+    for name, found in stores:
+        backends = found["backends"]
+        if backends is not None:
+            others = "unknown" if backends["others"] is None else backends["others"]
+            lines.append(f"{name} other connections: {others} ({backends['note']})")
+    lines.append("outstanding: yes" if report["outstanding"] else "outstanding: nothing")
+    return lines
+
+
+def cmd_system_outstanding(args: argparse.Namespace) -> int:
+    """What to reconcile before a retry-protocol cutover or after a rollback's restore
+    (`core/outstanding.py`), read-only: nothing is created, migrated or marked, so a store an
+    older or a newer release made is read as it is. Ids and counts only. `--strict` exits 1
+    when anything is outstanding."""
+    from mendari.core import outstanding
+
+    target = args.db
+    if target is None:
+        target = os.environ.get("DATABASE_URL", "").strip() or None
+    if target is None:
+        raise MendariError("give --db (the server's database) or set DATABASE_URL")
+    with contextlib.ExitStack() as opened:
+        store = opened.enter_context(_read_store(target))
+        registry = _outstanding_registry(args.registry_db or target, args.registry_db is not None)
+        if registry is not None:
+            opened.callback(registry.close)
+        report = outstanding.inventory(store, registry, now=clock.utc_now())
+    if args.json:
+        _print_json(report)
+    else:
+        print("\n".join(_outstanding_lines(report)))
+    return 1 if args.strict and report["outstanding"] else 0
+
+
 MAX_EXPORTED = 100_000  # the most decisions one `feedback export` reads
 # Said with every export that wrote a record (`core/site_cases.py`).
 EXPORTED_CASES = (
@@ -5069,7 +5149,8 @@ def build_parser() -> argparse.ArgumentParser:
     usage.set_defaults(handler=cmd_usage)
 
     system_cmd = sub.add_parser(
-        "system", help="the deployment's own figures: its daily service levels"
+        "system",
+        help="the deployment's own figures: its daily service levels and what is outstanding",
     ).add_subparsers(dest="system_command", required=True)
     service_levels = system_cmd.add_parser(
         "slo", help="each of the last days' decisions, latency, outcomes and monitoring"
@@ -5082,6 +5163,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     service_levels.add_argument("--org", help="one organization's (default: every one)")
     service_levels.set_defaults(handler=cmd_system_slo)
+    outstanding_cmd = system_cmd.add_parser(
+        "outstanding",
+        help="what to reconcile before a retry cutover or after a rollback (read-only)",
+    )
+    outstanding_cmd.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    outstanding_cmd.add_argument(
+        "--registry-db", help="the registry's database, where it is not the server's"
+    )
+    outstanding_cmd.add_argument("--json", action="store_true", help="print the report as JSON")
+    outstanding_cmd.add_argument(
+        "--strict", action="store_true", help="exit 1 when anything is outstanding"
+    )
+    outstanding_cmd.set_defaults(handler=cmd_system_outstanding)
 
     automation = sub.add_parser(
         "automation", help="hold or lift automation (works with the server down)"

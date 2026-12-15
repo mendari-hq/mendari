@@ -512,54 +512,20 @@ class _Review(_Decisions):
         for a start. Ids and times only, never invented: a runner that never reports leaves
         its start here, and a release nobody ran stays listed until it leaves the events read
         (nothing records that a runner chose not to run an action)."""
-        from mendari.core.policy import ONLINE_EFFECTS  # here: the store loads no provider
-
         scope, scoped = _scope()
-        kinds = (actions.PROPOSED, actions.RESOLVED, actions.STARTED, actions.EFFECTED)
-        found: list[dict[str, Any]] = []
         with self._db.session(exclusive=False) as db:
-            for kind in kinds:
-                found.extend(
-                    db.all(
-                        "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.writer "
-                        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
-                        f"WHERE e.event = ? AND {scope} ORDER BY e.seq DESC LIMIT ?",
-                        (kind, *scoped, limit),
-                    )
-                )
-        found.sort(key=lambda event: int(event["seq"]))
-        by_decision: dict[str, list[dict[str, Any]]] = {}
-        for event in found:
-            parsed = {**event, "payload": json.loads(event["payload"])}
-            by_decision.setdefault(str(event["decision_id"]), []).append(parsed)
-        older = (now - UNRESOLVED_AFTER).isoformat()
-        started, unstarted = [], []
-        for decision_id, events in by_decision.items():
-            releases = _releases(events)
-            for action in actions.state(events):
-                online = action.get("effect") in ONLINE_EFFECTS
-                if action.get("state") == "started" and str(action["start"]["started_at"]) < older:
-                    started.append(
-                        {
-                            "decision_id": decision_id,
-                            "action_id": action["id"],
-                            "start_id": action["start"]["start_id"],
-                            "started_at": action["start"]["started_at"],
-                        }
-                    )
-                elif online and action.get("disposition") == "released" and "start" not in action:
-                    release = releases.get(str(action["id"]))
-                    if release is None or _legacy(release["writer"]):
-                        continue
-                    if str(release["created_at"]) < older:
-                        unstarted.append(
-                            {
-                                "decision_id": decision_id,
-                                "action_id": action["id"],
-                                "released_at": release["created_at"],
-                            }
-                        )
-        return {"started": started, "unstarted": unstarted}
+            found = _unresolved(db, scope, scoped, now=now, limit=limit)
+        for item in (*found["started"], *found["unstarted"]):
+            del item["name"]
+        return found
+
+    def unresolved_in(
+        self, db: Any, org: str, *, now: datetime, limit: int = UNRESOLVED_READ
+    ) -> dict[str, Any]:
+        """`unresolved_effects` for the organization `org`, read in the session `db` the caller
+        holds (`core/outstanding.py` reads every organization in one), each item with its
+        action's `name` besides."""
+        return _unresolved(db, "d.org = ?", (org,), now=now, limit=limit)
 
     def record_outcome(
         self,
@@ -745,6 +711,61 @@ def _asked(decision_id: str, action: Mapping[str, Any]) -> dict[str, Any]:
 def _place(event: Mapping[str, Any], at: Any) -> dict[str, Any]:
     """An event's place on the chain as a release token names it (`rel`), and its time."""
     return {"seq": int(event["seq"]), "hash": str(event["hash"]), "at": str(at)}
+
+
+def _unresolved(
+    db: Any, scope: str, scoped: tuple[str, ...], *, now: datetime, limit: int
+) -> dict[str, Any]:
+    """What `unresolved_effects` lists, read in `db` under the condition `scope` (on the
+    decisions aliased `d`), each item with its action's `name`."""
+    from mendari.core.policy import ONLINE_EFFECTS  # here: the store loads no provider
+
+    kinds = (actions.PROPOSED, actions.RESOLVED, actions.STARTED, actions.EFFECTED)
+    found: list[dict[str, Any]] = []
+    for kind in kinds:
+        found.extend(
+            db.all(
+                "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.writer "
+                "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.event = ? AND {scope} ORDER BY e.seq DESC LIMIT ?",
+                (kind, *scoped, limit),
+            )
+        )
+    found.sort(key=lambda event: int(event["seq"]))
+    by_decision: dict[str, list[dict[str, Any]]] = {}
+    for event in found:
+        parsed = {**event, "payload": json.loads(event["payload"])}
+        by_decision.setdefault(str(event["decision_id"]), []).append(parsed)
+    older = (now - UNRESOLVED_AFTER).isoformat()
+    started, unstarted = [], []
+    for decision_id, events in by_decision.items():
+        releases = _releases(events)
+        for action in actions.state(events):
+            online = action.get("effect") in ONLINE_EFFECTS
+            if action.get("state") == "started" and str(action["start"]["started_at"]) < older:
+                started.append(
+                    {
+                        "decision_id": decision_id,
+                        "action_id": action["id"],
+                        "name": action.get("name"),
+                        "start_id": action["start"]["start_id"],
+                        "started_at": action["start"]["started_at"],
+                    }
+                )
+            elif online and action.get("disposition") == "released" and "start" not in action:
+                release = releases.get(str(action["id"]))
+                if release is None or _legacy(release["writer"]):
+                    continue
+                if str(release["created_at"]) < older:
+                    unstarted.append(
+                        {
+                            "decision_id": decision_id,
+                            "action_id": action["id"],
+                            "name": action.get("name"),
+                            "released_at": release["created_at"],
+                        }
+                    )
+    return {"started": started, "unstarted": unstarted}
 
 
 def _releases(events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
