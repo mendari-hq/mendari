@@ -22,8 +22,10 @@ usage and cost, its report's result and its `result_sha256`, and its run's calib
 signal and operating point are those of the run with no control. Only the run's id, its time and
 its measured latency may differ. No evaluation enters a circuit's window or a draw pool.
 
-Last, a stored job with the breaker on, cut short in a slice and advanced again, ends in the
-ledger and the result of the same job run uncut.
+Last, a stored job. Its Decision is built without the controls at all, and here its server has
+both on, with the circuits of the service the job asks already opened by serving decisions. Stopped
+while a case's call is under way and advanced again, it enters no window and no draw pool, and ends
+in the ledger and the result of the same job run uncut.
 
 Scripted replies only: no network, no spend, and no wall-time assertion. Each runs on SQLite and,
 where `MENDARI_TEST_DATABASE_URL` is set, on Postgres (`db_target`).
@@ -33,9 +35,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +63,8 @@ from tests.test_provider_circuits import tick as tick
 from tests.test_provider_controls import SWITCH
 from tests.test_provider_controls import observed as observed
 from tests.test_provider_controls import served as served
-from tests.test_store_jobs import _author, _copy, _dataset, _job, _ledger, _run
-from tests.test_store_uploads import Store, store_world
+from tests.test_store_jobs import SERVED, _author, _copy, _dataset, _job, _ledger, _run
+from tests.test_store_uploads import ORG_A, Store, store_world
 
 WIDTH = "MENDARI_PROVIDER_DRAW_WIDTH"
 # Each control setting by name: the environment it runs under, and whether the service's
@@ -284,16 +287,78 @@ def test_an_evaluation_is_the_same_whatever_the_provider_controls_and_the_worker
 
 JOB_CASES = 6
 LIVE = {"router": "agent", "screen": "agent"}
+TRIAGE_DECIDE = f"/api/agents/{SERVED}/decide"
+
+
+@dataclass
+class Upstream:
+    """The store server's agent service. A serving decision (no run) is never answered within
+    its timeout; a run's call is answered by `scripted`, its idempotency key kept, and the next
+    one after `stop_next` is answered as the process is told to stop, its drain over."""
+
+    tick: Time
+    keys: list[str] = field(default_factory=list)
+    stop_next: bool = False
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if RUN.get() is None:
+            return httpx.Response(200, stream=Body(self.tick, 1))
+        self.keys.append(request.headers["idempotency-key"])
+        if self.stop_next:
+            self.stop_next = False
+            deadline.stop_by(self.tick.now - 0.01)
+        return scripted(request)
 
 
 @pytest.fixture
-def world(db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
-    """The agent store's server with the breaker on, its agent service the script."""
-    monkeypatch.setenv(SWITCH, "on")
+def service(tick: Time, monkeypatch: pytest.MonkeyPatch) -> Iterator[Upstream]:
     monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
-    with httpx.Client(transport=httpx.MockTransport(scripted)) as remote:
+    asked = Upstream(tick)
+    with httpx.Client(transport=httpx.MockTransport(asked)) as remote:
         monkeypatch.setattr(http, "_shared_client", lambda: remote)
-        yield from store_world(db_target, tmp_path, monkeypatch)
+        yield asked
+
+
+@pytest.fixture
+def job_decisions(monkeypatch: pytest.MonkeyPatch) -> list[Decision]:
+    """Every Decision a stored job's slice was given."""
+    given: list[Decision] = []
+    original = store_jobs.JobStore.__init__
+
+    def init(self: store_jobs.JobStore, agents: Any, *, decision_for: Any, **rest: Any) -> None:
+        def kept(agent: Any, variants: Any) -> Decision:
+            given.append(decision_for(agent, variants))
+            return given[-1]
+
+        original(self, agents, decision_for=kept, **rest)
+
+    monkeypatch.setattr(store_jobs.JobStore, "__init__", init)
+    return given
+
+
+@pytest.fixture
+def world(
+    service: Upstream,
+    served: list[Serving],
+    observed: list[tuple[CircuitTable, str, Window]],
+    job_decisions: list[Decision],
+    agent_copy: Callable[..., Path],
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Store]:
+    """The agent store's server with both controls on, serving the triage fixture with each of
+    its services asked live (`live`: a short timeout, so three decisions fall in one window)."""
+
+    def edit(manifest: dict[str, Any]) -> None:
+        for slot in manifest["providers"].values():
+            slot["use"] = "agent"
+            live(slot["variants"]["agent"])
+
+    monkeypatch.setenv("MENDARI_AGENTS_PATH", str(agent_copy(manifest=edit)))
+    monkeypatch.setenv(SWITCH, "on")
+    monkeypatch.setenv(WIDTH, "2")
+    yield from store_world(db_target, tmp_path, monkeypatch)
 
 
 def saved_report(world: Store, report_id: str) -> dict[str, Any]:
@@ -304,10 +369,37 @@ def saved_report(world: Store, report_id: str) -> dict[str, Any]:
     return report
 
 
-def test_a_stored_job_cut_in_a_slice_and_resumed_with_the_breaker_on_is_the_uncut_one(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+def test_a_stored_job_cut_during_a_case_and_resumed_beside_an_open_circuit_is_the_uncut_one(
+    world: Store,
+    service: Upstream,
+    served: list[Serving],
+    observed: list[tuple[CircuitTable, str, Window]],
+    pools: list[Dispatcher | None],
+    job_decisions: list[Decision],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # one case a slice
+    """A job's Decision is built without the deployment's controls (`job_decision`,
+    `server/app.py`). So on a server that has both on, and whose decisions have opened the
+    circuits of the very service the job asks, the job enters no window and no draw pool, and
+    its every call is sent. One slice is stopped while a case's call is under way: that case is
+    not kept, and is asked again, under the same upstream key, when the job resumes."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", -1.0)  # one case a slice, on a still clock
+
+    def decide() -> dict[str, Any]:
+        answer = world.client.post(TRIAGE_DECIDE, json=CASE, headers=world.as_(ORG_A, "reviewer"))
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    # The controls are on where decisions are served, and the service's circuits are open.
+    serving = served[-1].decision_for(SERVED)
+    assert serving._circuits is not None and serving._draws is not None
+    for _ in range(3):
+        decide()
+    assert observed[-1][2].events == {"open": 2}
+    assert set(decide()["errors"].values()) == {"provider_unavailable"}
+    assert observed[-1][2].events == {"refused": 2} and any(pools)
+    windows, given = len(observed), len(pools)
+
     digest = _copy(world)
     dataset = _dataset(world, digest, n=JOB_CASES).json()["id"]
 
@@ -316,14 +408,28 @@ def test_a_stored_job_cut_in_a_slice_and_resumed_with_the_breaker_on_is_the_uncu
         return str(job["id"])
 
     uncut = _run(world, made())
+    uncut_calls = len(service.keys)
+    service.keys.clear()
     cut = made()
     advance = f"/api/store/jobs/{cut}/advance"
     assert world.client.post(advance, headers=_author(world)).json()["done"] == 1
-    monkeypatch.setattr(deadline, "_STOP", time.monotonic() + 30)  # told to stop: the slice is cut
+    before = len(service.keys)
+    service.stop_next = True
     stopped = world.client.post(advance, headers=_author(world))
     assert stopped.status_code == 503, stopped.text
+    interrupted = service.keys[before:]
+    assert interrupted and not service.stop_next  # cut with a call of the case under way
     monkeypatch.setattr(deadline, "_STOP", None)
+    job = world.client.get(f"/api/store/jobs/{cut}", headers=_author(world)).json()
+    assert job["done"] == 1  # the case under way was not kept
+    # That case had a call paid for, so the job resumes only where its author agrees to pay again.
+    again = world.client.post(advance, json={"pay_again": True}, headers=_author(world))
+    assert again.status_code == 200 and again.json()["done"] == 2, again.text
     resumed = _run(world, cut)
+    # The interrupted calls, and no other, were sent twice, each under its first key.
+    assert Counter(service.keys) == Counter({*service.keys}) + Counter(interrupted)
+    assert len(service.keys) == uncut_calls + len(interrupted)
+
     assert uncut["state"] == resumed["state"] == "done"
     ledgers = [Ledger.loads(_ledger(world, job["report_id"])) for job in (uncut, resumed)]
     assert ledgers[0].dumps() == ledgers[1].dumps()
@@ -332,3 +438,12 @@ def test_a_stored_job_cut_in_a_slice_and_resumed_with_the_breaker_on_is_the_uncu
     reports = [saved_report(world, job["report_id"]) for job in (uncut, resumed)]
     assert reports[0]["result_sha256"] == reports[1]["result_sha256"]
     assert result_of(reports[0]) == result_of(reports[1])
+
+    # No job was given a control, entered a circuit's window or drew from a pool.
+    assert job_decisions
+    assert all(made._circuits is None and made._draws is None for made in job_decisions)
+    assert len(observed) == windows and pools[given:]
+    assert all(pool is None for pool in pools[given:])
+    # The circuits were open throughout: a serving decision is still refused.
+    assert set(decide()["errors"].values()) == {"provider_unavailable"}
+    assert observed[-1][2].events == {"refused": 2}
