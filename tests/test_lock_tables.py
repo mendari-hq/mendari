@@ -396,9 +396,9 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
 SETTINGS_BOTH: dict[str, tuple[str, ...]] = {LOG_ROOT: (_REOPEN,)}
 
 
-@pytest.fixture(scope="module")
-def inventory() -> Inventory:
-    found = read_package(PACKAGE, spelled=SPELLED)
+def written_tables(package: Path = PACKAGE) -> Inventory:
+    """Every table the package writes, with the writes its source does not spell named."""
+    found = read_package(package, spelled=SPELLED)
     # These guards reach the writer via a context variable. Count their
     # actual tables for the both-ways inventory as well as the shape check.
     for site, (tables, _, _) in CARRIED.items():
@@ -407,6 +407,11 @@ def inventory() -> Inventory:
     for method in _JOB_GUARDS.keys() - {"_finish"}:
         found.add("idempotency_keys", OUTSIDE, f"{JOBS}.{method}")
     return found
+
+
+@pytest.fixture(scope="module")
+def inventory() -> Inventory:
+    return written_tables()
 
 
 def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(

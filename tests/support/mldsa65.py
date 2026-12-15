@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ML-DSA-65's deterministic signature (FIPS 204, section 3.4: `rnd` of 32 zero bytes), for the
-log's test vectors only (`scripts/log_vectors.py`).
+test vectors of the log (`scripts/log_vectors.py`) and of the recovery journal
+(`scripts/journal_vectors.py`) only.
 
 pyca/cryptography signs with fresh randomness each time, as it should, and has no other way: the
 vectors, regenerated and compared byte for byte, need one signature a text. This is FIPS 204's
@@ -143,9 +144,9 @@ class Signer:
         self._t0 = [ntt(poly) for poly in low]
         self.public = rho + b"".join(in_bits(poly, 10) for poly in high)
 
-    def sign(self, message: bytes) -> bytes:
-        """The deterministic signature of `message`, with an empty context."""
-        mu = h(h(self.public, 64) + bytes(2) + message, 64)
+    def sign(self, message: bytes, context: bytes = b"") -> bytes:
+        """The deterministic signature of `message`."""
+        mu = h(h(self.public, 64) + bytes([0, len(context)]) + context + message, 64)
         masks = h(self._key + bytes(32) + mu, 64)
         kappa = 0
         while True:

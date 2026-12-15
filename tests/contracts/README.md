@@ -31,7 +31,7 @@ the application, site packages or the producer.
 ```sh
 scratch=$(mktemp -d)
 uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/release"
-diff -r tests/contracts/releases/0.5.0 "$scratch/release"
+diff -r -x provenance tests/contracts/releases/0.5.0 "$scratch/release"
 uv run --frozen python scripts/contract_snapshot.py candidate --out "$scratch/candidate"
 python3 -I -S scripts/check_contracts.py --compare "$scratch/candidate"
 ```
@@ -46,8 +46,8 @@ source tree, lock digest, release URL, wheel hash, upload cutoff, both writer
 marks, observations and tagged test results. The newest stable entry in
 `tests/support/older.py` selects the predecessor by numeric version. Its
 identity is fixed independently of the checkout's version. A new stable
-pin needs review. The check does not query a live publication index or
-verify a signed container image.
+pin needs review. This check does not query a live publication index or
+verify a signed container image. The next one does.
 
 The generator checks the cached wheel bytes and installed Mendari files
 against the published pin and tagged source. It extracts the tag with
@@ -74,6 +74,28 @@ A separate trial records three starts for the same natural proposal across a
 restored pre-proposal copy and a changed input hash key. No effect is run.
 Only the predecessor has to reproduce these historical examples. The candidate
 must refuse the cross-organization replay that the release allowed.
+
+## Who published the predecessor
+
+`scripts/check_provenance.py` binds the pinned wheel and the engine image to their
+publisher: `release.yml` of this repository, run at the release's tag and commit, with a
+certificate issued for a GitHub Actions token.
+
+- `releases/0.5.0/provenance/wheel.json` is the provenance PyPI serves for the wheel (PEP 740),
+  as it was served. `trusted_root.json` beside it is Sigstore's public root. The script pins the
+  digest of each, and verifies the one against the other with no network.
+- The full check also asks PyPI for the provenance again, and `cosign` (3.1.6, as the release)
+  for the signature and build provenance of the image digest pinned in the script.
+
+```sh
+uv run python scripts/check_provenance.py --offline
+uv run python scripts/check_provenance.py
+```
+
+The full check runs in the `older-releases` job. `tests/test_provenance.py` runs the offline part
+and what it must refuse in the default suite. `index.json` still says `image_verification: not
+checked`: it records what its own producer saw. This proves who published the files, and says
+nothing of what they do.
 
 ## The agent protocol between releases
 

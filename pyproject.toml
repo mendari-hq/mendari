@@ -76,6 +76,8 @@ dev = [
     # mutants there are is its version's and the wrapper's (which makes what mutmut alone skips),
     # and tests/baselines/mutation.json names them: it moves only on purpose.
     "mutmut==3.8.1",
+    # scripts/check_provenance.py verifies a released wheel's PEP 740 attestation offline.
+    "sigstore==4.6.0",
 ]
 docs = [
     "mkdocs==1.6.1",

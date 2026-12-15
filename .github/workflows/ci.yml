@@ -1376,6 +1376,11 @@ jobs:
       - run: uv sync --locked
       - name: Compare contract evidence against the published wheel and tagged source
         run: uv run --frozen python scripts/check_contracts.py
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.6"  # the cosign release.yml signs with
+      - name: The predecessor's wheel and image were published by release.yml at the release's tag
+        run: uv run --frozen python scripts/check_provenance.py --attempts 7 --wait 10
       - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto
 

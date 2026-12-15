@@ -17,7 +17,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 import uvicorn
@@ -298,9 +298,28 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
         def between(self, began: float, end: float) -> list[Answer]:
             return [refusal(end - 0.01, 0.2), Answer("o", began, began, 0.01, 200, decision="d")]
 
-    def until(end: float) -> None:
-        time.sleep(max(0.0, end - time.perf_counter()))
-        gc.collect()  # the driver's own, for its watch to count
+    class Idle:
+        """The driver's watch: what it keeps itself is the other tests' (`Watch`), so that this
+        one, of what the part asks of it and when, waits for nothing and reads no clock."""
+
+        asked: ClassVar[list[str]] = []
+
+        def collector(self) -> Idle:
+            self.asked.append("collector")
+            return self
+
+        def on_thread(self) -> Idle:
+            self.asked.append("on_thread")
+            return self
+
+        def stop(self) -> None:
+            assert ended.is_set()  # never before the last answer is in
+            self.asked.append("stop")
+
+        def take(self) -> dict[str, Any]:
+            if "stop" in self.asked:
+                return watched([(ends - 0.01, ends + 0.05)])
+            return watched([(ends - 0.1, ends - 0.07)], [(ends - 0.1, ends - 0.09)])
 
     run = SimpleNamespace(ports=[1], admin="", env={"MENDARI_MAX_DECISIONS": "12"}, take=take)
     made = {"ok": True, "keys": {job.LOAD_ORG: "synthetic"}, "people": {}}
@@ -310,20 +329,17 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
     monkeypatch.setattr(job, "recorded_ids", lambda _: {"d"})
     monkeypatch.setattr(job, "Probes", lambda *_: SimpleNamespace(summary=dict))
     monkeypatch.setattr(job, "Offer", Offered)
-    monkeypatch.setattr(job, "sleep_until", until)
-    # The run is fixed before its setup, so what the setup takes must fit before it begins, and a
-    # tick inside it: on a slow runner under the tracer a run of 0.2 s was over by then.
-    monkeypatch.setattr(job, "STARTING_S", 1.0)
-    monkeypatch.setattr(job, "WARM_S", 0.0)
-    monkeypatch.setattr(load_stalls, "LATE_S", 0.0)  # every tick of the driver's is kept
+    monkeypatch.setattr(job, "sleep_until", lambda _: None)
+    monkeypatch.setattr(job, "Watch", Idle)
     args = argparse.Namespace(
         tree=ROOT, shape="install", database_url="", seconds=1.0, factor=1.0, diagnostics=None
     )
     found = job.overload(args, json.loads(job.BASELINE.read_text()), "direct", "", tmp_path)
     stalls = found["stalls"]
     assert stalls["late_refusals"]["latest"][0]["server_loop_ms"] >= 150
-    assert stalls["runner"]["late_ticks"] > 0
-    assert stalls["runner"]["collections"]["2"] >= 1
+    assert Idle.asked == ["collector", "on_thread", "stop"]
+    assert stalls["runner"]["late_ticks"] == 2  # the one still running at `ends` with it
+    assert stalls["runner"]["collections"] == {"2": 1}
     assert found["connections"]["most_by_process"] == [0]
 
 

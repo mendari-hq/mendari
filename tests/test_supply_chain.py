@@ -234,7 +234,9 @@ def test_every_job_that_uses_cosign_installs_the_same_pinned_cosign() -> None:
         for step in _steps(path)
         if step.get("uses", "").startswith("sigstore/cosign-installer@")
     ]
-    assert len(installs) == 2  # the job that signs, and the job that verifies
+    # The release's job that signs and the one that verifies, and CI's that checks who published
+    # the predecessor.
+    assert len(installs) == 3
     assert all(set(step["with"]) == {"cosign-release"} for step in installs)
     (version,) = {step["with"]["cosign-release"] for step in installs}
     assert re.fullmatch(r"v\d+\.\d+\.\d+", version), version
@@ -245,7 +247,10 @@ def test_every_job_that_uses_cosign_installs_the_same_pinned_cosign() -> None:
         for job in _workflow(path)["jobs"].values():
             steps = job.get("steps", [])
             runs_cosign = any(re.search(r"\bcosign\b", step.get("run", "")) for step in steps)
-            checks_a_release = any("verify_release.py" in step.get("run", "") for step in steps)
+            checks_a_release = any(
+                re.search(r"\b(verify_release|check_provenance)\.py", step.get("run", ""))
+                for step in steps
+            )
             installed = any(step in installs for step in steps)
             assert installed == (runs_cosign or checks_a_release), path.name
 
