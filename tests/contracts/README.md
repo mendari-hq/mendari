@@ -75,6 +75,25 @@ restored pre-proposal copy and a changed input hash key. No effect is run.
 Only the predecessor has to reproduce these historical examples. The candidate
 must refuse the cross-organization replay that the release allowed.
 
+## The agent protocol between releases
+
+[The request schema](agent-wire/request.schema.json) and
+[the response schema](agent-wire/response.schema.json) are written from the
+engine's own limits by `scripts/agent_wire_schema.py` (`--check` compares).
+Rules that JSON Schema cannot state, such as a sum, a size in bytes or a reply
+that has to match its request, are listed by name under `x-mendari-rules`.
+`tests/test_agent_wire_schema.py` holds both to the engine, the kit and the
+0.5.0 observation above, in the default suite.
+
+`tests/test_agent_compatibility.py` runs the 0.5.0 kit against this tree's
+provider and the reverse, over loopback HTTP, each in its own interpreter. The
+cases are in `tests/support/agent_wire.py`. It also makes breaking changes to
+this tree's side, one at a time, and requires the comparison to fail.
+
+```sh
+uv run pytest -m older tests/test_agent_compatibility.py -n0
+```
+
 ## Comparison and layout boundaries
 
 The released index postdates the tag. Its digest is fixed in

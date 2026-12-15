@@ -78,6 +78,7 @@ uv run python scripts/demo_agent_data.py  # regenerate the demo agent's datasets
 uv run python scripts/log_vectors.py      # regenerate the log's test vectors, tests/vectors/log (--check in CI)
 uv run python -m tests.support.fixture_agents   # regenerate the fixture agents' datasets and cards (--check; the tests run it)
 uv run python -m tests.support.fixture_records  # regenerate the chart-summary fixture's FHIR records (--check; likewise)
+uv run python scripts/agent_wire_schema.py  # regenerate the agent protocol's schemas, tests/contracts/agent-wire (--check; a test runs it)
 uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules from HL7's pinned schema
 docker compose up --build                 # HAPI FHIR + engine + worker sandbox, on the demo agent
 # The one-machine install (deploy/site), run for real with Docker: builds the image, a few minutes.
