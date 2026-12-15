@@ -9,7 +9,9 @@ import copy
 import importlib.util
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -468,6 +470,36 @@ def test_replays_are_of_keyed_requests(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as stop:
         bench.main(["--sqlite", *arguments])
     assert stop.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("sent", "replays", "sampled"),
+    [(30, 200, range(30)), (4, 4, range(4)), (30, 3, (0, 10, 20)), (5, 3, (0, 1, 3)), (1, 9, (0,))],
+)
+def test_replays_are_spread_over_the_requests_sent_each_once(
+    monkeypatch: pytest.MonkeyPatch, sent: int, replays: int, sampled: Sequence[int]
+) -> None:
+    again: list[str] = []
+
+    class Caller:
+        def __init__(self, *_: Any) -> None:
+            pass
+
+        def replay(self, name: str, decision_id: str) -> float:
+            assert decision_id == f"decision of {name}"
+            again.append(name)
+            return 0.001
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(bench, "KeyedCaller", Caller)
+    nothing = {"round_trips": 0, "sessions": 0, "statements": []}
+    server = SimpleNamespace(port=1, take=lambda: nothing)
+    setting = SimpleNamespace(key="key", body=b"", counted=False, metered=lambda: 0)
+    names = [(str(n), f"decision of {n}") for n in range(sent)]
+    got = bench._replayed(setting, server, names, replays)
+    assert again == [str(n) for n in sampled] and got["replays"] == len(sampled)
 
 
 def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() -> None:

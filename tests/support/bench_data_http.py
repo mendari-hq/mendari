@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+import psycopg
 import uvicorn
 from fastapi import FastAPI
 
@@ -394,9 +395,12 @@ def _provider(case: agent_kit.Case) -> JSON:
     )
 
 
-def _reconcile(store: AuditStore, fixture: JSON, chain: Any, seen: set[str], refused: int) -> None:
+def _reconcile(
+    store: AuditStore, fixture: JSON, chain: Any, seen: set[str], due: int, refused: int
+) -> int:
     """Every decision answered is in the store once, nothing else is, and each was metered and
-    priced once. A request refused after its provider answered may leave that call's usage."""
+    priced once: the ledger holds `due` calls, and at most one more for each request `refused`
+    since it was last read, whose provider may have answered first. The calls it holds."""
     with store._db.snapshot() as db:
         rows = db.all("SELECT id FROM decisions WHERE org = ? AND agent_id = ?", (HOT, chain.AGENT))
         require(
@@ -405,7 +409,28 @@ def _reconcile(store: AuditStore, fixture: JSON, chain: Any, seen: set[str], ref
             "lost or duplicate decision",
         )
     calls, priced = ledger_counts(store.usage_ledger(), HOT)
-    require(calls == priced and len(seen) <= calls <= len(seen) + refused, "wrong metering")
+    require(calls == priced and due <= calls <= due + refused, "wrong metering")
+    return calls
+
+
+def _path_of(held: Sequence[Sequence[int]], processes: set[int]) -> str:
+    """The path the engines' connections took, from the process numbers each engine's were given
+    (`RoundTrips.backends`) and those of the server's own `processes`: a direct connection has
+    one of the server's, and PgBouncer gives its clients numbers it makes up."""
+    require(bool(held) and all(held), "an engine without a connection")
+    direct = {number in processes for each in held for number in each}
+    require(len(direct) == 1, "engines on two paths")
+    return "direct" if direct.pop() else "pooled"
+
+
+def _observed_path(target: str, servers: Sequence[Any]) -> str:
+    """`_path_of` the engines now, asking Postgres itself (`target`), never the pooler."""
+    held = [server.take()["backends"] for server in servers]
+    with psycopg.connect(target) as connection:
+        found = connection.execute(
+            "SELECT pid FROM pg_stat_activity WHERE datname = current_database()"
+        ).fetchall()
+    return _path_of(held, {row[0] for row in found})
 
 
 def _operations(
@@ -455,7 +480,7 @@ def _operations(
         send(heavy, "heavy")
     took = elapsed(start)
     trips = _postgres([counter.take()] if counter is not None else [])
-    _reconcile(store, fixture, chain, seen, 0)
+    _reconcile(store, fixture, chain, seen, len(seen), 0)
     return {
         "elapsed_ms": took,
         "callers": 1,
@@ -589,9 +614,10 @@ def _populated(
     logs: Path,
 ) -> JSON:
     """Every cell of the cut's grid on this one copy, reconciled before the next begins. Later
-    cells meet the few decisions earlier ones added."""
+    cells meet the few decisions earlier ones added. Each says the calls it was `metered` and,
+    on Postgres, the path its engines' connections were seen on (`_check_grid` holds both)."""
     cells: JSON = {}
-    refused = 0
+    calls = len(seen)  # `_operations` left the ledger at exactly these
     paths = PATHS if pooler else PATHS[:1]
     shown = {name: value for name, value in os.environ.items() if name.startswith("MENDARI_")}
     with chain._agent_service(logs) as agent:
@@ -619,9 +645,13 @@ def _populated(
                 for cell in group:
                     offered = grid_offered(fixture["events"])
                     got = _benchmark(chain, servers, key, cell, offered, seen)
-                    refused += got["refused"] + got["warmup_refused"]
-                    _reconcile(store, fixture, chain, seen, refused)
-                    cells[cell.label] = {**got, **reached}
+                    if store.backend == "postgres":
+                        reached["observed_path"] = _observed_path(target, servers)
+                    due = calls + got["warmup"] + got["created"]
+                    refused = got["refused"] + got["warmup_refused"]
+                    held = _reconcile(store, fixture, chain, seen, due, refused)
+                    cells[cell.label] = {**got, "metered": held - calls, **reached}
+                    calls = held
     return cells
 
 

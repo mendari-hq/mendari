@@ -857,28 +857,38 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
 
 
 def _check_grid(recipe: Recipe, backend: str, paths: Sequence[str], job: JSON) -> None:
-    """Every cell of the cut's grid, each with all its requests accounted for and the raw
-    timings its percentiles are read from. One absent, or one more, is no grid."""
+    """Every cell of the cut's grid, each with all its requests accounted for, the calls it was
+    metered, the raw timings its percentiles are read from and, on Postgres, its own path as the
+    server saw it. One absent, or one more, is no grid."""
     cells = {cell.label: cell for cell in grid(backend, recipe.events, paths)}
     if set(job["grid"]) != set(cells):
         raise ValueError("missing grid cell")
     for label, cell in cells.items():
         got = job["grid"][label]
         counts = ("warmup", "warmup_refused", "offered", "admitted", "completed", "refused")
+        made = got["warmup"] + got["created"]
         if not (
             all(got[key] == value for key, value in asdict(cell).items())
-            and all(type(got[key]) is int and got[key] >= 0 for key in (*counts, "created"))
+            and all(
+                type(got.get(key)) is int and got[key] >= 0
+                for key in (*counts, "created", "metered")
+            )
+            and made <= got["metered"] <= made + got["refused"] + got["warmup_refused"]
             and got["warmup"] > 0
             and got["offered"] == grid_offered(recipe.events) == got["admitted"] + got["refused"]
             and 0 < got["admitted"] == got["completed"] == got["created"] == got["samples"]
             and all(got[k] == v for k, v in latencies(got["values_ms"]).items())
             and got["p50_ms"] > 0
             and all(_positive(got[key]) for key in ("offered_per_s", "completed_per_s"))
-            and ("postgres" in got) == ("round_trip_ms" in got) == (backend == "postgres")
+            and all(
+                (key in got) == (backend == "postgres")
+                for key in ("postgres", "round_trip_ms", "observed_path")
+            )
         ):
             raise ValueError("incomplete grid cell")
         if backend == "postgres" and not (
             got["round_trip_ms"] > cell.added_delay_ms
+            and got["observed_path"] == cell.path
             and got["postgres"]["locks"] >= got["created"]
             and got["postgres"]["max_statements_under_lock"] > 0
         ):

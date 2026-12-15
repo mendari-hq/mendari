@@ -392,6 +392,7 @@ class RoundTrips:
         self.round_trips = 0  # every round trip since it was installed
         self.outside = 0  # of those, the ones outside any session of a backend
         self.connections = 0  # connections opened since it was installed
+        self._opened: weakref.WeakSet[Any] = weakref.WeakSet()  # of those, the ones not yet gone
         # For each site that opened an exclusive session, the most statements one of them ran
         # between taking the lock and the commit (`SessionTrips.key` -> statements).
         self.sites: dict[str, int] = {}
@@ -554,9 +555,17 @@ class RoundTrips:
             session.released = answered
             session._phase = _CLOSING
 
-    def _connected(self) -> None:
+    def _connected(self, connection: Any) -> None:
         with self._guard:
             self.connections += 1
+            self._opened.add(connection)
+
+    def backends(self) -> list[int]:
+        """The process number each connection open now was given in its handshake. Straight to
+        Postgres it is the process that serves it; a pooler makes up its own."""
+        with self._guard:
+            opened = list(self._opened)
+        return sorted(made.info.backend_pid for made in opened if not made.closed)
 
     def _session_of(self, connection: Any) -> SessionTrips | None:
         """The session the statement this thread sends on `connection` belongs to (`_trip`)."""
@@ -720,7 +729,7 @@ def _wrap_wire(counter: RoundTrips) -> None:
     def connected(connect: Callable[..., Any]) -> Callable[..., Any]:
         def counting(*args: Any, **kwargs: Any) -> Any:
             made = connect(*args, **kwargs)
-            counter._connected()
+            counter._connected(made)
             return made
 
         return counting

@@ -249,6 +249,8 @@ def test_incomplete_reports_are_not_results(report: dict[str, Any]) -> None:
             ("warmup", 0),
             ("p95_ms", 0.001),
             ("postgres", {}),
+            ("metered", 0),
+            ("observed_path", "direct"),  # a file has no path to observe
         ):
             bad = copy.deepcopy(report)
             bad["measurements"]["benchmark"]["grid"]["direct/0ms/2p/8c"][field] = value

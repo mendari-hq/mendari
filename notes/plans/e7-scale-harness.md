@@ -59,9 +59,19 @@ what they completed. Latency runs from the **scheduled arrival**, so waiting for
 a free caller counts. The cell records what was offered, admitted, completed and
 refused, both rates, p50, p95 and p99 with every raw timing, and on Postgres the
 measured round trip, round trips, pool and lock waits and holds. After each cell
-every answered decision must be in the store once, with nothing beside them, and
-metered and priced once. A request that gets no answer fails the job. The
-chain, log and note checks at the end of the job count the grid's work.
+every answered decision must be in the store once, with nothing beside them. The
+usage ledger must have gained one priced call for each (`metered`), and at most
+one more for each request **that cell** refused, since a request can be refused
+after its provider answered. In a cell that refused some, that many calls metered
+twice would pass unseen. In a cell that refused none, not one does, whatever
+earlier cells refused. A request that gets no answer fails the job. The chain, log
+and note checks at the end of the job count the grid's work.
+
+On Postgres each cell also records `observed_path`, seen and not assumed. The
+engines say which process number each of their open connections was given, and
+Postgres, asked directly, says which of those are its own processes. A direct
+connection's is. PgBouncer gives its clients numbers of its own making. The reader
+refuses a cell whose observed path is not the one it is named after.
 
 The pooled path needs a pooler in front of the very server that holds the cut,
 so it runs on the repository's two disposable test containers (CLAUDE.md has

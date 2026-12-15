@@ -232,6 +232,7 @@ class _Taken:
                 "statements": self.statements,
                 "held": self.held,
                 "lock_wait": self.lock_wait,
+                "backends": self.counter.backends(),  # as they are now, not since
             }
             self._clear()
         return taken
@@ -857,8 +858,10 @@ def _replayed(
     setting: Setting, server: Server, sent: Sequence[tuple[str, str]], replays: int
 ) -> dict[str, Any]:
     """A sample of the requests already answered (`sent`), spread over them all, each sent once
-    more: what each took and cost, and no call of a provider (the usage ledger gains none)."""
-    sample = [sent[n * len(sent) // replays] for n in range(min(replays, len(sent)))]
+    more: what each took and cost, and no call of a provider (the usage ledger gains none).
+    Where fewer than `replays` were answered, the sample is all of them."""
+    count = min(replays, len(sent))
+    sample = [sent[n * len(sent) // count] for n in range(count)]
     caller, took, trips = KeyedCaller(server.port, setting.key, setting.body, []), [], []
     for name, decision_id in sample:
         server.take()

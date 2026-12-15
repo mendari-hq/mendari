@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 
 from tests.support.child_env import measured
-from tests.support.timing import measured as under_coverage
 
 ROOT = Path(__file__).resolve().parents[1]
 POSTGRES = os.environ.get("MENDARI_TEST_DATABASE_URL", "")
@@ -30,6 +29,8 @@ SMALL = (
 
 
 def bench(tmp_path: Path, *arguments: str) -> dict[str, Any]:
+    """The command's report. No time limit: making and dropping a database on a busy server has
+    taken minutes, and the command's own waits (a process coming up, an answer) have theirs."""
     out = tmp_path / "bench.json"
     done = subprocess.run(
         [sys.executable, "-c", SMALL, *arguments, "--seconds", "0.2", "--json", str(out)],
@@ -37,7 +38,6 @@ def bench(tmp_path: Path, *arguments: str) -> dict[str, Any]:
         env=measured({"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}),
         capture_output=True,
         text=True,
-        timeout=None if under_coverage() else 600,  # a stop, not a bound on what it measures
         check=False,
     )
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
