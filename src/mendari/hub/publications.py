@@ -172,6 +172,10 @@ def _object(text: str) -> dict[str, Any]:
     return value
 
 
+# What a public statement repeats of the original event: a withdrawal the first two.
+_SAID = ("agent", "version", "archive_sha256", "digest")
+
+
 @dataclass
 class Evidence:
     """Check public statements as the ordinary registry verifier walks the chain. Only
@@ -179,8 +183,13 @@ class Evidence:
     even on a rehashed chain, or by changing the unhashed writer column."""
 
     bridge: int | None
-    sources: dict[tuple[str, str], Row] = field(default_factory=dict)
+    # Of each original event, what a public statement repeats of it (`_SAID`) and its row's hash.
+    sources: dict[tuple[str, str], tuple[Any, ...]] = field(default_factory=dict)
+    # The public statements, less those `listed` has matched to their version.
     statements: set[tuple[str, str]] = field(default_factory=set)
+    hidden: set[str] = field(default_factory=set)
+    deleted: set[Key] = field(default_factory=set)
+    withdrawn: set[Key] = field(default_factory=set)
 
     def payload(self, event: Row) -> Row:
         payload = _object(event["payload"])
@@ -201,16 +210,16 @@ class Evidence:
                 or (table, subject) in self.sources
             ):
                 raise _mismatch()
-            self.sources[table, subject] = payload
+            self.sources[table, subject] = (*(payload.get(k) for k in _SAID), written["sha256"])
         elif not before and kind in ("agent.published", "agent.yanked"):
             check_event(kind, subject, payload, None)
             if (kind, subject) in self.statements:
                 raise _mismatch()
             self.statements.add((kind, subject))
-            same: tuple[str, ...] = ("agent", "version")
+            same: tuple[str, ...] = _SAID[:2]
             if kind == "agent.published":
                 table = "versions"
-                same = (*same, "archive_sha256", "digest")
+                same = _SAID
             elif ("yanks", subject) in self.sources:
                 table = "yanks"
                 if payload["cause"] != "yank":
@@ -222,43 +231,52 @@ class Evidence:
             original = self.sources.get((table, subject))
             if (
                 original is None
-                or any(original.get(k) != payload[k] for k in same)
-                or original["row"].get("sha256") != payload["source_sha256"]
+                or original[: len(same)] != tuple(payload[k] for k in same)
+                or original[-1] != payload["source_sha256"]
             ):
                 raise _mismatch()
         return payload
 
-    def complete(self, rows: Mapping[str, list[dict[str, Any]]]) -> bool:
-        """A private row must have its public counterpart, and only while listed.
+    def source(self, kind: str, row: Row) -> None:
+        """Keep what `listed` asks of a claim's, a deletion's or a recall's row."""
+        if kind == "claims":
+            if row["status"] != "approved":
+                self.hidden.add(row["namespace"])
+        elif kind in ("deletions", "yanks"):
+            key = _key(row)
+            self.withdrawn.add(key)
+            if kind == "deletions":
+                self.deleted.add(key)
+
+    def listed(self, row: Row) -> bool:
+        """Whether a version's row has its public counterparts, and only while listed, once
+        every claim, deletion and recall was given to `source`. They are then taken from
+        `statements`: after the last version (`complete`), one left has no row.
 
         A deleted version can have been public before it was deleted or never listed
         at all before the opening. Its withdrawal is mandatory in either case.
         """
-        if self.bridge is None:
+        key = _key(row)
+        if self.bridge is None or key[0] in self.hidden:
             return True
-        hidden = {r["namespace"] for r in rows["claims"] if r["status"] != "approved"}
-        deleted = {_key(r) for r in rows["deletions"]}
-        withdrawn = deleted | {_key(r) for r in rows["yanks"]}
-        left = self.statements.copy()
-        for row in rows["versions"]:
-            key = _key(row)
-            if key[0] in hidden:
-                continue
-            if not valid(*key):
-                if key not in deleted:
-                    return False
-                continue
-            name = _subject(key)
-            publication = ("agent.published", name)
-            if key not in deleted and publication not in left:
+        deleted = key in self.deleted
+        if not valid(*key):
+            return deleted
+        name = _subject(key)
+        publication = ("agent.published", name)
+        if not deleted and publication not in self.statements:
+            return False
+        self.statements.discard(publication)
+        if key in self.withdrawn:
+            withdrawal = ("agent.yanked", name)
+            if withdrawal not in self.statements:
                 return False
-            left.discard(publication)
-            if key in withdrawn:
-                withdrawal = ("agent.yanked", name)
-                if withdrawal not in left:
-                    return False
-                left.remove(withdrawal)
-        return not left
+            self.statements.remove(withdrawal)
+        return True
+
+    def complete(self) -> bool:
+        """Whether `listed` took every public statement."""
+        return not self.statements
 
 
 def withdrawals_match(db: Session, observed: set[str]) -> bool:

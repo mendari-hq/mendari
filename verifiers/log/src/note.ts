@@ -16,7 +16,7 @@ import {
 import { mldsa65Verifies } from "./mldsa65.js";
 import { Refused } from "./refused.js";
 
-const MAX_NOTE = 16 * 1_024;
+export const MAX_NOTE = 16 * 1_024;
 const MAX_LINES = 4;
 const MAX_ORIGIN = 255;
 const ED25519_TYPE = 1;

@@ -28,6 +28,9 @@ npm run build
 node dist/src/cli.js verify-dir <export directory> --entry <trust entry>
 node dist/src/cli.js verify-receipt <receipt> --entry <trust entry> \
   [--log-keys <file>] [--pending <receipt>] [--answer <file> --route <route> [--salt-file <file>]]
+node dist/src/cli.js follow --entry <trust entry> --state <file> \
+  [--head <note> [--proof <file>] [--log-keys <file>]] \
+  [--export <export directory> [--export-proof <file>]] [--now <Unix ms>]
 ```
 
 A trust entry is a JSON file, `{"origin", "kind", "from", "keys"}`. It comes from you, never from the
@@ -49,7 +52,54 @@ past its cap, and nothing of it is kept but heads that were verified. The specif
 answer no cap: one past 256 MiB is no verdict.
 
 It prints no payload, salt or key. `verify-receipt` keeps nothing between two runs, so it compares
-the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`.
+the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`, and
+`follow` does for the heads of a log.
+
+## Following a log
+
+`follow` is one client of section 10.3 that lasts from run to run. It keeps the last head it
+accepted in `--state`, compares it with the head the engine serves now (`--head`) and with the
+newest exported one (`--export`), and measures how long each head it accepted went without an export
+that covers it. It fetches nothing: you give it files. [Following a log from
+outside](../../docs/operations/log-export.md#following-a-log-from-outside) has a script that does.
+
+| Option | What it is |
+|---|---|
+| `--state` | The follower's state. None there: a new client, which accepts the first head that verifies. |
+| `--head` | The newest head the engine serves: its note alone, not the JSON around it. |
+| `--proof` | The consistency proof between that head and the one kept, the smaller first, as `GET /api/log/proof/consistency` serves it. |
+| `--log-keys` | The keys document the engine serves with the head. |
+| `--export` | A folder with the export's `checkpoint` and the `log-keys.json` read after it. |
+| `--export-proof` | The proof between the checkpoint and the larger of the head kept and `--head`. Needed where the checkpoint is the smaller. Where it is the larger, the proof is made from the folder's tiles if this is not given. |
+| `--now` | The clock, where it is not the machine's. |
+
+It prints a verdict, then what it measured, in milliseconds of its own clock:
+
+```text
+valid
+kept: 1840213
+longest uncovered: 1912044 at size 1795520
+uncovered now: 61007 at size 1840213
+```
+
+- **Refusals.** `refused: <code>`, with the head's size where it has one, is printed once for the
+  head and once for the export where both are refused: the export is checked whatever became of the
+  head. `stale_export` is a head that waited more than an hour (section 10.3's `T`).
+- **No proof.** A proof that is missing or in another form proves nothing: `consistency`.
+- **A fork stays.** The two notes and the proof that show it are kept in the state, and every later
+  run is `fork` until you remove the file. Copy it first: it is the evidence.
+- **`rolled_back` is said once**, as section 10.3 has it, until a larger head is accepted.
+- **What is measured.** A wait runs from the run that accepted a head to the run that found it
+  covered, so it is never finer than the time between two runs, and says nothing of the time before
+  the first of them or of heads signed between two runs. `longest uncovered` is of heads that were
+  covered: one that still waits is under `uncovered now`, which shows the longest such wait.
+- **The state** is JSON, its owner's alone (`0600`), each note in base64url. It is checked whole when
+  it is read, and written whole or not at all. One kept under another trust entry, or out of its
+  form, is exit 2 and is left as it is. It keeps the last 1,000 waits and the longest of all, and
+  10,000 heads that wait: past that the first and the last are kept, and a line `not measured` counts
+  those dropped. Run one `follow` at a time on a state.
+- **A state that cannot be written** is exit 2, with no verdict. A refusal is still said, with exit
+  20.
 
 ## Its one library
 

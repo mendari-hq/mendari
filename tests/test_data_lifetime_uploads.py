@@ -79,9 +79,8 @@ def _gone(agents: AgentStore, upload: str, status: int) -> None:
 
 
 @pytest.mark.parametrize("cleanup", ["finish", "next_begin"])
-def test_covered_rejected_upload(tmp_path: Path, cleanup: str) -> None:
+def test_covered_rejected_upload(tmp_path: Path, db_target: str, cleanup: str) -> None:
     """A real schema refusal spends the upload. Its bytes still need a separate cleanup."""
-    path = tmp_path / "refusal.sqlite"
     raw = jsonl([{"input": {"unknown": TEXT}}])
     control = jsonl([{"input": message("synthetic-sibling-90")}])
 
@@ -90,10 +89,12 @@ def test_covered_rejected_upload(tmp_path: Path, cleanup: str) -> None:
         _gone(reader, upload, 422)
         assert reader.datasets(ORG_A) == []
         assert reader.uploaded(ORG_A, sibling) == control
-        assert inspect_store(path, current.phi, marks) == {"id": ["idempotency_keys.principal"]}
+        assert inspect_store(db_target, current.phi, marks) == {
+            "id": ["idempotency_keys.principal"]
+        }
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         version = _version(agents, tmp_path)
         upload = _stage(agents, raw, len(raw) // 2)
@@ -112,7 +113,7 @@ def test_covered_rejected_upload(tmp_path: Path, cleanup: str) -> None:
         assert refused.value.status == 422
         lease.reject(None, refused.value.status)
         marks = {"text": TEXT, "id": upload, "sha": hashlib.sha256(raw).hexdigest()}
-        assert inspect_store(path, store.phi, marks) == {
+        assert inspect_store(db_target, store.phi, marks) == {
             "text": ["store_upload_parts.data"],
             "id": [
                 "idempotency_keys.principal",
@@ -127,14 +128,13 @@ def test_covered_rejected_upload(tmp_path: Path, cleanup: str) -> None:
         else:
             sibling = _stage(agents, control, len(control) // 2)
         check(store)
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         check(reopened)
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
+def test_retained_uploaded_cases(tmp_path: Path, db_target: str, mode: str) -> None:
     """Duplicate inputs expose both case ids in the check report even when the body is sealed."""
-    path = tmp_path / "cases.sqlite"
     policy = MODES[mode]
     attachment = {
         "contentType": "application/json",
@@ -190,17 +190,17 @@ def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
         reader = AgentStore(current, scratch=tmp_path / "read")
         _gone(reader, upload, 201)
         retained(reader)
-        assert inspect_store(path, current.phi, marks) == remains
+        assert inspect_store(db_target, current.phi, marks) == remains
         if mode == "encrypt":
             # A readable report still cannot answer for the retained cases.
             with pytest.raises(ValueError, match=r"unreadable.*store_datasets\.data"):
-                inspect_store(path, PhiPolicy(), marks)
+                inspect_store(db_target, PhiPolicy(), marks)
 
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         version = _version(agents, tmp_path)
         upload = _stage(agents, raw, raw.index("ê".encode()) + 1)
-        assert inspect_store(path, policy, original) == {
+        assert inspect_store(db_target, policy, original) == {
             key: ["store_upload_parts.data"] for key in original
         }
         lease = agents.claim_upload(ORG_A, upload, None)
@@ -215,10 +215,10 @@ def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
             both[key].append("store_upload_parts.data")
         both["digest"].append("store_uploads.sha256")
         both["upload"].extend(["store_upload_parts.upload_id"] * 2 + ["store_uploads.id"])
-        assert inspect_store(path, policy, marks) == both
+        assert inspect_store(db_target, policy, marks) == both
         agents.finish_upload(ORG_A, upload)
         cleaned(store)
-    with AuditStore(path, phi=policy) as reopened:
+    with AuditStore(db_target, phi=policy) as reopened:
         cleaned(reopened)
 
 
@@ -266,9 +266,8 @@ def _evaluate(agents: AgentStore, base: Path) -> tuple[str, str, str, bytes]:
     return version, made["id"], state["id"], raw
 
 
-def test_retained_subgroup(tmp_path: Path) -> None:
+def test_retained_subgroup(tmp_path: Path, db_target: str) -> None:
     """A subgroup is copied to plain JSON, including a dynamic report key."""
-    path = tmp_path / "evaluation.sqlite"
 
     def history(current: AuditStore) -> None:
         agents = AgentStore(current, scratch=tmp_path / "read")
@@ -292,7 +291,7 @@ def test_retained_subgroup(tmp_path: Path) -> None:
         kept = ledger.Ledger.loads(saved["ledger"].encode())
         assert kept.cases[0]["c"] == hashed and kept.cases[0]["a"] == {"channel": GROUP}
         assert report["ledger"]["id"] == kept.id
-        assert inspect_store(path, current.phi, markers) == {
+        assert inspect_store(db_target, current.phi, markers) == {
             "prefix": ["eval_reports.ledger", "eval_reports.report", "store_datasets.data"],
             "suffix": ["store_datasets.data"],
             "input": ["store_datasets.data"],
@@ -309,7 +308,7 @@ def test_retained_subgroup(tmp_path: Path) -> None:
         }
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         version, dataset, job_id, raw = _evaluate(agents, tmp_path)
         digest = hashlib.sha256(raw).hexdigest()
@@ -331,53 +330,56 @@ def test_retained_subgroup(tmp_path: Path) -> None:
         )
         assert agents.verify()["files"] == 0
         history(store)
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         assert AgentStore(reopened, scratch=tmp_path / "read").verify()["files"] == 0
         history(reopened)
 
 
-def test_a_truncated_evaluation_ledger_cannot_pass_as_clear(tmp_path: Path) -> None:
-    path = tmp_path / "damaged-ledger.sqlite"
-    with encrypted_store(path) as store:
+def test_a_truncated_evaluation_ledger_cannot_pass_as_clear(tmp_path: Path, db_target: str) -> None:
+    with encrypted_store(db_target) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         _evaluate(agents, tmp_path)
-        assert "eval_reports.ledger" in inspect_store(path, store.phi, {"prefix": GROUP})["prefix"]
+        assert (
+            "eval_reports.ledger"
+            in inspect_store(db_target, store.phi, {"prefix": GROUP})["prefix"]
+        )
         with store._db.session(exclusive=True) as db:
             (row,) = db.all("SELECT ledger FROM eval_reports")
             db.all("UPDATE eval_reports SET ledger = ?", (row["ledger"].splitlines()[0],))
         with pytest.raises(ValueError, match=r"unreadable.*eval_reports\.ledger"):
-            inspect_store(path, store.phi, {"prefix": GROUP})
+            inspect_store(db_target, store.phi, {"prefix": GROUP})
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_a_substituted_dataset_is_not_proof_of_absence(tmp_path: Path, mode: str) -> None:
-    path = tmp_path / "unreadable.sqlite"
+def test_a_substituted_dataset_is_not_proof_of_absence(
+    tmp_path: Path, db_target: str, mode: str
+) -> None:
     policy = MODES[mode]
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         version = _version(agents, tmp_path)
         raw = jsonl([{"input": message(TEXT)}])
         made = agents.add_dataset(ORG_A, raw, by=AUTHOR, name=NAME, digest=version)
-        assert inspect_store(path, policy, {"text": TEXT}) == {"text": ["store_datasets.data"]}
+        assert inspect_store(db_target, policy, {"text": TEXT}) == {"text": ["store_datasets.data"]}
         # Valid JSON Lines, same row count and length, even an authentic seal.
         alternate = raw.decode().replace("synthetic", "different")
         damaged = policy.seal("dataset", alternate, made["id"]) if made["sealed"] else alternate
         with store._db.session(exclusive=True) as db:
             db.all("UPDATE store_datasets SET data = ?", (damaged,))
         with pytest.raises(ValueError, match=r"unreadable.*store_datasets\.data"):
-            inspect_store(path, policy, {"text": TEXT})
+            inspect_store(db_target, policy, {"text": TEXT})
 
 
 @pytest.mark.parametrize("millisecond", [0, 123])
-def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
+def test_retained_withdrawal(tmp_path: Path, db_target: str, millisecond: int) -> None:
     """An admitted archive becomes files. Another owner still needs one of those files."""
-    path = tmp_path / "version.sqlite"
     root = renamed(tmp_path)
     filename = "synthetic-private-file.md"
     private = "synthetic-private-content-65"
     shared = "synthetic-common-content-82"
     (root / filename).write_text(private)
     (root / "common.md").write_text(shared)
+    (root / "CHANGELOG.md").unlink()  # no more files than the suite's largest agent has
     agent = load_agent(root)
     key = Ed25519PrivateKey.generate()
     raw = archive.build(agent, key)
@@ -406,7 +408,7 @@ def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
         reader = AgentStore(current, scratch=tmp_path / "read")
         history(reader)
         assert reader.files(ORG_A, made.digest)[filename] == private.encode()
-        assert inspect_store(path, current.phi, marks) == {
+        assert inspect_store(db_target, current.phi, marks) == {
             **before,
             "reason": ["audit_events.payload"],
         }
@@ -416,7 +418,7 @@ def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
         reader = AgentStore(current, scratch=tmp_path / "read")
         history(reader)
         _gone(reader, upload, 201)
-        assert inspect_store(path, current.phi, marks) == {
+        assert inspect_store(db_target, current.phi, marks) == {
             "path": ["store_versions.files"],
             "private_sha": ["store_versions.files"],
             "shared": ["store_files.data"],
@@ -439,12 +441,12 @@ def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
     stamp = datetime(2026, 7, 10, 12, 0, 0, millisecond * 1000, UTC)
     with (
         clock.override(utc=lambda: stamp, monotonic=time.monotonic, chain_uses_clock=True),
-        encrypted_store(path) as store,
+        encrypted_store(db_target) as store,
     ):
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         agents.add_key(ORG_A, archive.public_pem(key.public_key()).decode(), by=AUTHOR)
         upload = _stage(agents, raw, len(raw) // 2)
-        assert inspect_store(path, store.phi, marks) == {
+        assert inspect_store(db_target, store.phi, marks) == {
             name: ["store_upload_parts.data"] for name in marks if name != "reason"
         }
         lease = agents.claim_upload(ORG_A, upload, None)
@@ -472,7 +474,7 @@ def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
             "shared": ["store_files.data"],
             "shared_sha": ["store_files.sha256", "store_versions.files", "store_versions.files"],
         }
-        assert inspect_store(path, store.phi, marks) == before
+        assert inspect_store(db_target, store.phi, marks) == before
         answer = agents.withdraw(ORG_A, made.digest, by="operator", reason=reason)
         history(agents)
         at = datetime.fromisoformat(answer["state_at"])
@@ -480,26 +482,25 @@ def test_retained_withdrawal(tmp_path: Path, millisecond: int) -> None:
         assert agents.purge(now=at + timedelta(days=29)) == 0
         boundary = at + timedelta(days=30)
         assert agents.purge(now=boundary - timedelta(milliseconds=1)) == 0
-        assert inspect_store(path, store.phi, marks) == {
+        assert inspect_store(db_target, store.phi, marks) == {
             **before,
             "reason": ["audit_events.payload"],
         }
         assert agents.purge(now=boundary) == 0
         at_boundary(store)
-    with encrypted_store(path) as later:
+    with encrypted_store(db_target) as later:
         at_boundary(later)
         agents = AgentStore(later, scratch=tmp_path / "read")
         # By the following tick both the private file and manifest have gone.
         assert agents.purge(now=boundary + timedelta(milliseconds=1)) == 2
         purged(later)
         assert agents.purge(now=at + timedelta(days=31)) == 0
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         purged(reopened)
 
 
-def test_retained_registry_deletion(tmp_path: Path) -> None:
+def test_retained_registry_deletion(tmp_path: Path, db_target: str) -> None:
     """A registry has a separate deletion path for its version archive and public metadata."""
-    path = tmp_path / "registry.sqlite"
     summary = "Synthetic summary apricot"
     member = "synthetic-archive-only-35"
     note = "synthetic review note indigo"
@@ -548,14 +549,14 @@ def test_retained_registry_deletion(tmp_path: Path) -> None:
             (row,) = db.all("SELECT payload FROM hub_events WHERE event = 'agent.deleted'")
             event = lifetime.parse(row["payload"])
         assert event["archive_removed"] and event["archive_sha256"] == digest
-        assert inspect_store(path, PhiPolicy(), markers) == {
+        assert inspect_store(db_target, PhiPolicy(), markers) == {
             "summary": ["hub_versions.metadata"],
             "note": ["hub_events.payload", "hub_reviews.note"],
             "reviewer": ["hub_events.payload", "hub_reviews.reviewer"],
             "reason": ["hub_deletions.reason", "hub_events.payload"],
         }
 
-    with RegistryStore(str(path)) as registry:
+    with RegistryStore(db_target) as registry:
         registry.claim(version[0], org=ORG_A, by=AUTHOR)
         registry.add_key(version[0], archive.public_pem(key.public_key()).decode(), by=AUTHOR)
         registry.publish(*version, raw, by=AUTHOR)
@@ -569,7 +570,7 @@ def test_retained_registry_deletion(tmp_path: Path) -> None:
         assert lifetime.parse(original["metadata"])["summary"] == summary
         assert review["note"] == note and review["reviewer"] == reviewer
         history(registry)
-        assert inspect_store(path, PhiPolicy(), markers) == {
+        assert inspect_store(db_target, PhiPolicy(), markers) == {
             "member": ["hub_archives.data"],
             "summary": ["hub_archives.data", "hub_versions.metadata"],
             "note": ["hub_events.payload", "hub_reviews.note"],
@@ -577,5 +578,5 @@ def test_retained_registry_deletion(tmp_path: Path) -> None:
         }
         registry.delete(*version, reason=reason, by="operator")
         deleted(registry)
-    with RegistryStore(str(path)) as reopened:
+    with RegistryStore(db_target) as reopened:
         deleted(reopened)

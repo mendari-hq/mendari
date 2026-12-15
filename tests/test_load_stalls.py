@@ -14,7 +14,8 @@ import os
 import signal
 import threading
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -26,6 +27,7 @@ from fastapi import FastAPI
 from mendari.server import security_log
 from tests.support import load_job as job
 from tests.support import load_stalls
+from tests.support.delay_proxy import proxy
 from tests.support.load_job import (
     ROOT,
     Answer,
@@ -36,7 +38,7 @@ from tests.support.load_job import (
     stalls_found,
     summary_lines,
 )
-from tests.support.load_stalls import HEADER, Watch, attribute, decode, joined, overlap
+from tests.support.load_stalls import HEADER, Watch, attribute, by_second, decode, joined, overlap
 from tests.test_load_job import overload_found
 
 
@@ -134,6 +136,51 @@ def test_a_failed_run_says_whose_stall_it_was_and_the_summary_reports_every_run(
     assert judge_overload(overload_found(stalls=stalls)) == []
 
 
+def test_the_report_counts_the_late_refusals_by_second_and_by_new_connection() -> None:
+    taken = [{"stalls": watched([(9.5, 9.6), (10.2, 10.35), (10.9, 11.1), (12.4, 12.5)])}]
+    # Recorded by the take after the last answer, and due once the run had ended: not the run's.
+    taken[0]["stalls"] = joined(taken[0]["stalls"], watched([(13.0, 13.1), (14.2, 14.3)]))
+    late, opened = refusal(10.2, 0.16), refusal(10.4, 0.12)
+    opened.opened = True
+    quick, later = refusal(10.5, 0.01), refusal(12.4, 0.11)
+    quick.opened = True
+    served = Answer("default", 10.6, 10.6, 0.5, 200, opened=True)  # no refusal: not counted
+    answers = [late, opened, quick, later, served]
+    stalls = stalls_found(answers, taken, [watched()], watched(), 10.0, 13.0)
+    assert stalls["late_refusals"]["by_second"] == {"0": 2, "2": 1}
+    assert stalls["late_refusals"]["opened_a_connection"] == {"late": 1, "refused": 2}
+    assert stalls["server_loop_by_second"] == {
+        "late_ms": [350.0, 0.0, 100.0],  # the one due before the run began is not the run's
+        "span_ms": [370.0, 0.0, 110.0],
+        "cpu_ms": [2.0, 0.0, 1.0],
+        "runqueue_ms": [None, 0.0, None],  # unknown where a tick does not say
+    }
+
+
+def test_the_stalls_of_a_second_say_what_the_thread_had_of_them() -> None:
+    one, other = watched([(10.0, 10.1), (10.3, 10.4)]), watched([(10.6, 10.7), (11.2, 11.3)])
+    for each, queued in zip([*one["late"], *other["late"]], (30.0, 0.0, 5.0, None), strict=True):
+        each["runqueue_ms"] = queued
+    assert by_second([one, other], 10.0, 12.0) == {
+        "late_ms": [300.0, 100.0],
+        "span_ms": [330.0, 110.0],
+        "cpu_ms": [3.0, 1.0],
+        "runqueue_ms": [35.0, None],
+    }
+    # One tick that does not say leaves its whole second unknown, whichever comes first.
+    one["late"][0]["runqueue_ms"] = None
+    assert by_second([one, other], 10.0, 11.0)["runqueue_ms"] == [None]
+
+
+def test_a_ticks_cpu_is_never_more_than_the_span_it_is_counted_over() -> None:
+    """The CPU and the wait for one are counted from before the tick slept, not from when it was
+    due: a tick 20 ms late whose thread ran all along had 30 ms."""
+    one = watched([(10.01, 10.03)])
+    one["late"][0] |= {"cpu_ms": 30.0, "runqueue_ms": 0.0}
+    told = by_second([one], 10.0, 11.0)
+    assert (told["late_ms"], told["span_ms"], told["cpu_ms"]) == ([20.0], [30.0], [30.0])
+
+
 def test_a_watch_keeps_a_loop_held_past_its_tick_and_a_collections_pause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -221,17 +268,23 @@ def test_stopping_a_watch_keeps_the_stall_its_thread_is_still_in(
     assert watch.take()["late"]
 
 
-def _paused(pid: int) -> None:
-    """Hold a whole process for longer than a tick may be late."""
+@contextmanager
+def _stopped(pid: int) -> Iterator[None]:
+    """Hold a whole process while the block runs, and for longer than a tick may be late."""
     os.kill(pid, signal.SIGSTOP)
-    time.sleep(0.2)
-    os.kill(pid, signal.SIGCONT)
+    try:
+        yield
+        time.sleep(0.2)
+    finally:
+        os.kill(pid, signal.SIGCONT)
 
 
 def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen(
     tmp_path: Path,
 ) -> None:
-    """The job's own server and client processes, each stopped for a while by a signal."""
+    """The job's own server and client processes, each stopped for a while by a signal. The client
+    is stopped while the server is, once it has connected: waiting for an answer nobody can give
+    yet, it is at work whatever the machine's speed, and cannot have ended."""
     run = Run(
         tree=ROOT,
         database=str(tmp_path / "load.db"),
@@ -240,28 +293,31 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
         env={},
         logs=tmp_path,
     )
-    with servers(run, 1):
+    with servers(run, 1), proxy(("127.0.0.1", run.ports[0])) as between:
         run.take()
         began = time.perf_counter()
-        offer = Offer(run.ports, "", "org", [(began, 20.0)], began + 4.0, workers=2)
-        (log,) = tmp_path.glob("server-*.log")
-        # Its schedule is offered whole however late the client starts.
-        deadline = time.monotonic() + 60
-        while '"method":"POST"' not in log.read_text() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        client = offer._running[0][0]
-        assert client.pid is not None
-        _paused(client.pid)
-        _paused(run.processes[0].pid)
+        with _stopped(run.processes[0].pid):
+            offer = Offer([between.port], "", "org", [(began, 20.0)], began + 4.0, workers=2)
+            client = offer._running[0][0]
+            deadline = time.monotonic() + 60
+            while not between.counts().connections:
+                assert client.is_alive() and time.monotonic() < deadline, "it never connected"
+                time.sleep(0.02)
+            assert client.pid is not None
+            with _stopped(client.pid):
+                pass
         answers = offer.collect()
         (server,) = [each["stalls"] for each in run.take()]
     assert answers and {each.error for each in answers} == {None}  # whatever each was told
     for each in answers:
         seen = decode(each.seen)
         assert seen is not None and each.sent <= seen[0] <= seen[1] <= each.sent + each.took
+    # Each of the two callers opens its connection once, and keeps it.
+    assert 1 <= sum(each.opened for each in answers) <= 2 < len(answers)
     (told,) = offer.stalls
-    for stalled in (server, told):
-        assert max(each["woke"] - each["due"] for each in stalled["late"]) >= 0.1
+    for whose, stalled in (("server", server), ("client", told)):
+        late = [each["woke"] - each["due"] for each in stalled["late"]]
+        assert max(late, default=0.0) >= 0.1, (whose, late, len(answers))
         assert sum(stalled["collections"].values()) > 0
 
 

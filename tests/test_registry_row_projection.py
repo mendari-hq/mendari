@@ -35,8 +35,9 @@ from mendari.core.text import UNSHOWN
 from mendari.errors import HubError
 from mendari.hub import archive, yank
 from mendari.hub import registry as registry_module
-from mendari.hub.registry import COLUMNS, ROWS, RegistryStore, _row_sha
+from mendari.hub.registry import COLUMNS, KEYS, ROWS, RegistryStore, _row_sha
 from mendari.hub.site_signing import init_site
+from tests.conftest import ROOT
 from tests.test_registry_rows import REGISTRY_SEED, built, fixed_draws, pem, scenario
 
 KINDS = sorted(ROWS)
@@ -170,6 +171,37 @@ def test_the_kinds_are_the_tables_the_chain_covers() -> None:
     assert len(ROWS) == 16
     tables = [table for table, _ in ROWS.values()]
     assert len(set(tables)) == 16 and "hub_archives" not in tables
+
+
+def test_the_declared_columns_are_the_catalogs(db_target: str) -> None:
+    """`verify` hashes the columns `COLUMNS` declares and pages by `KEYS`: on a new store they
+    are the database's own, in their order, and those pinned for this mark (`tests/pins/`), so a
+    column added to the schema cannot join the rows an earlier release hashed unseen."""
+    with RegistryStore(db_target) as store, store._db.session(exclusive=False) as db:
+        pinned = json.loads((ROOT / "tests/pins/mendari-registry-4.json").read_text())
+        for table, columns in COLUMNS.items():
+            listed = pinned["schema"]["columns"][table]
+            assert columns == tuple(column[0] for column in listed), table
+            keys = [column[0] for column in sorted(listed, key=lambda c: c[4]) if column[4]]
+            if table in KEYS:
+                assert list(KEYS[table]) == keys, table
+            if store.backend == "sqlite":
+                found = [(r["name"], r["pk"]) for r in db.all(f"PRAGMA table_info({table})")]
+                assert [name for name, _ in found] == list(columns)
+                live = [name for name, at in sorted(found, key=lambda each: each[1]) if at]
+            else:
+                found = db.all(
+                    "SELECT a.attname AS name, array_position(i.indkey::int[], a.attnum::int) "
+                    "AS at FROM pg_attribute a JOIN pg_index i ON i.indrelid = a.attrelid "
+                    "AND i.indisprimary WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 "
+                    "AND NOT a.attisdropped ORDER BY a.attnum",
+                    (table,),
+                )
+                assert [r["name"] for r in found] == list(columns)
+                key = [(r["at"], r["name"]) for r in found if r["at"] is not None]
+                live = [name for _, name in sorted(key)]
+            assert live == keys, table
+    assert set(KEYS) == {table for table, _ in ROWS.values()} | {"hub_archives"}
 
 
 # Free text of every class of character but a surrogate (UTF-8 has none) and NUL (which no

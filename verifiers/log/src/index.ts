@@ -15,7 +15,25 @@ export {
   type ServedHead,
   type Step,
 } from "./client.js";
-export { type CheckedLog, type ExportFiles, verifyDirectory } from "./directory.js";
+export {
+  type CheckedLog,
+  exportedProof,
+  type ExportFiles,
+  verifyDirectory,
+} from "./directory.js";
+export {
+  type Covered,
+  type Followed,
+  type Follower,
+  followExport,
+  followHead,
+  MAX_STATE,
+  newFollower,
+  openGap,
+  readFollower,
+  servedProof,
+  writeFollower,
+} from "./follower.js";
 export { canonicalText } from "./json.js";
 export {
   entryInForce,
@@ -31,7 +49,7 @@ export {
   verifyLogKeys,
 } from "./keys.js";
 export { decodeLeaf, encodeLeaf, eventHash, type Leaf, type LogKind, streamKey } from "./leaf.js";
-export type { VerifierKey } from "./note.js";
+export { MAX_NOTE, type VerifierKey } from "./note.js";
 export {
   answerSha256,
   type CheckedReceipt,

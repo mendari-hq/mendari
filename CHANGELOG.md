@@ -28,6 +28,20 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   counted as `legacy`, and the scan exits 2. A stopped scan resumes with
   `--resume` and `--end`. See
   [offline policy replay](docs/spec/replay.md#scanning-a-store).
+- **Following a log from outside.** The log's second verifier has a command,
+  `follow`, that keeps the last head an engine served it from run to run,
+  compares it with the published export and measures the longest time a head
+  went without an export that covers it. It reads files alone. No live
+  deployment has been followed with it yet. See
+  [the log's export](docs/operations/log-export.md#following-a-log-from-outside).
+- **Registry verification.** `mendari registry verify` reads the chain, the
+  rows and the archives a page at a time, with one archive's bytes in memory,
+  where it used to hold them all. Its answers are the same for a database with
+  this release's columns, with two exceptions in a damaged one: two rows with
+  names the registry does not allow, which the chain cannot tell apart, are now
+  refused, and text that does not decode is an error only if no earlier check
+  fails. A column added later to a registry table is now ignored, and its
+  values are not checked. It used to make every row count as changed.
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.

@@ -1,7 +1,9 @@
 # E7 content and lifetime evidence
 
 2026-12-12 · Original observations at `03f8027e`, extended from the integrated
-local snapshot `fd1c3ea2`. Test-only work on SQLite layout 0.
+local snapshot `fd1c3ea2`. Extended 2026-12-15 from `0c7ab91f`: the same reads on
+Postgres, identity and session fields, database files and backups, and every value
+a store sends. Test-only work on layout 0.
 This is the current-catalog slice of [ADR-0041](../../docs/decisions/ADR-0041-organization-data-and-scale.md)
 and [E7 sections 4 and 5](e7-organization-data-and-scale.md#4-inventory-by-content-and-lifetime).
 
@@ -40,6 +42,9 @@ SQLite catalogs after the writers close.
 | Engine /5 | 52 | 411 | 65 | 97 | 190 | 59 |
 | Registry /4 | 28 | 184 | 26 | 30 | 102 | 26 |
 | Shared, either order | 79 | 592 | 91 | 126 | 292 | 83 |
+
+The Postgres catalog of a new store holds the same columns and is compared with the
+same inventory by the same [catalog tests](../../tests/test_data_lifetime.py).
 
 The intersection is exactly `rate_limits` with `bucket`, `tat` and
 `expires_at`. Both callers exercise that one definition. The union has
@@ -105,8 +110,11 @@ also fails. These controls leave the physical schemas alone.
 
 [The original tests and scope checks](../../tests/test_data_lifetime_proofs.py) use distinct synthetic
 markers and count locations. [The inspector](../../tests/support/data_lifetime_scan.py)
-opens a separate read-only SQLite connection and checks the complete current
-catalog. It reads every table, opens retained synthetic seals, inspects JSON
+opens its own read-only connection, SQLite or Postgres, and checks the complete
+current catalog. On Postgres it reads every table, and every view it finds, in one
+`REPEATABLE READ, READ ONLY` transaction outside the stores' sessions: a write
+committed meanwhile is not in the answer, and a table or column the inventory does
+not name is refused. It reads every table, opens retained synthetic seals, inspects JSON
 and JSON Lines, checks declared base64 text attachments and normalizes
 Unicode. For `action.proposed` the inspector decodes the JSON inside the
 note's `text` after opening the plain or encrypted envelope. Invalid JSON,
@@ -133,8 +141,8 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**26 named observations reach 79 distinct fields in 27 tables.** The
-remaining 513 fields have inventory rules and no direct lifetime observation
+**38 named observations reach 112 distinct fields in 35 tables.** The
+remaining 480 fields have inventory rules and no direct lifetime observation
 here. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
 field. Repeated reads, multiple markers, negative controls and different
@@ -142,30 +150,32 @@ storage modes do not multiply the operation count.
 
 | Disposition | Original observations | Current observations | Original links | Current links | Original distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 6 | 10 | 16 | 26 | 12 | 18 |
-| Retained | 6 | 15 | 12 | 81 | 11 | 64 |
+| Covered | 6 | 13 | 16 | 35 | 12 | 27 |
+| Retained | 6 | 24 | 12 | 118 | 11 | 96 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 13 | 26 | 29 | 108 | 21 | 79 |
+| Total, fields counted once | 13 | 38 | 29 | 154 | 21 | 112 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 15 fields have covered observations alone, 61 have
-retained observations alone, `notes.sealed` and `store_files.data` have
-both and `decisions.record` has all three. No status applies to every use
+In the current union 16 fields have covered observations alone, 85 have
+retained observations alone, ten have both and `decisions.record` has all
+three. The ten are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
+`memberships.pending_email`, the token's digest, client, scope and expiry in
+`oauth_tokens`, and `data` and `kind` in `smart_sessions`. No status applies to every use
 of a field. The count excludes incidental reads and values first created
 by cleanup, such as the registry deletion reason.
 
 | Field check | Catalog | Original reach | Current reach | No direct witness |
 | --- | ---: | ---: | ---: | ---: |
-| Inspect content | 91 | 14 | 32 | 59 |
-| Restrict identity | 126 | 2 | 7 | 119 |
-| Check scalars | 292 | 3 | 36 | 256 |
-| Check numbers | 83 | 2 | 4 | 79 |
+| Inspect content | 91 | 14 | 39 | 52 |
+| Restrict identity | 126 | 2 | 22 | 104 |
+| Check scalars | 292 | 3 | 43 | 249 |
+| Check numbers | 83 | 2 | 8 | 75 |
 
 Original reach was 14 engine-only fields, four registry-only and three
-shared across 15 tables. Current reach is 66 engine-only, ten registry-only
-and the same three shared fields. The original 13 observation definitions
+shared across 15 tables. Current reach is 99 engine-only, ten registry-only
+and the same three shared fields. The first 26 observation definitions
 and the path and writer pins are unchanged.
 
 ### Original observations
@@ -239,6 +249,85 @@ in UTC and two other offsets. A cutoff one microsecond later permits
 removal. A withdrawal timestamp whose instant cannot be established
 does not establish expiry. No stored timestamp or event was rewritten.
 
+### Observations added from `0c7ab91f`
+
+#### [People, keys and sessions](../../tests/test_data_lifetime_identity.py)
+
+| Observation | Status | Specific evidence |
+| --- | --- | --- |
+| invitation_address | retained | An accepted and a revoked invitation both kept the invited address, the token's digest and who ended it. No purge reads the table. |
+| bound_address | covered | Binding at sign-in cleared the pending address from the membership. The person's own row then held it. |
+| removed_membership | retained | Removal ended access. The bound row kept the person's id. The pending one kept the address it was made for, with nobody ever having signed in. |
+| api_keys | retained | A revoked and an expired key kept their label, digest and scope, and each label is in an event for good. The secret was on no row. |
+| access_tokens | covered | Revoking a client deleted its tokens. The next issuance deleted the expired ones, equality included. |
+| expired_token | retained | With no later issuance an expired token was refused and its row stayed, 30 days on and through a scheduled purge. |
+| sessions | covered | Logout, a one-time take and ending every session deleted the five kinds that hold data. The two kinds of used claim kept a digest alone, outlived every logout and went at the first sweep at or after expiry. |
+| idle_sessions | retained | With no later sign-in or claim, all seven kinds stayed 400 days past expiry. Readers were refused, and the cookie still opened the sealed bodies. |
+| alerts | retained | A delivered and a failed alert kept the whole body sent, 400 days on. Success cleared the last failure's code. The recipient's answer and the address were never stored. |
+| rotation_settings | retained | Two rotations left a setting for each retired key, named by its id, and the current target. The text's first seal was on no row. |
+
+#### [Files and backups](../../tests/test_data_lifetime_media.py)
+
+| Observation | Status | Specific evidence |
+| --- | --- | --- |
+| sqlite_pages | retained | SQLite alone. See below. |
+| restore | retained | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy or beside it said the item was erased. Erasing again in the copy removed both. There is no independent denial replay. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
+
+After an erasure no row holds the text. The SQLite files still can.
+
+| Where, after the erasure | secure_delete off | secure_delete on |
+| --- | --- | --- |
+| Main file, before a checkpoint | The whole note or its seal, and the sealed input | The same |
+| Main file, after the checkpoint and the last close | The first characters of the note or of its seal. Under `encrypt` the deleted input's seal whole, which the key still opens | Neither |
+| Log, when the note had not been folded in | The whole note or its seal until a checkpoint. The last close makes one and deletes the file | The same |
+
+The product sets neither `secure_delete` nor a checkpoint of its own at erasure, so
+which column applies is the SQLite build's choice. How much of a freed page survives
+depends on what is written there next: these are the bytes two small fixtures left, not
+a bound. What the file system or the disk keeps was not looked at.
+
+### Every value a store sends
+
+The inspector sees what a database holds when it looks. The
+[recorder](../../tests/support/data_lifetime_writes.py) wraps the two ways a session
+writes, for one test, and keeps each value sent with its table, column, operation and
+row key, the ones cleared, replaced, deleted or rolled back since included. It opens them with
+the inspector's own decoders. Each of these fails the test:
+
+- a statement it cannot follow, which includes any text the database would compute or copy
+  from another cell. It reads a lone parameter, a lone literal, and on a conflict the value
+  the insert gave the same column. The database may compute a number column, which is
+  trusted to hold a number;
+- a value those decoders refuse;
+- an upload part sent other bytes than it first had, even if replaced since. Only the last
+  bytes make the upload its digest names, so the earlier ones cannot be opened. The product
+  allows such a part; no witness sends one;
+- a stored value that no recorded write to its own row explains.
+
+The last check has limits. It does not compare number columns, NULLs or deletions, and a
+value put back past the sessions in a cell that once held it looks recorded. A write that
+does not give a row's whole key explains its values in any row of its table.
+
+A field may be declared opaque only with a reason, and is then searched as bytes.
+
+[Ten witnesses](../../tests/test_data_lifetime_writes.py) follow 35 markers. Each marker
+must have reached exactly the fields `writes` in the manifest declares, 26 fields in
+all, and each of those must be its source or a destination the inventory lists for one it
+had reached. Seven markers reached none: what `hash` omits, the invitation's token, a
+grading case id and the two claims' values are never sent, not even to be cleared.
+
+One field was missing from every earlier look. **While an evaluation runs, its job row
+holds the ledger's lines, the subgroup value included** (`store_jobs.lines`). Finishing
+the job moves them to the report. The inventory already listed the copy.
+
+The negative controls each write content in one transaction and take it away again, so
+that the inspector finds nothing: a member under a JSON path no reader knows, a file's
+bytes, a job row written after its evaluation ended, and an upload part with no parent.
+Each is caught. So are a part whose bytes were replaced (by an update, a new insert or the
+store's own second send), a write made past the sessions, one that repeats a value another
+row was given, a text copied or computed in a statement, an insert of selected rows and a
+witness that declares a copy the inventory does not.
+
 ## Reproduce locally
 
 Run from the checkout root with the cached development environment. Set
@@ -246,7 +335,9 @@ Run from the checkout root with the cached development environment. Set
 The offline runs used Python 3.12.12 and SQLite 3.50.4 with one worker.
 All 86 baseline lifetime tests passed before the extension. The revised
 135 lifetime tests and the four existing SQLite catalog comparisons passed.
-Ruff checks, formatting and mypy passed on the eight Python files.
+On 2026-12-15, with four workers, the 325 lifetime tests (the SQLite half of each pair
+included) passed against PostgreSQL 16 and SQLite in 190 seconds. Without a Postgres,
+213 passed and the 112 on Postgres were skipped, in 9 seconds.
 
 ```sh
 (
@@ -289,10 +380,14 @@ for snapshot, data in (("fd1c3ea2", base), ("current", current)):
 PY
 ```
 
+To run the same witnesses on Postgres too, export `MENDARI_TEST_DATABASE_URL` for
+Mendari's own test container as `CLAUDE.md` shows and run the first pytest command
+without the `unset` line. The restore witness needs `pg_dump` and `pg_restore`.
+
 ## Claims left open
 
-The tests observe logical rows at selected boundaries. They do not intercept
-every transient write, validate every producer, role or dynamic key value,
+The tests observe logical rows at selected boundaries. Transient writes are
+intercepted in the ten flows above and in no other. The tests do not validate every producer, role or dynamic key value,
 or establish complete lineage. The proposal witness covers acceptance before
 source erasure. The action witness exercises a caller's proposal. Neither
 establishes behavior for every producer, event variant or historical body.
@@ -302,10 +397,13 @@ concurrent grading, independent source-to-grade link or partial evaluation
 slice was tested here. The local registry used a
 synthetic publisher key, with its regression worker disabled.
 The inspector is bounded to small fixtures. It does not handle arbitrary
-encodings, fragments in unrelated fields, modified copies, live session
-secrets or hosted archive bindings. Access
-by an admitted worker, concurrent reads, migration, crash recovery, restore
-and cross-process behavior are unverified. Recipient copies, caches, old
-pages, WAL, replicas, backups, traces and external retention need independent
-evidence. No Postgres, pooler, scale, release or deployment claim follows.
+encodings, fragments in unrelated fields, modified copies or hosted archive
+bindings. It opens a session's body only with the cookie a test gives it. Access
+by an admitted worker, concurrent reads, migration, crash recovery
+and cross-process behavior are unverified. A restore is witnessed only as
+bringing an erased item back: nothing replays the erasure. Postgres was read
+as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
+recipient copies, caches, traces and external retention need independent
+evidence. The fields retained above are findings for a retention decision. No
+cleanup was added. No pooler, scale, release or deployment claim follows.
 Rows 10, 11 and 14 of the engineering standard remain open.

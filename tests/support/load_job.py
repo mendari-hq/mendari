@@ -78,6 +78,7 @@ import tempfile
 import threading
 import time
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import astuple, dataclass, field
@@ -94,7 +95,7 @@ from tests.support.connection_budget import OPEN, Shape, most_connections, per_p
 from tests.support.e3_latency_routing import PATTERNS, ROUTE_HEADER, Plan, Trial, confirm
 from tests.support.load_server import SETTINGS_CLEARED
 from tests.support.load_stalls import HEADER as SEEN_HEADER
-from tests.support.load_stalls import Watch, Watched, attribute, joined, summary
+from tests.support.load_stalls import Watch, Watched, attribute, by_second, joined, summary
 from tests.support.timing import time_bound
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -260,6 +261,7 @@ class Answer:
     mixed: bool | None = None
     idle_band: str = "unknown"
     seen: str | None = None  # when the server's application had the request, and answered it
+    opened: bool = False  # the first request on its connection, which it opened
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -733,6 +735,7 @@ class _Stream:
                 worker=worker,
                 client=self.client,
                 ordinal=ordinal,
+                opened=getattr(connection, "sock", None) is None,
             )
             try:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
@@ -1054,6 +1057,23 @@ def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[
     }
 
 
+def when_late(answers: Sequence[Answer], began: float) -> dict[str, Any]:
+    """How many refusals were late in each second of the run (by when each was sent; a second
+    with none is left out), and how many of them, and of all refusals, opened the connection they
+    were sent on: the server takes that up in several turns of its loop, a request on an open
+    connection in one."""
+    late = late_refusals(answers)
+    counted = Counter(int(each.sent - began) for each in late)
+    refused = [each for each in answers if each.status == 503 and each.retry_after]
+    return {
+        "by_second": {str(second): counted[second] for second in sorted(counted)},
+        "opened_a_connection": {
+            "late": sum(each.opened for each in late),
+            "refused": sum(each.opened for each in refused),
+        },
+    }
+
+
 def stalls_found(
     answers: Sequence[Answer],
     taken: Sequence[dict[str, Any]],
@@ -1066,8 +1086,12 @@ def stalls_found(
     (`load_stalls.py`): reported by every run, for `judge_overload` to say beside a failure."""
     servers = [server["stalls"] for server in taken]
     return {
-        "late_refusals": attribute(late_refusals(answers), servers, clients, driver, began),
+        "late_refusals": {
+            **attribute(late_refusals(answers), servers, clients, driver, began),
+            **when_late(answers, began),
+        },
         "server": summary(servers, began, ends),
+        "server_loop_by_second": by_second(servers, began, ends),
         "clients": summary(clients, began, ends),
         "runner": summary([driver], began, ends),
     }

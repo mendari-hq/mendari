@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import base64
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -63,9 +62,8 @@ def _grade(store: AuditStore, assignment: str, grader: str) -> None:
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_retained_grade_history(tmp_path: Path, mode: str) -> None:
+def test_retained_grade_history(db_target: str, mode: str) -> None:
     """Close after one grade. The other assignment was open with an item on screen."""
-    path = tmp_path / "close.sqlite"
     policy = MODES[mode]
 
     def retained(current: AuditStore) -> None:
@@ -98,7 +96,7 @@ def test_retained_grade_history(tmp_path: Path, mode: str) -> None:
 
     def closed(current: AuditStore) -> None:
         retained(current)
-        assert inspect_store(path, policy, markers) == remains
+        assert inspect_store(db_target, policy, markers) == remains
         rounds = WrittenStore(current)
         (listed,) = rounds.rounds(ORG_A)
         assert listed["state"] == "closed" and listed["report"] == result["report"]
@@ -115,7 +113,7 @@ def test_retained_grade_history(tmp_path: Path, mode: str) -> None:
             "withdrawn": 1,
         }
 
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         round_id, run, assigned = _assign(store)
         (item,) = run.items
         graded, pending = assigned
@@ -147,20 +145,22 @@ def test_retained_grade_history(tmp_path: Path, mode: str) -> None:
             "salt": ["written_assignments.grades"],
             "commitment": ["audit_events.payload"],
         }
-        assert inspect_store(path, policy, markers) == {**remains, "draft": ["written_items.body"]}
+        assert inspect_store(db_target, policy, markers) == {
+            **remains,
+            "draft": ["written_items.body"],
+        }
         if mode == "encrypt":
             with pytest.raises(ValueError, match=r"unreadable.*written_items\.body"):
-                inspect_store(path, PhiPolicy(), markers)
+                inspect_store(db_target, PhiPolicy(), markers)
         result = WrittenStore(store).close(round_id, by="operator", org=ORG_A)
         assert (result["graded"], result["erased"]) == (1, 1)
         closed(store)
-    with AuditStore(path, phi=policy) as reopened:
+    with AuditStore(db_target, phi=policy) as reopened:
         closed(reopened)
 
 
-def test_retained_open_assignment(tmp_path: Path) -> None:
+def test_retained_open_assignment(db_target: str) -> None:
     """Scheduled purge takes the draft out of the queue while the round is still open."""
-    path = tmp_path / "expiry.sqlite"
     markers = {"draft": DRAFT}
 
     def purged(current: AuditStore) -> None:
@@ -175,19 +175,19 @@ def test_retained_open_assignment(tmp_path: Path) -> None:
                 db.all("SELECT id, user_id, ended_at FROM written_assignments ORDER BY id")
                 == before
             )
-        assert not inspect_store(path, current.phi, markers)
+        assert not inspect_store(db_target, current.phi, markers)
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         round_id, _, assigned = _assign(store)
-        assert inspect_store(path, store.phi, markers) == {"draft": ["written_items.body"]}
+        assert inspect_store(db_target, store.phi, markers) == {"draft": ["written_items.body"]}
         with store._db.snapshot() as db:
             before = db.all("SELECT id, user_id, ended_at FROM written_assignments ORDER BY id")
         assert {r["user_id"]: r["id"] for r in before} == assigned
         assert all(r["ended_at"] is None for r in before)
         assert store.purge(0, source="schedule")["written"] == 1
         purged(store)
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         purged(reopened)
         # A real submission from the previously shown assignment is still accepted.
         first, other = assigned
@@ -197,20 +197,21 @@ def test_retained_open_assignment(tmp_path: Path) -> None:
         assert result["report"]["graders"] == {first: 1}
         with pytest.raises(NoAssignment):
             _grade(reopened, assigned[other], other)
-        assert not inspect_store(path, reopened.phi, markers)
+        assert not inspect_store(db_target, reopened.phi, markers)
         assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("change", ["missing grade", "bad salt", "bad levels", "short ledger"])
-def test_unreadable_grade_history_cannot_pass_after_close(tmp_path: Path, change: str) -> None:
-    path = tmp_path / "damaged.sqlite"
-    with encrypted_store(path) as store:
+def test_unreadable_grade_history_cannot_pass_after_close(db_target: str, change: str) -> None:
+    with encrypted_store(db_target) as store:
         round_id, _, assigned = _assign(store)
         user = next(iter(assigned))
         _grade(store, assigned[user], user)
-        assert inspect_store(path, store.phi, {"draft": DRAFT}) == {"draft": ["written_items.body"]}
+        assert inspect_store(db_target, store.phi, {"draft": DRAFT}) == {
+            "draft": ["written_items.body"]
+        }
         assert WrittenStore(store).close(round_id, by="operator", org=ORG_A)["erased"] == 1
-        assert not inspect_store(path, store.phi, {"draft": DRAFT})
+        assert not inspect_store(db_target, store.phi, {"draft": DRAFT})
         with store._db.session(exclusive=True) as db:
             if change == "short ledger":
                 (row,) = db.all("SELECT ledger FROM written_rounds")
@@ -233,5 +234,5 @@ def test_unreadable_grade_history_cannot_pass_after_close(tmp_path: Path, change
             else r"written_assignments\.grades"
         )
         with pytest.raises(ValueError, match=rf"unreadable.*{field}") as problem:
-            inspect_store(path, store.phi, {"draft": DRAFT})
+            inspect_store(db_target, store.phi, {"draft": DRAFT})
         assert DRAFT not in str(problem.value)

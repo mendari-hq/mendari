@@ -1,0 +1,759 @@
+{
+ "acceptances changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the acceptances changed since their chained event",
+  "seq": null
+ },
+ "acceptances removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the acceptances were removed",
+  "seq": null
+ },
+ "acceptances unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the acceptances have no chained event",
+  "seq": null
+ },
+ "all of a kind": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the keys have no chained event",
+  "seq": null
+ },
+ "archive": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an archive is not the bytes its name hashes",
+  "seq": null
+ },
+ "archive and key": {
+  "events": 76,
+  "head": "06dd12434c38b2e35e6a050b75c6b9aad9b4ab4dff252f51bb9348dfed9cfba9",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an archive is not the bytes its name hashes",
+  "seq": null
+ },
+ "archive with a NUL byte": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [
+   {
+    "agent": "acme/router",
+    "digest": "sha256:677277d5b715324e7a7536d62054aa7e401487c2527d9322468e3ea7b67cd96e",
+    "path": "agent.yaml",
+    "version": "1.0.0"
+   }
+  ],
+  "ok": false,
+  "problem": "an archive is not the bytes its name hashes",
+  "seq": null
+ },
+ "archive with a NUL byte, of two versions": {
+  "events": 76,
+  "head": "d57757d97ef275c1c003ac2667645f786229cea55583c0e9001730ece1fce19a",
+  "nul_bytes": [
+   {
+    "agent": "acme/router",
+    "digest": "sha256:677277d5b715324e7a7536d62054aa7e401487c2527d9322468e3ea7b67cd96e",
+    "path": "agent.yaml",
+    "version": "0.9.0"
+   },
+   {
+    "agent": "acme/router",
+    "digest": "sha256:677277d5b715324e7a7536d62054aa7e401487c2527d9322468e3ea7b67cd96e",
+    "path": "agent.yaml",
+    "version": "1.0.0"
+   }
+  ],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "archives removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "a version's archive is missing",
+  "seq": null
+ },
+ "claims changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the claims changed since their chained event",
+  "seq": null
+ },
+ "claims removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the claims were removed",
+  "seq": null
+ },
+ "claims unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the claims have no chained event",
+  "seq": null
+ },
+ "corrections changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the corrections changed since their chained event",
+  "seq": null
+ },
+ "corrections removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the corrections were removed",
+  "seq": null
+ },
+ "corrections unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the corrections have no chained event",
+  "seq": null
+ },
+ "deletions changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the deletions changed since their chained event",
+  "seq": null
+ },
+ "deletions removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the deletions were removed",
+  "seq": null
+ },
+ "deletions unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the deletions have no chained event",
+  "seq": null
+ },
+ "evaluations changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the evaluations changed since their chained event",
+  "seq": null
+ },
+ "evaluations removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the evaluations were removed",
+  "seq": null
+ },
+ "evaluations unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the evaluations have no chained event",
+  "seq": null
+ },
+ "event": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "event and rows": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "event, fifth head": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "event, last head": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "event, none head": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "event, unknown head": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "ok": false,
+  "problem": "an event was changed",
+  "seq": 8
+ },
+ "first event removed": {
+  "events": 74,
+  "head": "0000000000000000000000000000000000000000000000000000000000000000",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an event is missing or out of order",
+  "seq": 2
+ },
+ "key and log": {
+  "events": 76,
+  "head": "89265289335b0a1f2d4a26493ef18bfc2bbe554f7aaad0bca99fea4ed67606ca",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "a site key is not the key its id names",
+  "seq": null
+ },
+ "key that does not read": {
+  "events": 76,
+  "head": "84f68faa4e6b30e487e2aaa9aad4bcf63b6a4201832d9cd4b6539672cc16eb65",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "a key is not the key its id names",
+  "seq": null
+ },
+ "key under another's id": {
+  "events": 76,
+  "head": "06dd12434c38b2e35e6a050b75c6b9aad9b4ab4dff252f51bb9348dfed9cfba9",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "a key is not the key its id names",
+  "seq": null
+ },
+ "key_revocations changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the key_revocations changed since their chained event",
+  "seq": null
+ },
+ "key_revocations removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the key_revocations were removed",
+  "seq": null
+ },
+ "key_revocations unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the key_revocations have no chained event",
+  "seq": null
+ },
+ "keys changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the keys changed since their chained event",
+  "seq": null
+ },
+ "keys removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the keys were removed",
+  "seq": null
+ },
+ "keys unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the keys have no chained event",
+  "seq": null
+ },
+ "last event removed": {
+  "events": 74,
+  "head": "43d4ed289159a6d94e98675f30172b31e8f546dca79c32d79d2d00e6bc56d69b",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the evaluations changed since their chained event",
+  "seq": null
+ },
+ "link": {
+  "events": 75,
+  "head": "c6bcad92f4615660077d8fed6eebd57381ae6fcbd993df044f8557d7c7920e42",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "an event is missing or out of order",
+  "seq": 8
+ },
+ "log bridge": {
+  "events": 75,
+  "head": "0000000000000000000000000000000000000000000000000000000000000000",
+  "ok": false,
+  "problem": "the registry log has no bridge",
+  "seq": null
+ },
+ "log head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (fork)",
+  "seq": null
+ },
+ "log head earlier than a smaller one": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (time)",
+  "seq": null
+ },
+ "log head's recalls": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (recalls)",
+  "seq": null
+ },
+ "log head's root": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (tiles)",
+  "seq": null
+ },
+ "log head, fifth head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the registry log does not verify (fork)",
+  "seq": null
+ },
+ "log head, last head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the registry log does not verify (fork)",
+  "seq": null
+ },
+ "log head, none head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the registry log does not verify (fork)",
+  "seq": null
+ },
+ "log head, unknown head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the chain does not hold the checkpoint's head: it was rewritten or cut short from before the checkpoint, or the checkpoint is another registry's",
+  "seq": null
+ },
+ "log heads removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (keys)",
+  "seq": null
+ },
+ "log origin": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry log does not verify (bridge)",
+  "seq": null
+ },
+ "namespaces changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the namespaces changed since their chained event",
+  "seq": null
+ },
+ "namespaces changed, fifth head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "1 of the namespaces changed since their chained event",
+  "seq": null
+ },
+ "namespaces changed, last head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "1 of the namespaces changed since their chained event",
+  "seq": null
+ },
+ "namespaces changed, none head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "1 of the namespaces changed since their chained event",
+  "seq": null
+ },
+ "namespaces changed, unknown head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the chain does not hold the checkpoint's head: it was rewritten or cut short from before the checkpoint, or the checkpoint is another registry's",
+  "seq": null
+ },
+ "namespaces removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the namespaces were removed",
+  "seq": null
+ },
+ "namespaces unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the namespaces have no chained event",
+  "seq": null
+ },
+ "nothing": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": true,
+  "problem": null,
+  "seq": null
+ },
+ "nothing, fifth head": {
+  "after_checkpoint": 70,
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": true,
+  "problem": null,
+  "seq": null
+ },
+ "nothing, last head": {
+  "after_checkpoint": 0,
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": true,
+  "problem": null,
+  "seq": null
+ },
+ "nothing, none head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": true,
+  "problem": null,
+  "seq": null
+ },
+ "nothing, unknown head": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "ok": false,
+  "problem": "the chain does not hold the checkpoint's head: it was rewritten or cut short from before the checkpoint, or the checkpoint is another registry's",
+  "seq": null
+ },
+ "publisher_tokens changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the publisher_tokens changed since their chained event",
+  "seq": null
+ },
+ "publisher_tokens removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the publisher_tokens were removed",
+  "seq": null
+ },
+ "publisher_tokens unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the publisher_tokens have no chained event",
+  "seq": null
+ },
+ "removed and changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the reviews were removed",
+  "seq": null
+ },
+ "reviews changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the reviews changed since their chained event",
+  "seq": null
+ },
+ "reviews removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the reviews were removed",
+  "seq": null
+ },
+ "reviews unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the reviews have no chained event",
+  "seq": null
+ },
+ "row and archive": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the key_revocations changed since their chained event",
+  "seq": null
+ },
+ "site key under another's id": {
+  "events": 76,
+  "head": "89265289335b0a1f2d4a26493ef18bfc2bbe554f7aaad0bca99fea4ed67606ca",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "a site key is not the key its id names",
+  "seq": null
+ },
+ "site_keys changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the site_keys changed since their chained event",
+  "seq": null
+ },
+ "site_keys removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the site_keys were removed",
+  "seq": null
+ },
+ "site_keys unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the site_keys have no chained event",
+  "seq": null
+ },
+ "site_reports changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the site_reports changed since their chained event",
+  "seq": null
+ },
+ "site_reports removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the site_reports were removed",
+  "seq": null
+ },
+ "site_reports unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the site_reports have no chained event",
+  "seq": null
+ },
+ "sites changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the sites changed since their chained event",
+  "seq": null
+ },
+ "sites removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the sites were removed",
+  "seq": null
+ },
+ "sites unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the sites have no chained event",
+  "seq": null
+ },
+ "statement of a recall": {
+  "events": 76,
+  "head": "9c498a835a7c3f767e414d4dea31ed4f5adbe6d89abcb168ad73b40d5167b771",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "statement of a version": {
+  "events": 76,
+  "head": "af1d7703f82d23211188ea1a36618847305dc343e91d4fe5a3977c47c6f74db0",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "statement of a version no grammar names": {
+  "events": 76,
+  "head": "d8b1c2dda0ca2451d77a67e85588d30182853749a370072bb995e46c7362a9b3",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "statements": {
+  "events": 76,
+  "head": "cb73dd227a3542265f2bf2c2a53ef3d9937f4f2e81c60f1d279d193c07076881",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "the registry's public statements are incomplete",
+  "seq": null
+ },
+ "tickets changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the tickets changed since their chained event",
+  "seq": null
+ },
+ "tickets removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the tickets were removed",
+  "seq": null
+ },
+ "tickets unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the tickets have no chained event",
+  "seq": null
+ },
+ "two kinds": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the namespaces changed since their chained event",
+  "seq": null
+ },
+ "versions changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the versions changed since their chained event",
+  "seq": null
+ },
+ "versions removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the versions were removed",
+  "seq": null
+ },
+ "versions unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the versions have no chained event",
+  "seq": null
+ },
+ "yanks changed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the yanks changed since their chained event",
+  "seq": null
+ },
+ "yanks removed": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "1 of the yanks were removed",
+  "seq": null
+ },
+ "yanks unchained": {
+  "events": 75,
+  "head": "9c1cc7bc958fc01a90d10eb5773ca59029a6524a90eca8c7abe1775b2d2d3ff8",
+  "nul_bytes": [],
+  "ok": false,
+  "problem": "2 of the yanks have no chained event",
+  "seq": null
+ }
+}

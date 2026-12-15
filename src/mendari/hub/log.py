@@ -39,9 +39,18 @@ from mendari.core.log.receipts import (
     tiles_at,
 )
 from mendari.core.log.runner import LogRunner, run_scheduled
-from mendari.core.log.tiles import Tiles, entry_of, recall_document, stored_tiles, stream_of, walked
+from mendari.core.log.tiles import (
+    Tiles,
+    Walk,
+    entry_of,
+    recall_document,
+    stored_tiles,
+    stream_of,
+    walked,
+)
 from mendari.errors import HubError, MendariError
 from mendari.hub import acceptance, publications, yank
+from mendari.hub.paging import pages
 
 if TYPE_CHECKING:
     from mendari.hub.registry import RegistryStore, Viewer
@@ -54,6 +63,7 @@ _LATEST = " ORDER BY size DESC, time DESC LIMIT 1"
 _LAST_SEQ = (
     "SELECT seq FROM hub_log_leaves WHERE leaf < ? AND seq IS NOT NULL ORDER BY leaf DESC LIMIT 1"
 )
+_HEADS_PAGE = 500  # signed heads `check_history` reads at a time
 _PUBLIC = frozenset({fmt.AGENT_PUBLISHED, fmt.AGENT_YANKED})
 _LABELS = frozenset(
     {
@@ -99,38 +109,50 @@ def check_history(db: Session) -> None:
     size = last["leaf"] + 1
     origin = meta[LOG_ORIGIN]
     identity.bound(meta)
-    heads = db.all(REGISTRY_HEAD + " ORDER BY size, time")
-    if bool(heads) != (LOG_ROOT in meta):
+    signed = db.one("SELECT 1 AS held FROM hub_log_heads LIMIT 1") is not None
+    if signed != (LOG_ROOT in meta):
         raise fmt.LogRefused(fmt.KEYS)
-    begun = size > 1 or bool(heads) or db.one("SELECT 1 AS held FROM hub_log_tiles LIMIT 1")
+    begun = size > 1 or signed or db.one("SELECT 1 AS held FROM hub_log_tiles LIMIT 1")
     tree = stored_tiles(db, size if begun else 0, layout=REGISTRY)
     checked = walked(db, origin, tree, size, None, size, layout=REGISTRY)
-    if not heads:
+    if not signed:
         if checked.walk.keys:
             raise fmt.LogRefused(fmt.KEYS)
         return
     introductions = [{"leaf": at, "introduction": note} for at, note in checked.walk.keys]
     trusted = Trusted.read(origin, meta[LOG_ROOT], introductions, kind=REGISTRY.kind)
-    indices = [item.index for item in checked.walk.recalls.values()]
-    count, time = 0, 0
-    recalls: bytes | None = fmt.recalls_hash([])
-    for row in heads:
-        head = trusted.head(row["note"])
-        if (head.size, head.time, head.root) != (row["size"], row["time"], row["root"]):
-            raise fmt.LogRefused(fmt.FORK, head.size)
-        if head.size > size or Tiles(head.size, tree.tile).root() != head.root:
-            raise fmt.LogRefused(fmt.TILES, head.size)
-        if head.time < time or (
-            row["event_time"] is not None and head.time < fmt.ms(row["event_time"])
-        ):
-            raise fmt.LogRefused(fmt.TIME, head.size)
-        time = head.time
-        covered = bisect.bisect_left(indices, head.size)
-        if covered != count:
-            count = covered
-            recalls = checked.walk.recall_hash(head.size)
-        if head.recalls != recalls:
-            raise fmt.LogRefused(fmt.RECALLS, head.size)
+    held = _Heads(trusted, size, tree, checked.walk)
+    for page in pages(db, REGISTRY_HEAD, ("size", "time"), _HEADS_PAGE):
+        held.take(page)
+
+
+class _Heads:
+    """Every signed head, oldest first, held to the tree and the events the log walked."""
+
+    def __init__(self, trusted: Trusted, size: int, tree: Tiles, walk: Walk) -> None:
+        self.trusted, self.size, self.tree, self.walk = trusted, size, tree, walk
+        self.indices = [item.index for item in walk.recalls.values()]
+        self.count, self.time = 0, 0
+        self.recalls: bytes | None = fmt.recalls_hash([])
+
+    def take(self, page: list[dict[str, Any]]) -> None:
+        for row in page:
+            head = self.trusted.head(row["note"])
+            if (head.size, head.time, head.root) != (row["size"], row["time"], row["root"]):
+                raise fmt.LogRefused(fmt.FORK, head.size)
+            if head.size > self.size or Tiles(head.size, self.tree.tile).root() != head.root:
+                raise fmt.LogRefused(fmt.TILES, head.size)
+            if head.time < self.time or (
+                row["event_time"] is not None and head.time < fmt.ms(row["event_time"])
+            ):
+                raise fmt.LogRefused(fmt.TIME, head.size)
+            self.time = head.time
+            covered = bisect.bisect_left(self.indices, head.size)
+            if covered != self.count:
+                self.count = covered
+                self.recalls = self.walk.recall_hash(head.size)
+            if head.recalls != self.recalls:
+                raise fmt.LogRefused(fmt.RECALLS, head.size)
 
 
 def _public(row: Mapping[str, Any]) -> None:

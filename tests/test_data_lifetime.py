@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,13 +23,12 @@ from tests.support import data_lifetime as lifetime
     ],
 )
 def test_each_catalog_matches_the_inventory_in_both_directions(
-    tmp_path: Path, order: tuple[str, ...], tables: int, fields: int
+    db_target: str, order: tuple[str, ...], tables: int, fields: int
 ) -> None:
-    path = tmp_path / "fresh.sqlite"
     for name in order:
-        with AuditStore(path) if name == "engine" else RegistryStore(str(path)):
+        with AuditStore(db_target) if name == "engine" else RegistryStore(db_target):
             pass
-    actual = lifetime.catalog(path)
+    actual = lifetime.catalog(db_target)
     assert len(actual) == fields
     assert len({table for table, column in actual}) == tables
     rules = lifetime.checked(lifetime.read())
@@ -54,11 +52,10 @@ def test_each_catalog_matches_the_inventory_in_both_directions(
         }
 
 
-def test_a_new_column_fails_even_if_the_writer_pin_did_not_change(tmp_path: Path) -> None:
-    path = tmp_path / "fresh.sqlite"
-    with AuditStore(path):
+def test_a_new_column_fails_even_if_the_writer_pin_did_not_change(db_target: str) -> None:
+    with AuditStore(db_target):
         pass
-    actual = lifetime.catalog(path)
+    actual = lifetime.catalog(db_target)
     rules = lifetime.checked(lifetime.read())
     lifetime.compare(rules, ("engine",), actual)
     # Mutate only the observed catalog. No production DDL or writer pin is changed.
@@ -235,34 +232,34 @@ def test_evidence_counts_distinguish_observations_links_and_distinct_fields() ->
     data = lifetime.read()
     rules = lifetime.checked(data)
     observed = {key: rule for key, rule in rules.items() if rule.evidence}
-    assert (len(observed), len(rules) - len(observed)) == (79, 513)
-    assert len({table for table, _ in observed}) == 27
+    assert (len(observed), len(rules) - len(observed)) == (112, 480)
+    assert len({table for table, _ in observed}) == 35
     assert Counter(r.check for r in observed.values()) == {
-        "content": 32,
-        "identity": 7,
-        "scalar": 36,
-        "number": 4,
+        "content": 39,
+        "identity": 22,
+        "scalar": 43,
+        "number": 8,
     }
     assert Counter(tuple(r.stores) for r in observed.values()) == {
-        ("engine",): 66,
+        ("engine",): 99,
         ("registry",): 10,
         ("engine", "registry"): 3,
     }
     # A field can have several observations under one status and several statuses.
     assert Counter(o["status"] for o in data["observations"].values()) == {
-        "covered": 10,
-        "retained": 15,
+        "covered": 13,
+        "retained": 24,
         "unsupported": 1,
     }
     assert Counter(o.status for r in observed.values() for o in r.evidence) == {
-        "covered": 26,
-        "retained": 81,
+        "covered": 35,
+        "retained": 118,
         "unsupported": 1,
     }
     assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
-        ("covered",): 15,
-        ("retained",): 61,
-        ("covered", "retained"): 2,
+        ("covered",): 16,
+        ("retained",): 85,
+        ("covered", "retained"): 10,
         ("covered", "retained", "unsupported"): 1,
     }
 

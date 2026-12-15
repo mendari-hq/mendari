@@ -563,7 +563,12 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
         )
     if part == "overload":  # a trial times its own requests, the ordinary run its stalls
         assert diagnostic.pop("stalls") is None
-        assert ordinary.pop("stalls")["late_refusals"] == {"causes": {}, "latest": []}
+        assert ordinary.pop("stalls")["late_refusals"] == {
+            "causes": {},
+            "latest": [],
+            "by_second": {},
+            "opened_a_connection": {"late": 0, "refused": 0},
+        }
     assert diagnostic == ordinary
 
 
