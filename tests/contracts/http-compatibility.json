@@ -165,14 +165,6 @@
    },
    {
     "operations": {
-     "POST /cds-services/{service_id}": ["all"]
-    },
-    "pointer": "/retry/policy",
-    "sha256": "cd94b5cd452054d5717bff4045f3dab5dc0eab414b6942932414511eb3ede714",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
      "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["all"],
      "DELETE /api/registry/tokens/{token_id}": ["all"],
      "POST /api/registry/namespaces": ["all"],
@@ -499,14 +491,6 @@
     },
     "pointer": "/retry/result_kind",
     "sha256": "b7403e529b5b117a78b649c4fdcc4f6317330685853e7383e3657d500bb144f4",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /cds-services/{service_id}": ["all"]
-    },
-    "pointer": "/retry/result_kind",
-    "sha256": "b87a0064e5b42c3d7ce62284a88dd4498985fedff6a9b26974e5e3b6ff6b16b6",
     "verdict": "excluded"
    },
    {
@@ -884,8 +868,8 @@
    },
    {
     "operations": {
-     "POST /api/agents/{namespace}/{name}/fhir/decide": ["claims", "hub", "memberships", "open", "registry", "smart"],
-     "POST /fhir/$decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
+     "POST /api/agents/{namespace}/{name}/fhir/decide": ["claims", "hub", "memberships", "registry", "smart"],
+     "POST /fhir/$decide": ["claims", "hub", "memberships", "registry", "smart"]
     },
     "pointer": "/responses/401",
     "sha256": "820a5e8538f4817bbf2aa5afb11d8f8dd01e3916cc113490c46a6b683553124f",
@@ -1105,12 +1089,9 @@
      "POST /api/store/datasets": ["hub", "registry"],
      "POST /api/store/jobs": ["hub", "registry"],
      "POST /api/store/jobs/{job_id}/advance": ["hub", "registry"],
-     "POST /api/store/keys": ["hub", "registry"],
      "POST /api/store/promotions": ["hub", "registry"],
      "POST /api/store/promotions/{promotion_id}/retire": ["hub", "registry"],
-     "POST /api/store/uploads": ["hub", "registry"],
      "POST /api/store/uploads/{upload_id}/complete": ["hub", "registry"],
-     "POST /api/store/versions": ["hub", "registry"],
      "POST /api/store/versions/{digest}/edits": ["hub", "registry"],
      "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": ["hub", "registry"],
      "PUT /api/store/uploads/{upload_id}/parts/{n}": ["hub", "registry"]
@@ -1123,7 +1104,6 @@
     "operations": {
      "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["registry"],
      "DELETE /api/registry/tokens/{token_id}": ["registry"],
-     "POST /api/registry/namespaces": ["registry"],
      "POST /api/registry/namespaces/{namespace}/keys": ["registry"],
      "POST /api/registry/review/agents/{namespace}/{name}/{version}": ["registry"],
      "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": ["registry"],
@@ -1131,7 +1111,6 @@
      "POST /api/registry/review/namespaces/{namespace}": ["registry"],
      "POST /api/registry/review/namespaces/{namespace}/publisher-type": ["registry"],
      "POST /api/registry/review/sites/{site_id}": ["registry"],
-     "POST /api/registry/sites": ["registry"],
      "POST /api/registry/sites/{site_id}/keys": ["registry"],
      "POST /api/registry/tokens": ["registry"]
     },
@@ -1154,115 +1133,6 @@
     },
     "pointer": "/responses/408",
     "sha256": "704493cbabcad806dd23db7db4712079357d1d6ba403455ee63d2343041b96c3",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /api/agents/{namespace}/{name}/fhir/decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "18f97ccc7446f4e29acf53c9098df8b410a49b5ea283749a64b228a73145336d",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /api/store/versions/{digest}/tests": ["hub", "registry"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "545f153ea87086f6c6b1300f687cd9927185c478dff10ed8058e782ec13dbb29",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /cds-services/{service_id}": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "55a12bdd1da99f94be290638800aaf0eeae0f514ac086c82934677b2e8024eac",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "DELETE /api/connections/{namespace}/{name}": ["claims", "hub", "memberships", "open", "registry", "smart"],
-     "POST /cds-services/{service_id}/feedback": ["claims", "hub", "memberships", "open", "registry", "smart"],
-     "PUT /api/connections/{namespace}/{name}": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "60a74ce53a751efbd69a6093c69cea96fc3f6c190c938d559438f3dc706b2055",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /api/store/pulls": ["hub"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "6942d162326abb049973b17d310d0a09d3a098de8eb686d0908489d4ee71584d",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /fhir/$decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "6ae642a3e6866ff0ff78a5d389d7bcde683a8f8f243f73da89f84a42672ef977",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /api/agents/{namespace}/{name}/evals": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "877760370a72e1a6c99fd0ce45827c5a54f7db7eb8d23bf6356c82b09fa775d9",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "DELETE /api/store/keys/{key_id}": ["hub", "registry"],
-     "DELETE /api/store/versions/{digest}": ["hub", "registry"],
-     "POST /api/store/agents/{namespace}/{name}/improvement": ["hub", "registry"],
-     "POST /api/store/copies": ["hub", "registry"],
-     "POST /api/store/datasets": ["hub", "registry"],
-     "POST /api/store/jobs": ["hub", "registry"],
-     "POST /api/store/jobs/{job_id}/advance": ["hub", "registry"],
-     "POST /api/store/keys": ["hub", "registry"],
-     "POST /api/store/promotions": ["hub", "registry"],
-     "POST /api/store/promotions/{promotion_id}/retire": ["hub", "registry"],
-     "POST /api/store/uploads": ["hub", "registry"],
-     "POST /api/store/uploads/{upload_id}/complete": ["hub", "registry"],
-     "POST /api/store/versions": ["hub", "registry"],
-     "POST /api/store/versions/{digest}/edits": ["hub", "registry"],
-     "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": ["hub", "registry"],
-     "PUT /api/store/uploads/{upload_id}/parts/{n}": ["hub", "registry"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "94cdced4f3c46dfc0f33cdc6999e6b42124ac84e38b6a48584351a0665f953cf",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["registry"],
-     "DELETE /api/registry/tokens/{token_id}": ["registry"],
-     "POST /api/registry/namespaces": ["registry"],
-     "POST /api/registry/namespaces/{namespace}/keys": ["registry"],
-     "POST /api/registry/review/agents/{namespace}/{name}/{version}": ["registry"],
-     "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": ["registry"],
-     "POST /api/registry/review/agents/{namespace}/{name}/{version}/recall": ["registry"],
-     "POST /api/registry/review/namespaces/{namespace}": ["registry"],
-     "POST /api/registry/review/namespaces/{namespace}/publisher-type": ["registry"],
-     "POST /api/registry/review/sites/{site_id}": ["registry"],
-     "POST /api/registry/sites": ["registry"],
-     "POST /api/registry/sites/{site_id}/keys": ["registry"],
-     "POST /api/registry/tokens": ["registry"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "a9bf6bce6ac1ab6814697347ba20dd2d3b27abb8274efcc955ca0cd8adbb32f5",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /api/smart/decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/409",
-    "sha256": "ac16f43c041d031ced686f2aba9679dfa12c4b3d9840d58ee58818a9607dac33",
     "verdict": "excluded"
    },
    {
@@ -1362,12 +1232,6 @@
    },
    {
     "operations": {
-     "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["registry"],
-     "DELETE /api/registry/tokens/{token_id}": ["registry"],
-     "POST /api/registry/namespaces": ["registry"],
-     "POST /api/registry/namespaces/{namespace}/keys": ["registry"],
-     "POST /api/registry/sites": ["registry"],
-     "POST /api/registry/sites/{site_id}/keys": ["registry"],
      "POST /api/registry/tokens": ["registry"]
     },
     "pointer": "/responses/429",
@@ -1380,17 +1244,6 @@
     },
     "pointer": "/responses/429",
     "sha256": "92e3edbd089eab6de9f05e17d2543a57867b693f0e6c4912123db5dddf023be4",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "DELETE /api/store/keys/{key_id}": ["hub", "registry"],
-     "POST /api/store/keys": ["hub", "registry"],
-     "POST /api/store/promotions": ["hub", "registry"],
-     "POST /api/store/promotions/{promotion_id}/retire": ["hub", "registry"]
-    },
-    "pointer": "/responses/429",
-    "sha256": "f79439b43b94cba4e4e3e23a9b73d2ea0aafa0d63618b3f76f08fec1569f4a1a",
     "verdict": "excluded"
    },
    {
@@ -1504,7 +1357,214 @@
     "verdict": "excluded"
    }
   ],
-  "reason": "0.5.0 could already answer with these statuses, from the guard (credential, body size and time, media type, rate limit, busy store), the route or the error handlers every route shares, and its document left them out. Reviewed by family from the 0.5.0 source, not by provoking each status on each operation. The exact set of statuses is now written down. Listed for review because a client built from the 0.5.0 document alone was not told of them."
+  "reason": "0.5.0 could already answer with these statuses, from the guard (credential, cross-site request, refused key, body size and time, media type, rate limit, busy store), the route or the error handlers every route shares, and its document left them out. Read operation by operation in the 0.5.0 source, not by provoking each status. Listed for review because a client built from the 0.5.0 document alone was not told of them."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /api/agents/{namespace}/{name}/fhir/decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "18f97ccc7446f4e29acf53c9098df8b410a49b5ea283749a64b228a73145336d",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/store/versions/{digest}/tests": ["hub", "registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "545f153ea87086f6c6b1300f687cd9927185c478dff10ed8058e782ec13dbb29",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/connections/{namespace}/{name}": ["claims", "hub", "memberships", "open", "registry", "smart"],
+     "PUT /api/connections/{namespace}/{name}": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "60a74ce53a751efbd69a6093c69cea96fc3f6c190c938d559438f3dc706b2055",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/store/pulls": ["hub"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "6942d162326abb049973b17d310d0a09d3a098de8eb686d0908489d4ee71584d",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /fhir/$decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "6ae642a3e6866ff0ff78a5d389d7bcde683a8f8f243f73da89f84a42672ef977",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/store/keys/{key_id}": ["hub", "registry"],
+     "DELETE /api/store/versions/{digest}": ["hub", "registry"],
+     "POST /api/store/agents/{namespace}/{name}/improvement": ["hub", "registry"],
+     "POST /api/store/copies": ["hub", "registry"],
+     "POST /api/store/datasets": ["hub", "registry"],
+     "POST /api/store/jobs": ["hub", "registry"],
+     "POST /api/store/keys": ["hub", "registry"],
+     "POST /api/store/promotions": ["hub", "registry"],
+     "POST /api/store/promotions/{promotion_id}/retire": ["hub", "registry"],
+     "POST /api/store/uploads/{upload_id}/complete": ["hub", "registry"],
+     "POST /api/store/versions": ["hub", "registry"],
+     "POST /api/store/versions/{digest}/edits": ["hub", "registry"],
+     "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": ["hub", "registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "94cdced4f3c46dfc0f33cdc6999e6b42124ac84e38b6a48584351a0665f953cf",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["registry"],
+     "POST /api/registry/namespaces": ["registry"],
+     "POST /api/registry/namespaces/{namespace}/keys": ["registry"],
+     "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": ["registry"],
+     "POST /api/registry/review/agents/{namespace}/{name}/{version}/recall": ["registry"],
+     "POST /api/registry/review/namespaces/{namespace}": ["registry"],
+     "POST /api/registry/review/sites/{site_id}": ["registry"],
+     "POST /api/registry/sites": ["registry"],
+     "POST /api/registry/sites/{site_id}/keys": ["registry"],
+     "POST /api/registry/tokens": ["registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "a9bf6bce6ac1ab6814697347ba20dd2d3b27abb8274efcc955ca0cd8adbb32f5",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/smart/decide": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "ac16f43c041d031ced686f2aba9679dfa12c4b3d9840d58ee58818a9607dac33",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "0.5.0 already refused a conflict of the operation's own with this status, with no Idempotency-Key, and did not document it: something registered, decided, revoked, retired or withdrawn already, a cap reached, a connection that cannot be set here, two workflow runs, a replaced EHR launch or a publisher's changed key. Read operation by operation in the 0.5.0 source."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /api/agents/{namespace}/{name}/evals": ["hub", "memberships", "registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "877760370a72e1a6c99fd0ce45827c5a54f7db7eb8d23bf6356c82b09fa775d9",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/store/jobs/{job_id}/advance": ["hub", "registry"],
+     "POST /api/store/uploads": ["hub", "registry"],
+     "PUT /api/store/uploads/{upload_id}/parts/{n}": ["hub", "registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "94cdced4f3c46dfc0f33cdc6999e6b42124ac84e38b6a48584351a0665f953cf",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/registry/tokens/{token_id}": ["registry"],
+     "POST /api/registry/review/agents/{namespace}/{name}/{version}": ["registry"],
+     "POST /api/registry/review/namespaces/{namespace}/publisher-type": ["registry"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "a9bf6bce6ac1ab6814697347ba20dd2d3b27abb8274efcc955ca0cd8adbb32f5",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "0.5.0 gave this status, undocumented, from its guard alone: a person whose window names another organization in X-Mendari-Org than the one they chose since. That check exists with memberships only, which these configurations have. The operation itself had no conflict to report. The other 409 the document now describes needs an Idempotency-Key, and 0.5.0 took none here that could be busy."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /api/agents/{namespace}/{name}/evals": ["claims", "open", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "877760370a72e1a6c99fd0ce45827c5a54f7db7eb8d23bf6356c82b09fa775d9",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "The status 409 is given only to a request that carries an Idempotency-Key another request holds, or whose reserved work changed since. 0.5.0 refused every key on this operation with 400, and without memberships it never gave a 409 here."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /cds-services/{service_id}/feedback": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "60a74ce53a751efbd69a6093c69cea96fc3f6c190c938d559438f3dc706b2055",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "New for a client that sends no Idempotency-Key too: feedback on the same card with the same outcome and time, and other suggestions or another reason, is now refused with 409. 0.5.0 recorded both. The same feedback sent again is still accepted."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /api/agents/{namespace}/{name}/fhir/decide": ["open"],
+     "POST /fhir/$decide": ["open"]
+    },
+    "pointer": "/responses/401",
+    "sha256": "820a5e8538f4817bbf2aa5afb11d8f8dd01e3916cc113490c46a6b683553124f",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/store/keys": ["hub", "registry"],
+     "POST /api/store/uploads": ["hub", "registry"],
+     "POST /api/store/versions": ["hub", "registry"]
+    },
+    "pointer": "/responses/404",
+    "sha256": "bbce10ad993d380a77daa42348ba423e1b0d66e05e05ff2f89155a98bdc715fe",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /api/registry/namespaces": ["registry"],
+     "POST /api/registry/sites": ["registry"]
+    },
+    "pointer": "/responses/404",
+    "sha256": "bfd1d75dd08748f1f8ec1daf823f78227c2d0697301b820aa4402d9b0afe2814",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/registry/sites/{site_id}/keys/{key_id}": ["registry"],
+     "DELETE /api/registry/tokens/{token_id}": ["registry"],
+     "POST /api/registry/namespaces": ["registry"],
+     "POST /api/registry/namespaces/{namespace}/keys": ["registry"],
+     "POST /api/registry/sites": ["registry"],
+     "POST /api/registry/sites/{site_id}/keys": ["registry"]
+    },
+    "pointer": "/responses/429",
+    "sha256": "46da93df8fc9f1366c5109a87a6314135b349dcc4d894769a4f7e57dcb550ce4",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "DELETE /api/store/keys/{key_id}": ["hub", "registry"],
+     "POST /api/store/keys": ["hub", "registry"],
+     "POST /api/store/promotions": ["hub", "registry"],
+     "POST /api/store/promotions/{promotion_id}/retire": ["hub", "registry"]
+    },
+    "pointer": "/responses/429",
+    "sha256": "f79439b43b94cba4e4e3e23a9b73d2ea0aafa0d63618b3f76f08fec1569f4a1a",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "Neither release gives this status here to a request without an Idempotency-Key. The registry and the agent store now document one table of refusals for every operation of the family, and the FHIR operations one for every configuration: these name nothing that could be missing (404), no rate limit or quota counts them (429), and open mode asks for no credential (401)."
  },
  {
   "differences": [
@@ -1534,14 +1594,6 @@
     },
     "pointer": "/responses/410",
     "sha256": "320a41e22fdf91e3e34c8dfa36a2633257fa6b73527b770995155bf7e3c6812c",
-    "verdict": "excluded"
-   },
-   {
-    "operations": {
-     "POST /cds-services/{service_id}": ["claims", "hub", "memberships", "open", "registry", "smart"]
-    },
-    "pointer": "/responses/410",
-    "sha256": "62234da0d0e9c536e9e489f5e5a335d389f2f531493a0dc4741dddebe3a16948",
     "verdict": "excluded"
    },
    {
@@ -1596,6 +1648,43 @@
    }
   ],
   "reason": "The status 410 is given only to a request that carries an Idempotency-Key whose original result was erased or cannot be verified. 0.5.0 refused every key on these operations with 400."
+ },
+ {
+  "differences": [
+   {
+    "operations": {
+     "POST /cds-services/{service_id}": ["all"]
+    },
+    "pointer": "/retry/policy",
+    "sha256": "cd94b5cd452054d5717bff4045f3dab5dc0eab414b6942932414511eb3ede714",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /cds-services/{service_id}": ["all"]
+    },
+    "pointer": "/retry/result_kind",
+    "sha256": "b87a0064e5b42c3d7ce62284a88dd4498985fedff6a9b26974e5e3b6ff6b16b6",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /cds-services/{service_id}": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/409",
+    "sha256": "55a12bdd1da99f94be290638800aaf0eeae0f514ac086c82934677b2e8024eac",
+    "verdict": "excluded"
+   },
+   {
+    "operations": {
+     "POST /cds-services/{service_id}": ["claims", "hub", "memberships", "open", "registry", "smart"]
+    },
+    "pointer": "/responses/410",
+    "sha256": "62234da0d0e9c536e9e489f5e5a335d389f2f531493a0dc4741dddebe3a16948",
+    "verdict": "excluded"
+   }
+  ],
+  "reason": "New for a client that sends no Idempotency-Key too: where the header is absent the request's own hookInstance is the key (ADR-0037, section 6). The same call sent again while the first runs is now 409 with Retry-After, and one whose original work changed or was erased is 409 or 410. 0.5.0 decided it a second time. Accepted on purpose and said in the changelog and docs/guides/api.md. A different call under a reused hookInstance is still decided."
  },
  {
   "differences": [

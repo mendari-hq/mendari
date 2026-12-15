@@ -32,6 +32,7 @@ OPERATION: Document = {
     "parameters": [
         {"name": "X-Org", "in": "header", "required": True, "schema": {"type": "string"}},
         {"name": "limit", "in": "query", "schema": {"type": "integer", "maximum": 50}},
+        {"name": "order", "in": "query", "schema": {"enum": ["old", "new"], "default": "old"}},
     ],
     "requestBody": {
         "required": True,
@@ -40,7 +41,7 @@ OPERATION: Document = {
     "responses": {
         "200": {
             "description": "Kept",
-            "headers": {"ETag": {"schema": {"type": "string"}}},
+            "headers": {"ETag": {"required": True, "schema": {"type": "string"}}},
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Kept"}}},
         },
         "409": {"description": "Conflict"},
@@ -94,9 +95,10 @@ def _found(change: Callable[[Document, Document, Document], Any]) -> list[http.D
             del target[last]
         else:
             target[last] = value
-    return [
-        d for d in http.differences(old, new, {**documents, **more}) if d.subject != "GET /page"
-    ]
+    hidden = http.Difference("GET /page", "open", "", "unknown", http.digest(["hidden"] * 2))
+    found = http.differences(old, new, {**documents, **more})
+    assert hidden in found  # a route with no schema is never passed over
+    return [difference for difference in found if difference != hidden]
 
 
 NOTE, KEPT = "#/components/schemas/Note", "#/components/schemas/Kept"
@@ -127,6 +129,147 @@ ANSWER = "/responses/200/content/application~1json/schema"
             lambda o, d, f: d[NOTE]["properties"]["kind"].update(default="urgent"),
             BODY + "/properties/kind/default",
             id="changed default",
+        ),
+        pytest.param(
+            lambda o, d, f: d[NOTE]["properties"].pop("kind"),
+            BODY + "/properties/kind",
+            id="removed request field",
+        ),
+        pytest.param(
+            lambda o, d, f: (
+                d[NOTE].pop("additionalProperties"),
+                d[NOTE]["properties"].pop("kind"),
+            ),
+            BODY + "/properties/kind",
+            id="removed request field that is still accepted",
+        ),
+        pytest.param(
+            lambda o, d, f: o["requestBody"]["content"].update(
+                {"application/json": {"schema": {"type": "object"}}}
+            ),
+            f"{BODY}/properties/kind {BODY}/properties/text",
+            id="request body no longer described",
+        ),
+        pytest.param(
+            lambda o, d, f: o["responses"]["200"]["headers"]["ETag"].update(required=False),
+            "/responses/200/headers/etag",
+            id="response header no longer required",
+        ),
+        pytest.param(
+            lambda o, d, f: o["responses"]["200"]["headers"]["ETag"].update(
+                schema={"type": ["string", "null"]}
+            ),
+            "/responses/200/headers/etag/schema/type",
+            id="wider response header",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][1]["schema"].update(maximum=20),
+            "/parameters/query:limit/schema/maximum",
+            id="lower query maximum",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][2]["schema"]["enum"].remove("new"),
+            "/parameters/query:order/schema/enum",
+            id="narrower parameter enum",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][2]["schema"].update(default="new"),
+            "/parameters/query:order/schema/default",
+            id="changed parameter default",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"].pop(1),
+            "/parameters/query:limit",
+            id="removed query parameter",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][1].update(required=True),
+            "/parameters/query:limit/required",
+            id="query parameter now required",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][0].update(required=False),
+            "/parameters/header:x-org/required",
+            id="request header no longer required",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"].append(dict(o["parameters"][1])),
+            "/parameters/query:limit",
+            id="parameter named twice",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][1].pop("schema"),
+            "/parameters/query:limit",
+            id="parameter with no schema",
+        ),
+        pytest.param(
+            lambda o, d, f: o["parameters"][1].update(explode=False),
+            "/parameters/explode",
+            id="unknown parameter key",
+        ),
+        pytest.param(lambda o, d, f: o.update(servers=[]), "/servers", id="unknown operation key"),
+        pytest.param(
+            lambda o, d, f: o["requestBody"].update({"x-more": 1}),
+            "/requestBody/x-more",
+            id="unknown body key",
+        ),
+        pytest.param(
+            lambda o, d, f: o["requestBody"]["content"]["application/json"].update(encoding={}),
+            "/requestBody/content/application~1json/encoding",
+            id="unknown media key",
+        ),
+        pytest.param(
+            lambda o, d, f: o["responses"]["200"].update(links={}),
+            "/responses/200/links",
+            id="unknown response key",
+        ),
+        pytest.param(
+            lambda o, d, f: o["responses"]["200"]["headers"]["ETag"].update(style="simple"),
+            "/responses/200/headers/etag/style",
+            id="unknown response header key",
+        ),
+        pytest.param(
+            lambda o, d, f: o["requestBody"].update(
+                content={"text/plain": o["requestBody"]["content"].pop("application/json")}
+            ),
+            "/requestBody/content/application~1json",
+            id="another request media type",
+        ),
+        pytest.param(
+            lambda o, d, f: o["responses"]["200"]["content"].update({"text/plain": {}}),
+            "/responses/200/content/text~1plain",
+            id="new response media type",
+        ),
+        pytest.param(lambda o, d, f: o.pop("requestBody"), "/requestBody", id="removed body"),
+        pytest.param(
+            lambda o, d, f: f.update(
+                {"worlds|open": {"openapi": "3.1.0", "security": None, "schemes": "1"}}
+            ),
+            "/worlds/open",
+            id="changed security schemes",
+        ),
+        pytest.param(
+            lambda o, d, f: f.update(
+                {"worlds|open": {"openapi": "3.1.0", "security": [{"key": []}], "schemes": "0"}}
+            ),
+            "/worlds/open",
+            id="changed application-wide security",
+        ),
+        pytest.param(lambda o, d, f: f.update({"auth_rules": "1"}), "/auth_rules", id="auth rules"),
+        pytest.param(
+            lambda o, d, f: f.update({"retry|GET /page": {"policy": "keyed"}}),
+            "/retry",
+            id="retry rule for a route that had none",
+        ),
+        pytest.param(
+            lambda o, d, f: f.update({f"retry|{ROUTE}|fhir": True}),
+            "/retry/fhir",
+            id="new active retry attribute",
+        ),
+        pytest.param(
+            lambda o, d, f: f.update({f"operations|{ROUTE}|open": "hidden"}),
+            "",
+            id="documented operation now hidden",
         ),
         pytest.param(
             lambda o, d, f: d[KEPT]["properties"]["state"]["enum"].append("gone"),
@@ -244,6 +387,126 @@ def test_a_compatible_change_passes(change: Callable[[Document, Document, Docume
     assert _found(change) == []
 
 
+def _tagged(tag: str, **more: Any) -> Document:
+    return {"type": "object", "required": ["t"], "properties": {"t": {"const": tag}, **more}}
+
+
+def test_a_request_body_may_stop_being_required_and_never_start() -> None:
+    old = deepcopy(OPERATION)
+    old["requestBody"]["required"] = False
+    pair = [old, DEFINITIONS], [OPERATION, DEFINITIONS]
+    assert [(f.pointer, f.verdict) for f in http.operations(*pair)] == [
+        ("/requestBody/required", "excluded")
+    ]
+    assert http.operations(*reversed(pair)) == []
+    del old["requestBody"]
+    assert [f.pointer for f in http.operations(*pair)] == ["/requestBody"]
+
+
+def test_a_response_may_drop_a_media_type_and_a_keyword_of_the_old_side_is_read_too() -> None:
+    old = deepcopy(OPERATION)
+    old["responses"]["200"]["content"]["text/plain"] = {}
+    assert http.operations([old, DEFINITIONS], [OPERATION, DEFINITIONS]) == []
+    old["servers"] = []
+    found = http.operations([old, DEFINITIONS], [OPERATION, DEFINITIONS])
+    assert [(f.pointer, f.verdict) for f in found] == [("/servers", "unknown")]
+
+
+THING: Document = {"type": "object", "properties": {"a": {"type": "string"}, "b": {}}}
+LESS: Document = {"type": "object", "properties": {"b": {}}}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "pointers"),
+    [
+        (THING, LESS, ["/properties/a"]),
+        (THING, {}, ["/properties/a", "/properties/b"]),
+        (THING, True, ["/properties/a", "/properties/b"]),
+        # A map still takes the name, as one more of its keys.
+        (THING, {"type": "object", "additionalProperties": {}}, ["/properties/a", "/properties/b"]),
+        (
+            {"type": "array", "items": THING},
+            {"type": "array", "items": LESS},
+            ["/items/properties/a"],
+        ),
+        (
+            {"type": "object", "additionalProperties": THING},
+            {"type": "object", "additionalProperties": LESS},
+            ["/additionalProperties/properties/a"],
+        ),
+        # Another conjunct of the old schema already proves the inclusion.
+        ({**THING, "anyOf": [LESS, {}]}, {"anyOf": [LESS, {}]}, ["/properties/a"]),
+        ({"anyOf": [THING, {"type": "null"}]}, {"anyOf": [LESS, {"type": "null"}]}, None),
+        # `a` moved from one member to the other, so the names together are the same.
+        (
+            {"anyOf": [_tagged("x", a={}), _tagged("y", b={})]},
+            {"anyOf": [_tagged("x"), _tagged("y", a={}, b={})]},
+            ["/anyOf/0/anyOf"],
+        ),
+        # What was refused before was never read.
+        ({"type": "object", "properties": {"a": False}}, {"type": "object"}, []),
+        (LESS, {**THING, "properties": {"b": {}, "c": {}}}, []),
+        (THING, THING, []),
+    ],
+)
+def test_a_request_property_the_new_schema_stops_reading_is_reported(
+    old: Any, new: Any, pointers: list[str] | None
+) -> None:
+    """An open object still accepts the name, and a 0.5.0 client's field is then ignored."""
+    found = [f.pointer for f in compare(old, new, request=True)]
+    if pointers is None:
+        assert "/properties/a" in found
+    else:
+        assert found == pointers
+    if pointers != ["/anyOf/0/anyOf"]:
+        assert compare(old, new) == []  # no value is refused, which is all a response asks
+
+
+def _kind(default: str) -> Document:
+    return {"enum": ["a", "b"], "default": default}
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda leaf: leaf,
+        lambda leaf: {"$defs": {"kind": leaf}, "$ref": "#/$defs/kind"},
+        lambda leaf: {"anyOf": [{"type": "null"}, leaf]},
+        lambda leaf: {"oneOf": [{"type": "null"}, leaf]},
+        lambda leaf: {"type": "array", "items": leaf},
+        lambda leaf: {"type": "array", "prefixItems": [leaf]},
+        lambda leaf: {"type": "object", "additionalProperties": leaf},
+        lambda leaf: {
+            "$defs": {
+                "kind": leaf,
+                "body": {"anyOf": [{"$ref": "#/$defs/kind"}, {"type": "null"}]},
+            },
+            "type": "object",
+            "properties": {"a/b": {"$ref": "#/$defs/body"}},
+        },
+    ],
+)
+def test_a_changed_default_is_seen_wherever_it_sits(shape: Callable[[Document], Any]) -> None:
+    old, same, new = shape(_kind("a")), shape(_kind("a")), shape(_kind("b"))
+    none = shape({"enum": ["a", "b"]})
+    assert compare(old, same, request=True) == []
+    for a, b in ((old, new), (old, none), (none, old)):
+        found = compare(a, b, request=True)
+        assert found and {f.verdict for f in found} == {"unknown"}
+        assert all(f.pointer.endswith("/default") for f in found)
+        assert compare(a, b) == []
+
+
+def test_what_a_request_means_is_read_once_around_a_loop() -> None:
+    def tree(**more: Any) -> Document:
+        node = {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, **more}}
+        return {"$defs": {"node": node}, "$ref": "#/$defs/node"}
+
+    assert compare(tree(), tree(), request=True) == []
+    found = compare(tree(leaf={}), tree(), request=True)
+    assert "/properties/leaf" in {f.pointer for f in found}
+
+
 def test_an_optional_property_is_a_break_where_the_old_schema_let_any_value_in() -> None:
     """The old request could carry that name with any value. The new one wants a string."""
     old: Document = {"type": "object", "properties": {}}
@@ -309,18 +572,29 @@ def test_references_resolve_on_their_own_side_and_recursion_ends() -> None:
     ]
 
 
+def _needs(*names: str) -> Document:
+    return {"type": "object", "required": list(names)}
+
+
+def _refutes(a: Document, b: Document, value: Any) -> None:
+    """`value` passes A and not B, so an answer of `included` would be wrong."""
+    assert Draft202012Validator(a).is_valid(value)
+    assert not Draft202012Validator(b).is_valid(value)
+    assert compare(a, b)
+
+
 def test_one_of_needs_the_same_members_or_members_that_cannot_both_match() -> None:
-    a, b = {"required": ["a"]}, {"required": ["b"]}
+    a, b, ac = _needs("a"), _needs("b"), _needs("a", "c")
     assert compare({"oneOf": [a, b]}, {"oneOf": [b, a]}) == []
-    # {"a": 1, "b": 1} passes the union and not the exclusive one.
-    assert compare({"anyOf": [a, b]}, {"oneOf": [a, b]})
-    # Each old member fits inside a new one. {"a": 1, "c": 1} then matches both new members.
-    c = {"required": ["a", "c"]}
-    assert compare({"oneOf": [c]}, {"oneOf": [a, c]})
-    tagged = [
-        {"type": "object", "required": ["t"], "properties": {"t": {"const": t}}} for t in "xyz"
-    ]
+    both = {"a": 1, "b": 1}
+    _refutes({"anyOf": [a, b]}, {"oneOf": [a, b]}, both)
+    _refutes(a, {"oneOf": [a, b]}, both)
+    # Each old member fits inside one new member, one for one, and two new ones then match.
+    _refutes({"oneOf": [ac, b]}, {"oneOf": [a, b]}, both)
+    _refutes({"oneOf": [ac]}, {"oneOf": [a, ac]}, {"a": 1, "c": 1})
+    tagged = [_tagged(t) for t in "xyz"]
     assert compare(tagged[0], {"oneOf": tagged}) == []
+    assert compare({"anyOf": tagged}, {"oneOf": tagged}) == []
     assert compare({"type": "string"}, {"oneOf": [{"type": "string"}, {"type": "array"}]}) == []
 
 
@@ -493,7 +767,8 @@ def test_no_released_key_role_could_use_the_operations_that_stopped_naming_a_key
 
 
 def test_a_status_for_a_key_is_reviewed_by_what_the_release_did_with_one() -> None:
-    """A `410` needs a key. 0.5.0 refused it (`pending`), but for two operations it ignored it."""
+    """A `410` needs a key. 0.5.0 refused it (`pending`), but for two operations it ignored it.
+    The CDS hook's comes without the header too, so it is in a group of its own."""
     retry = check.release()["http"]["retry"]
     policies = [
         {retry[route]["policy"] for entry in g["differences"] for route in entry["operations"]}
@@ -501,6 +776,29 @@ def test_a_status_for_a_key_is_reviewed_by_what_the_release_did_with_one() -> No
         if {entry["pointer"] for entry in g["differences"]} == {"/responses/410"}
     ]
     assert sorted(map(sorted, policies)) == [["natural"], ["pending"]]
+
+
+def test_a_409_is_reviewed_by_what_could_conflict_in_the_release() -> None:
+    """Each is under a reason about conflicts, never among the statuses any route may give. The
+    guard's own `409` (a window on another organization) exists with memberships alone."""
+    reasons: dict[str, set[tuple[str, str]]] = {}
+    for group in check.read(REVIEWED):
+        for entry in group["differences"]:
+            if entry["pointer"] == "/responses/409":
+                places = reasons.setdefault(group["reason"], set())
+                places |= {
+                    (r, world) for r, worlds in entry["operations"].items() for world in worlds
+                }
+                assert "conflict" in group["reason"] or "409" in group["reason"]
+    assert len({route for places in reasons.values() for route, _ in places}) == 39
+    (guard,) = [places for reason, places in reasons.items() if "X-Mendari-Org" in reason]
+    assert {world for _, world in guard} == {"hub", "memberships", "registry"}
+    revoke = "DELETE /api/registry/tokens/{token_id}"  # revoking a token twice changes nothing
+    assert [p for p in reasons.values() if (revoke, "registry") in p] == [guard]
+    # What a client that sends no key can now meet is said to be new.
+    for route in ("POST /cds-services/{service_id}", "POST /cds-services/{service_id}/feedback"):
+        (reason,) = [reason for reason, places in reasons.items() if (route, "open") in places]
+        assert reason.startswith("New for a client that sends no Idempotency-Key too")
 
 
 def test_this_tree_against_the_release_has_only_reviewed_differences() -> None:

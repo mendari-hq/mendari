@@ -120,6 +120,9 @@ application configuration:
 - does the new request schema accept everything the old one did (old ⊆ new)?
 - does the old response schema accept everything the new one allows (new ⊆ old,
   for each status)?
+- does the new request still declare every field and parameter the old one did, with the
+  same default? An open object accepts any name, so without this a removed field would pass and
+  a client's value would be ignored;
 - are security, scopes, permissions, roles, the retry policy, required headers and
   the set of statuses the same?
 
@@ -140,8 +143,13 @@ reviewed, with a reason for each group. An entry names its exact pointer, operat
 and configurations, and the digest of both sides. Wildcards, duplicates and stale
 entries fail, and the file's own digest is pinned in `scripts/check_contracts.py`.
 Most entries are statuses and error bodies that 0.5.0 already used and did not
-document, and the keyed replay it refused. Reviewing an entry means finding out
-what 0.5.0 did. A change that breaks a 0.5.0 client does not belong there.
+document, and the keyed replay it refused. A `409` is grouped by what could conflict
+in 0.5.0: the operation itself, the guard's check of `X-Mendari-Org` (memberships only),
+or nothing without a key. Three reasons say otherwise. Some 404, 429 and 401 entries are
+documented for a whole family and given by neither release on that operation. The CDS
+hook's 409 and 410, and the 409 of conflicting card feedback, are new even for a client
+that sends no key, and were accepted on purpose. Reviewing an entry means finding out
+what 0.5.0 did. Any other change that breaks a 0.5.0 client does not belong there.
 To see every difference with its digest, call `http_inclusion.differences`.
 
 To collect the released operations again, write them to a new file:

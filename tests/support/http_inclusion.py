@@ -6,6 +6,9 @@ every response the new one documents has to be one a client of the old expects (
 each status). Security, permissions, roles, retry policies, required headers and the set of
 statuses are compared exactly. An added operation is compatible.
 
+A request field or parameter the new operation no longer declares is reported, even where its
+schema still accepts the name: a client's value would be ignored.
+
 Limits, all of them of what is published: a request parameter the old release never declared
 counts as never sent, an added response header or an annotation as harmless, and a route hidden
 from the document is `unknown`, since it publishes no schema. `tests/contracts/README.md`.
@@ -162,7 +165,7 @@ def _schemas(
     """The accepting side has to accept everything the other side can send."""
     a, b = old.get("schema", True), new.get("schema", True)
     if request:
-        found = compare(a, b, graphs[0], graphs[1], defaults=True)
+        found = compare(a, b, graphs[0], graphs[1], request=True)
     else:
         found = [
             Finding(f.pointer, f.verdict, f.new, f.old) for f in compare(b, a, graphs[1], graphs[0])

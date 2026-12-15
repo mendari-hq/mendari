@@ -10,10 +10,16 @@ Otherwise each finding has a JSON pointer and a verdict:
 
 Both fail a compatibility check. The subset of JSON Schema 2020-12 is `_ASSERTIONS` below.
 Patterns and formats are compared for equality only and never run. Names, descriptions and
-examples are annotations. A `default` says what a missing value means, so a changed one is
-`unknown` where the caller asks (`defaults=True`, for requests).
+examples are annotations.
 
-A pointer follows the keywords of the two schemas, through references. It may hold names taken
+Inclusion alone lets a request keep a field the new schema no longer reads, since an open object
+accepts any name. So for a request (`request=True`) two facts beside it are compared, and a
+difference is `unknown`: each property the old schema declares is still declared, and a
+`default`, which says what a missing value means, is the same. `meaning` reads both at one
+place of a value through references and unions, and `properties` and `child` member by member.
+
+A pointer follows the keywords of the two schemas, through references (`meaning` leaves out
+which member of a union it went through). It may hold names taken
 from them: a caller that prints it decides what may be shown.
 """
 
@@ -147,6 +153,17 @@ def _children(schema: dict[str, Any]) -> Iterator[tuple[str, Schema]]:
             yield f"/{key}/{i}", child
 
 
+def _members(schema: dict[str, Any]) -> Iterator[tuple[str, Schema]]:
+    """The schemas of a value's own members. A property that is refused is not declared."""
+    for step, child in _children(schema):
+        if not step.startswith(("/anyOf/", "/oneOf/")) and child is not False:
+            yield step, child
+
+
+def _defaults(schemas: list[dict[str, Any]]) -> set[str]:
+    return {canonical(schema["default"]) for schema in schemas if "default" in schema}
+
+
 def _parts(schema: dict[str, Any]) -> list[dict[str, Any]]:
     """The schema as conjuncts: a value is valid when every one of them accepts it."""
     parts = [{key: schema[key]} for key in ("$ref", *_UNIONS, "enum", "const") if key in schema]
@@ -173,9 +190,9 @@ def _finite(schema: dict[str, Any]) -> list[Any] | None:
 
 
 class _Comparison:
-    def __init__(self, old: Definitions, new: Definitions, *, defaults: bool, limit: int) -> None:
+    def __init__(self, old: Definitions, new: Definitions, *, request: bool, limit: int) -> None:
         self.old, self.new = old, new
-        self.defaults = defaults
+        self.request = request
         self.left = limit
         # Pairs of references being compared, with how many values were entered before each.
         self.active: dict[tuple[str, str], int] = {}
@@ -345,8 +362,9 @@ class _Comparison:
         return True
 
     def covers(self, a: Schema, b: Schema, at: str, depth: int) -> bool:
-        """B ⊆ A, with each side's own definitions and no assumption made the other way."""
-        back = _Comparison(self.new, self.old, defaults=self.defaults, limit=self.left)
+        """B ⊆ A, with each side's own definitions and no assumption made the other way. Only the
+        values count here: what a request loses was compared on the way forward."""
+        back = _Comparison(self.new, self.old, request=False, limit=self.left)
         found = back.included(b, a, at, depth)
         self.left = back.left
         return not found
@@ -524,17 +542,16 @@ class _Comparison:
         olds, news = a.get("properties", {}), b.get("properties", {})
         rest = a.get("additionalProperties", True), b.get("additionalProperties", True)
         for name in sorted(olds.keys() | news.keys()):
-            found += self.child(
-                olds.get(name, rest[0]),
-                news.get(name, rest[1]),
-                f"{at}/properties{token(name)}",
-                depth,
-            )
+            here = f"{at}/properties{token(name)}"
+            lost = self.child(olds.get(name, rest[0]), news.get(name, rest[1]), here, depth)
+            if self.request and not lost and name not in news and olds[name] is not False:
+                lost = [Finding(here, "unknown", a, b)]  # still accepted, and no longer read
+            found += lost
         return found + self.child(*rest, at + "/additionalProperties", depth)
 
     def child(self, a: Schema, b: Schema, at: str, depth: int) -> list[Finding]:
         """The schemas of one member, entered: where a default belongs to both sides."""
-        if self.defaults and isinstance(a, dict) and isinstance(b, dict):
+        if self.request and isinstance(a, dict) and isinstance(b, dict):
             defaults = [s.get("default", _MISSING) for s in (a, b)]
             if (defaults[0] is _MISSING) != (defaults[1] is _MISSING) or (
                 defaults[0] is not _MISSING and canonical(defaults[0]) != canonical(defaults[1])
@@ -545,6 +562,47 @@ class _Comparison:
                 ]
         return self.included(a, b, at, depth + 1)
 
+    # What a request means beside the values it may hold: the names read, and the defaults.
+
+    def meaning(self, a: Schema, b: Schema) -> list[Finding]:
+        found: list[Finding] = []
+        seen: set[tuple[frozenset[int], frozenset[int]]] = set()
+        pending: list[tuple[str, list[Schema], list[Schema]]] = [("", [a], [b])]
+        while pending:
+            at, old, new = pending.pop()
+            olds, news = self.applied(old, self.old), self.applied(new, self.new)
+            pair = frozenset(map(id, olds)), frozenset(map(id, news))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            if _defaults(olds) != _defaults(news):
+                found.append(Finding(at + "/default", "unknown", old, new))
+            kept = {step for schema in news for step, _ in _children(schema)}
+            for step in dict.fromkeys(step for schema in olds for step, _ in _members(schema)):
+                left, right = (
+                    [child for schema in side for at_, child in _members(schema) if at_ == step]
+                    for side in (olds, news)
+                )
+                if step.startswith("/properties/") and step not in kept:
+                    found.append(Finding(at + step, "unknown", left, None))
+                else:
+                    pending.append((at + step, left, right))
+        return found
+
+    def applied(self, schemas: list[Schema], definitions: Definitions) -> list[dict[str, Any]]:
+        """Every schema that may speak of the same value: through references and unions."""
+        found: dict[int, dict[str, Any]] = {}
+        pending = list(schemas)
+        while pending:
+            self.spend()
+            schema = pending.pop()
+            if isinstance(schema, dict) and id(schema) not in found:
+                found[id(schema)] = schema
+                if "$ref" in schema:
+                    pending.append(definitions[schema["$ref"]])
+                pending.extend(member for key in _UNIONS for member in schema.get(key, ()))
+        return list(found.values())
+
 
 def compare(
     a: Schema,
@@ -552,7 +610,7 @@ def compare(
     a_definitions: Definitions | None = None,
     b_definitions: Definitions | None = None,
     *,
-    defaults: bool = False,
+    request: bool = False,
     limit: int = 200_000,
 ) -> list[Finding]:
     """Nothing when A ⊆ B, or the places where that is not shown.
@@ -564,11 +622,14 @@ def compare(
         a_definitions = _local(a)
     if b_definitions is None:
         b_definitions = _local(b)
-    run = _Comparison(a_definitions, b_definitions, defaults=defaults, limit=limit)
+    run = _Comparison(a_definitions, b_definitions, request=request, limit=limit)
     try:
         found = run.outside(a, a_definitions, "old") + run.outside(b, b_definitions, "new")
         if not found:
             found = run.child(a, b, "", 0)
+            if request:
+                places = {f.pointer for f in found}
+                found += [f for f in run.meaning(a, b) if f.pointer not in places]
     except (_Limit, RecursionError):
         found = [Finding("", "unknown", a, b)]
     return list(dict.fromkeys(found))
