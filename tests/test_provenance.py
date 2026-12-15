@@ -2,7 +2,8 @@
 """The predecessor's signed provenance (`scripts/check_provenance.py`), over the committed
 evidence: the real attestation PyPI serves for the released wheel, and Sigstore's real root.
 Nothing here opens a connection. The image's signature is `cosign`'s to check, in CI's
-`older-releases` job; its stand-in is `tests/test_verify_release.py`'s."""
+`older-releases` job; the full check is run here over `tests/test_verify_release.py`'s `World`,
+which stands in for PyPI, the registry and `cosign`."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import base64
 import importlib.resources
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ import yaml
 from scripts import check_contracts, verify_release
 from scripts import check_provenance as check
 
+from tests import test_verify_release
 from tests.support.older import RELEASES
 
 WHEEL = (check.PROVENANCE / "wheel.json").read_bytes()
@@ -174,6 +177,26 @@ def test_a_document_that_is_cut_or_holds_no_one_upload_is_refused() -> None:
         refused(UPLOAD, document=data)
 
 
+def test_what_was_signed_must_be_the_statement_of_an_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kind and the predicate are read again from what the library says was signed, whatever
+    the document said of itself."""
+    (attestation,) = json.loads(WHEEL)["attestation_bundles"][0]["attestations"]
+    statement = verify_release.statement(attestation["envelope"]["statement"])
+
+    def signed(kind: str = check.STATEMENT, **changes: str) -> None:
+        payload = json.dumps({**statement, **changes}).encode()
+        monkeypatch.setattr(check.Verifier, "verify_dsse", lambda *_: (kind, payload))
+
+    signed()
+    check.verify_wheel(WHEEL, TRUSTED, RELEASE)
+    signed(kind="text/plain")
+    refused("the wheel's provenance is of another file")
+    signed(predicateType="https://slsa.dev/provenance/v1")
+    refused("the wheel's provenance is of another file")
+
+
 def test_the_committed_files_are_held_to_their_pins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -253,6 +276,70 @@ def test_the_tag_must_still_name_the_pinned_image(tmp_path: Path) -> None:
     assert check.tagged(verifier(tmp_path, answer), "image") == "index"
     with pytest.raises(verify_release.Wrong, match="another image"):
         check.tagged(verifier(tmp_path, answer, "sha256:" + "0" * 64), "image")
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> test_verify_release.World:
+    """The release as PyPI, the registry and `cosign` answer for it, for `main` to ask. The
+    index is the recorded one, so it is its digest that is pinned here."""
+    monkeypatch.setattr(test_verify_release, "verify", verify_release)  # its classes, not a copy
+    made = test_verify_release.World(RELEASE["version"], signed=True)
+    made.provenance[RELEASE["wheel"]] = json.loads(WHEEL)
+    made.commit = RELEASE["commit"]
+    monkeypatch.setattr(check, "IMAGE_DIGEST", test_verify_release.INDEX)
+    monkeypatch.setattr(
+        verify_release,
+        "Verifier",
+        partial(verify_release.Verifier, fetch=made.fetch, run=made.run, sleep=made.slept.append),
+    )
+    return made
+
+
+def test_the_full_check_asks_for_everything(
+    world: test_verify_release.World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert check.main([]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert len(said) == 5 and all(line.startswith("  ok ") for line in said)
+    assert said[1].endswith("PyPI serves that provenance")
+    assert f"commit {RELEASE['commit']}" in said[4]
+    pinned = f"{test_verify_release.IMAGE}@{check.IMAGE_DIGEST}"
+    assert [(argv[0], argv[1], argv[-1]) for argv, _ in world.commands] == [
+        ("cosign", "verify", pinned),
+        ("cosign", "verify-attestation", pinned),
+    ]
+    for argv, _ in world.commands:
+        assert argv[argv.index("--certificate-identity") + 1] == check.IDENTITY.format(
+            version=RELEASE["version"]
+        )
+        assert argv[argv.index("--certificate-oidc-issuer") + 1] == check.ISSUER
+
+
+def test_the_full_check_fails_where_any_part_does(
+    world: test_verify_release.World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def failed() -> str:
+        assert check.main([]) == 1
+        (line,) = [line for line in capsys.readouterr().out.splitlines() if "FAILED" in line]
+        return line
+
+    world.commit = "0" * 40
+    assert f"does not name commit {RELEASE['commit']}" in failed()
+    world.commit = RELEASE["commit"]
+    for command, what in (("verify", "the signature on"), ("verify-attestation", "the provenance")):
+        world.refused = {command}
+        assert what in failed()
+    world.refused = set()
+    world.provenance[RELEASE["wheel"]] = {"attestation_bundles": []}
+    assert UPLOAD in failed()
+    world.provenance[RELEASE["wheel"]] = json.loads(WHEEL)
+    # Another image under the tag, as well signed: nothing is asked of cosign about it.
+    monkeypatch.setattr(check, "IMAGE_DIGEST", "sha256:" + "0" * 64)
+    world.commands.clear()
+    assert "another image" in failed()
+    assert not world.commands
 
 
 def test_ci_runs_the_full_check_with_the_cosign_a_release_is_signed_with() -> None:
