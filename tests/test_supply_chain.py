@@ -813,8 +813,9 @@ def test_dependabot_watches_every_manifest() -> None:
     assert covered["docker"] == {"/"}
     assert covered["docker-compose"] == {"/", "/deploy/onprem", "/deploy/site"}
     # Every package.json in the repository (a vendored package included) has an npm entry. Not
-    # in the folders git ignores that hold copies: mutmut's (`mutants/`) copies src/ and tests/.
-    ignored = {"node_modules", ".venv", ".git", "var", ".next", "mutants"}
+    # in the folders git ignores that hold copies: mutmut's (`mutants/`) copies src/ and tests/,
+    # and a worktree made under `.claude/worktrees/` is another checkout.
+    ignored = {"node_modules", ".venv", ".git", "var", ".next", "mutants", "worktrees"}
     manifests = {
         "/" + str(p.parent.relative_to(ROOT))
         for p in ROOT.glob("**/package.json")
