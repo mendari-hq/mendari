@@ -60,6 +60,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "list": (["--no-such-option"], {}),
     "usage": (["--db", "{missing_db}"], {}),
     "system slo": (["--db", "{missing_db}"], {}),
+    "system outstanding": (["--db", "{missing_db}"], {}),
     "validate": (["no/such-agent"], {}),
     "test": ([TRIAGE, "--provider", "routr=llm"], {}),
     "probe": (["no/such-agent"], {}),

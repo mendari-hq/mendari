@@ -1601,12 +1601,20 @@ def cmd_audit_checkpoint(args: argparse.Namespace) -> int:
 def _read_store(target: str, *, phi: Any = None) -> AuditStore:
     """The server's audit database opened read-only (LP-15): a missing file or a database that is
     not Mendari's is one line, and nothing is created or written, whatever the command does."""
-    import sqlite3
-
     from mendari.core.audit import AuditStore
 
-    try:
+    with _unreadable(target):
         return AuditStore(target, phi=phi, read_only=True)
+
+
+@contextlib.contextmanager
+def _unreadable(target: str) -> Iterator[None]:
+    """A driver's error reading the database at `target` as one line that names it without its
+    password."""
+    import sqlite3
+
+    try:
+        yield
     except sqlite3.Error as error:
         raise MendariError(
             f"cannot read the database {_shown(target)} ({type(error).__name__}): is it the "
@@ -2172,7 +2180,10 @@ def _outstanding_registry(target: str, given: bool) -> Any:
     from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
 
     try:
-        return RegistryStore(target, read_only=True)
+        with _unreadable(target):
+            return RegistryStore(target, read_only=True)
+    except Unavailable:
+        raise
     except MendariError as error:
         if not given and str(error) == REGISTRY_SCHEMA.missing:
             return None
@@ -2221,12 +2232,19 @@ def _outstanding_lines(report: dict[str, Any]) -> list[str]:
     return lines
 
 
+# `system outstanding --strict`'s exit when something is outstanding: apart from an error's 1, so
+# that a script gating a cutover tells "not drained" from "could not read".
+OUTSTANDING_EXIT = 3
+
+
 def cmd_system_outstanding(args: argparse.Namespace) -> int:
     """What to reconcile before a retry-protocol cutover or after a rollback's restore
     (`core/outstanding.py`), read-only: nothing is created, migrated or marked, so a store an
-    older or a newer release made is read as it is. Ids and counts only. `--strict` exits 1
-    when anything is outstanding."""
+    older or a newer release made is read as it is. Ids and counts only. `--strict` exits
+    `OUTSTANDING_EXIT` when anything is outstanding, 1 on an error. The stores are opened under
+    the command's own connection name, so that its connections are not counted as others'."""
     from mendari.core import outstanding
+    from mendari.core.db import connections_named
 
     target = args.db
     if target is None:
@@ -2234,8 +2252,11 @@ def cmd_system_outstanding(args: argparse.Namespace) -> int:
     if target is None:
         raise MendariError("give --db (the server's database) or set DATABASE_URL")
     with contextlib.ExitStack() as opened:
-        store = opened.enter_context(_read_store(target))
-        registry = _outstanding_registry(args.registry_db or target, args.registry_db is not None)
+        with connections_named(outstanding.CONNECTION_NAME):
+            store = opened.enter_context(_read_store(target))
+            registry = _outstanding_registry(
+                args.registry_db or target, args.registry_db is not None
+            )
         if registry is not None:
             opened.callback(registry.close)
         report = outstanding.inventory(store, registry, now=clock.utc_now())
@@ -2243,7 +2264,7 @@ def cmd_system_outstanding(args: argparse.Namespace) -> int:
         _print_json(report)
     else:
         print("\n".join(_outstanding_lines(report)))
-    return 1 if args.strict and report["outstanding"] else 0
+    return OUTSTANDING_EXIT if args.strict and report["outstanding"] else 0
 
 
 MAX_EXPORTED = 100_000  # the most decisions one `feedback export` reads
@@ -5173,7 +5194,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     outstanding_cmd.add_argument("--json", action="store_true", help="print the report as JSON")
     outstanding_cmd.add_argument(
-        "--strict", action="store_true", help="exit 1 when anything is outstanding"
+        "--strict",
+        action="store_true",
+        help=f"exit {OUTSTANDING_EXIT} when anything is outstanding (1 is an error)",
     )
     outstanding_cmd.set_defaults(handler=cmd_system_outstanding)
 

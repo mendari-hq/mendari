@@ -474,11 +474,13 @@ an input or an argument:
   decision ids and action names;
 - evaluation jobs holding a claim, with their progress and whether the claim expired;
 - temporary uploads, this release's apart from an earlier release's, with part counts and
-  whether each is still within its lifetime;
-- on Postgres, how many other Mendari connections the database has. This is an observation,
-  not proof that every writer stopped.
+  whether each is still within its lifetime. One consumed or past its lifetime is listed but
+  not counted as outstanding: the retention sweep removes it;
+- on Postgres, how many other Mendari connections the database has, the command's own not
+  counted. This is an observation, not proof that every writer stopped.
 
-`--json` prints the report as JSON. `--strict` exits 1 when anything is outstanding. A
+`--json` prints the report as JSON. `--strict` exits 3 when anything is outstanding, and 1
+on an error, such as a database it could not read. A
 registry in the same database is read too. Name one elsewhere with `--registry-db`. The
 list says what to look at. It authorizes nothing: an action listed still needs a fresh
 authorization after you check what happened.

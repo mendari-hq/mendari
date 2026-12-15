@@ -17,9 +17,13 @@ what there is of each, in one non-exclusive session a store:
   a job's slice judges it.
 - **uploads**: the temporary uploads, those this release issues (UUID5, `upload_lease.issued`)
   apart from those an earlier release left (UUID4), each with its part count, whether it is
-  within its lifetime (the database's time) and whether its consumption was committed.
+  within its lifetime (the database's time) and whether its consumption was committed. Only one
+  within its lifetime and not consumed is outstanding: the others wait for the sweep, and are
+  listed for information.
 - **backends** (Postgres only): how many other connections named `mendari` are open on the same
-  database: an observation at the time of reading, not proof that no writer is left.
+  database: an observation at the time of reading, not proof that no writer is left. The
+  command's own are named `CONNECTION_NAME` (`db.connections_named`), so are never counted; a
+  store opened otherwise cannot tell its own from the others, and the figure is not given.
 
 Nothing of a case, an input or an argument is read. A store an older or newer release made is
 read as it is: the caller opens it read-only (`AuditStore(..., read_only=True)`).
@@ -32,18 +36,22 @@ from typing import Any, Protocol
 
 from mendari.core import upload_lease
 from mendari.core.audit import AuditStore
-from mendari.core.db import Backend, db_now
+from mendari.core.db import APPLICATION_NAME, Backend, db_now
 from mendari.core.idempotency import IdempotencyKeys
 
 FORMAT = "mendari-outstanding/1"
-# The name every connection of Mendari's gives Postgres (`core/db.py`'s pools).
-APPLICATION_NAME = "mendari"
+# What the stores this reads are opened under (`db.connections_named`): the connections named
+# `APPLICATION_NAME`, every other connection of Mendari's, are then all another process's.
+CONNECTION_NAME = "mendari-outstanding"
 # What the backends' figure is, as the report says it.
 OBSERVATION = (
     "an observation at the time of reading: other connections named mendari on this database "
     "(a writer that just exited, or one through a pooler, may not show)"
 )
-UNNAMED = "this connection is not named mendari, so other connections cannot be told apart"
+UNNAMED = (
+    "this store was not opened as the command opens it, so its own connections cannot be told "
+    "from the others"
+)
 
 
 class _Keyed(Protocol):
@@ -160,11 +168,10 @@ def _backends(db: Any, kind: str) -> dict[str, Any] | None:
         return None
     row = db.one(
         "SELECT current_setting('application_name') AS name, (SELECT COUNT(*) FROM "
-        "pg_stat_activity WHERE datname = current_database() AND application_name = ? "
-        "AND pid <> pg_backend_pid()) AS others",
+        "pg_stat_activity WHERE datname = current_database() AND application_name = ?) AS others",
         (APPLICATION_NAME,),
     )
-    if row is None or row["name"] != APPLICATION_NAME:
+    if row is None or row["name"] != CONNECTION_NAME:
         return {"others": None, "note": UNNAMED}
     return {"others": int(row["others"]), "note": OBSERVATION}
 
@@ -215,17 +222,24 @@ def _registry(registry: _Keyed) -> dict[str, Any]:
         }
 
 
+def _waiting(upload: dict[str, Any]) -> bool:
+    """Whether an upload may still be consumed: within its lifetime and not consumed. One past
+    it, or consumed and left by a removal that failed, only waits for the sweep."""
+    return bool(upload["live"]) and not upload["consumed"]
+
+
 def empty(report: dict[str, Any]) -> bool:
-    """Whether nothing is outstanding: no key, effect, claimed job or upload in either store.
-    The backends' figure is an observation, never counted here."""
+    """Whether nothing is outstanding: no key, effect or claimed job in either store, and no
+    upload that may still be consumed. The backends' figure is an observation, never counted
+    here."""
     engine = report["engine"]
     registry = report["registry"] or {"keys": []}
+    uploads = [*engine["uploads"]["issued"], *engine["uploads"]["pre_cutover"]]
     return not (
         engine["keys"]
         or engine["effects"]
         or engine["jobs"]
-        or engine["uploads"]["issued"]
-        or engine["uploads"]["pre_cutover"]
+        or any(_waiting(upload) for upload in uploads)
         or registry["keys"]
     )
 
