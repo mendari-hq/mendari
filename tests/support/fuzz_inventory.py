@@ -41,7 +41,7 @@ FUZZED: dict[str, str] = {
     "core/session_seal.py": CORE,
     "core/decision.py": CORE,
     # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
-    "core/idempotency.py": CORE,
+    "core/request_key.py": CORE,
     "core/layout.py": CORE,
     "core/layout_catalog.py": CORE,
     "core/replay_arithmetic.py": CORE,
@@ -137,7 +137,8 @@ AFTER: dict[str, str] = {
     "core/card.py": "core/agent.py",  # an agent's files, through the agent's own readers
     "providers/judge.py": "providers/llm.py",  # a model judge's answer is a model's
     "server/guard.py": "server/auth.py",  # a caller's credentials and scopes
-    "server/idempotency.py": "core/idempotency.py",  # a caller's key and a keyed body
+    "core/idempotency.py": "core/request_key.py",  # a key's hash and a request's fingerprint
+    "server/idempotency.py": "core/request_key.py",  # a caller's key and a keyed body
     "core/releases.py": "release_format.py",  # a release token's claims, once verified
     "client/_releases.py": "release_format.py",  # a deployment's key set and its tokens
     "client/_logs.py": "log_format.py",  # an engine's heads, receipts and export, and its state

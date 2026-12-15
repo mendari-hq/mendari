@@ -56,11 +56,12 @@ uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage c
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/policy_view.py, core/spec.py,
 # core/workflow_runs.py, core/replay.py, core/replay_wire.py, core/replay_arithmetic.py,
-# core/audit/_order.py, log_format.py; CI: the job mutation, its runs' times in
-# tests/baselines/mutation_job.json; a Mac 10 and 16 minutes with the 8,284 mutants, eight at a
-# time (--max-children 8) beside other work, 2026-12-14): every survivor is killed by a test or recorded as equivalent, and every function
+# core/request_key.py, core/audit/_order.py, log_format.py; CI: the job mutation, its runs' times
+# in tests/baselines/mutation_job.json; a Mac 10 and 16 minutes with the 8,284 mutants of
+# 2026-12-14, eight at a time (--max-children 8) beside other work): every survivor is killed by a
+# test or recorded as equivalent, and every function
 # with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
-# on, and check_mutants.py says the new one when that code changes. A verdict counts only as the
+# on (`rests_on`, and `through` a caller: code its function never meets, which makes no record new), and check_mutants.py says the new one when that code changes. A verdict counts only as the
 # session's own report confirms it; a mutant mutmut stopped at its limits (a busy machine), or whose
 # verdict nothing confirms, is run again alone by check_mutants.py (--budget), and one that hangs
 # fails unless recorded under `hangs`. --base, once for each branch a change merges into, lists the

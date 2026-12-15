@@ -2,11 +2,11 @@
 """Idempotency keys (ADR-0037, section 2): a request sent again with the key it was sent with is
 answered as the first was, and does its work once.
 
-What is stored is never the key: `key_hash`, an HMAC-SHA-256 of the caller's scope and key
-under a key derived from the deployment's input hash key (HKDF-SHA-256, info
-`mendari-idempotency/1`), or, with no hash key (PHI mode `off`), a SHA-256 under that label.
-Rotating the input hash key forgets every key reserved before it (a resend is then a new
-request): the process keeps no previous hash key.
+What is stored is never the key: `key_hash` (`core/request_key.py`, which also reads the header
+and fingerprints the request), an HMAC-SHA-256 of the caller's scope and key under a key derived
+from the deployment's input hash key (HKDF-SHA-256, info `mendari-idempotency/1`), or, with no
+hash key (PHI mode `off`), a SHA-256 under that label. Rotating the input hash key forgets every
+key reserved before it (a resend is then a new request): the process keeps no previous hash key.
 
 **The tables** (`idempotency_keys` in the engine's store, `hub_idempotency` in the registry's;
 one shape): a row a key, by its scope (the organization and the principal's opaque id) and its
@@ -56,18 +56,12 @@ lock each write of either table travels with its COMMIT (invariant W, `test_lock
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import json
 import secrets
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
-
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from mendari.core import clock
 from mendari.core.db import (
@@ -83,6 +77,18 @@ from mendari.core.db import (
     repeatable,
 )
 from mendari.core.db import Session as _Session
+
+# What a request sent again is known by, pure and measured by mutation with the gate code; named
+# here for every caller of the keys.
+from mendari.core.request_key import INFO as INFO
+from mendari.core.request_key import MOST_KEY_CHARS as MOST_KEY_CHARS
+from mendari.core.request_key import KeyRefused as KeyRefused
+from mendari.core.request_key import _keyed as _keyed
+from mendari.core.request_key import canonical_body as canonical_body
+from mendari.core.request_key import derived_key as derived_key
+from mendari.core.request_key import fingerprint as fingerprint
+from mendari.core.request_key import key_hash as key_hash
+from mendari.core.request_key import parse_key as parse_key
 from mendari.errors import ChainWriteDiverged, MendariError, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
@@ -91,8 +97,6 @@ if TYPE_CHECKING:
 
 State = Literal["reserved", "released", "partial", "committed"]
 STATES: tuple[State, ...] = ("reserved", "released", "partial", "committed")
-# The label of the key derived for keys and fingerprints (HKDF's info).
-INFO = b"mendari-idempotency/1"
 # How long a key lives from its reservation (ADR-0037, section 2, point 6), unless the
 # deployment's input retention is shorter.
 KEY_TTL_S = 24 * 3600
@@ -101,8 +105,6 @@ EVALUATION_BOUND = "evaluation/1"
 MOST_RETRY_AFTER_S = 30
 # Expired rows the retention job deletes in one statement (and their parts in one more).
 PURGE_BATCH = 1000
-# A key, as the header carries it: 1 to 255 printable ASCII characters.
-MOST_KEY_CHARS = 255
 # Joining an organization is a person's operation even before they have an
 # organization. This string is outside the organization grammar. Only key
 # rows use it, never business data or the current tenancy.
@@ -236,11 +238,6 @@ class Replay:
         }
 
 
-class KeyRefused(MendariError):
-    """An `Idempotency-Key` header that is not one (ADR-0037, section 2, point 1): a `400` that
-    repeats nothing it was sent."""
-
-
 class KeyRaced(MendariError):
     """A key reserved inside a route's one chained write met another request's row for it: the
     write is rolled back, and the request is answered from that row (`server/idempotency.py`)."""
@@ -249,110 +246,6 @@ class KeyRaced(MendariError):
 class ClaimFenced(MendariError):
     """A claimant whose key was taken over wrote nothing chained (its guard was short): the
     request is answered from the row as it stands now."""
-
-
-def parse_key(value: str) -> str:
-    """The key an `Idempotency-Key` header carries: a Structured Field string (quoted, `\\"`
-    and `\\\\` escaped) or, for older clients, a bare token; 1 to 255 printable ASCII
-    characters. Anything else is `KeyRefused`, whose message repeats none of it."""
-    text = value.strip(" \t")
-    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        inner, found, escaped = text[1:-1], [], False
-        for char in inner:
-            if escaped:
-                if char not in '"\\':
-                    raise KeyRefused(_REFUSED_KEY)
-                found.append(char)
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                raise KeyRefused(_REFUSED_KEY)
-            else:
-                found.append(char)
-        if escaped:
-            raise KeyRefused(_REFUSED_KEY)
-        text = "".join(found)
-    elif '"' in text:
-        raise KeyRefused(_REFUSED_KEY)
-    if not 1 <= len(text) <= MOST_KEY_CHARS or not all(" " <= c <= "~" for c in text):
-        raise KeyRefused(_REFUSED_KEY)
-    return text
-
-
-_REFUSED_KEY = (
-    "an Idempotency-Key is a quoted string (or a bare token) of 1 to 255 printable ASCII characters"
-)
-
-
-def derived_key(hash_key: bytes) -> bytes:
-    """The key under which keys and fingerprints are hashed: HKDF-SHA-256 of the input hash
-    key, info `mendari-idempotency/1`. Empty without a hash key (PHI mode `off`)."""
-    if not hash_key:
-        return b""
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=INFO).derive(hash_key)
-
-
-def _framed(*fields: str | bytes) -> bytes:
-    """Each field length-prefixed (8 bytes, big-endian), so no two lists frame alike."""
-    out = bytearray()
-    for part in fields:
-        raw = part.encode() if isinstance(part, str) else part
-        out += len(raw).to_bytes(8, "big") + raw
-    return bytes(out)
-
-
-def _keyed(secret: bytes, label: str, *fields: str | bytes) -> str:
-    message = _framed(label, *fields)
-    if secret:
-        return hmac.new(secret, message, hashlib.sha256).hexdigest()
-    return hashlib.sha256(INFO + message).hexdigest()
-
-
-def key_hash(secret: bytes, org: str, principal: str, key: str) -> str:
-    """What is stored of a key (never the key): keyed by the derived key (`derived_key`), over
-    the caller's organization, principal and key."""
-    return _keyed(secret, "key", org, principal, key)
-
-
-def canonical_body(body: bytes) -> bytes:
-    """A body as its fingerprint reads it: canonical JSON (sorted keys, no spaces) where it is
-    JSON, its bytes otherwise."""
-    try:
-        parsed = json.loads(body) if body else None
-    except ValueError:
-        return body
-    return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-
-
-def fingerprint(
-    secret: bytes,
-    method: str,
-    route: str,
-    path_params: Mapping[str, Any],
-    query: Sequence[tuple[str, str]],
-    body: bytes,
-    *,
-    binary: bool = False,
-    ordered_values: bool = False,
-) -> str:
-    """A request's fingerprint (ADR-0037, section 2, point 3): its method, its route's
-    template, its path parameters, its query and its body (`canonical_body`), keyed as a key
-    is. Archive bytes never go through a JSON parser. Routes that bind repeated
-    values in order sort only by name, leaving existing fingerprints unchanged."""
-    params = json.dumps({k: str(v) for k, v in path_params.items()}, sort_keys=True)
-    listed = json.dumps(
-        sorted(query, key=lambda pair: pair[0]) if ordered_values else sorted(query)
-    )
-    return _keyed(
-        secret,
-        "fingerprint",
-        method.upper(),
-        route,
-        params,
-        listed,
-        body if binary else canonical_body(body),
-    )
 
 
 @dataclass(frozen=True)

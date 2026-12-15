@@ -37,6 +37,7 @@ chain written before ADR-0037 can hold real races, and says so without alarm."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -45,6 +46,8 @@ from typing import Any, Literal
 # The first engine mark whose writes are held to their stops under the chain's lock: a finding
 # on an event written by an earlier one is `legacy`.
 ORDERED_FROM = 4
+# A writer's mark: a whole number in ASCII, of a length `int` always reads.
+_MARK = re.compile(r"[0-9]{1,9}")
 # The effects an action released on a decision's own word can have (what a hold stops).
 GATED = ("write", "contact", "order")
 # The effects whose action is started with Mendari before it runs (`policy.ONLINE_EFFECTS`).
@@ -272,8 +275,8 @@ def _record_of(record: Any) -> Mapping[str, Any] | None:
 def _legacy(writer: Any) -> bool:
     """Whether an event's `writer` is before `ORDERED_FROM`: its mark (`3`, or `name/3`); none
     or one that is not a mark is legacy."""
-    text = str(writer).rpartition("/")[2] if writer is not None else ""
-    return not text.isdigit() or int(text) < ORDERED_FROM
+    mark = str(writer).rpartition("/")[2]
+    return _MARK.fullmatch(mark) is None or int(mark) < ORDERED_FROM
 
 
 def _instant(stored: Any) -> datetime | None:

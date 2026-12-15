@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Audit verification.** An event past a stop whose `writer` is no version
+  mark, such as a superscript digit, is reported as legacy. `audit verify`
+  used to stop with an error there.
+
 ## 0.5.1
 
 - **Upgrade order.** Stop all old writers, including engine jobs and scheduled

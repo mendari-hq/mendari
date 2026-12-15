@@ -8,8 +8,8 @@ at its edge.
   `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
   is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
   refused, for that bound.
-- Each name `core/spec.py`, `core/policy.py`, `core/workflow_runs.py` and `log_format.py` bind at
-  module level, wherever the binding sits (the limits, the risk levels a governance approval
+- Each name the gate modules (`MODULES`, each file `[tool.mutmut]` mutates) bind at module level,
+  wherever the binding sits (the limits, the risk levels a governance approval
   lifts, the judge's floors, each effect's gate, the patterns, the log's codes, labels and
   caps), and each enumeration's members.
 - Each dataclass's fields, in order, and their defaults, and whether it is frozen (`core/
@@ -70,6 +70,7 @@ from mendari.core import (
     replay,
     replay_arithmetic,
     replay_wire,
+    request_key,
     spec,
     workflow_runs,
 )
@@ -88,6 +89,7 @@ MODULES = (
     _order,
     replay,
     replay_wire,
+    request_key,
 )
 REQUIRED = "required"
 BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
@@ -941,6 +943,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.log_format._NONE_MORE": frozenset(),
     # The stops' order on a chain (ADR-0037, section 1, point 8).
     "mendari.core.audit._order.ORDERED_FROM": 4,
+    "mendari.core.audit._order._MARK": re.compile(r"[0-9]{1,9}"),
     "mendari.core.audit._order.GATED": ("write", "contact", "order"),
     "mendari.core.audit._order.STARTED_EFFECTS": ("contact", "order"),
     "mendari.core.audit._order.Stop": Literal["hold", "registry", "approval"],
@@ -984,6 +987,13 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_wire.Outcome": Literal["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"],
     "mendari.core.replay_wire.Effect": Literal["read", "draft", "write", "contact", "order"],
     "mendari.core.replay_wire.Branch": Literal["policy", "refused", "unreadable"],
+    # What a request sent again is known by (ADR-0037, section 2).
+    "mendari.core.request_key.INFO": b"mendari-idempotency/1",
+    "mendari.core.request_key.MOST_KEY_CHARS": 255,
+    "mendari.core.request_key._REFUSED_KEY": (
+        "an Idempotency-Key is a quoted string (or a bare token) of 1 to 255 printable ASCII "
+        "characters"
+    ),
 }
 # Each type alias at module level, a bounded whole number or text, as written (`ast.unparse` of
 # what it is bound to): what it holds is a `Field(...)` of bounds alone (`alias_bounds`), which
@@ -1416,6 +1426,7 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
     # The offline replay (ADR-0040).
     "mendari.core.replay.verify": {"candidate": "False"},
     "mendari.core.replay.document": {"candidate": "False"},
+    "mendari.core.request_key.fingerprint": {"binary": "False", "ordered_values": "False"},
 }
 # Each decorator, as written: which field a validator holds, and when it runs.
 DECORATORS: dict[str, list[str]] = {
@@ -1503,6 +1514,7 @@ DECORATORS: dict[str, list[str]] = {
 # re-check's finding 1). A method's decorators and its parameters' defaults are `DECORATORS`'
 # and `PARAMETER_DEFAULTS`'; its body is mutmut's.
 CLASS_BODIES: dict[str, list[str]] = {
+    "mendari.core.request_key.KeyRefused": ["class KeyRefused(MendariError)"],
     "mendari.core.policy_view.OrderedCondition": [
         "class OrderedCondition(Condition)",
         "traversal: tuple[str, ...]",

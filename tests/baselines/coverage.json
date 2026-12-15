@@ -15,6 +15,7 @@
       "src/mendari/core/replay.py",
       "src/mendari/core/replay_arithmetic.py",
       "src/mendari/core/replay_wire.py",
+      "src/mendari/core/request_key.py",
       "src/mendari/core/spec.py",
       "src/mendari/core/workflow_runs.py",
       "src/mendari/log_format.py"

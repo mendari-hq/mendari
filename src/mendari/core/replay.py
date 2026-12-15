@@ -256,8 +256,12 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
 
 
 # This bridge has one reviewed policy. Freeze its kernel and constants here before
-# changing the installed candidate. A record cannot name code to import or execute: a policy
-# revision selects only among the evaluators written here (`_historical`), never one it names.
+# changing the installed candidate. A record cannot name code to import or execute: `wire.read`
+# refuses every policy revision but `wire.POLICY`, and `_historical` is that one's evaluator,
+# whatever the record says. Nothing selects here: a second revision admitted there needs an
+# evaluator of its own and a dispatch on the record's revision here, or it would be judged as the
+# first (`test_each_revision_another_reader_wrote_is_unsupported`
+# holds the refusal).
 def _historical(facts: wire.Facts, profile: str) -> dict[str, Any]:
     """The reviewed evaluator of `wire.POLICY`, the one revision this bridge reads."""
     return evaluate(facts, profile)

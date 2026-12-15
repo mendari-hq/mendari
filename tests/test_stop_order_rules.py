@@ -285,10 +285,26 @@ def test_a_decision_s_own_event_is_held_to_its_record_s_override_whatever_its_pa
         ("mendari-engine", True),
         ("", True),
         ("x/", True),
+        ("other/mendari-engine/4", False),
+        ("3/name", True),
+        # Digits to `str.isdigit`, and no number to `int`: no mark, never a crash.
+        ("mendari-engine/\N{SUPERSCRIPT TWO}", True),
+        ("mendari-engine/\N{ARABIC-INDIC DIGIT FOUR}", True),
+        ("mendari-engine/999999999", False),
+        ("mendari-engine/" + "9" * 10, True),  # longer than a mark is
+        pytest.param("mendari-engine/" + "9" * 5000, True, id="longer-than-int-reads"),
+        ("mendari-engine/4\n", True),
     ],
 )
 def test_a_writer_before_mark_four_is_legacy(writer: Any, legacy: bool) -> None:
     assert _order._legacy(writer) is legacy
+
+
+def test_an_event_past_a_stop_whose_writer_is_no_mark_is_found_legacy() -> None:
+    """A writer tampered with is reported, not raised on: `audit verify` reads it."""
+    after = {**event(2, "decision.created", "d"), "writer": "mendari-engine/\N{SUPERSCRIPT TWO}"}
+    (finding,) = check_stop_order([HOLD, after], {"d": row()})
+    assert (finding.decision_id, finding.legacy) == ("d", True)
 
 
 @pytest.mark.parametrize(

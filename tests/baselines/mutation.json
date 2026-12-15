@@ -1,6 +1,6 @@
 {
   "format": "mendari-mutation/1",
-  "about": "The gate code's mutation score (core/audit/_order.py, core/policy.py, core/policy_view.py, core/replay.py, core/replay_arithmetic.py, core/replay_wire.py, core/spec.py, core/workflow_runs.py, log_format.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
+  "about": "The gate code's mutation score (core/audit/_order.py, core/policy.py, core/policy_view.py, core/replay.py, core/replay_arithmetic.py, core/replay_wire.py, core/request_key.py, core/spec.py, core/workflow_runs.py, log_format.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`, and `through` what a caller of the function hands its value to, which makes no record new) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
   "floor": 100.0,
   "equivalent": [
     {
@@ -222,22 +222,6 @@
       "hash": "890c057a9207"
     },
     {
-      "function": "mendari.core.audit._order._legacy",
-      "before": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"\"",
-      "after": "text = str(writer).rpartition(\"/\")[2] if (writer is not None) or True else \"\"",
-      "reason": "`str(None)` and \"XXXX\", like \"\", are no digits: `isdigit` is False and the writer is legacy either way",
-      "rests_on": [],
-      "hash": "55d356711d1f"
-    },
-    {
-      "function": "mendari.core.audit._order._legacy",
-      "before": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"\"",
-      "after": "text = str(writer).rpartition(\"/\")[2] if writer is not None else \"XXXX\"",
-      "reason": "`str(None)` and \"XXXX\", like \"\", are no digits: `isdigit` is False and the writer is legacy either way",
-      "rests_on": [],
-      "hash": "55d356711d1f"
-    },
-    {
       "function": "mendari.core.replay._answer",
       "before": "str(a.question),",
       "after": "None,",
@@ -245,7 +229,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -255,7 +245,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -265,7 +261,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -275,7 +277,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -285,7 +293,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -295,7 +309,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -305,7 +325,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -315,7 +341,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -325,7 +357,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -335,7 +373,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -345,7 +389,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._answer",
@@ -355,7 +405,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "498107c18d48"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy",
+        "mendari.core.policy.matches",
+        "mendari.core.policy_view.probability_mass"
+      ],
+      "hash": "a04b835dd707"
     },
     {
       "function": "mendari.core.replay._proposal",
@@ -365,7 +421,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "7af2a7e8951b"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.decision.judged_action",
+        "mendari.core.policy.action_stops",
+        "mendari.core.replay_wire._constraints"
+      ],
+      "hash": "c9d9f77b45d4"
     },
     {
       "function": "mendari.core.replay._proposal",
@@ -375,7 +437,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "7af2a7e8951b"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.decision.judged_action",
+        "mendari.core.policy.action_stops",
+        "mendari.core.replay_wire._constraints"
+      ],
+      "hash": "c9d9f77b45d4"
     },
     {
       "function": "mendari.core.replay._proposal",
@@ -385,7 +453,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "7af2a7e8951b"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.decision.judged_action",
+        "mendari.core.policy.action_stops",
+        "mendari.core.replay_wire._constraints"
+      ],
+      "hash": "c9d9f77b45d4"
     },
     {
       "function": "mendari.core.replay._rule",
@@ -395,7 +469,11 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "ce07497de2f0"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "80ae101db08a"
     },
     {
       "function": "mendari.core.replay._rule",
@@ -405,7 +483,11 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "ce07497de2f0"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "80ae101db08a"
     },
     {
       "function": "mendari.core.replay._view",
@@ -415,7 +497,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay._view",
@@ -425,7 +513,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay._view",
@@ -435,7 +529,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay._view",
@@ -445,7 +545,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay._view",
@@ -455,7 +561,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay._view",
@@ -465,7 +577,13 @@
       "rests_on": [
         "mendari.core.replay.evaluate"
       ],
-      "hash": "cc443aed79bc"
+      "through": [
+        "mendari.core.decision._policed",
+        "mendari.core.policy._cap",
+        "mendari.core.policy._caps",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "280512c502c2"
     },
     {
       "function": "mendari.core.replay.document",
@@ -818,6 +936,30 @@
       "reason": "the letter X after an atom is no separator, but where the mutant lets it pass, the scan goes on at it and refuses it as an atom of its own, with the same refusal",
       "rests_on": [],
       "hash": "bd6d263c7b14"
+    },
+    {
+      "function": "mendari.core.request_key.canonical_body",
+      "before": "return json.dumps(parsed, sort_keys=True, separators=(\",\", \":\"), ensure_ascii=False).encode()",
+      "after": "return json.dumps(parsed, sort_keys=True, separators=(\",\", \":\"), ensure_ascii=None).encode()",
+      "reason": "`json.dumps` reads `ensure_ascii` only as a truth value, where None and False are alike",
+      "rests_on": [],
+      "hash": "1c710bf7e371"
+    },
+    {
+      "function": "mendari.core.request_key.derived_key",
+      "before": "return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=INFO).derive(hash_key)",
+      "after": "return HKDF(algorithm=hashes.SHA256(), length=32, info=INFO).derive(hash_key)",
+      "reason": "the library's own default for `salt` is None, so leaving it out derives the same key (the test compares the key with RFC 5869's, whatever the library's default becomes)",
+      "rests_on": [],
+      "hash": "142f8ca0d1c2"
+    },
+    {
+      "function": "mendari.core.request_key.parse_key",
+      "before": "escaped = False",
+      "after": "escaped = None",
+      "reason": "`escaped` is read only as a truth value (`if escaped`), where None and False are alike",
+      "rests_on": [],
+      "hash": "d26904e2557f"
     }
   ],
   "unmutated": [
