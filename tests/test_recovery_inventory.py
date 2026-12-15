@@ -293,7 +293,8 @@ def calls(start: Function, module: Module) -> set[str]:
         body = (node for statement in function.node.body for node in ast.walk(statement))
         for node in body:  # not its decorators: `@app.delete` writes nothing
             if isinstance(node, ast.Attribute):
-                named.add(node.attr)
+                if not (isinstance(node.value, ast.Name) and node.value.id == "args"):
+                    named.add(node.attr)  # `args.publish` is what was typed, and no method
             elif isinstance(node, ast.Name) and node.id in module.functions:
                 waiting.append(module.functions[node.id])
     return named
@@ -424,6 +425,84 @@ def test_an_outbound_call_is_excluded_where_the_page_says_it_changes_nothing() -
     others = {f"outbound {module}" for module in re.findall(r"^\| `([^`]+)` \|", left_out, re.M)}
     assert reads == {k for k, one in known("outbound").items() if one.reason == READS}
     assert others == {k for k, one in known("outbound").items() if one.reason == ELSEWHERE}
+
+
+def senders(modules: Mapping[str, Module]) -> set[tuple[str, str]]:
+    """Each function that posts to the alert webhook, itself or through one it names: a function
+    of its module, or one imported at the module's top or in the function."""
+    names = {
+        (name, function.qualname): {
+            **{own: (name, own) for own in module.functions},
+            **module.imports,
+            **{
+                alias.asname or alias.name: (node.module or "", alias.name)
+                for node in ast.walk(function.node)
+                if isinstance(node, ast.ImportFrom)
+                for alias in node.names
+            },
+        }
+        for name, module in modules.items()
+        for function in module.functions.values()
+    }
+    used = {
+        key: {
+            names[key][node.id]
+            for node in ast.walk(modules[key[0]].functions[key[1]].node)
+            if isinstance(node, ast.Name) and node.id in names[key]
+        }
+        for key in names
+    }
+    found = {("mendari.alerts", "_post")}
+    while more := {key for key, named in used.items() if named & found} - found:
+        found |= more
+    return found
+
+
+def outside(
+    key: str,
+    handler: str,
+    modules: Mapping[str, Module],
+    writing: Mapping[str, set[str]],
+    sending: set[tuple[str, str]],
+) -> list[str]:
+    """What a command's function says against its being outside: it sends an alert, or it names a
+    store's writer and asks no other deployment by that name (`hub/client.py`)."""
+    module = modules["mendari.cli"]
+    named = calls(module.functions[handler], module)
+    asked = {
+        function.node.name
+        for function in modules["mendari.hub.client"].functions.values()
+        if function.cls is not None
+    }
+    wrong = [f"{key}: it sends an alert"] if ("mendari.cli", handler) in sending else []
+    return wrong + [
+        f"{key}: it names {name}" for name in sorted((named & writing.keys()) - COMMON - asked)
+    ]
+
+
+def test_a_command_that_is_outside_writes_no_store_and_sends_no_alert(
+    modules: dict[str, Module], writing: dict[str, set[str]]
+) -> None:
+    sending, checked = senders(modules), 0
+    alerting = set()
+    for name, handler in commands(cli.build_parser()):
+        key = f"command {name}"
+        if name != "help" and ("mendari.cli", handler) in sending:
+            alerting.add(key)
+        if INVENTORY[key].reason == ELSEWHERE:
+            checked += 1
+            assert outside(key, handler, modules, writing, sending) == []
+    assert checked > 20
+    alerting.remove("command serve")  # its routes send them, each an entry of its own
+    assert alerting == {"command alerts test", "command monitor"}
+    for key in alerting:  # as the routes that send the same
+        assert INVENTORY[key] == INVENTORY["route POST /api/system/alerts/test"], key
+    assert outside("planted", "cmd_monitor", modules, writing, sending) == [
+        "planted: it sends an alert"
+    ]
+    assert outside("planted", "cmd_phi_purge", modules, writing, sending) == [
+        "planted: it names purge"
+    ]
 
 
 def test_a_jobs_read_runs_in_a_read_only_transaction() -> None:

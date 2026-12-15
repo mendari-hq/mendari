@@ -13,7 +13,10 @@ recovery of ADR-0040 owes the operation when the restored copy is older than it.
 - `intent`: a durable intent precedes it, for the `facts` it protects (rows of ADR-0040's table);
 - `invalidated`: every row of its kind is ended by a restore, whichever the copy holds;
 - `derived`: rebuilt from a source that is verified apart, named in `why`;
-- `excluded`: nothing to do, for a `reason` whose meaning the test checks (`REASONS`).
+- `excluded`: nothing to do, for a `reason` (`REASONS`). The test checks each where the code can
+  show it: a command or a route that reads, a command or a module that is outside, a count's table.
+  That a lost record or a lost grant is harmless, and what a shell job or a route that is outside
+  does, is said here and not checked.
 
 Where an operation does several things, its class is the strictest of them: one that can narrow a
 right is an intent even where it can also widen one. A route's class is its own change's: the key a
@@ -50,7 +53,8 @@ REASONS: Final = {
     GRANTS: "it only widens what is allowed: lost, it leaves less allowed or asks a person again",
     LOST: "a record that neither allows nor stops anything: lost with the cut, and counted as loss",
     COUNTS: "a count, a limit or a run's own bookkeeping: it starts again",
-    OUTSIDE: "it writes this machine's files or asks another deployment, whose own routes are here",
+    OUTSIDE: "it changes no store here and sends no alert: it writes this machine's files, reads a "
+    "source, asks a model for an evaluation, or asks another deployment, whose own routes are here",
 }
 
 
@@ -804,6 +808,14 @@ _add(
 )
 _add(
     "command",
+    intent(SPENT),  # each posts to the alert webhook, as its route does
+    """
+    alerts test
+    monitor
+    """,
+)
+_add(
+    "command",
     intent(REVIEWS, SPENT),
     """
     decide
@@ -908,7 +920,6 @@ _add(
     "command",
     excluded(OUTSIDE),
     """
-    alerts test
     archive build
     audit export
     bulk dataset
@@ -923,7 +934,6 @@ _add(
     log export
     log restore-archive
     login
-    monitor
     new
     packet
     pull
