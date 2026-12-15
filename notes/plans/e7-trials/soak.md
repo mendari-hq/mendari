@@ -193,11 +193,15 @@ On 2026-12-15 one five-minute run, on a development machine whose load
 average was 53 to 76 with other builds, sent and answered all 300 offers and
 reconciled 2,230 engine and 215 registry events. Its `checks_ok` was
 **false**: offers left late in three of five minutes (`lag`) and the slowest
-queue read took 634 ms beside the first minute's jobs (`queue_p99`). A quiet machine has
-not been tried, so **no real-time run has passed**. The tests' passing run is
-on a virtual clock that stands still during a request, where neither lag nor
-latency can fail: it shows the mix, the jobs' durable effects, the samples and
-the command's two stages, and no speed.
+queue read took 634 ms beside the first minute's jobs (`queue_p99`). A second run
+that day of revision `19b5fa9f`, with the same options and seed and the load
+average at 41 before and 29 after, ended with `checks_ok` **true**: 300 sent,
+300 answered, the same events reconciled, no resource violation. One pass in
+two on a shared machine settles no latency, and a quiet one has not been tried.
+
+The tests' passing run is on a virtual clock that stands still during a
+request, where neither lag nor latency can fail. It shows the mix, the jobs'
+durable effects, the samples and the command's two stages, and no speed.
 
 ## Evidence still needed
 
