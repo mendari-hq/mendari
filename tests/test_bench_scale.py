@@ -26,6 +26,10 @@ def test_saved_engine_trials_reconcile_across_backends() -> None:
         report = json.loads((folder / f"engine-100k-41-{backend}.json").read_bytes())
         bench.validate_report(report)
         assert report["scope"] == "engineering" and report["backend"] == backend
+        # Kept from before the populated grid, and no evidence of it under the new format.
+        assert report["format"] == bench.SCALE_BEFORE_GRID
+        with pytest.raises(ValueError):
+            bench.validate_report({**report, "format": bench.SCALE_FORMAT, "paths": ["direct"]})
         assert report["recipe"] == {"profile": "engine", "events": 100_000, "seed": 41}
         assert report["fixture"]["checkpoint_events"] == 42_996
         assert report["measurements"]["tail"]["verified_events"] == 57_004
@@ -162,6 +166,69 @@ def test_scale_cli_refuses_inheritance_targets_and_missing_or_invalid_limits(
     output = capsys.readouterr()
     assert not output.out and "DO-NOT-REPEAT" not in output.err
     assert list(clean.iterdir()) == [existing] and existing.read_bytes() == b"untouched"
+
+
+LIMITS = [
+    *("--events", "100000", "--rss-mib", "512", "--scratch-mib", "512"),
+    *("--reserve-mib", "128", "--worker-seconds", "7200"),
+]
+
+
+def test_the_pooled_grid_takes_only_the_two_local_test_containers(
+    clean: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Asked for by name (`--pooled`), the two test containers' settings are read. Without the
+    flag they are refused as ever, and with it every other inherited setting still is."""
+    from tests.support import bench_scale
+
+    asked: list[Any] = []
+
+    def recorded(recipe: Any, backend: str, **settings: Any) -> bench.JSON:
+        assert not any(name.startswith(bench.SETTINGS) for name in os.environ)
+        asked.append(settings["borrowed"])
+        return {"failed": []}
+
+    monkeypatch.setattr(bench, "run", recorded)
+    direct = "postgresql://someone:DO-NOT-REPEAT@127.0.0.1:56432/x?options=-csearch_path%3Dy"
+    pooler = "postgresql://someone:DO-NOT-REPEAT@localhost:56433/x"
+    engine = ["--profile", "engine", "--backend", "postgres", *LIMITS]
+    pooled = [*engine, "--pooled"]
+    remote = "postgresql://someone:DO-NOT-REPEAT@db.example.org:5432/x"
+    for args, given in (
+        (engine, {"MENDARI_TEST_DATABASE_URL": direct, "MENDARI_TEST_POOLER_URL": pooler}),
+        (pooled, {}),
+        (pooled, {"MENDARI_TEST_DATABASE_URL": direct}),
+        (pooled, {"MENDARI_TEST_POOLER_URL": pooler}),
+        (pooled, {"MENDARI_TEST_DATABASE_URL": remote, "MENDARI_TEST_POOLER_URL": pooler}),
+        (pooled, {"MENDARI_TEST_DATABASE_URL": direct, "MENDARI_TEST_POOLER_URL": remote}),
+        (
+            pooled,
+            {
+                "MENDARI_TEST_DATABASE_URL": direct,
+                "MENDARI_TEST_POOLER_URL": pooler,
+                "MENDARI_DATABASE_URL": direct,
+            },
+        ),
+        (["--profile", "engine", "--backend", "sqlite", *LIMITS, "--pooled"], {}),
+        (["--profile", "registry", "--backend", "postgres", *LIMITS, "--pooled"], {}),
+    ):
+        with monkeypatch.context() as patched:
+            for name, value in given.items():
+                patched.setenv(name, value)
+            with pytest.raises(SystemExit) as stop:
+                bench_scale.main(args)
+            assert stop.value.code == 2
+    assert asked == [] and "DO-NOT-REPEAT" not in "".join(capsys.readouterr())
+
+    with monkeypatch.context() as patched:
+        patched.setenv("MENDARI_TEST_DATABASE_URL", direct)
+        patched.setenv("MENDARI_TEST_POOLER_URL", pooler)
+        assert bench_scale.main(pooled) == 0
+    [borrowed] = asked
+    assert borrowed.paths == ("direct", "pooled") and "DO-NOT-REPEAT" not in repr(borrowed)
+    target = borrowed.direct("e7_one")
+    assert target == "postgresql://someone:DO-NOT-REPEAT@127.0.0.1:56432/e7_one?sslmode=disable"
+    assert borrowed.pooled(target) == target.replace(":56432", ":56433")
 
 
 def test_scale_entry_point_has_no_implicit_large_run(clean: Path) -> None:

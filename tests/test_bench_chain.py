@@ -9,7 +9,9 @@ import copy
 import importlib.util
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -397,6 +399,107 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
             # Through a proxy the wire carried what the server counted.
             assert counted.get("wire", counted["decision"]) == counted["decision"]
     assert bench.check(held, copy.deepcopy(held)) == []
+
+
+def keyed(measured: dict[str, Any], per_s: float = 50.0) -> dict[str, Any]:
+    """A measurement taken with `--keyed`: every row with the figures of its keyed decisions."""
+    for kept in measured["rows"]:
+        kept["keyed"] = {"callers": {callers: caller(per_s) for callers in kept["callers"]}}
+        if kept["processes"] == 1:
+            kept["keyed"]["round_trips"] = {"decision": 37, "sessions": 7, "under_lock": 10}
+    return measured
+
+
+def test_keyed_figures_are_held_only_by_a_baseline_that_has_them() -> None:
+    """The keyed figures of a measurement are reported beside a baseline without any (both kept
+    baselines are), however slow or costly they are; a baseline with them holds them as it holds
+    the others, and asks for them."""
+    plain, now = measurement(), keyed(measurement(), per_s=0.1)
+    now["rows"][1]["keyed"]["round_trips"] |= {"under_lock": 99, "wire": 12}
+    assert bench.check(plain, now) == bench.lower(plain, now) == []
+    assert not any("keyed" in line for line in bench.holds(plain, None))
+    for path in (BASELINE, CI_BASELINE):
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        assert not any("keyed" in each for each in kept["rows"])
+        assert bench.check(kept, keyed(copy.deepcopy(kept), per_s=0.1)) == []
+
+    holding = keyed(measurement())
+    assert bench.check(holding, copy.deepcopy(holding)) == []
+    worse = copy.deepcopy(holding)
+    worse["rows"][0]["keyed"]["round_trips"]["decision"] = 38
+    worse["rows"][1]["keyed"]["callers"]["8"]["decisions_per_s"] = 30.0
+    worse["rows"][3]["keyed"]["round_trips"]["wire"] = 36
+    assert bench.check(holding, worse) == [
+        "direct, 0 ms, 1 process(es): keyed, round trips, decision, rose from 37 to 38",
+        "direct, 1 ms, 1 process(es), keyed, 8 caller(s): 30.0 decisions a second, more than 15% "
+        "below the baseline's 50.0",
+        "direct, 5 ms: keyed, the server counted 37 round trips for a decision and the wire "
+        "carried 36",
+    ]
+    assert "direct, 1 ms, 2 proc, keyed, 8 caller(s): held, a fall of 15% passes" in bench.holds(
+        holding, None
+    )
+    assert bench.check(holding, measurement()) == [
+        f"direct, {row['delay_ms']:g} ms, {row['processes']} process(es): keyed, in the baseline "
+        "and not measured"
+        for row in holding["rows"]
+    ]
+
+
+def test_keyed_runs_are_put_together_like_the_others() -> None:
+    taken = []
+    for per_s in (40.0, 44.0, 42.0, 43.0, 41.0):
+        one = keyed(one_run(60.0), per_s)
+        one["rows"] = [bench._median([kept]) for kept in one["rows"]]
+        taken.append(one)
+    merged = bench.merge(taken)
+    bench.held_by(merged, None)
+    got = merged["rows"][2]["keyed"]["callers"]["8"]
+    assert got["decisions_per_s"] == 42.0
+    assert got["decisions_per_s_runs"] == [40.0, 44.0, 42.0, 43.0, 41.0]
+    assert got["tolerance"] == 0.1  # 40 to 44 about 42: its own spread, not the unkeyed one's
+    assert merged["rows"][2]["callers"]["8"]["tolerance"] == bench.MIN_TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["--replays", "3"], ["--keyed", "--replays", "-1"]],
+    ids=["replays-without-keys", "negative"],
+)
+def test_replays_are_of_keyed_requests(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        bench.main(["--sqlite", *arguments])
+    assert stop.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("sent", "replays", "sampled"),
+    [(30, 200, range(30)), (4, 4, range(4)), (30, 3, (0, 10, 20)), (5, 3, (0, 1, 3)), (1, 9, (0,))],
+)
+def test_replays_are_spread_over_the_requests_sent_each_once(
+    monkeypatch: pytest.MonkeyPatch, sent: int, replays: int, sampled: Sequence[int]
+) -> None:
+    again: list[str] = []
+
+    class Caller:
+        def __init__(self, *_: Any) -> None:
+            pass
+
+        def replay(self, name: str, decision_id: str) -> float:
+            assert decision_id == f"decision of {name}"
+            again.append(name)
+            return 0.001
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(bench, "KeyedCaller", Caller)
+    nothing = {"round_trips": 0, "sessions": 0, "statements": []}
+    server = SimpleNamespace(port=1, take=lambda: nothing)
+    setting = SimpleNamespace(key="key", body=b"", counted=False, metered=lambda: 0)
+    names = [(str(n), f"decision of {n}") for n in range(sent)]
+    got = bench._replayed(setting, server, names, replays)
+    assert again == [str(n) for n in sampled] and got["replays"] == len(sampled)
 
 
 def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() -> None:

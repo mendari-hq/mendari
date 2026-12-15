@@ -30,7 +30,7 @@ def cli(tmp_path: Path, *args: str, **settings: str) -> subprocess.CompletedProc
         cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=None if under_coverage() else 120,
+        timeout=None if under_coverage() else 600,  # a stop, not a bound on what it measures
         check=False,
     )
 
@@ -189,6 +189,13 @@ def test_count_commits_rebuild_and_check_each_independent_copy(report: dict[str,
         assert jobs["benchmark"]["replies"] > jobs["benchmark"]["created"] > 0
         assert jobs["benchmark"]["refused"] == 0
         assert jobs["benchmark"]["replies"] == jobs["benchmark"]["offered"]
+        grid = jobs["benchmark"]["grid"]
+        assert report["paths"] == ["direct"]
+        assert set(grid) == {f"direct/0ms/{p}p/{c}c" for p in (1, 2) for c in (1, 8)}
+        made = sum(cell["warmup"] + cell["created"] for cell in grid.values())
+        assert jobs["benchmark"]["verified_events"] == 202 + 2 * (
+            jobs["benchmark"]["created"] + jobs["benchmark"]["warmup"] + made
+        )
         for name in ("queue", "benchmark"):
             for cell in jobs[name]["cells"].values():
                 assert cell["samples"] == len(cell["values_ms"])
@@ -231,10 +238,51 @@ def test_incomplete_reports_are_not_results(report: dict[str, Any]) -> None:
         incorrect["measurements"]["benchmark"]["cells"]["heavy"]["values_ms"][0] = -1
         with pytest.raises(ValueError):
             bench.validate_report(incorrect)
+        for field, value in (
+            ("values_ms", []),
+            ("samples", 7),
+            ("offered", 7),
+            ("completed", 7),
+            ("refused", 1),
+            ("created", 9),
+            ("callers", 1),
+            ("warmup", 0),
+            ("p95_ms", 0.001),
+            ("postgres", {}),
+            ("metered", 0),
+            ("observed_path", "direct"),  # a file has no path to observe
+        ):
+            bad = copy.deepcopy(report)
+            bad["measurements"]["benchmark"]["grid"]["direct/0ms/2p/8c"][field] = value
+            with pytest.raises(ValueError):
+                bench.validate_report(bad)
         wrong = copy.deepcopy(report)
         wrong["measurements"]["purge"]["remaining_inputs"] += 1
         with pytest.raises(ValueError):
             bench.validate_report(wrong)
+
+
+def test_a_report_without_a_build_digest_or_a_grid_cell_is_not_complete(
+    report: dict[str, Any],
+) -> None:
+    for key in bench.DIGESTS:
+        for value in (None, "", "0" * 63):
+            with pytest.raises(ValueError):
+                bench.validate_report({**report, key: value})
+        with pytest.raises(ValueError):
+            bench.validate_report({k: v for k, v in report.items() if k != key})
+    if report["recipe"]["profile"] != "engine":
+        return
+    for label in report["measurements"]["benchmark"]["grid"]:
+        bad = copy.deepcopy(report)
+        bad["measurements"]["benchmark"]["grid"]["extra"] = bad["measurements"]["benchmark"][
+            "grid"
+        ].pop(label)
+        with pytest.raises(ValueError, match="grid cell"):
+            bench.validate_report(bad)
+    for paths in ([], ["pooled"], ["direct", "pooled"]):  # a path claimed and not run
+        with pytest.raises(ValueError):
+            bench.validate_report({**report, "paths": paths})
 
 
 def test_early_introduction_is_still_counted_when_the_last_turn_only_signs() -> None:
@@ -448,6 +496,7 @@ def test_full_checks_account_for_every_note_even_after_an_interruption(
     for name in ("seed", "rebuild", "verify", "queue", "benchmark", "purge", "resume"):
         erased = 12 if name in ("purge", "resume") else 0
         added = jobs[name]["created"] + jobs[name]["warmup"] if name == "benchmark" else 0
+        added += bench.grid_decisions(jobs[name])
         assert jobs[name]["notes"] == {
             "checked": 60 + added - erased,
             "erased": erased,
@@ -528,6 +577,11 @@ def test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery(
         ("measurements", "export", "typescript"),
         ("measurements", "resume", "batches", "inputs", "middle"),
         ("measurements", "purge", "batches", "notes", "rows"),
+        ("measurements", "benchmark", "grid"),
+        ("measurements", "benchmark", "grid", "direct/0ms/1p/8c"),
+        ("measurements", "benchmark", "grid", "direct/0ms/1p/8c", "values_ms"),
+        ("harness_sha256",),
+        ("paths",),
     ):
         bad = copy.deepcopy(sample)
         node = bad
@@ -536,6 +590,11 @@ def test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery(
         del node[path[-1]]
         with pytest.raises(ValueError):
             bench.validate_report(bad)
+    # A report from before the grid says nothing of it, and cannot be made from one with it.
+    before = copy.deepcopy(sample)
+    before["format"] = bench.SCALE_BEFORE_GRID
+    with pytest.raises(ValueError):
+        bench.validate_report(before)
     for name in ("rss_mib", "scratch_mib"):
         over = copy.deepcopy(sample)
         over["limits"][name] = 1
