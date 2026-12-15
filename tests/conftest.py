@@ -47,7 +47,7 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
-from tests.support import suite_parts, writer_pin
+from tests.support import stored_contracts, suite_parts, writer_pin
 
 # The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
 # MENDARI_LOCK_RATCHET is set. And, under a mutant, the report of what pytest says of the session,
@@ -254,18 +254,26 @@ def pytest_testnodedown(node: Any, error: Any) -> None:
     seen = getattr(node, "workeroutput", {}).get("writer_pin")
     if seen:
         writer_pin.merge(seen)
+    stored_contracts.merge(getattr(node, "workeroutput", {}).get("stored_contracts", ()))
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """A worker hands what it saw to the run; the run compares it with the pins and fails when
-    what a writer writes changed under its mark (`tests/support/writer_pin.py`)."""
+    what a writer writes changed under its mark (`tests/support/writer_pin.py`), or an event or a
+    record breaks its schema (`tests/support/stored_contracts.py`), which each process checks of
+    what it wrote."""
     config = session.config
     if hasattr(config, "workerinput"):
         config.workeroutput["writer_pin"] = writer_pin.seen_as_json()  # type: ignore[attr-defined]
+        config.workeroutput["stored_contracts"] = stored_contracts.verdict(  # type: ignore[attr-defined]
+            writer_pin.mark_versions()
+        )
         return
     with tempfile.TemporaryDirectory() as folder:
         failed, lines = writer_pin.finish(config, int(exitstatus), Path(folder))
+    broken = stored_contracts.finish(writer_pin.mark_versions())
+    failed, lines = failed or bool(broken), [*lines, *broken]
     reporter = config.pluginmanager.get_plugin("terminalreporter")
     for line in lines:
         if reporter is not None:

@@ -1,0 +1,79 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:input.read:1",
+ "title": "Engine event input.read, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "input.read",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "input.read"
+  },
+  "subject": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "org",
+    "reader"
+   ],
+   "properties": {
+    "notes": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+     },
+     "minItems": 1
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "reader": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    }
+   }
+  }
+ }
+}

@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -307,7 +308,7 @@ def test_only_caller_routes_enable_installed_and_promoted_decisions(
             monkeypatch.setattr(security_log, "request_route", lambda route=route: route)
             with tenancy.acting_for("ordinary"):
                 installed = service.decision_for(built.id)
-                promoted = service.store_decision(built, "trial", True)
+                promoted = service.store_decision(built, str(uuid4()), True)
                 results = [engine(REFILL) for engine in (installed, promoted)]
                 assert active[-4:] == [route in DECIDES] * 4
                 if route in DECIDES:

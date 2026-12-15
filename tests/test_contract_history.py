@@ -17,6 +17,7 @@ import pytest
 from scripts import check_contracts as check
 from scripts import contract_snapshot as snapshot
 
+from tests.support.http_inclusion import fold
 from tests.support.older import RELEASES
 
 HERE = Path(__file__).parent / "contracts"
@@ -127,7 +128,8 @@ def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
 
 
 def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
-    candidate: dict[str, Any] = snapshot.candidate()
+    documents: dict[str, Any] = {}
+    candidate: dict[str, Any] = snapshot.candidate(documents)
     saved = check.release(RELEASE)
     assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
     assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
@@ -164,7 +166,7 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     # A second, standard-library-only process compares files. No candidate
     # interpreter, test imports or release installation are needed in this mode.
     folder = tmp_path / "candidate"
-    snapshot.write(folder, candidate)
+    snapshot.write(folder, {**candidate, "openapi": fold(documents)})
     command = [sys.executable, "-I", "-S", check.__file__, "--compare", str(folder)]
     clean = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=15)
     assert clean.returncode == 0

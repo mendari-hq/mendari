@@ -21,6 +21,13 @@ lists the acceptance checks. A release proves only the work its checks cover.
   acceptance key matches the shipped key. The engine log needs sign-in, so its
   first signed head has not yet been independently checked here.
 
+- 0.5.1 (`v0.5.1` on `f5a3b8fc`, release run 49236445154, its `verify-release` job included)
+  is on PyPI since 2026-12-14. It ships E6's compatible reader, layout recognition and the
+  activation controller. It ships only a two-test trial of the fixture hook, so its own suite
+  cannot run on the expanded layout: the whole-suite hook needs a later release before any `/6`
+  writer (ADR-0040, "Proof and rollback"). What the hosted service runs was not checked
+  for this entry. The section below describes the work as it stood before that release.
+
 ## Local integration
 
 The production baseline remains 0.5.0. The compatible reader keeps

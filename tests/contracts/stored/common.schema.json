@@ -1,0 +1,258 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:common:1",
+ "title": "What the stored record and the chained events share",
+ "$defs": {
+  "action_reason": {
+   "enum": [
+    "agent_changed",
+    "automated",
+    "awaiting_review",
+    "composite_member",
+    "confirmed",
+    "decision_blocked",
+    "earlier_refusal",
+    "invalid_arguments",
+    "no_recommendation",
+    "no_reviewer",
+    "not_automated",
+    "not_named",
+    "overridden",
+    "review_closed",
+    "reviewer_denied",
+    "undeclared",
+    "with_decision"
+   ]
+  },
+  "agent_id": {
+   "type": "string",
+   "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+  },
+  "client_key": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kid",
+    "kty",
+    "thumbprint"
+   ],
+   "properties": {
+    "kid": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "kty": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "thumbprint": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{43}$"
+    }
+   }
+  },
+  "count": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "decision_id": {
+   "description": "A decision's id: the UUID the engine gives it, or the name a library caller gave a decision it recorded itself.",
+   "type": "string",
+   "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+  },
+  "digest": {
+   "description": "A SHA-256 that names its algorithm.",
+   "type": "string",
+   "pattern": "^sha256:[0-9a-f]{64}$"
+  },
+  "disposition": {
+   "enum": [
+    "blocked",
+    "denied",
+    "held",
+    "released"
+   ]
+  },
+  "effect": {
+   "enum": [
+    "contact",
+    "draft",
+    "order",
+    "read",
+    "write",
+    null
+   ]
+  },
+  "hash": {
+   "description": "A SHA-256, in hexadecimal.",
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "instant": {
+   "description": "An instant as its caller wrote it, with or without an offset.",
+   "type": "string",
+   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$"
+  },
+  "key_name": {
+   "description": "A PHI or input hash key's public name.",
+   "type": "string",
+   "pattern": "^[0-9a-f]{16}$"
+  },
+  "keyed_digest": {
+   "description": "A digest, or an HMAC that names the input hash key it is under.",
+   "type": "string",
+   "pattern": "^(sha256|hmac-sha256:[0-9a-f]{16}):[0-9a-f]{64}$"
+  },
+  "namespace": {
+   "type": "string",
+   "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+  },
+  "note_ref": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "sha256"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+    },
+    "sha256": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+    }
+   },
+   "description": "A kept text's commitment: its id, and the hash of it under a salt kept with it."
+  },
+  "organization": {
+   "description": "An organization's name in the row: the empty one is bound as itself.",
+   "type": "string"
+  },
+  "origin": {
+   "description": "An endpoint's scheme, host and port, never its path.",
+   "type": "string",
+   "pattern": "^https?://[^/?#@\\s]+$"
+  },
+  "outcome": {
+   "enum": [
+    "ABSTAIN",
+    "AUTO",
+    "BLOCK",
+    "HUMAN_REVIEW"
+   ]
+  },
+  "publisher_key": {
+   "type": "string",
+   "pattern": "^ed25519:[0-9a-f]{16}$"
+  },
+  "risk_level": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 4
+  },
+  "role": {
+   "enum": [
+    "admin",
+    "agent_author",
+    "governance",
+    "labeller",
+    "registry_reviewer",
+    "reviewer",
+    "service",
+    "viewer"
+   ]
+  },
+  "severity": {
+   "enum": [
+    "critical",
+    "high",
+    "low",
+    "medium"
+   ]
+  },
+  "short_id": {
+   "description": "Eight random bytes, in hexadecimal.",
+   "type": "string",
+   "pattern": "^[0-9a-f]{16}$"
+  },
+  "text": {
+   "description": "A string that says something: a name, a label, who acted.",
+   "type": "string",
+   "minLength": 1
+  },
+  "time": {
+   "description": "An instant in UTC, as Mendari's clock writes it.",
+   "type": "string",
+   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{3,6})?\\+00:00$"
+  },
+  "unreadable": {
+   "description": "How many reads failed, by Mendari's own reason.",
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "cap": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "http_status": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "network": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "not_fetched": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "not_json": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "not_r4": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "off_server": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "operation_outcome": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "timeout": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "too_large": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "unauthorized": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "undecodable": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "unsupported_type": {
+     "type": "integer",
+     "minimum": 1
+    }
+   }
+  },
+  "user_id": {
+   "type": "string",
+   "pattern": "^user:[0-9a-f]{16}$"
+  },
+  "uuid": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  },
+  "version": {
+   "type": "string",
+   "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+  }
+ }
+}

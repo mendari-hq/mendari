@@ -1,0 +1,125 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:registry:agent.yanked:1",
+ "title": "Registry event agent.yanked before the log bridge: a private record",
+ "x-mendari": {
+  "store": "registry",
+  "kind": "agent.yanked",
+  "revision": 1,
+  "marks": [
+   2,
+   3
+  ],
+  "equal": {
+   "subject": "{agent}@{version}",
+   "row.key": "{agent}@{version}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "registry"
+  },
+  "event": {
+   "const": "agent.yanked"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}@[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "agent",
+    "archive_sha256",
+    "by",
+    "digest",
+    "key_id",
+    "reason",
+    "row",
+    "severity",
+    "signer",
+    "version"
+   ],
+   "properties": {
+    "agent": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/agent_id"
+    },
+    "archive_sha256": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+    },
+    "by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "digest": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+    },
+    "key_id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/publisher_key"
+    },
+    "reason": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "row": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "key",
+      "kind",
+      "sha256"
+     ],
+     "properties": {
+      "key": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "kind": {
+       "const": "yanks"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      }
+     }
+    },
+    "severity": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/severity"
+    },
+    "signer": {
+     "enum": [
+      "publisher",
+      "registry"
+     ]
+    },
+    "version": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/version"
+    }
+   }
+  }
+ }
+}

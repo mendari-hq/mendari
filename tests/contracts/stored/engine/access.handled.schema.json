@@ -1,0 +1,88 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:access.handled:1",
+ "title": "Engine event access.handled, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "access.handled",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "access:{id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "access.handled"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^access:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "handled_by",
+    "id",
+    "org",
+    "outcome"
+   ],
+   "properties": {
+    "handled_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "outcome": {
+     "enum": [
+      "granted",
+      "joined",
+      "refused"
+     ]
+    }
+   }
+  }
+ }
+}

@@ -212,7 +212,7 @@ def test_current_permission_principal_org_and_browser_pin(
         encrypted_store(db_target) as store,
     ):
         ids = set()
-        for sub, org in (("one", "a"), ("two", "a"), ("one", "b")):
+        for sub, org in (("one", "org-a"), ("two", "org-a"), ("one", "org-b")):
             headers = {**KEY, **member(store, sub=sub, org=org, roles=["admin"])}
             first = app.post(EVALS, json=BODY, headers=headers)
             assert first.status_code == 200, first.text
@@ -221,16 +221,16 @@ def test_current_permission_principal_org_and_browser_pin(
             assert same.json() == {**first.json(), "replay": REPLAY}
         assert len(ids) == len(rows(store)) == 3
         with Client(
-            HTTPS, session_cookie=headers["cookie"], organization="b", transport=Dropping(app)
+            HTTPS, session_cookie=headers["cookie"], organization="org-b", transport=Dropping(app)
         ) as caller:
             answer = caller.evaluate(AGENT, "examples", limit=2, key=KEY["Idempotency-Key"])
             assert answer.replayed and answer.body == same.json()
         wrong = app.post(EVALS, json=BODY, headers={**headers, "X-Mendari-Principal": "other"})
         assert wrong.status_code == 409 and "retry-after" not in wrong.headers
-        membership = store.membership_in_force(person_id("https://idp.example.org", "one"), "b")
+        membership = store.membership_in_force(person_id("https://idp.example.org", "one"), "org-b")
         assert membership
-        member(store, sub="remaining-admin", org="b", roles=["admin"])
-        store.set_membership_roles(membership["id"], ["viewer"], org="b", changed_by="test")
+        member(store, sub="remaining-admin", org="org-b", roles=["admin"])
+        store.set_membership_roles(membership["id"], ["viewer"], org="org-b", changed_by="test")
         assert app.post(EVALS, json=BODY, headers=headers).status_code == 403
         nobody = {**KEY, **member(store, sub="none", org=None)}
         assert app.post(EVALS, json=BODY, headers=nobody).status_code == 403

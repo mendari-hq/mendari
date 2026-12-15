@@ -1,0 +1,98 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:key.rotated:1",
+ "title": "Engine event key.rotated, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "key.rotated",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "key:{id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "key.rotated"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^key:[0-9a-f]{12}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "expires_at",
+    "expires_at_before",
+    "id",
+    "org",
+    "overlap_hours",
+    "replaced_by",
+    "rotated_by"
+   ],
+   "properties": {
+    "expires_at": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "expires_at_before": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "id": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{12}$"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "overlap_hours": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "replaced_by": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{12}$"
+    },
+    "rotated_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    }
+   }
+  }
+ }
+}

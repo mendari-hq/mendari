@@ -14,6 +14,7 @@ import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -115,7 +116,7 @@ def every_writer(store: AuditStore, agent: Agent, org: str | None) -> dict[str, 
         agent_digest = store.decision_agent(automated.id)
         assert agent_digest is not None
         begun = proposing.start_action(  # `action.started`
-            automated.id, contact.id, digest=agent_digest[1], runner="r-1", start_id=f"s-{org}"
+            automated.id, contact.id, digest=agent_digest[1], runner="r-1", start_id=str(uuid4())
         )
         store.record_receipt(  # `action.effected`
             automated.id,
@@ -124,7 +125,7 @@ def every_writer(store: AuditStore, agent: Agent, org: str | None) -> dict[str, 
             outcome="done",
             reporter="r-1",
             administrator=False,
-            receipt_id=f"e-{org}",
+            receipt_id=str(uuid4()),
         )
         writing = Decision.from_path(WRITING, store=store, hold_source=lambda _: "a drill")
         written = writing(message(WRITTEN)).id  # `output.held`, with the answer
@@ -142,7 +143,7 @@ def every_writer(store: AuditStore, agent: Agent, org: str | None) -> dict[str, 
         store.resolve_review(third, final_label="nurse", reviewer="rn-1", note="a note")
         approval = store.approve_automation(
             agent_id=TRIAGE,
-            agent_digest="d" * 64,
+            agent_digest="sha256:" + "d" * 64,
             risk_level=2,
             approver="cmo",
             reference="ticket-1",
@@ -255,7 +256,7 @@ def _client(store: AuditStore, _: Agent) -> str:
 def _approval(store: AuditStore, _: Agent) -> str:
     made = store.approve_automation(
         agent_id=TRIAGE,
-        agent_digest="d" * 64,
+        agent_digest="sha256:" + "d" * 64,
         risk_level=2,
         approver="cmo",
         reference="ticket-1",
@@ -267,7 +268,7 @@ def _approval(store: AuditStore, _: Agent) -> str:
 def _registry_approval(store: AuditStore, _: Agent) -> str:
     made = store.approve_registry_agent(
         agent_id="someone/pulled",
-        agent_digest="d" * 64,
+        agent_digest="sha256:" + "d" * 64,
         registry="x",
         approver="cmo",
         reference="r",

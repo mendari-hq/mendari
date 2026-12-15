@@ -278,7 +278,7 @@ def _inventories(folder: Path) -> Document:
     return data
 
 
-def _run(folder: Path, *, historical: bool) -> Document:
+def _run(folder: Path, documents: Document, *, historical: bool) -> Document:
     from mendari.core import clock, ids
 
     with (
@@ -299,7 +299,7 @@ def _run(folder: Path, *, historical: bool) -> Document:
             path = Path(__file__).with_name("contract_counterexamples.py")
             result["historical"] = runpy.run_path(str(path))["observe"](folder)
     http = runpy.run_path(str(Path(__file__).with_name("contract_http.py")))["observe"]
-    return {**result, "http": http(folder)}
+    return {**result, "http": http(folder, documents)}
 
 
 def main() -> None:
@@ -330,15 +330,18 @@ def main() -> None:
         else origin != tree / "src" / "mendari"
     ):
         raise ValueError("wrong Mendari import")
-    output = _canonical(_run(folder, historical=mode != "candidate"))
+    documents: Document = {}
+    output = _canonical(_run(folder, documents, historical=mode != "candidate"))
+    openapi = _canonical(documents)
     for name, module in tuple(sys.modules.items()):
         if name.startswith(("mendari.", "tests.")) and getattr(module, "__file__", None):
             wanted = origin if name.startswith("mendari.") else tree / "tests"
             if not Path(str(module.__file__)).resolve().is_relative_to(wanted):
                 raise ValueError("mixed source imports")
-    if len(output) > LIMIT:
+    if len(output) > LIMIT or len(openapi) > 8 * LIMIT:
         raise ValueError("oversize contract observation")
     (folder / "observed.json").write_bytes(output)
+    (folder / "openapi.json").write_bytes(openapi)
 
 
 if __name__ == "__main__":
