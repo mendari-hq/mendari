@@ -22,6 +22,7 @@
     {"run": 47234614378, "date": "2026-12-04", "commit": "b7595af8", "mutants": 2129, "job_seconds": 552, "mutmut_seconds": 509, "check_seconds": 32, "test_seconds": 682, "stopped": 0},
     {"run": 47236574004, "date": "2026-12-04", "commit": "a0171d20", "mutants": 2134, "job_seconds": 624, "mutmut_seconds": 572, "check_seconds": 36, "test_seconds": 668, "stopped": 0},
     {"run": 48488905768, "date": "2026-12-10", "commit": "fd37dadf", "mutants": 5306, "job_seconds": 1262, "mutmut_seconds": 1178, "check_seconds": 72, "test_seconds": 1191, "stopped": 0, "note": "the run's first attempt, whose job this is: the first with the log's verifier (log_format.py)"},
-    {"run": 48492519917, "date": "2026-12-10", "commit": "9ab67fb9", "mutants": 5306, "job_seconds": 921, "mutmut_seconds": 850, "check_seconds": 57, "test_seconds": 1195, "stopped": 0}
+    {"run": 48492519917, "date": "2026-12-10", "commit": "9ab67fb9", "mutants": 5306, "job_seconds": 921, "mutmut_seconds": 850, "check_seconds": 57, "test_seconds": 1195, "stopped": 0},
+    {"run": 49465705498, "date": "2026-12-15", "commit": "c5971dff", "mutants": 8434, "job_seconds": 1410, "mutmut_seconds": 1287, "check_seconds": 101, "test_seconds": 2407, "stopped": 0}
   ]
 }
