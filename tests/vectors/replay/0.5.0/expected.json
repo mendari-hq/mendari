@@ -1,0 +1,28 @@
+{
+  "cases": {
+    "auto": {
+      "exit": 2,
+      "record_sha256": "d3de5d93e93e9381c5037e5bda31abb04173bc541d4c662d4f055c5a5091cfaa",
+      "status": "legacy"
+    },
+    "legacy-with-member": {
+      "exit": 2,
+      "status": "invalid"
+    },
+    "refused": {
+      "exit": 2,
+      "record_sha256": "77584e26842d3a4b108aeee125cf91d16fe0a2ae18393b33d194f27f88c4726b",
+      "status": "legacy"
+    },
+    "review": {
+      "exit": 2,
+      "record_sha256": "c49dcd914bd5e9782f8eff9730894a3bad2cdebb35343d4a3e4e87a1bec9fef9",
+      "status": "legacy"
+    },
+    "shadow": {
+      "exit": 2,
+      "record_sha256": "779e0cd7ba6bf42a05ea75d05678d974f688941da211ee44babef9d7233ac6c1",
+      "status": "legacy"
+    }
+  }
+}

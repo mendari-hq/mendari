@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`audit verify`, `audit export`, `feedback export` and `monitor` open the server's database
-read-only (LP-15): a mistyped --db is one line and exit 1, never a new empty database that
-"verifies"; another application's database is refused, untouched; and the server's database is
-left exactly as it was (a pre-release one is refused: tests/test_schema_baseline.py)."""
+"""`audit verify`, `audit export`, `feedback export`, `monitor` and `system outstanding` open
+the server's database read-only (LP-15): a mistyped --db is one line and exit 1, never a new
+empty database that "verifies"; another application's database is refused, untouched; and the
+server's database is left exactly as it was (a pre-release one is refused:
+tests/test_schema_baseline.py)."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ COMMANDS = {
     "audit export": ["audit", "export"],
     "feedback export": ["feedback", "export", AGENT, "--out", "{out}"],
     "monitor": ["monitor", "--agent", AGENT],
+    "system outstanding": ["system", "outstanding"],
 }
 
 

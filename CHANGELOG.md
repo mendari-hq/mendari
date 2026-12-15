@@ -8,6 +8,22 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Outstanding work before a cutover.** `mendari system outstanding` lists,
+  read-only and by id, what to reconcile before a retry-protocol cutover or
+  after a rollback's restore: unanswered requests, actions with no receipt,
+  claimed jobs and temporary uploads. `--strict` exits 3 when anything is
+  outstanding, 1 on an error. The site wrapper prints the command with its
+  retry advice. See
+  [upgrades](docs/operations/upgrades.md#listing-what-is-outstanding).
+- **Replay scan of a store.** `mendari audit replay --db DB --org ORG` (or
+  `--all-orgs`) reads each decision's stored record without writing anything.
+  It checks the bytes against the digest the decision's creation event chained
+  and against a verified chain prefix up to a pinned end. A broken chain, or a
+  decision whose row and event name different organizations, is reported in the
+  summary and the scan exits 2. Records written by this release and earlier are
+  counted as `legacy`, and the scan exits 2. A stopped scan resumes with
+  `--resume` and `--end`. See
+  [offline policy replay](docs/spec/replay.md#scanning-a-store).
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.

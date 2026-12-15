@@ -201,6 +201,7 @@ OWN: tuple[str, ...] = (
     "hub/admin_keys.py",  # the middleware's typed claim and the database clock
     "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
     "core/upload_lease.py",  # generated upload IDs and server-owned lease rows
+    "core/outstanding.py",  # the stores' own rows, read for the operator: ids and counts
     "server/evaluation_replay.py",  # stored key bindings and the chosen evaluation configuration
     "server/cds_cards.py",  # reconstruct cards from stored decisions and ordered references
     "core/audit/__init__.py",
@@ -223,6 +224,9 @@ OWN: tuple[str, ...] = (
     "core/audit/_order.py",
     # a replay (ADR-0037): the store's own record, events and notes, rebuilt as first answered
     "core/audit/_replay.py",
+    # a replay scan (ADR-0040): the store's own rows, hashed against the chain, then handed to
+    # the fuzzed offline reader (`core/replay.py`)
+    "core/audit/_replay_scan.py",
     "core/audit/_reports.py",
     "core/audit/_retention.py",
     "core/audit/_review.py",

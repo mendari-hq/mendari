@@ -1,9 +1,9 @@
 # Offline policy replay
 
 Use replay to check a policy judgment from the facts the engine used. The
-reader works on a local file or standard input. It does not run an agent,
-open a database, contact a provider or authorize an action. Mendari remains
-in research preview.
+reader works on a local file or standard input, or scans a store read-only.
+It does not run an agent, contact a provider or authorize an action. Mendari
+remains in research preview.
 
 The current bridge reads synthetic examples of the proposed format.
 Released decisions do not contain these facts. A rounded answer can fall on
@@ -60,6 +60,64 @@ that these facts produce that judgment. To establish the origin of the facts,
 verify the original record bytes against the digest committed by the decision
 event and verify its inclusion under an independently held signed head. Later
 action events need their own evidence. See [the log specification](log.md).
+
+## Scanning a store
+
+```sh
+mendari audit replay --db var/mendari.db --org ORG
+mendari audit replay --db var/mendari.db --all-orgs --candidate
+mendari audit replay --db var/mendari.db --org ORG --end HASH --resume POSITION
+```
+
+A scan reads one organization's decisions or, with an explicit `--all-orgs`,
+every organization's. It opens the store as `mendari audit verify` does. It
+writes no row, setting, mark or chained event. It opens no note or sealed input
+and contacts no provider. A store an earlier release wrote, not yet migrated,
+is refused with `refused: not_migrated`.
+
+The scan selects each decision by joining its row to its `decision.created`
+event. For `--org`, both the row and the event's payload must name that
+organization. A decision that only one of them gives to the organization is
+not listed. The summary counts it as `mismatched` and the scan exits 2. With
+`--all-orgs`, a row whose organization differs from its event's is `invalid`
+with evidence `organization`. The scan pins the end of the chain when it
+starts, or takes the hash given with `--end`. Rows are read in chain order up
+to that end, at most 128 rows or 8 MiB of records per page. Each record is
+read alone in byte ranges and hashed as it is read. A record over 32 MiB is
+not read.
+
+Before a row reaches the reader, the scan recomputes every chain link from the
+start to the end and the SHA-256 of the stored bytes. The bytes must match
+`record_sha256` in the decision's creation event, and the event must come
+before any break in the chain. Only then does the reader check the record,
+with `authenticated: true`. Otherwise the row is `invalid`, with `evidence`
+naming the failed check: `chain`, `digest`, `missing`, `organization` or
+`size`. `authenticated` is relative to the pinned end. To anchor it
+independently, give `--end` the head of a signed checkpoint verified with
+`mendari audit verify --against`.
+
+Each row prints its decision UUID and the closed fields of a detached check.
+The summary adds `authenticated`, the pinned `end` and the last `position`
+checked. When a chain link up to the end does not hold, `broken_at` gives the
+place of the first one and the scan exits 2. This is so for `--org` even when
+the event is another organization's or no row follows it. Records written
+before the replay member existed are `legacy`. Such a scan reports the number
+of decisions without replayable facts and exits 2. `--budget N` stops after N
+decisions. A scan that stops early sets `incomplete`, and `stopped` says why:
+
+- `budget`: it checked the number of decisions asked for.
+- `snapshot`: the store was busy or the connection was lost.
+- `database`: the database failed in a way that running again does not cure,
+  such as a damaged file. `error` is the database's own code for it. Check the
+  store with `mendari audit verify`.
+
+After `budget` or `snapshot`, run the scan again with `--end` and `--resume`
+set to the reported values. Each run's counts cover only what that run
+checked. If `position` is null, nothing was checked, so start again without
+`--resume`. The end must still be in the chain and the position must come
+before it, or the scan reports `refused: end` or `refused: position`.
+Decisions recorded after the pinned end are not part of the scan. Exit codes
+are as for files. An empty scan exits 2.
 
 ## Member format
 

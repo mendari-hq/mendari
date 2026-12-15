@@ -31,8 +31,15 @@ The [completion checklist](../notes/plans/engineering-completion.md) tracks curr
 acceptance gaps. E5 phases 4 and 5 cover the registry log and verification at scale.
 The owner selected AWS S3 Object Lock for the hosted archive and Neon for the app.
 Keep ADR-0033's group commit conditional on the measured trigger and the trust-core
-methods separate. The unfinished retry routes and tenant-interference check remain
-open even though the earlier implementation batches shipped.
+methods separate. The tenant-interference check remains open even though the earlier
+implementation batches shipped.
+
+**State on 2026-12-14.** Every mutating route is keyed (none `pending` in
+`server/idempotency.py`), the CDS hook derives its key from `hookInstance`, and the detached
+replay command is on `main` (#477 to #479). The "Still to hold" column of
+`docs/engineering-standard.md` lists what is open (10 of 15 statements). Each schema change
+still to come (persisted replay inputs, the rows the database refuses, row-level security)
+waits for the released E6 bridge before any `/6` write.
 
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
@@ -208,9 +215,10 @@ automated.
   - [x] Liveness on a route of its own.
   - [x] A stop: the compose file's time, not ready, deadlines in flight clamped
     (`tests/test_stop.py`).
-  - [ ] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
+  - [x] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
     the readers' connections in turn until the database ends the holder (15 s): reads waited
-    up to 10 s, readiness failed three times. Bounded, not yet apart.
+    up to 10 s, readiness failed three times. Bounded, not yet apart. Closed by ADR-0036 (a
+    pool of their own for counters, `MENDARI_DB_COUNTERS`), held by `tests/test_counter_isolation.py`.
   - [x] Unexplained, seen once, not seen again in CI or the reviews: one full Postgres run of
     four hung at its end in
     `tests/test_two_organizations.py::test_every_route_called_as_two_organizations_shows_neither_the_others_data[memberships-postgres]`
