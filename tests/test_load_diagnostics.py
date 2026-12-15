@@ -457,10 +457,12 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
     planned: list[tuple[str, job.Schedule]] = []
     ids: set[str] = set()
     limits = {"threads": 40, "total": 12, "per_org": 6}
+    quiet: dict[str, Any] = {"pauses": [], "late": [], "collections": {}}
     taken = {
         "sessions": {"queued": [], "held": []},
         "connections": {"most_total": 0, "most": {}, "pools": {}},
         "limits": limits,
+        "stalls": quiet,
     }
     run = SimpleNamespace(
         ports=[1],
@@ -491,6 +493,7 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
             assert kwargs["diagnostics"] == run.diagnostics
             planned.append((org, schedule))
             self.answers = []
+            self.stalls = [quiet]
             for i, due in enumerate(job.due_times(schedule, ends)):
                 decision = None if org == X else f"{org}-{i}"
                 if decision:
@@ -558,6 +561,9 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
         assert (
             trial["phases"]["overload"][job.LOAD_ORG]["offered_per_s"] == 2 * ordinary["capacity"]
         )
+    if part == "overload":  # a trial times its own requests, the ordinary run its stalls
+        assert diagnostic.pop("stalls") is None
+        assert ordinary.pop("stalls")["late_refusals"] == {"causes": {}, "latest": []}
     assert diagnostic == ordinary
 
 
