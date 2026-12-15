@@ -28,6 +28,7 @@ from tests.test_site_upgrade import (
 
 pytestmark = posix
 
+NEXT = "registry.example/mendari:next@sha256:" + "d" * 64
 FORWARD = ("upgrade", "--image", CURRENT)
 RESUME = ("upgrade", "--resume")
 STOP = "stop proxy jobs engine"
@@ -502,6 +503,99 @@ def test_the_running_engine_must_be_the_release_that_preflight_checked(tmp_path:
         assert refused.returncode == 1 and "running" in refused.stderr
         no_switch(site)
         assert not site.made()
+
+
+def test_an_upgrade_in_place_cut_before_its_start_is_finished_by_running_it_again(
+    tmp_path: Path,
+) -> None:
+    """Killed once .env names the new version and before it was started: the one before still
+    serves, nothing is pending, and both read each other's records."""
+    site = Site(
+        tmp_path, image=OTHER, previous=CURRENT, marks="5.0", writers=WRITERS, serving_image=CURRENT
+    )
+    ran = site.run("upgrade", "--image", OTHER)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert f"{OTHER} is recorded, and {CURRENT} still serves: starting the one recorded." in (
+        ran.stdout
+    )
+    assert len([line for line in site.lines() if re.search(STARTS, line)]) == 1
+    assert not [line for line in site.lines() if "backup" in line or SWITCH in line]
+    again = site.run("upgrade", "--image", OTHER)
+    assert again.returncode == 0 and "Nothing to do" in again.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("upgrade", "--image", OTHER, "--check"), ("upgrade", "--image", NEXT), ("rollback",)],
+)
+def test_a_switch_cut_before_its_start_names_the_start_that_finishes_it(
+    tmp_path: Path, command: tuple[str, ...]
+) -> None:
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        previous=CURRENT,
+        marks="5.0",
+        writers={**WRITERS, NEXT: "5.4"},
+        serving_image=CURRENT,
+    )
+    refused = site.run(*command)
+    assert refused.returncode == 1
+    assert f"{OTHER} is recorded, and {CURRENT} still serves" in refused.stderr
+    assert "./mendari-site start" in refused.stderr and "Nothing was changed" in refused.stderr
+    no_switch(site)
+    assert site.run("start").returncode == 0
+    assert "Nothing to do" in site.run("upgrade", "--image", OTHER).stdout
+
+
+def test_a_rollback_in_place_cut_before_its_start_is_finished_by_start(tmp_path: Path) -> None:
+    """Run again it would be the way back to the newer version, so it names `start` instead."""
+    cut = {"when": "-T migrate", "status": 1}
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        previous=CURRENT,
+        marks="5.0",
+        writers=WRITERS,
+        serving_image=OTHER,
+        rules=[cut],
+    )
+    assert site.run("rollback").returncode == 1
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT
+    site_state(site, calls=[], rules=[])
+    refused = site.run("rollback")
+    assert refused.returncode == 1 and "./mendari-site start" in refused.stderr
+    assert f"{CURRENT} is recorded, and {OTHER} still serves" in refused.stderr
+    no_switch(site)
+    assert site.run("start").returncode == 0
+    assert "Nothing to do" in site.run("upgrade", "--image", CURRENT).stdout
+
+
+@pytest.mark.parametrize(
+    "fault", ["older-retries", "unknown-image", "recorded-marks", "previous-marks"]
+)
+def test_no_other_running_engine_is_replaced_by_running_the_upgrade_again(
+    tmp_path: Path, fault: str
+) -> None:
+    """Each case differs from the cut that is finished above in one thing only."""
+    older = fault == "older-retries"
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        previous=PREVIOUS if older else CURRENT,
+        # The registry's mark: the recorded image writes /5 and the one before it /4.
+        marks={"recorded-marks": "5.4", "previous-marks": "5.5"}.get(fault, "5.0"),
+        writers={**WRITERS, OTHER: "5.5"} if fault.endswith("-marks") else WRITERS,
+        versions={OTHER: "0.5.1"},
+        serving_image=CURRENT if fault.endswith("-marks") else PREVIOUS,
+    )
+    refused = site.run("upgrade", "--image", OTHER)
+    assert refused.returncode == 1 and "does not match the recorded image" in refused.stderr
+    for command in (("upgrade", "--image", OTHER, "--check"), ("rollback",)):
+        refused = site.run(*command)
+        assert refused.returncode == 1 and "could not be matched" in refused.stderr
+        assert "./mendari-site start" not in refused.stderr
+    no_switch(site)
 
 
 @pytest.mark.parametrize("fault", ["wrong-image", "unready"])

@@ -31,6 +31,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.
+- **An interrupted upgrade in place finishes when run again.** Killed after
+  `.env` named the new image and before it started, `./mendari-site upgrade`
+  refused to go on while the image before still served. Run again, it now
+  starts the recorded image, when that one opens both stores and the two
+  share one retry protocol. In that state `upgrade --check` and `rollback`
+  still refuse, and now name `./mendari-site start`, which finishes it.
 
 ## 0.5.1
 
