@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Trial B, head maintenance only. Use on an empty tests.conftest.db_target."""
+"""Trial B, head maintenance only. Use on an empty database of the test's own (a SQLite file,
+a Postgres schema, or a Postgres database served through a transaction-mode pooler)."""
 
 from __future__ import annotations
 
@@ -136,7 +137,9 @@ class Writer:
     def __init__(self, target: str) -> None:
         self.pg = postgres(target)
         self.conn = (
-            psycopg.connect(target, autocommit=True)
+            # As every product connection: a pooler may serve each transaction elsewhere, where a
+            # statement prepared before does not exist.
+            psycopg.connect(target, autocommit=True, prepare_threshold=None)
             if self.pg
             else sqlite3.connect(target, isolation_level=None)
         )
@@ -187,6 +190,26 @@ class Writer:
         self.held = store == "engine" and head[4] not in (None, "automation.lifted")
         self.claimant = head[5] if store == "engine" else None
         return head[0], bool(head[3])
+
+    def head_updates(self) -> int:
+        """Updates of the heads on this backend, the open transaction's included (Postgres).
+
+        A pooled backend may still hold counts of an earlier client's transaction which it has
+        not reported yet, so only the difference within one transaction is this writer's."""
+        return int(
+            self.execute(
+                "SELECT n_tup_upd FROM pg_stat_xact_user_tables WHERE relid = 'e7_heads'::regclass"
+            ).fetchone()[0]
+        )
+
+    def backend(self) -> int:
+        return int(self.execute("SELECT pg_backend_pid()").fetchone()[0])
+
+    def send(self, store: str, key: str, rows: list[Row]) -> None:
+        """The ordered insert and COMMIT in one trip, as `request` sends them."""
+        with self._pipeline():
+            self.insert(store, key, rows)
+            self.execute("COMMIT")
 
     def insert(
         self, store: str, key: str, rows: list[Row], *, allow: bool = True, metered: bool = False

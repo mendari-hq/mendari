@@ -5,19 +5,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
 
 from mendari.hub import publications
 from mendari.log_format import event_hash
+from tests.conftest import POSTGRES_URL, postgres_target
 from tests.support import e7_head_trial as trial
 from tests.support import round_trips
+from tests.support.released import postgres
+from tests.test_idempotency import POOLER_URL, pooled_database
+from tests.test_readiness import Relay, hang_up
 
 # Deliberately independent of the marks that the trial's writers read from the stores.
 MARK = {"engine": 5, "registry": 4}
@@ -65,6 +72,19 @@ def test_head_trial_uses_valid_public_statement_shapes() -> None:
         assert kind == "agent.published"
         publications.check_event(kind, subject, body, None)
         assert subject.startswith(f"{approval[2]['namespace']}/")
+
+
+@pytest.fixture(params=["sqlite", "postgres", "pooled"])
+def db_target(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[str]:
+    """An empty database: a SQLite file, a schema on direct Postgres, or a database served
+    through a pooler in transaction mode (which keeps no `options` of a connection's own)."""
+    if request.param == "sqlite":
+        yield str(tmp_path / "audit.db")
+        return
+    if request.param == "pooled" and not (POSTGRES_URL and POOLER_URL):
+        pytest.skip("pooled path not configured")
+    with pooled_database() if request.param == "pooled" else postgres_target() as url:
+        yield url
 
 
 @pytest.fixture
@@ -168,13 +188,12 @@ def test_rollback_gap_lost_ack_and_reopen(clients: Clients, db_target: str, stor
     before = check(observer, store, [("one", one)])
     prev, _ = a.begin(store, "two")
     rows = trial.linked(store, many, prev, a.stamp)
+    updated = a.head_updates() if a.pg else 0
     staged = a.insert(store, "two", rows).fetchall()
     assert len(staged) == len(many)
     if a.pg:
         # Separate from the two measured pipelines. One head update for the entire batch.
-        assert a.execute(
-            "SELECT n_tup_upd FROM pg_stat_xact_user_tables WHERE relid = 'e7_heads'::regclass"
-        ).fetchone() == (1,)
+        assert a.head_updates() == updated + 1
     check(a, store, [("one", one), ("two", many)])
     check(observer, store, [("one", one)])
     a.execute("ROLLBACK")
@@ -317,3 +336,140 @@ def test_stop_during_keyed_call_and_usage_after_claim_loss(clients: Clients) -> 
     assert observer.execute("SELECT * FROM e7_calls").fetchall() == [("metered", "b", 1)]
     assert a.request("engine", "in-flight", batch) == "accepted"
     check(observer, "engine", [*history, ("in-flight", batch)])
+
+
+@pytest.mark.parametrize("db_target", ["pooled"], indirect=True)
+def test_overlapping_stores_fold_as_writers_move_between_pooled_backends(clients: Clients) -> None:
+    """The pooler really reassigns backends between a client's transactions here. At each step
+    one backend alone is idle, so which one a client gets does not depend on the pooler's order."""
+    a, b, observer = clients
+    histories: dict[str, History] = {"engine": [], "registry": []}
+
+    def append(db: trial.Writer, store: str, key: str, tip: str) -> int:
+        """One more batch on an open transaction, which is committed; the backend it ran on."""
+        backend, updated = db.backend(), db.head_updates()
+        db.insert(store, key, trial.linked(store, BATCH[store], tip, db.stamp)).fetchall()
+        assert db.head_updates() == updated + 1
+        db.execute("COMMIT")
+        histories[store].append((key, BATCH[store]))
+        return backend
+
+    engine, _ = a.begin("engine", "first")
+    registry, _ = b.begin("registry", "first")
+    one, two = a.backend(), b.backend()
+    assert one != two, "two open transactions cannot share a backend"
+    assert append(a, "engine", "first", engine) == one
+    observer.execute("BEGIN")
+    assert observer.backend() == one, "the pooler did not reuse an idle client's backend"
+    assert append(b, "registry", "first", registry) == two
+    # Writer a now continues on b's former backend, then b on the one a left.
+    engine, _ = a.begin("engine", "second")
+    assert append(a, "engine", "second", engine) == two
+    registry, _ = b.begin("registry", "second")
+    assert append(b, "registry", "second", registry) == two
+    observer.execute("ROLLBACK")
+    for store, history in histories.items():
+        check(observer, store, history)
+
+
+class Cut(Relay):
+    """Drop both ends of every connection at one exact point of a COMMIT's exchange, told by the
+    bytes themselves, never by time."""
+
+    at: str | None = None
+    running: Callable[[], None]
+    cuts = 0
+
+    def arm(self, at: str, running: Callable[[], None] = lambda: None) -> None:
+        self.at, self.running = at, running
+
+    def _pump(self, source: socket.socket, sink: socket.socket, asked: bool) -> None:
+        tail = b""
+        try:
+            while data := source.recv(65536):
+                seen, tail = tail + data, (tail + data)[-6:]
+                # The client's COMMIT names itself in its Parse message, the server's answer in
+                # its CommandComplete, which Postgres sends only once the transaction committed.
+                if self.at is not None and asked == (self.at != "answer") and b"COMMIT\0" in seen:
+                    if self.at == "running":
+                        sink.sendall(data)
+                        self.running()
+                    self.at = None
+                    self.cuts += 1
+                    self.cut()
+                    return
+                sink.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for end in (source, sink):
+                hang_up(end)
+
+
+@pytest.fixture
+def relay(db_target: str) -> Iterator[Cut]:
+    served = urlsplit(db_target)
+    made = Cut(served.hostname or "127.0.0.1", served.port or 5432)
+    yield made
+    hang_up(made.listener)
+    made.cut()
+
+
+@pytest.mark.parametrize("db_target", ["postgres", "pooled"], indirect=True)
+@pytest.mark.parametrize("at", ["request", "running", "answer"])
+@pytest.mark.parametrize("store", MARK)
+def test_connection_lost_after_commit_is_sent_never_advances_twice(
+    clients: Clients, db_target: str, relay: Cut, store: str, at: str
+) -> None:
+    """The writer sent COMMIT and heard nothing. The cut falls before the server has it
+    (`request`), while the write runs (`running`: it waits for a lock another session holds), or
+    once it committed (`answer`). The retry sees the committed head or the original one."""
+    _, b, observer = clients
+    one, many = OTHER[store], BATCH[store]
+    assert postgres(db_target)
+    assert b.request(store, "one", one) == "accepted"
+    before = check(observer, store, [("one", one)])
+
+    def waits() -> None:
+        """Until the write is at the head's lock: the one state this cut is to fall in."""
+        while not observer.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+            "AND wait_event_type = 'Lock' AND query LIKE ?)",
+            (f"INSERT INTO e7_{store} %",),
+        ).fetchone()[0]:
+            pass
+
+    with closing(trial.Writer(relay.url(db_target))) as lost:
+        prev, seen = lost.begin(store, "two")
+        assert not seen
+        rows = trial.linked(store, many, prev, lost.stamp)
+        if at == "running":
+            b.execute("BEGIN")
+            b.execute("SELECT seq FROM e7_heads WHERE store = ? FOR UPDATE", (store,)).fetchall()
+        relay.arm(at, waits)
+        with pytest.raises(psycopg.OperationalError):
+            lost.send(store, "two", rows)
+        assert isinstance(lost.conn, psycopg.Connection)
+        assert lost.conn.closed and relay.cuts == 1
+    if at == "answer":
+        committed = check(observer, store, [("one", one), ("two", many)])
+    else:
+        assert check(observer, store, [("one", one)]) == before
+    if at == "running":
+        b.execute("ROLLBACK")
+
+    # The retry's opening waits for the chain's lock, so for whatever the lost write is to be.
+    history = [("one", one), ("two", many)]
+    with closing(trial.Writer(db_target)) as retry:
+        assert retry.request(store, "two", many) == "accepted"
+        found = check(observer, store, history)
+        if at == "request":
+            assert retry.ids == found[1:]
+        elif at == "answer":
+            assert retry.ids == [] and found == committed
+        else:  # Which of the two is the server's to decide, and nothing between them.
+            assert retry.ids in ([], found[1:])
+        assert retry.request(store, "two", many) == "accepted" and retry.ids == []
+        assert check(observer, store, history) == found
+    assert b.request(store, "three", one) == "accepted"
+    check(observer, store, [*history, ("three", one)])
