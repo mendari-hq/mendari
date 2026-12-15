@@ -24,18 +24,30 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Never
+from urllib.parse import urlsplit
 
 from tests.support.bench_scale_limits import MIB, Guard, Limits, Stopped
 from tests.support.child_env import measured
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "mendari-bench-data/1"
-SCALE_FORMAT = "mendari-bench-scale/1"
+SCALE_FORMAT = "mendari-bench-scale/2"
+# Trials kept from before the populated grid. Still read, by their own rules, as evidence that
+# says nothing of the grid. The runner never writes this format again.
+SCALE_BEFORE_GRID = "mendari-bench-scale/1"
 SIZES = (200, 10_000)
+PATHS = ("direct", "pooled")
+DIGESTS = (
+    "engine_sha256",
+    "harness_sha256",
+    "agents_sha256",
+    "typescript_sha256",
+    "dependencies_sha256",
+)
 MAX_BYTES = 64 * 1024
 WORKER = "from tests.support.bench_data import _worker; _worker()"
 PROFILES = ("engine", "registry")
@@ -86,6 +98,48 @@ class ScaleRecipe(Recipe):
     sizes = (100_000, 1_000_000, 10_000_000)
 
 
+@dataclass(frozen=True)
+class Cell:
+    """One point of the populated grid: who asks, who serves, and how far the database is."""
+
+    callers: int
+    processes: int
+    added_delay_ms: int
+    path: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.path}/{self.added_delay_ms}ms/{self.processes}p/{self.callers}c"
+
+
+def grid(backend: str, events: int, paths: Sequence[str]) -> tuple[Cell, ...]:
+    """Every cell a benchmark of this cut runs, those on the same servers together. A SQLite
+    file has no distance and no pooler: its cells are the local HTTP control, at 0 ms. The
+    200-event cut proves the wiring, so it leaves out 5 ms."""
+    if backend not in BACKENDS or tuple(paths) not in (PATHS[:1], PATHS):
+        raise ValueError("invalid grid")
+    if backend == "sqlite" and len(paths) > 1:
+        raise ValueError("no pooler serves SQLite")
+    delays = (0,) if backend == "sqlite" else (0, 1) if events == SIZES[0] else (0, 1, 5)
+    return tuple(
+        Cell(callers, processes, delay, path)
+        for path in paths
+        for delay in delays
+        for processes in (1, 2)
+        for callers in (1, 8)
+    )
+
+
+def grid_offered(events: int) -> int:
+    """Requests scheduled in each cell. Far too few to qualify anything: a thousand would be."""
+    return 8 if events == SIZES[0] else 64
+
+
+def grid_decisions(job: JSON) -> int:
+    """What the grid added to the store, its warm-ups included."""
+    return sum(int(c["warmup"]) + int(c["created"]) for c in job.get("grid", {}).values())
+
+
 def encoded(data: Any) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
@@ -114,6 +168,7 @@ def sources() -> JSON:
             ROOT / "scripts/bench_data.py",
             ROOT / "scripts/bench_scale.py",
             ROOT / "scripts/bench_chain.py",
+            ROOT / "tests/support/delay_proxy.py",
             ROOT / "tests/support/metered.py",
             ROOT / "tests/support/round_trips.py",
             *(ROOT / "tests/support").glob("bench_data*.py"),
@@ -317,8 +372,106 @@ def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
         docker("stop", "--time", "10", identity)
 
 
+@dataclass(frozen=True)
+class Borrowed:
+    """The repository's two disposable test containers (CLAUDE.md), for the pooled path: a
+    Postgres and a PgBouncer in front of it. Only databases made here are touched or dropped."""
+
+    postgres: str = field(repr=False)
+    pooler: str = field(default="", repr=False)
+
+    def __post_init__(self) -> None:
+        for url in filter(None, (self.postgres, self.pooler)):
+            parts = urlsplit(url)
+            if (
+                parts.scheme != "postgresql"
+                or parts.hostname not in ("127.0.0.1", "localhost")
+                or not parts.port
+            ):
+                raise ValueError("not a local test container")
+        if not self.postgres:
+            raise ValueError("missing test container")
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return PATHS if self.pooler else PATHS[:1]
+
+    @staticmethod
+    def _named(url: str, name: str) -> str:
+        parts = urlsplit(url)
+        login = parts.netloc.rpartition("@")[0]
+        return f"postgresql://{login}@127.0.0.1:{parts.port}/{name}?sslmode=disable"
+
+    def direct(self, name: str) -> str:
+        return self._named(self.postgres, name)
+
+    def pooled(self, target: str) -> str:
+        """The same database as `target`, through the pooler."""
+        return self._named(self.pooler, urlsplit(target).path.removeprefix("/"))
+
+
 @contextmanager
-def _databases(root: Path, backend: str, guard: Guard | None = None) -> Iterator[_Targets]:
+def _borrowed(servers: Borrowed, guard: Guard | None = None) -> Iterator[_Targets]:
+    """Databases of this run's own on a server someone else started and goes on using."""
+    import psycopg
+
+    pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
+    prefix = f"e7_{secrets.token_hex(6)}"
+    made: set[str] = set()
+
+    def sql(statement: str) -> list[Any]:
+        with psycopg.connect(servers.postgres, autocommit=True, connect_timeout=30) as connection:
+            found = connection.execute(statement.encode())
+            return found.fetchall() if found.description else []
+
+    version = str(sql("SELECT version()")[0][0])
+    if pin["platform"] not in version or not version.startswith(
+        f"PostgreSQL {pin['server_version']} "
+    ):
+        raise ValueError("Postgres version differs from CI")
+
+    def usage() -> tuple[int, int]:
+        # This run's databases only. The server's own disk is not this run's to read: the
+        # second figure, the free space, is this machine's.
+        size = sql(
+            "SELECT COALESCE(SUM(pg_database_size(oid)), 0)::bigint FROM pg_database "
+            f"WHERE starts_with(datname, '{prefix}_')"
+        )[0][0]
+        return int(size), shutil.disk_usage(ROOT).free
+
+    def create(job: str) -> str:
+        name = f"{prefix}_{job}"
+        template = "template0" if job in ("seed", "rebuild") else f"{prefix}_seed"
+        sql(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+        made.add(name)
+        return servers.direct(name)
+
+    def remove(job: str) -> None:
+        name = f"{prefix}_{job}"
+        sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # the pooler keeps connections
+        made.discard(name)
+
+    if guard:
+        guard.postgres = usage
+    try:
+        if guard:
+            guard.preflight()
+        yield _Targets(create, remove)
+    finally:
+        if guard:
+            guard.postgres = None
+        for name in sorted(made):
+            remove(name.removeprefix(f"{prefix}_"))
+
+
+@contextmanager
+def _databases(
+    root: Path, backend: str, guard: Guard | None = None, borrowed: Borrowed | None = None
+) -> Iterator[_Targets]:
+    if borrowed is not None:
+        with _borrowed(borrowed, guard) as create:
+            yield create
+        return
     if backend == "postgres":
         with _postgres(guard) as create:
             yield create
@@ -435,6 +588,7 @@ def _worker() -> None:
             Path(request["folder"]),
             request["fixture"],
             verifier_seconds=request["verifier_seconds"],
+            pooler=request["pooler"],
         )
         result["peak_rss_bytes"] = peak_bytes()
         record = encoded(result)
@@ -456,6 +610,7 @@ def _child(
     fixture: JSON,
     *,
     guard: Guard | None = None,
+    pooler: str | None = None,
 ) -> JSON:
     folder.mkdir()
     request = {
@@ -466,6 +621,7 @@ def _child(
         "target": target,
         "folder": str(folder),
         "fixture": fixture,
+        "pooler": pooler,
     }
     # No inherited deployment, proxy, credential, provider or libpq configuration. No URL on
     # the command line. Only the worker can see the server's random, disposable password.
@@ -517,7 +673,7 @@ def check_notes(fixture: JSON, job: str, result: JSON) -> None:
         raise ValueError("wrong note population")
     erased = fixture["expired"]["notes"] if job in ("purge", "resume") else 0
     if job == "benchmark":
-        references += result["created"] + result["warmup"]
+        references += result["created"] + result["warmup"] + grid_decisions(result)
     expected = {"checked": references - erased, "erased": erased, "unchecked": 0}
     if result.get("notes") != expected or any(type(n) is not int for n in result["notes"].values()):
         raise ValueError("incomplete note checks")
@@ -682,7 +838,8 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             == job["admitted"]
             == job["replies"]
             == job["created"] + job["cells"]["replay"]["samples"]
-            and job["verified_events"] == events + 2 + 2 * (job["created"] + job["warmup"])
+            and job["verified_events"]
+            == events + 2 + 2 * (job["created"] + job["warmup"] + grid_decisions(job))
             and job["refused"] == 0
             and set(job["cells"]) == {"unkeyed", "keyed", "replay", "linked", "heavy", "warm"}
         ):
@@ -697,6 +854,35 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             and 0 < cell["p50_ms"] <= cell["p95_ms"] <= cell["p99_ms"] <= cell["max_ms"]
         ):
             raise ValueError("missing latency samples")
+
+
+def _check_grid(recipe: Recipe, backend: str, paths: Sequence[str], job: JSON) -> None:
+    """Every cell of the cut's grid, each with all its requests accounted for and the raw
+    timings its percentiles are read from. One absent, or one more, is no grid."""
+    cells = {cell.label: cell for cell in grid(backend, recipe.events, paths)}
+    if set(job["grid"]) != set(cells):
+        raise ValueError("missing grid cell")
+    for label, cell in cells.items():
+        got = job["grid"][label]
+        counts = ("warmup", "warmup_refused", "offered", "admitted", "completed", "refused")
+        if not (
+            all(got[key] == value for key, value in asdict(cell).items())
+            and all(type(got[key]) is int and got[key] >= 0 for key in (*counts, "created"))
+            and got["warmup"] > 0
+            and got["offered"] == grid_offered(recipe.events) == got["admitted"] + got["refused"]
+            and 0 < got["admitted"] == got["completed"] == got["created"] == got["samples"]
+            and all(got[k] == v for k, v in latencies(got["values_ms"]).items())
+            and got["p50_ms"] > 0
+            and all(_positive(got[key]) for key in ("offered_per_s", "completed_per_s"))
+            and ("postgres" in got) == ("round_trip_ms" in got) == (backend == "postgres")
+        ):
+            raise ValueError("incomplete grid cell")
+        if backend == "postgres" and not (
+            got["round_trip_ms"] > cell.added_delay_ms
+            and got["postgres"]["locks"] >= got["created"]
+            and got["postgres"]["max_statements_under_lock"] > 0
+        ):
+            raise ValueError("missing Postgres measurements")
 
 
 def _check_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
@@ -761,8 +947,10 @@ def validate_report(report: JSON) -> None:
         engineering = report["scope"] == "engineering"
         recipe = (ScaleRecipe if engineering else Recipe)(**report["recipe"])
         fixture, results = report["fixture"], report["measurements"]
+        before_grid = engineering and report["format"] == SCALE_BEFORE_GRID
         if not (
-            report["format"] == (SCALE_FORMAT if engineering else FORMAT)
+            (before_grid or report["format"] == (SCALE_FORMAT if engineering else FORMAT))
+            and all(re.fullmatch(r"[0-9a-f]{64}", report[key]) for key in DIGESTS)
             and report["scope"] in ("engineering", "development")
             and report["qualifying"] is False
             and report["recipe_version"] == f"e7-{report['scope']}/1"
@@ -801,6 +989,11 @@ def validate_report(report: JSON) -> None:
                 raise ValueError("incomplete second verifier build")
         for name, job in results.items():
             _check_job(recipe, name, fixture, job, "typescript" in report)
+        if before_grid:
+            if "paths" in report or "grid" in results.get("benchmark", {}):
+                raise ValueError("a grid in a report from before it")
+        elif recipe.profile == "engine":
+            _check_grid(recipe, report["backend"], report["paths"], results["benchmark"])
     except (KeyError, TypeError) as error:
         raise ValueError("missing field") from error
 
@@ -854,6 +1047,7 @@ def _measure(
     root: Path,
     targets: _Targets,
     guard: Guard | None,
+    borrowed: Borrowed | None = None,
 ) -> JSON:
     folder = root / job
     load = os.getloadavg()[0]
@@ -867,12 +1061,15 @@ def _measure(
     prepare = elapsed(start)
     try:
         args = (recipe, job, target, folder, report.get("fixture", {}))
+        more: JSON = {}
+        if borrowed and borrowed.pooler and job == "benchmark":
+            more["pooler"] = borrowed.pooled(target)
         if guard:
             guard.check()
-            stats = _child(*args, guard=guard)
+            stats = _child(*args, guard=guard, **more)
         else:
             try:
-                stats = _child(*args)
+                stats = _child(*args, **more)
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(job) from exc
         stats.update(prepare_database_ms=prepare, load_1m=[load, os.getloadavg()[0]])
@@ -884,6 +1081,8 @@ def _measure(
                 raise Stopped("non-reproducible-fixture")
             report["rebuild_sha256"] = second["sha256"]
         _check_job(recipe, job, report["fixture"], stats, "typescript" in report)
+        if job == "benchmark":
+            _check_grid(recipe, report["backend"], report["paths"], stats)
         return stats
     finally:
         # Each private database and its export can go as soon as its worker has exited.
@@ -950,10 +1149,17 @@ def _failure(stage: str, report: JSON, guard: Guard | None, error: BaseException
 
 
 def run(
-    recipe: Recipe, backend: str, *, typescript: bool = False, limits: Limits | None = None
+    recipe: Recipe,
+    backend: str,
+    *,
+    typescript: bool = False,
+    limits: Limits | None = None,
+    borrowed: Borrowed | None = None,
 ) -> JSON:
     if backend not in BACKENDS or any(k.startswith(SETTINGS) for k in os.environ):
         raise ValueError("inherited settings or invalid backend")
+    if borrowed and (backend != "postgres" or recipe.profile != "engine"):
+        raise ValueError("only an engine on Postgres has a pooled path")
     if recipe.engineering != (limits is not None):
         raise ValueError("limits required only for engineering")
     if typescript and recipe.profile != "engine":
@@ -982,6 +1188,8 @@ def run(
         "qualifying": False,
         "measurements": {},
     }
+    if recipe.profile == "engine":
+        report["paths"] = list(borrowed.paths if borrowed else PATHS[:1])
     stage = "preflight"
     guard = None
     if limits:
@@ -991,6 +1199,7 @@ def run(
         if backend == "postgres":
             pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
             report["image"] = pin["image"]
+            report["server"] = "shared test container" if borrowed else "this run's own container"
         with tempfile.TemporaryDirectory(prefix="mendari-e7-") as folder:
             root = Path(folder)
             if limits:
@@ -1004,11 +1213,11 @@ def run(
                 if guard:
                     _progress(stage, "completed", build_ms=report["typescript"]["build_ms"])
             stage = "provision"
-            with _databases(root, backend, guard) as targets:
+            with _databases(root, backend, guard, borrowed) as targets:
                 for stage in recipe.jobs:
                     if guard:
                         _progress(stage, "started")
-                    stats = _measure(recipe, report, stage, root, targets, guard)
+                    stats = _measure(recipe, report, stage, root, targets, guard, borrowed)
                     report["measurements"][stage] = stats
                     if guard:
                         _progress(stage, "completed", **_counts(stats))

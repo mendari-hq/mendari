@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One caller, one local engine, no added delay. Every reply goes over loopback HTTP."""
+"""Requests to the populated cut over loopback HTTP.
+
+The queue, and one caller's five kinds of decision (`_operations`), go to one engine inside the
+measured worker, with no added delay. Then the grid (`_benchmark`, a cell at a time): 1 and 8
+callers of 1 and 2 engines, each a process of its own as `scripts/bench_chain.py` starts them,
+on Postgres 0, 1 and 5 ms away, directly and through a pooler where one is given.
+"""
 
 from __future__ import annotations
 
@@ -13,10 +19,13 @@ import sys
 import threading
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
+from itertools import groupby
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
@@ -28,13 +37,29 @@ from mendari.server import sessions
 from mendari.server.app import create_app
 from mendari.server.origin import OWN_REQUEST
 from tests.support import round_trips
-from tests.support.bench_data import JSON, ROOT, digest, elapsed, encoded, latencies
+from tests.support.bench_data import (
+    JSON,
+    PATHS,
+    ROOT,
+    Cell,
+    digest,
+    elapsed,
+    encoded,
+    grid,
+    grid_offered,
+    latencies,
+)
 from tests.support.bench_data_engine import EMPTY, HOT, MARKER, PRIMARY, PRIORITIES, SMALL
 from tests.support.bench_data_fixture import Scenario, count, require
 from tests.support.bench_data_stream import list_digest
+from tests.support.delay_proxy import proxy
 from tests.support.metered import USAGE, ledger_counts
 
 HOST = "127.0.0.1"
+# A cell offers this share of what its own callers just completed flat out, so that a slow
+# machine is offered less instead of falling ever further behind its schedule.
+OFFERED_SHARE = 0.6
+REFUSED = (429, 503)
 
 
 @contextmanager
@@ -369,17 +394,34 @@ def _provider(case: agent_kit.Case) -> JSON:
     )
 
 
-def _benchmark(
-    store: AuditStore, client: httpx.Client, fixture: JSON, chain: Any, counter: Any
+def _reconcile(store: AuditStore, fixture: JSON, chain: Any, seen: set[str], refused: int) -> None:
+    """Every decision answered is in the store once, nothing else is, and each was metered and
+    priced once. A request refused after its provider answered may leave that call's usage."""
+    with store._db.snapshot() as db:
+        rows = db.all("SELECT id FROM decisions WHERE org = ? AND agent_id = ?", (HOT, chain.AGENT))
+        require(
+            set(r["id"] for r in rows) == seen
+            and count(db, "decisions") == len(seen) + fixture["rows"]["decisions"],
+            "lost or duplicate decision",
+        )
+    calls, priced = ledger_counts(store.usage_ledger(), HOT)
+    require(calls == priced and len(seen) <= calls <= len(seen) + refused, "wrong metering")
+
+
+def _operations(
+    store: AuditStore,
+    client: httpx.Client,
+    fixture: JSON,
+    chain: Any,
+    counter: Any,
+    key: str,
+    seen: set[str],
 ) -> JSON:
-    key = store.create_api_key(name="development", role="service", org=HOT, created_by="bench")[
-        "key"
-    ]
+    """One caller, one engine: what each kind of decision costs, one after another."""
     headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
     routine = chain._routine_message()
     heavy = encoded({"message": {"body": "Synthetic refill".ljust(5000, ".")}})
     times: dict[str, list[float]] = defaultdict(list)
-    seen: set[str] = set()
 
     def send(body: bytes, kind: str, **additional: str) -> str:
         start = time.perf_counter_ns()
@@ -413,14 +455,7 @@ def _benchmark(
         send(heavy, "heavy")
     took = elapsed(start)
     trips = _postgres([counter.take()] if counter is not None else [])
-    with store._db.snapshot() as db:
-        rows = db.all("SELECT id FROM decisions WHERE org = ? AND agent_id = ?", (HOT, chain.AGENT))
-        require(
-            set(r["id"] for r in rows) == seen
-            and count(db, "decisions") == len(seen) + fixture["rows"]["decisions"],
-            "lost or duplicate decision",
-        )
-    require(ledger_counts(store.usage_ledger(), HOT) == (len(seen), len(seen)), "wrong metering")
+    _reconcile(store, fixture, chain, seen, 0)
     return {
         "elapsed_ms": took,
         "callers": 1,
@@ -439,8 +474,166 @@ def _benchmark(
     }
 
 
+class _Callers:
+    """`cell.callers` callers, each with a connection kept open to every engine of the cell."""
+
+    def __init__(self, chain: Any, servers: Sequence[Any], key: str, cell: Cell) -> None:
+        body = chain._routine_message()
+        self.each = [
+            [chain.Caller(server.port, key, body) for server in servers]
+            for _ in range(cell.callers)
+        ]
+
+    def close(self) -> None:
+        for caller in self.each:
+            for connection in caller:
+                connection.close()
+
+    def together(self, due: Sequence[float]) -> tuple[list[tuple[float, Any]], float]:
+        """One request at each time of `due` (seconds from now), by the next caller free then:
+        each answer with its milliseconds since it was due, so that waiting for a caller counts.
+        And how long it all took. A request that gets no answer fails the measurement."""
+        answers: list[Any] = [None] * len(due)
+        waiting = iter(range(len(due)))
+        guard = threading.Lock()
+        failed: list[BaseException] = []
+        start = time.perf_counter()
+
+        def work(caller: list[Any]) -> None:
+            try:
+                while not failed:
+                    with guard:
+                        n = next(waiting, None)
+                    if n is None:
+                        return
+                    time.sleep(max(0.0, start + due[n] - time.perf_counter()))
+                    reply = caller[n % len(caller)].send()
+                    took = 1000 * (time.perf_counter() - start - due[n])
+                    answers[n] = (round(took, 3), reply)
+            except BaseException as error:
+                failed.append(error)
+
+        threads = [threading.Thread(target=work, args=(caller,)) for caller in self.each]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if failed:
+            raise failed[0]
+        return answers, time.perf_counter() - start
+
+
+def _benchmark(
+    chain: Any, servers: Sequence[Any], key: str, cell: Cell, offered: int, seen: set[str]
+) -> JSON:
+    """One cell: the callers flat out, for what they can complete, then `offered` requests on a
+    fixed schedule at OFFERED_SHARE of it. Each decision answered joins `seen`."""
+
+    def settle(answers: Sequence[tuple[float, Any]]) -> tuple[list[float], int]:
+        took, refused = [], 0
+        for waited, reply in answers:
+            if reply.status in REFUSED:
+                refused += 1
+                continue
+            made = str(chain.Caller.automated(reply)["id"])
+            require(not reply.replayed and made not in seen, "one decision answered twice")
+            seen.add(made)
+            took.append(waited)
+        return took, refused
+
+    callers = _Callers(chain, servers, key, cell)
+    try:
+        answers, flat_out = callers.together(
+            [0.0] * (max(chain.WARM, 2 * cell.callers) * len(servers))
+        )
+        warm, warm_refused = settle(answers)
+        require(warm, "every request of the warm-up was refused")
+        per_s = OFFERED_SHARE * len(warm) / flat_out
+        for server in servers:
+            server.take()  # what the warm-up cost is no part of the cell
+        answers, whole = callers.together([n / per_s for n in range(offered)])
+        costs = [server.take() for server in servers]
+    finally:
+        callers.close()
+    values, refused = settle(answers)
+    require(values, "every scheduled request was refused")
+    cost: JSON = {
+        name: sum((each[name] for each in costs), [] if isinstance(value, list) else 0)
+        for name, value in costs[0].items()
+    }
+    return {
+        **asdict(cell),
+        "warmup": len(warm),
+        "warmup_refused": warm_refused,
+        "offered": offered,
+        "admitted": len(answers) - refused,
+        "completed": len(values),
+        "refused": refused,
+        "created": len(values),
+        "offered_per_s": per_s,
+        "completed_per_s": len(values) / whole,
+        **latencies(values),
+        "values_ms": values,
+        **(_postgres([cost]) if cost["sessions"] else {}),
+    }
+
+
+def _populated(
+    store: AuditStore,
+    target: str,
+    pooler: str | None,
+    fixture: JSON,
+    chain: Any,
+    key: str,
+    seen: set[str],
+    logs: Path,
+) -> JSON:
+    """Every cell of the cut's grid on this one copy, reconciled before the next begins. Later
+    cells meet the few decisions earlier ones added."""
+    cells: JSON = {}
+    refused = 0
+    paths = PATHS if pooler else PATHS[:1]
+    shown = {name: value for name, value in os.environ.items() if name.startswith("MENDARI_")}
+    with chain._agent_service(logs) as agent:
+        for (path, delay, processes), group in groupby(
+            grid(store.backend, fixture["events"], paths),
+            key=lambda cell: (cell.path, cell.added_delay_ms, cell.processes),
+        ):
+            with ExitStack() as stack:
+                database, reached = target, {}
+                if store.backend == "postgres":
+                    database = pooler if path == "pooled" and pooler else target
+                    parts = urlsplit(database)
+                    if delay:
+                        wire = stack.enter_context(
+                            proxy((HOST, parts.port or 5432), delay / 1000, process=True)
+                        )
+                        database = chain._with_database(
+                            database, parts.path.removeprefix("/"), host=HOST, port=wire.port
+                        )
+                    # The real distance, never the nominal one.
+                    reached["round_trip_ms"] = round(chain._round_trip_ms(database, delay), 3)
+                servers = stack.enter_context(
+                    chain._servers(processes, database, {**shown, **agent}, logs)
+                )
+                for cell in group:
+                    offered = grid_offered(fixture["events"])
+                    got = _benchmark(chain, servers, key, cell, offered, seen)
+                    refused += got["refused"] + got["warmup_refused"]
+                    _reconcile(store, fixture, chain, seen, refused)
+                    cells[cell.label] = {**got, **reached}
+    return cells
+
+
 def requests(
-    job: str, store: AuditStore, target: str, scenario: Scenario, fixture: JSON, folder: Path
+    job: str,
+    store: AuditStore,
+    target: str,
+    scenario: Scenario,
+    fixture: JSON,
+    folder: Path,
+    *,
+    pooler: str | None = None,
 ) -> JSON:
     sys.path.insert(0, str(ROOT / "scripts"))
     chain = importlib.import_module("bench_chain")
@@ -468,4 +661,12 @@ def requests(
         client = stack.enter_context(httpx.Client(base_url=url, trust_env=False, timeout=30))
         if job == "queue":
             return _queue(store, client, fixture, folder.parent / "seed/queue.jsonl", counter)
-        return _benchmark(store, client, fixture, chain, counter)
+        key = store.create_api_key(name="development", role="service", org=HOT, created_by="bench")[
+            "key"
+        ]
+        seen: set[str] = set()
+        result = _operations(store, client, fixture, chain, counter, key, seen)
+    # The engine above has stopped: the grid's engines have the store to themselves.
+    folder.mkdir(exist_ok=True)
+    cells = _populated(store, target, pooler, fixture, chain, key, seen, folder)
+    return {**result, "grid": cells}

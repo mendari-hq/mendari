@@ -464,6 +464,7 @@ def exercise(
     fixture: JSON,
     *,
     verifier_seconds: int = 120,
+    pooler: str | None = None,
 ) -> JSON:
     scenario = Scenario(recipe)
     os.environ.update(
@@ -513,7 +514,7 @@ def exercise(
         elif isinstance(store, AuditStore) and job in ("queue", "benchmark"):
             from tests.support.bench_data_http import requests
 
-            result = requests(job, store, target, scenario, fixture, folder)
+            result = requests(job, store, target, scenario, fixture, folder, pooler=pooler)
             result["peak_at_requests_bytes"] = peak_bytes()
             result.update(integrate(store, scenario))
             result.update(_verification(_checked(store, scenario, fixture)))
