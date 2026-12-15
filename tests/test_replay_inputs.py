@@ -1,30 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What a decision's policy reads, and which of it the stored record keeps (statement 7 of
-docs/engineering-standard.md: a decision can be replayed from its record alone; ADR-0040,
-notes/plans/e6-replay-trial.md).
+"""What a decision's outcome is decided from, and which of it the stored record keeps
+(statement 7 of docs/engineering-standard.md: a decision can be replayed from its record alone;
+ADR-0040, notes/plans/e6-replay-trial.md).
 
 Persisting the replay inputs on the final decision path is a schema change, still to be made.
-This file keeps it achievable: it lists, by introspection, every input the policy decides from
-(`apply_policy`'s parameters, the manifest fields its `PolicyView` carries, what `_policed`
-folds into them on the live path, and each kind of cap a provider finds), records decisions
-through a real store that exercise each, and reads back what is stored. An input is persisted
-when a reader of the stored record alone (`READ`) gives back exactly what the policy was given,
-on every decision recorded here. Every other input is in `NOT_YET_PERSISTED`, with why, and the
-field of the replay member (`core/replay_wire.py`) that would carry it.
+This file keeps it achievable: it lists, by introspection, every input a decision's outcome is
+decided from: `apply_policy`'s parameters, the manifest fields its `PolicyView` carries, what
+`_policed` folds into them on the live path, each kind of cap a provider finds, and
+`pre_policy`'s parameters (the outcome of an input that was refused or could not be read). It
+records decisions through a real store that exercise each, and reads back what is stored.
+
+Every input has a reader of the stored record alone, and is persisted when that reader gives it
+back on every decision recorded here that the input applies to: exactly what the policy was
+given (`READ`), or, once the record carries a replay member that replays the decision, the
+fields of that member that carry it (`WIRE`, `core/replay_wire.py`). Every other input is in
+`NOT_YET_PERSISTED`, with why.
 
 `NOT_YET_PERSISTED` only shrinks, as `STILL_TO_HOLD` does in tests/test_engineering_standard.py:
 a new input that is neither persisted nor recorded fails, and so does an entry whose input the
-record now carries (remove it). A key the stored record gains fails until it is classified."""
+record now carries (remove it). A key the stored record gains, or anything new inside one it
+has, fails until it is classified."""
 
 from __future__ import annotations
 
 import inspect
 import json
+import math
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, fields, replace
 from functools import cache
 from pathlib import Path
-from typing import Any, NamedTuple, get_type_hints
+from typing import Any, get_type_hints
 from unittest.mock import patch
 
 import pytest
@@ -34,121 +40,84 @@ from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import decision as decision_module
 from mendari.core import replay, replay_wire, workflow_runs
 from mendari.core.actions import Proposed
+from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride, PolicyInputs, apply_policy
 from mendari.core.policy_view import PolicyView
 from mendari.core.spec import AgentManifest
 from mendari.errors import ProviderError
+from mendari.evals.harness import load_dataset
 from mendari.providers import PROVIDER_TYPES, Provider, ProviderOutput
 from mendari.providers.signals import KINDS, Cap, Signals
+from tests.conftest import DEMO_AGENT_DIR
+from tests.support.replay_demo import projection
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD = ROOT / "docs" / "engineering-standard.md"
 
-
-class Gap(NamedTuple):
-    """Why an input is not yet in the stored record, and the replay member's fields that would
-    carry it (`replay_wire.Facts`, `evaluation.` for `replay_wire.Evaluation`)."""
-
-    reason: str
-    wire: tuple[str, ...]
-
-
-# The inputs the stored record does not yet carry. Only shrinks: remove an entry when its input
-# is persisted (this file then says so), and never add one but for a new input.
-NOT_YET_PERSISTED: dict[str, Gap] = {
-    "answers": Gap(
-        "kept rounded to 6 places (Answer.to_dict), not as the exact binary64 the policy compared",
-        ("evaluation.answers",),
-    ),
-    "variants": Gap(
-        "only a slot that answered names its variant (answers[*].provider); a failed one's is lost",
-        ("evaluation.variants",),
-    ),
-    "hold": Gap(
-        "only in the reasons' words: the operator's hold, the quota and shadow mode are not kept",
-        ("evaluation.holds", "evaluation.quota", "shadow"),
-    ),
-    "blocks_to_person": Gap(
-        "why nobody vouches for an agent from a registry is only in the reasons' words",
-        ("evaluation.origin",),
-    ),
-    "site_code": Gap(
-        "the record keeps the site code map's stamp (site_codes), not the code sets translated",
-        ("evaluation.translated",),
-    ),
-    "not_offered": Gap(
-        "the record keeps the EHR declaration's stamp, not the lists read without a source",
-        ("limits",),
-    ),
-    "canned": Gap(
-        "that the answers were canned is only in the reasons' words", ("evaluation.canned",)
-    ),
-    "caps": Gap(
-        "the caps a provider found (Signals) are only in the reasons' words",
-        ("evaluation.caps",),
-    ),
-    "actions": Gap(
-        "not in the record (to_record); an action.proposed event keeps no allow_auto or disputed",
-        ("evaluation.proposals",),
-    ),
-    "policy.thresholds": Gap(
-        "the manifest is named by its digest only, not kept in the record",
-        ("evaluation.auto", "evaluation.review"),
-    ),
-    "policy.rules": Gap(
-        "the manifest is named by its digest only, not kept in the record",
-        ("evaluation.rules",),
-    ),
-    "policy.labels": Gap(
-        "the manifest is named by its digest only, not kept in the record",
-        ("evaluation.labels",),
-    ),
-    "policy.automation_requires": Gap(
-        "the manifest is named by its digest only, not kept in the record",
-        ("evaluation.variants",),
-    ),
-    "policy.default_priority": Gap(
-        "the record keeps the decided priority, not the policy's default",
-        ("priority",),
-    ),
-    "policy.fallback": Gap(
-        "the record names it only when the outcome falls back (ABSTAIN, BLOCK)",
-        ("fallback",),
-    ),
-    "risk.level": Gap(
-        "the manifest is named by its digest only, not kept in the record",
-        ("evaluation.risk",),
-    ),
-    "checked": Gap(
-        "the proposals as checked are not in the record; their events lack allow_auto and disputed",
-        ("evaluation.proposals",),
-    ),
-    "hold_read": Gap(
-        "the hold read from the store is only in the reasons' words",
-        ("evaluation.holds",),
-    ),
-    "origin_holds": Gap(
-        "why nobody vouches for the agent is only in the reasons' words",
-        ("evaluation.origin",),
-    ),
-    "over_quota": Gap(
-        "that the organization's quota was used up is only in the reasons' words",
-        ("evaluation.quota",),
-    ),
-    "caps.calibration": Gap(
-        "the version cap (calibration against the service version) is only in the reasons",
-        ("evaluation.caps",),
-    ),
-    "caps.repeat": Gap(
-        "the repeated runs' second signal is only in the reasons' words",
-        ("evaluation.caps",),
-    ),
-    "caps.check": Gap(
-        "the second model's signal is only in the reasons' words",
-        ("evaluation.caps",),
-    ),
+# The inputs the stored record does not yet carry, and why. Only shrinks: remove an entry when
+# its input is persisted (this file then says so), and never add one but for a new input.
+NOT_YET_PERSISTED: dict[str, str] = {
+    "answers": "kept rounded to 6 places (Answer.to_dict), not as the exact binary64 compared",
+    "variants": "only a slot that answered names its variant (answers[*].provider)",
+    "hold": "only in the reasons' words: the operator's hold, the quota and shadow mode",
+    "blocks_to_person": "why nobody vouches for an agent from a registry is only in the reasons",
+    "site_code": "the record keeps the site code map's stamp (site_codes), not the sets translated",
+    "not_offered": "the record keeps the EHR declaration's stamp, not the lists read without one",
+    "canned": "that the answers were canned is only in the reasons' words",
+    "caps": "the caps a provider found (Signals) are only in the reasons' words",
+    "actions": "not in the record; an action.proposed event keeps no allow_auto or disputed",
+    "policy.thresholds": "the manifest is named by its digest only, not kept in the record",
+    "policy.rules": "the manifest is named by its digest only, not kept in the record",
+    "policy.labels": "the manifest is named by its digest only, not kept in the record",
+    "policy.automation_requires": "the manifest is named by its digest only, not kept",
+    "policy.default_priority": "the record keeps the decided priority, not the policy's default",
+    "policy.fallback": "the record names it only when the outcome falls back (ABSTAIN, BLOCK)",
+    "risk.level": "the manifest is named by its digest only, not kept in the record",
+    "checked": "the proposals as checked are not in the record; their events lack allow_auto",
+    "hold_read": "the hold read from the store is only in the reasons' words",
+    "origin_holds": "why nobody vouches for the agent is only in the reasons' words",
+    "over_quota": "that the organization's quota was used up is only in the reasons' words",
+    "caps.calibration": "the version cap (calibration against the service version) is in reasons",
+    "caps.repeat": "the repeated runs' second signal is only in the reasons' words",
+    "caps.check": "the second model's signal is only in the reasons' words",
+    "pre_policy.problems": "why the input was refused is only in the reasons' words",
+    "pre_policy.unread_reasons": "what could not be read is only in the reasons' words",
+    "pre_policy.not_offered": "the record keeps the EHR declaration's stamp, not the lists",
+}
+# The fields of the replay member (`replay_wire.Facts`; `evaluation.` for
+# `replay_wire.Evaluation`) that carry each input with no exact reader in `READ`. The input is
+# persisted once every record here holds a member that replays its decision (`replay.document`
+# says `same` or `no_policy`), each field is there, and one of them holds something wherever the
+# policy was given something.
+WIRE: dict[str, tuple[str, ...]] = {
+    "answers": ("evaluation.answers",),
+    "variants": ("evaluation.variants",),
+    "hold": ("evaluation.holds", "evaluation.quota", "evaluation.origin", "shadow"),
+    "blocks_to_person": ("evaluation.origin",),
+    "site_code": ("evaluation.translated",),
+    "not_offered": ("limits",),
+    "canned": ("evaluation.canned",),
+    "caps": ("evaluation.caps",),
+    "actions": ("evaluation.proposals",),
+    "policy.thresholds": ("evaluation.auto", "evaluation.review"),
+    "policy.rules": ("evaluation.rules",),
+    "policy.labels": ("evaluation.labels",),
+    "policy.automation_requires": ("evaluation.variants",),
+    "policy.default_priority": ("priority",),
+    "policy.fallback": ("fallback",),
+    "risk.level": ("evaluation.risk",),
+    "checked": ("evaluation.proposals",),
+    "hold_read": ("evaluation.holds",),
+    "origin_holds": ("evaluation.origin",),
+    "over_quota": ("evaluation.quota",),
+    "caps.calibration": ("evaluation.caps",),
+    "caps.repeat": ("evaluation.caps",),
+    "caps.check": ("evaluation.caps",),
+    "pre_policy.problems": ("rejections",),
+    "pre_policy.unread_reasons": ("unreadable",),
+    "pre_policy.not_offered": ("limits",),
 }
 # Fields a `PolicyView` carries that no policy step reads: a replay may leave them out
 # (`core/replay.py` fills them with placeholders). Shown below by changing them.
@@ -178,9 +147,8 @@ def _governance(record: Mapping[str, Any]) -> GovernanceOverride | None:
     return None if found is None else GovernanceOverride(**found)
 
 
-# The best reading of each input from a stored record alone. An input with no reader is in no
-# key of the record. A reader that gives back what the policy was given, on every decision
-# here, makes its input persisted.
+# The best exact reading of an input from a stored record alone. An input with none here is in
+# no key of the record, and is read from the replay member (`WIRE`) once there is one.
 READ: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "answers": _answers,
     "failures": lambda record: record["errors"],
@@ -193,7 +161,12 @@ READ: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "policy.primary": lambda record: record["primary"],
     "policy.fallback": lambda record: record["fallback"],
     "shadow": lambda record: "shadow" in record,
+    "pre_policy.priority": lambda record: record["priority"],
+    "pre_policy.run_caps": _run_caps,
 }
+# The replay member's keys (ADR-0040): no input of their own. What the member carries is read
+# from it by `WIRE`, whatever is said here, and its shape is the wire's (`replay_wire.read`).
+MEMBER_KEYS = ("record_format", "policy_replay")
 # Every key a stored record has, and the input it carries (None: none the policy reads).
 RECORD_KEYS: dict[str, str | None] = {
     "id": None,
@@ -201,7 +174,7 @@ RECORD_KEYS: dict[str, str | None] = {
     "agent": None,  # names the manifest by id, version and digest: not its policy
     "outcome": None,
     "recommendation": None,
-    "priority": None,
+    "priority": "pre_policy.priority",
     "confidence": None,
     "primary": "policy.primary",
     "answers": "answers",
@@ -223,11 +196,75 @@ RECORD_KEYS: dict[str, str | None] = {
     "workflow_run": "workflow_run",
     "shadow": "shadow",
     "input": None,  # the agent's input: its answers need the model again
+    **dict.fromkeys(MEMBER_KEYS),
 }
+# Everything inside the stored records here, as paths (`*` for a name that is the agent's: a
+# question or a label, `[]` for a list's items). Anything new inside a key fails until it is
+# classified above: a reader in READ, or the input it would carry noted against its entry.
+RECORD_SHAPE = frozenset(
+    {
+        "agent",
+        "agent.digest",
+        "agent.id",
+        "agent.version",
+        "answers",
+        "answers.*",
+        "answers.*.confidence",
+        "answers.*.evidence",
+        "answers.*.label",
+        "answers.*.probabilities",
+        "answers.*.probabilities.*",
+        "answers.*.provider",
+        "answers.*.provider.model",
+        "answers.*.provider.slot",
+        "answers.*.provider.type",
+        "answers.*.provider.variant",
+        "confidence",
+        "cost_usd",
+        "created_at",
+        "data_coverage",
+        "ehr_declaration",
+        "errors",
+        "errors.*",
+        "fallback",
+        "governance",
+        "governance.allow_auto",
+        "governance.approved_by",
+        "governance.reference",
+        "id",
+        "input",
+        "input_hash",
+        "input_issues",
+        "latency_ms",
+        "outcome",
+        "primary",
+        "priority",
+        "reasons",
+        "reasons[]",
+        "recommendation",
+        "rule",
+        "shadow",
+        "shadow.held_from",
+        "site_codes",
+        "usage",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "workflow_run",
+        "workflow_run.after",
+        "workflow_run.after[]",
+        "workflow_run.id",
+        "workflow_run.upstream",
+        "workflow_run.upstream[]",
+        "workflow_run.upstream[].id",
+        "workflow_run.upstream[].state",
+        "workflow_run.upstream[].version",
+    }
+)
+AGENT_NAMED = ("answers", "errors", "answers.*.probabilities")
 
 
 def inputs() -> set[str]:
-    """Every input the policy decides from on the live path, by introspection."""
+    """Every input a decision's outcome is decided from on the live path, by introspection."""
     found = {name for name in inspect.signature(apply_policy).parameters if name != "manifest"}
     # A decision keeps them as `PolicyInputs`: the same names.
     assert found == {field.name for field in fields(PolicyInputs)}
@@ -240,6 +277,10 @@ def inputs() -> set[str]:
     policed = inspect.signature(decision_module._policed).parameters
     found |= {name for name in policed if name not in ("manifest", "base")}
     found |= {f"caps.{kind}" for kind in KINDS}
+    # A refused input's BLOCK, or an ABSTAIN over what could not be read: no policy runs.
+    found |= {
+        f"pre_policy.{name}" for name in inspect.signature(decision_module.pre_policy).parameters
+    }
     return found
 
 
@@ -268,8 +309,13 @@ class _Reader(Provider):
         case = inputs["message"]["body"].removeprefix(PRIVATE)
         if case == "failed":
             raise ProviderError("provider_unavailable", "synthetic")
-        # Not a number of 6 places: a record that rounds loses it.
-        request = {"refill": 0.95 + 1e-9, "appointment": 0.05 - 1e-9, "other": 0.0}
+        # The binary64 next to 0.95 and to 0.05: no decimal rounding short of the 17 significant
+        # digits that tell every binary64 apart keeps it, so a record that rounds loses it.
+        request = {
+            "refill": math.nextafter(0.95, 1.0),
+            "appointment": math.nextafter(0.05, 0.0),
+            "other": 0.0,
+        }
         answers = {
             "request": self.make_answer("request", request, (PRIVATE + "evidence",)),
             "urgent_symptoms": self.make_answer("urgent_symptoms", {"no": 1.0, "yes": 0.0}),
@@ -286,33 +332,40 @@ class _Reader(Provider):
 
 @dataclass(frozen=True)
 class Recorded:
+    case: str
     result: DecisionResult
     stored: str  # the record's row, as kept
     record: dict[str, Any]
-    policed: dict[str, Any]  # `_policed`'s arguments, on the decision's last word
+    policed: dict[str, Any] | None  # `_policed`'s arguments, when the policy ran
+    pre: dict[str, Any] | None  # `pre_policy`'s, when it did not (a refused or unread input)
     sealed: Any  # its `decision_inputs` row, opened: (input, details)
 
 
-@pytest.fixture(scope="module")
-def recorded() -> Iterator[list[Recorded]]:
-    """Synthetic decisions through a real store (PHI mode `encrypt`, so `decision_inputs` is
-    written), that between them give every input the policy reads that a case can give a value."""
-    agent = _agent()
-    phi = PhiPolicy("encrypt", bytes(range(32)), bytes(range(32, 64)))
-    calls: list[dict[str, Any]] = []
-    real = decision_module._policed
-
+def _spy(real: Callable[..., Any], calls: list[dict[str, Any]]) -> Callable[..., Any]:
     def spy(*args: Any, **kwargs: Any) -> Any:
         bound = inspect.signature(real).bind(*args, **kwargs)
         bound.apply_defaults()
         calls.append(dict(bound.arguments))
         return real(*args, **kwargs)
 
+    return spy
+
+
+@pytest.fixture(scope="module")
+def recorded() -> Iterator[list[Recorded]]:
+    """Synthetic decisions through a real store (PHI mode `encrypt`, so `decision_inputs` is
+    written), that between them give every input that a case can give a value."""
+    agent = _agent()
+    phi = PhiPolicy("encrypt", bytes(range(32)), bytes(range(32, 64)))
+    policed: list[dict[str, Any]] = []
+    pre: list[dict[str, Any]] = []
+
     found: list[Recorded] = []
     with (
         AuditStore(":memory:", phi=phi) as store,
         patch.dict(PROVIDER_TYPES, agent=_Reader),
-        patch.object(decision_module, "_policed", spy),
+        patch.object(decision_module, "_policed", _spy(decision_module._policed, policed)),
+        patch.object(decision_module, "pre_policy", _spy(decision_module.pre_policy, pre)),
     ):
         plain = Decision(agent, store=store)
         loaded = Decision(
@@ -325,7 +378,11 @@ def recorded() -> Iterator[list[Recorded]]:
 
         def decide(engine: Decision, case: str, **kwargs: Any) -> DecisionResult:
             given = {"message": {"subject": "synthetic", "body": PRIVATE + case}}
+            before = len(policed), len(pre)
             result = engine.decide(given, **kwargs)
+            # Exactly one word on this decision: the policy's, or the one before any policy.
+            new_policed, new_pre = policed[before[0] :], pre[before[1] :]
+            assert len(new_policed) + len(new_pre) == 1, (case, len(new_policed), len(new_pre))
             with store._db.snapshot() as db:
                 row = db.one("SELECT record FROM decisions WHERE id = ?", (result.id,))
                 sealed = db.one(
@@ -339,12 +396,27 @@ def recorded() -> Iterator[list[Recorded]]:
             )
             assert opened[0] == given
             found.append(
-                Recorded(result, row["record"], json.loads(row["record"]), calls[-1], opened)
+                Recorded(
+                    case,
+                    result,
+                    row["record"],
+                    json.loads(row["record"]),
+                    new_policed[0] if new_policed else None,
+                    new_pre[0] if new_pre else None,
+                    opened,
+                )
             )
             return result
 
         decide(plain, "plain")
-        decide(plain, "failed")
+        failed = decide(plain, "failed")
+        decide(plain, "refused", rejected=("synthetic refusal",), after=[failed.id])
+        decide(
+            plain,
+            "unread",
+            unreadable=(("synthetic", "not_fetched"),),
+            not_offered=("synthetic list read without a source",),
+        )
         with patch.object(Decision, "_origin_holds", lambda self: ["synthetic origin hold"]):
             first = decide(
                 loaded,
@@ -357,10 +429,25 @@ def recorded() -> Iterator[list[Recorded]]:
     yield found
 
 
+class _NotGiven:
+    """An input a decision was not decided from: the policy's when none ran, or `pre_policy`'s
+    when the policy did."""
+
+
+NOT_GIVEN = _NotGiven()
+
+
 def live(item: Recorded, name: str) -> Any:
-    """What the policy was given as input `name` on this decision."""
-    result, inputs_given = item.result, item.result.policy_inputs
+    """What the decision was given as input `name`, or NOT_GIVEN."""
     head, _, part = name.partition(".")
+    if head == "pre_policy":
+        if item.pre is None:
+            return NOT_GIVEN
+        value = item.pre[part]
+        return tuple(value) if isinstance(value, tuple | list) else value
+    if item.policed is None:
+        return NOT_GIVEN
+    result, inputs_given = item.result, item.result.policy_inputs
     if head in ("policy", "risk"):
         return getattr(getattr(_agent().manifest, head), part)
     if head == "caps" and part:
@@ -377,30 +464,94 @@ def live(item: Recorded, name: str) -> Any:
     return tuple(value) if isinstance(value, tuple | list) else value
 
 
-def persisted(name: str, items: list[Recorded]) -> bool:
+def given(name: str, items: list[Recorded]) -> list[tuple[Recorded, Any]]:
+    """Each decision here that was decided from input `name`, with what it was given."""
+    return [(item, value) for item in items if (value := live(item, name)) is not NOT_GIVEN]
+
+
+def _member(item: Recorded) -> replay_wire.Member | None:
+    """The replay member the stored record carries, if it replays its decision."""
+    member = item.record.get("policy_replay")
+    if member is None:
+        return None
+    if replay.document(item.stored.encode()).status not in ("same", "no_policy"):
+        return None
+    return replay_wire.read(canonical(member).encode())
+
+
+_ABSENT = object()
+
+
+def _field(member: replay_wire.Member, path: str) -> Any:
+    head, _, part = path.partition(".")
+    if not part:
+        return getattr(member.facts, head)
+    evaluation = member.facts.evaluation
+    return _ABSENT if evaluation is None else getattr(evaluation, part)
+
+
+def exact(name: str, items: list[Recorded]) -> bool:
     read = READ.get(name)
-    return read is not None and all(read(item.record) == live(item, name) for item in items)
+    found = given(name, items)
+    return read is not None and bool(found) and all(read(i.record) == v for i, v in found)
+
+
+def carried(name: str, items: list[Recorded]) -> bool:
+    paths = WIRE.get(name)
+    found = given(name, items)
+    if not paths or not found:
+        return False
+    for item, value in found:
+        member = _member(item)
+        if member is None:
+            return False
+        values = [_field(member, path) for path in paths]
+        if any(v is _ABSENT for v in values) or (value and not any(values)):
+            return False
+    return True
+
+
+def persisted(name: str, items: list[Recorded]) -> bool:
+    return exact(name, items) or carried(name, items)
 
 
 def test_every_input_is_classified() -> None:
     found = inputs()
     for name in sorted(found):
-        assert name in READ or name in NOT_YET_PERSISTED or name in NOT_READ, (
-            f"{name!r} is a new input of the policy: persist it in the decision record (and read "
-            "it in READ here), or record it in NOT_YET_PERSISTED with why"
+        assert name in READ or name in WIRE or name in NOT_READ, (
+            f"{name!r} is a new input: persist it in the decision record and read it in READ "
+            "here, or record it in NOT_YET_PERSISTED with why and in WIRE with the replay "
+            "member's fields that would carry it"
         )
-    stale = sorted((set(READ) | set(NOT_YET_PERSISTED) | set(NOT_READ)) - found)
-    assert stale == [], f"no longer an input of the policy: remove {stale} here"
-    assert not set(NOT_READ) & (set(READ) | set(NOT_YET_PERSISTED))
+    known = set(READ) | set(WIRE) | set(NOT_YET_PERSISTED) | set(NOT_READ)
+    stale = sorted(known - found)
+    assert stale == [], f"no longer an input: remove {stale} here"
+    assert not set(NOT_READ) & (set(READ) | set(WIRE) | set(NOT_YET_PERSISTED))
+
+
+def test_every_entry_can_be_found_persisted() -> None:
+    """Each input not yet persisted has a reader that would find it persisted: an exact one in
+    READ, or the replay member's fields in WIRE."""
+    for name in NOT_YET_PERSISTED:
+        assert name in READ or name in WIRE, name
+    for name, reason in NOT_YET_PERSISTED.items():
+        assert reason and "\n" not in reason and len(reason) <= 100, name
+
+
+def test_every_input_is_given_by_a_case(recorded: list[Recorded]) -> None:
+    """Each input is one a decision recorded here was decided from, so that whether it is
+    persisted is asked of a record, never of none."""
+    unreached = sorted(name for name in inputs() - set(NOT_READ) if not given(name, recorded))
+    assert unreached == []
 
 
 def test_not_yet_persisted_only_shrinks(recorded: list[Recorded]) -> None:
-    """The ratchet: each input is persisted (read back exactly from every stored record here)
-    or recorded as not yet; an entry whose input became persisted is to be removed."""
+    """The ratchet: each input is persisted (read back from every stored record here it applies
+    to) or recorded as not yet; an entry whose input became persisted is to be removed."""
     for name in sorted(inputs() - set(NOT_READ)):
         if persisted(name, recorded):
             assert name not in NOT_YET_PERSISTED, (
-                f"{name!r} is now read back exactly from the stored record: remove it from "
+                f"{name!r} is now read back from the stored record: remove it from "
                 "NOT_YET_PERSISTED"
             )
         else:
@@ -408,15 +559,13 @@ def test_not_yet_persisted_only_shrinks(recorded: list[Recorded]) -> None:
                 f"{name!r} is not read back from the stored record: persist it, or record it in "
                 "NOT_YET_PERSISTED with why"
             )
-    for name, gap in NOT_YET_PERSISTED.items():
-        assert gap.reason and "\n" not in gap.reason and len(gap.reason) <= 100, name
 
 
 def test_what_is_persisted_was_given_a_value(recorded: list[Recorded]) -> None:
     """A persisted input agrees on a decision that gave it something, not only on empty ones."""
     for name in sorted(inputs()):
         if name not in NOT_YET_PERSISTED and name not in NOT_READ:
-            assert any(live(item, name) for item in recorded), f"no case here gives {name!r}"
+            assert any(value for _, value in given(name, recorded)), f"no case gives {name!r}"
 
 
 def test_the_cases_give_what_is_not_yet_persisted(recorded: list[Recorded]) -> None:
@@ -425,9 +574,17 @@ def test_the_cases_give_what_is_not_yet_persisted(recorded: list[Recorded]) -> N
     empty = sorted(
         name
         for name in NOT_YET_PERSISTED
-        if not any(live(item, name) for item in recorded) and name != "over_quota"
+        if not any(value for _, value in given(name, recorded)) and name != "over_quota"
     )
     assert empty == []
+
+
+def test_the_cases_reach_both_paths(recorded: list[Recorded]) -> None:
+    """A refused input, an unread one and the policy's path each make a decision here."""
+    assert {item.case for item in recorded if item.pre is not None} == {"refused", "unread"}
+    outcomes = {item.case: item.result.outcome.value for item in recorded}
+    assert (outcomes["refused"], outcomes["unread"]) == ("BLOCK", "ABSTAIN")
+    assert all(item.result.policy_inputs is None for item in recorded if item.pre is not None)
 
 
 def test_the_record_carries_no_unclassified_key(recorded: list[Recorded]) -> None:
@@ -439,24 +596,91 @@ def test_the_record_carries_no_unclassified_key(recorded: list[Recorded]) -> Non
     )
     for key, name in RECORD_KEYS.items():
         assert name is None or name in READ, key
-    # No replay member yet: the live path writes none (ADR-0040), so a stored record is
-    # `legacy` to the replay reader. When one is written, this changes with the entries above.
+
+
+def _paths(value: Any, at: str = "") -> set[str]:
+    if isinstance(value, dict):
+        found = {at} if at else set()
+        for key, inner in value.items():
+            if not at and key in MEMBER_KEYS:
+                continue  # the member's shape is the wire's, which `_member` checks
+            step = "*" if at in AGENT_NAMED else key
+            found |= _paths(inner, f"{at}.{step}" if at else step)
+        return found
+    if isinstance(value, list):
+        found = {at}
+        for inner in value:
+            found |= _paths(inner, at + "[]")
+        return found
+    return {at}
+
+
+def test_the_record_keeps_its_shape(recorded: list[Recorded]) -> None:
+    """Nothing is added inside a key the record has (exact numbers beside the rounded ones, a
+    hold kept under `shadow`) without this file being told."""
+    found = set().union(*(_paths(item.record) for item in recorded))
+    assert sorted(found - RECORD_SHAPE) == [], (
+        "the stored decision record keeps something new: if it carries an input, read it in READ "
+        "and remove that input from NOT_YET_PERSISTED; then add its path to RECORD_SHAPE"
+    )
+    assert sorted(RECORD_SHAPE - found) == [], "no longer in the stored record: remove it"
+
+
+def test_a_replay_member_replays_its_decision(recorded: list[Recorded]) -> None:
+    """No replay member yet: the live path writes none (ADR-0040), so a stored record is
+    `legacy` to the replay reader. A member written later must replay its decision, or none of
+    the inputs WIRE reads from it can be found persisted."""
     for item in recorded:
-        assert not {"record_format", "policy_replay"} & item.record.keys()
-        assert replay.document(item.stored.encode()) == replay.Report("legacy")
+        report = replay.document(item.stored.encode())
+        if MEMBER_KEYS[1] in item.record:
+            assert report.status in ("same", "no_policy"), (item.case, report)
+        else:
+            assert report == replay.Report("legacy"), item.case
+
+
+def test_a_member_that_replays_its_decision_persists_what_it_carries() -> None:
+    """The member readers find an input persisted once a record carries a member that replays
+    its decision (the synthetic demo's projection, `tests/support/replay_demo.py`), and not
+    without it: so an entry carried that way fails the ratchet, asking to be removed."""
+    agent = load_agent(DEMO_AGENT_DIR)
+    case = load_dataset(agent.path("data/test.jsonl"), name="test").records[0]["input"]
+    calls: list[dict[str, Any]] = []
+    with patch.object(decision_module, "_policed", _spy(decision_module._policed, calls)):
+        result = Decision(agent, origin_cap=False).decide(case, shadow=True)
+    assert len(calls) == 1
+    record = {
+        **result.to_record(),
+        "input": None,
+        "record_format": replay_wire.RECORD,
+        "policy_replay": json.loads(projection(agent, result)),
+    }
+    stored = canonical(record)
+    item = Recorded("demo", result, stored, json.loads(stored), calls[0], None, (None, None))
+    legacy = {key: value for key, value in record.items() if key not in MEMBER_KEYS}
+    without = replace(item, stored=canonical(legacy), record=legacy)
+    assert replay.document(stored.encode()).status == "same"
+    for name in ("answers", "hold", "policy.thresholds", "policy.rules", "policy.default_priority"):
+        assert carried(name, [item]), name
+        assert not carried(name, [without]), name
+    assert not carried("pre_policy.problems", [item])  # a decision the policy made gives none
 
 
 def test_decision_inputs_carry_no_policy_input(recorded: list[Recorded]) -> None:
     """The sealed row keeps the agent's input (asked of the model again, never replayed) and each
     answer's evidence, and nothing the policy reads."""
+    with_details = 0
     for item in recorded:
         _, details = item.sealed
+        # Evidence only where the agent answered: none on a failure, a refusal or an unread input.
+        assert bool(details) == bool(item.result.answers), item.case
         if details:
+            with_details += 1
             assert set(details) == {"evidence"}
             assert set(details["evidence"]) <= set(item.result.answers)
             assert all(
                 isinstance(text, str) for given in details["evidence"].values() for text in given
             )
+    assert with_details
 
 
 def test_what_no_policy_step_reads(recorded: list[Recorded]) -> None:
@@ -475,11 +699,11 @@ def test_what_no_policy_step_reads(recorded: list[Recorded]) -> None:
         assert head == "risk" and part in ("category", "rationale")
 
 
-def test_every_gap_has_a_home_in_the_replay_member() -> None:
+def test_every_wire_path_is_a_field_of_the_replay_member() -> None:
     """What persisting an input would fill is already in the replay member's closed shape."""
-    for name, gap in NOT_YET_PERSISTED.items():
-        assert gap.wire, name
-        for path in gap.wire:
+    for name, paths in WIRE.items():
+        assert paths, name
+        for path in paths:
             model: type[BaseModel] = replay_wire.Facts
             head, _, part = path.partition(".")
             if part:
