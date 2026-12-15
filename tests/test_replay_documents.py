@@ -349,7 +349,7 @@ def test_a_candidate_cannot_drop_fields_or_coerce_types(
             result["untrusted-label"] = "private-input-marker"
         return result
 
-    monkeypatch.setattr(replay, "_CANDIDATE", incomplete)
+    monkeypatch.setattr(replay, "_candidate", incomplete)
     result = replay.verify(wire(member()), candidate=True)
     assert result.status == "same" and result.candidate == "changed"
     assert result.exit_code == 1 and not result.runtime_differences

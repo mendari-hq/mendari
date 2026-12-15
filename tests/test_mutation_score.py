@@ -37,9 +37,13 @@ from tests.support.merge_base import merge_bases, text_at, texts_at_merge_bases
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
 GATE = (
+    "src/mendari/core/audit/_order.py",
     "src/mendari/core/policy.py",
     "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay.py",
     "src/mendari/core/replay_arithmetic.py",
+    "src/mendari/core/replay_wire.py",
+    "src/mendari/core/request_key.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -1874,7 +1878,7 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         ], case
     path, source, _ = NAMED_SO["the gate module bound to another name by an assignment"]
     (held,) = handed_on({path: source})
-    policy = ast.parse((ROOT / GATE[0]).read_text(encoding="utf-8")).body
+    policy = ast.parse((ROOT / "src/mendari/core/policy.py").read_text(encoding="utf-8")).body
     named = {node.name for node in policy if isinstance(node, ast.FunctionDef)}
     assert held.endswith(
         f"mendari.core.policy: {', '.join(sorted(named))}; "
@@ -2439,6 +2443,58 @@ def test_a_record_rests_only_on_code_its_function_reaches_or_is_reached_by(
         if far
         else []
     )
+
+
+THROUGH = {
+    "src/pkg/a.py": (
+        "from pkg.b import decided, other\n"
+        "def made(x):\n"
+        "    return x, 'placeholder'\n"
+        "def evaluate(x):\n"
+        "    return decided(made(x))\n"
+    ),
+    "src/pkg/b.py": (
+        "def decided(pair):\n    return read(pair)\n"
+        "def read(pair):\n    return pair[0]\n"
+        "def other(x):\n    return x\n"
+    ),
+}
+
+
+def test_a_reason_about_what_a_caller_does_is_reopened_by_it_and_founded_by_nothing_there() -> None:
+    """A placeholder is equivalent because code its function never meets does not read it: what
+    the function's caller hands it to. `rests_on` refuses that code (`unrelated`), so a change
+    to it never reopened the reason (the independent review's third finding). `through` names
+    it: hashed with the rest (`stale`), reached by a caller (`unreached`), in a module gated or
+    not; and it makes no record new (`unfounded`), as code a record may name freely would."""
+    read, gate = reader(THROUGH), ["src/pkg/a.py"]
+    record = check.Equivalent("pkg.a.made", "a", "b", "x" * 30, through=["pkg.b.read"])
+    record.hash = check.code_hash(["pkg.a.made", "pkg.b.read"], read) or ""
+    held = check.Baseline(floor=100.0, equivalent=[record])
+    both = check.graph_of(THROUGH, read)
+    assert not both.related("pkg.a.made", "pkg.b.read")  # what `rests_on` could not name
+    assert check.stale(held, read) == check.unrelated(held, both) == []
+    assert check.unreached(held, gate, read) == []
+    edited = {
+        **THROUGH,
+        "src/pkg/b.py": THROUGH["src/pkg/b.py"].replace("pair[0]", "pair[1]"),
+    }
+    (said,) = check.stale(held, reader(edited))
+    assert "changed since it was checked: pkg.a.made: a -> b (rests on pkg.a.made, pkg.b.r" in said
+    before = check.Baseline(floor=100.0, equivalent=[])
+    assert check.unfounded(before, held, then=read, read=reader(edited)) == [
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: pkg.a.made: a -> b (rests on pkg.a.made)"
+    ]
+    assert check.added_records(before, held) == [
+        f"equivalent, `pkg.a.made: a -> b`: {'x' * 30} (rests on its function alone, and "
+        "through a caller on `pkg.b.read`)"
+    ]
+    record.through = ["pkg.b.other", "pkg.b.gone"]  # no caller reaches one; `stale` says two
+    assert check.unreached(held, gate, read) == [
+        "recorded as equivalent, and it rests, through a caller, on code no caller of its "
+        "function reaches: pkg.a.made: a -> b (pkg.b.other)"
+    ]
 
 
 def test_a_record_cannot_rest_on_changed_code_its_reason_is_not_about() -> None:
@@ -3142,6 +3198,7 @@ def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_i
     assert 0 < held.floor <= 100
     assert check.stale(held) == []
     assert check.unrelated(held, check.graph_of(GATE)) == []
+    assert check.unreached(held, GATE) == []
 
 
 def test_the_floor_is_not_lower_than_the_merge_base_held() -> None:
@@ -3172,7 +3229,8 @@ def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
             continue  # no records there; or another mutmut, whose mutants are other ones
         compared += 1
         before = check.Baseline.parse(text)
-        assert check.unfounded(before, now, then=functools.partial(text_at, base)) == [], base
+        then, newly = functools.partial(check.shown, base), check.newly_gated(base)
+        assert check.unfounded(before, now, then=then, newly=newly) == [], base
     if not compared:
         pytest.skip("no merge base has mutation records made by this mutmut")
 
@@ -3249,6 +3307,67 @@ def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
     module.write_text("def f(x):\n    return x < 4\n")  # had the change made f, it would stand
     git("commit", "-q", "-am", "B': f changed")
     assert check.held_against(["origin/weak", "origin/main"], now) == (listed, [], [])
+
+
+def test_a_record_of_a_module_the_merge_base_did_not_mutate_is_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module a change adds to `[tool.mutmut]` made no mutant at the merge base, so no test
+    there was held to kill one and no record held one: a record of a mutant of its code, however
+    old the code, stands for no test that got weaker (`newly_gated`). A module mutated at the
+    merge base is held as before, and whatever its record rests on: one that names code of the
+    new module, itself unchanged, is no newer for it (the independent review's first finding)."""
+    git = git_in(tmp_path)
+    (tmp_path / "uv.lock").write_text(lock_of("3.8.1"))
+    for name in ("old", "new"):
+        module = tmp_path / "src" / "m" / f"{name}.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("def f(x):\n    return x < 3\n")
+    pyproject = tmp_path / "pyproject.toml"
+
+    def mutating(*names: str) -> None:
+        files = ", ".join(f'"src/m/{name}.py"' for name in names)
+        pyproject.write_text(f"[tool.mutmut]\nonly_mutate = [{files}]\n")
+
+    records = tmp_path / check.BASELINE_FILE
+    records.parent.mkdir(parents=True)
+
+    def held(*modules: str, **rests_on: list[str]) -> None:
+        equivalent = [
+            {
+                "function": f"m.{name}.f",
+                "before": "return x < 3",
+                "after": "return x <= 3",
+                "reason": "a reason of a sentence, which no machine can check",
+                "rests_on": rests_on.get(name, []),
+            }
+            for name in modules
+        ]
+        said = {"format": check.FORMAT, "floor": 100.0, "equivalent": equivalent}
+        records.write_text(json.dumps(said))
+
+    mutating("old")
+    held()
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "main: m.old mutated, m.new not")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    mutating("old", "new")
+    held("new", "old")
+    git("commit", "-q", "-am", "m.new mutated, a record in each module")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    _, failures, _ = check.held_against(["origin/main"], check.Baseline.read(records))
+    assert failures == [
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: m.old.f: return x < 3 -> return x <= 3 (rests on m.old.f)"
+    ]
+    held("new", "old", new=["m.old.f"], old=["m.new.f"])
+    _, failures, _ = check.held_against(["origin/main"], check.Baseline.read(records))
+    assert failures == [
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: m.old.f: return x < 3 -> return x <= 3 (rests on m.new.f, m.old.f)"
+    ]
+    assert check.gated(None) == set() and check.gated("[tool.other]\n") == set()
 
 
 def test_mutmut_s_version_is_read_from_the_lock_however_its_pin_is_spelled(
@@ -3516,6 +3635,20 @@ def test_each_run_recorded_for_the_job_is_whole_and_in_seconds() -> None:
     assert [run for run in runs if "trial" not in run and run["stopped"] == 0]
 
 
+def mutations_of_the_gate_code() -> int:
+    """The changes the job's mutmut finds to make in the functions of the gate code as it is: no
+    fewer than the mutants it makes of them (8,911 for 8,434 on 2026-12-14), since it leaves out
+    those in a function it does not mutate, and found in seconds, without writing one."""
+    from mutmut.mutation.file_mutation import create_mutations
+
+    with check.unskipped():
+        return sum(
+            mutation.contained_by_top_level_function is not None
+            for path in GATE
+            for mutation in create_mutations(path, (ROOT / path).read_text(encoding="utf-8"))[1]
+        )
+
+
 def test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded() -> None:
     """`MOST_RUN_AGAIN` mutants that mutmut stopped, each holding one of its workers before the
     check and run again alone in it (`per_stopped_mutant`), end before the minute the check's
@@ -3523,7 +3656,10 @@ def test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded() -> None
     step's limit, from the longest of its steps (the fifth re-check's finding 5: the reason given
     for 15 rested on a job "under 10" minutes, where a run of 10.4 was recorded, and 15 then end at
     28.4, past the 28 the check is given). Read from the runs recorded and the workflow's own
-    limits, not from words."""
+    limits, not from words. And at the size the gate code has now: a change that adds a module
+    makes more mutants than any run recorded ran, and this passed while the job grew by half
+    (5,306 to 8,284: the independent review's second finding), so the longest of the runs of the
+    most mutants is taken for as many as mutmut could make today, at its time for each."""
     job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"][
         "mutation"
     ]
@@ -3538,8 +3674,16 @@ def test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded() -> None
     most = check.MOST_RUN_AGAIN
     longest_job = max(run["job_seconds"] for run in runs) / 60
     longest_mutmut = max(run["mutmut_seconds"] for run in runs) / 60
-    assert longest_job + most * (before + within) <= int(budget[1])
-    assert longest_mutmut + most * before <= mutating["timeout-minutes"]
+    largest = max(run["mutants"] for run in runs)
+    grown = max(1.0, mutations_of_the_gate_code() / largest)
+    of_largest = [run for run in runs if run["mutants"] == largest]
+    projected_job = max(run["job_seconds"] for run in of_largest) / 60 * grown
+    projected_mutmut = max(run["mutmut_seconds"] for run in of_largest) / 60 * grown
+    for job_minutes in (longest_job, projected_job):
+        assert job_minutes + most * (before + within) <= int(budget[1])
+    for mutmut_minutes in (longest_mutmut, projected_mutmut):
+        assert mutmut_minutes + most * before <= mutating["timeout-minutes"]
+    assert int(budget[1]) < job["timeout-minutes"]
 
 
 def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(

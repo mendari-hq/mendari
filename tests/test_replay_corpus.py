@@ -131,14 +131,14 @@ def test_a_gate_constant_changed_in_the_candidate_fails(monkeypatch: pytest.Monk
     from mendari.core import policy, replay
     from mendari.core.spec import Effect
 
-    installed = replay._CANDIDATE
+    installed = replay._candidate
 
     def stricter(facts: Any, profile: str) -> dict[str, Any]:
         # A write needs a person, in the candidate only: the historical evaluator is untouched.
         with patch.dict(policy.EFFECT_GATES, {Effect.WRITE: policy.Gate.PERSON}):
             return installed(facts, profile)
 
-    monkeypatch.setattr(replay, "_CANDIDATE", stricter)
+    monkeypatch.setattr(replay, "_candidate", stricter)
     _fails(
         corpus.FOLDER,
         corpus.INDEX_SHA256,

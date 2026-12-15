@@ -528,7 +528,7 @@ def test_replay_costs_no_rate_or_quota_unit_even_at_the_limit(
 def test_admission_orders_repeated_values_and_canonicalizes_only_json(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mendari.core import idempotency
+    from mendari.core import request_key
 
     call = admission(world, "copy_agent")
     query = (("a", "1"), ("a", "2"))
@@ -547,7 +547,7 @@ def test_admission_orders_repeated_values_and_canonicalizes_only_json(
         assert refused.status_code == (404 if invalid else 422)
 
     data = admission(world, "upload_archive")
-    monkeypatch.setattr(idempotency, "canonical_body", lambda _: pytest.fail("parsed an archive"))
+    monkeypatch.setattr(request_key, "canonical_body", lambda _: pytest.fail("parsed an archive"))
     archive_headers = {**data.headers, HEADER: "bytes", "content-type": "application/octet-stream"}
     written = data.send(world.client, headers=archive_headers)
     same(written, data.send(world.client, "bytes"), 201)

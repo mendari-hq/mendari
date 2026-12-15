@@ -54,12 +54,14 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py,
-# log_format.py; CI: the job mutation, its runs' times in tests/baselines/mutation_job.json; a Mac
-# 9.2 minutes with the 5,303 mutants, four at a time (--max-children 4) at load 4 to 6,
-# 2026-12-10): every survivor is killed by a test or recorded as equivalent, and every function
+# The gate code's mutation score (core/policy.py, core/policy_view.py, core/spec.py,
+# core/workflow_runs.py, core/replay.py, core/replay_wire.py, core/replay_arithmetic.py,
+# core/request_key.py, core/audit/_order.py, log_format.py; CI: the job mutation, its runs' times
+# in tests/baselines/mutation_job.json; a Mac 10 and 16 minutes with the 8,284 mutants of
+# 2026-12-14, eight at a time (--max-children 8) beside other work): every survivor is killed by a
+# test or recorded as equivalent, and every function
 # with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
-# on, and check_mutants.py says the new one when that code changes. A verdict counts only as the
+# on (`rests_on`, and `through` a caller: code its function never meets, which makes no record new), and check_mutants.py says the new one when that code changes. A verdict counts only as the
 # session's own report confirms it; a mutant mutmut stopped at its limits (a busy machine), or whose
 # verdict nothing confirms, is run again alone by check_mutants.py (--budget), and one that hangs
 # fails unless recorded under `hangs`. --base, once for each branch a change merges into, lists the
@@ -137,9 +139,9 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
   more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
   `isinstance`, or a function or class defined there; nor the words of an f-string, or a
-  triple-quoted string. So a validator or property in `core/spec.py`, `core/policy.py` or
-  `core/workflow_runs.py` only hands its work to a function of the module (`_checked_labels`), which
-  mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
+  triple-quoted string. So a validator or property in a gate module (`core/spec.py`,
+  `core/policy.py`, `core/workflow_runs.py`, `core/replay.py`) only hands its work to a
+  function of the module (`_checked_labels`), which mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
   why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments and of an
   f-string's words (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
   `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written

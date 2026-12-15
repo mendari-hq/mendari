@@ -37,6 +37,7 @@ chain written before ADR-0037 can hold real races, and says so without alarm."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -45,13 +46,14 @@ from typing import Any, Literal
 # The first engine mark whose writes are held to their stops under the chain's lock: a finding
 # on an event written by an earlier one is `legacy`.
 ORDERED_FROM = 4
+# A writer's mark: a whole number in ASCII, of a length `int` always reads.
+_MARK = re.compile(r"[0-9]{1,9}")
 # The effects an action released on a decision's own word can have (what a hold stops).
 GATED = ("write", "contact", "order")
 # The effects whose action is started with Mendari before it runs (`policy.ONLINE_EFFECTS`).
 STARTED_EFFECTS = ("contact", "order")
 
 Stop = Literal["hold", "registry", "approval"]
-_Scope = tuple[Any, Any, Any]
 
 
 @dataclass(frozen=True)
@@ -76,8 +78,10 @@ class StopOrder:
     """The stops in force as a chain is read in order (`see`), and what was found past them."""
 
     holds: dict[str, Mapping[str, Any]] = field(default_factory=dict)
-    registry: dict[str, _Scope] = field(default_factory=dict)  # approval id -> its scope
-    unvouched: dict[_Scope, str] = field(default_factory=dict)  # scope -> the approval revoked
+    # approval id -> its scope (organization, agent, digest)
+    registry: dict[str, tuple[Any, Any, Any]] = field(default_factory=dict)
+    # scope -> the approval revoked
+    unvouched: dict[tuple[Any, Any, Any], str] = field(default_factory=dict)
     approvals: dict[str, dict[str, Any]] = field(default_factory=dict)  # risk approvals by id
     # The online actions released by automation, by id: what a start of one is held to.
     automated_online: set[str] = field(default_factory=set)
@@ -161,7 +165,9 @@ class StopOrder:
         elif ident in self.approvals:  # governance.revoked
             self.approvals[ident]["revoked"] = True
 
-    def _lapsed(self, governance: Any, scope: _Scope, at: Any, *, renewed: bool) -> str | None:
+    def _lapsed(
+        self, governance: Any, scope: tuple[Any, Any, Any], at: Any, *, renewed: bool
+    ) -> str | None:
         """The id of the stored approval that gave `governance` and is no longer in force at
         `at` (None: one that gives it is in force, or none ever did: a configured override).
 
@@ -269,8 +275,8 @@ def _record_of(record: Any) -> Mapping[str, Any] | None:
 def _legacy(writer: Any) -> bool:
     """Whether an event's `writer` is before `ORDERED_FROM`: its mark (`3`, or `name/3`); none
     or one that is not a mark is legacy."""
-    text = str(writer).rpartition("/")[2] if writer is not None else ""
-    return not text.isdigit() or int(text) < ORDERED_FROM
+    mark = str(writer).rpartition("/")[2]
+    return _MARK.fullmatch(mark) is None or int(mark) < ORDERED_FROM
 
 
 def _instant(stored: Any) -> datetime | None:

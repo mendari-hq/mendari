@@ -86,7 +86,8 @@ uv run pytest -m browser    # if you touched the dashboard (once: uv run playwri
 
 CI measures the tests too: branch coverage of the package, held to floors that only rise, with
 the lines a pull request touches required to run (`scripts/check_coverage.py`); the mutation
-score of the gate code, `core/policy.py` and `core/spec.py` (`scripts/check_mutants.py`); and
+score of the gate code, the files `only_mutate` names in `pyproject.toml`
+(`scripts/check_mutants.py`); and
 the suite on the Postgres the installs ship (`tests/baselines/postgres.json`). Each failure
 says why in words, and `tests/baselines/README.md` says how each figure is written.
 

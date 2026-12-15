@@ -8,8 +8,8 @@ at its edge.
   `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
   is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
   refused, for that bound.
-- Each name `core/spec.py`, `core/policy.py`, `core/workflow_runs.py` and `log_format.py` bind at
-  module level, wherever the binding sits (the limits, the risk levels a governance approval
+- Each name the gate modules (`MODULES`, each file `[tool.mutmut]` mutates) bind at module level,
+  wherever the binding sits (the limits, the risk levels a governance approval
   lifts, the judge's floors, each effect's gate, the patterns, the log's codes, labels and
   caps), and each enumeration's members.
 - Each dataclass's fields, in order, and their defaults, and whether it is frozen (`core/
@@ -59,17 +59,38 @@ from typing import Annotated, Any, Literal, get_args, get_origin
 
 import pytest
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
 from mendari import log_format
-from mendari.core import policy, policy_view, replay_arithmetic, spec, workflow_runs
+from mendari.core import (
+    policy,
+    policy_view,
+    replay,
+    replay_arithmetic,
+    replay_wire,
+    request_key,
+    spec,
+    workflow_runs,
+)
+from mendari.core.audit import _order
 from mendari.core.policy import Gate
 from mendari.core.spec import Effect, Priority, RiskLevel
 from tests.conftest import ROOT
 
-MODULES = (spec, policy, policy_view, replay_arithmetic, workflow_runs, log_format)
+MODULES = (
+    spec,
+    policy,
+    policy_view,
+    replay_arithmetic,
+    workflow_runs,
+    log_format,
+    _order,
+    replay,
+    replay_wire,
+    request_key,
+)
 REQUIRED = "required"
 BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
 
@@ -275,6 +296,348 @@ DEFAULTS: dict[str, dict[str, Any]] = {
 STRICT = {"extra": "forbid", "frozen": True, "populate_by_name": True, "allow_inf_nan": False}
 # A variant takes the keys of its provider's config, which `providers.config_problems` checks.
 VARIANT = {"extra": "allow", "frozen": True}
+# The offline replay's closed input (`core/replay_wire.py`, ADR-0040): each field's bounds and
+# choices, by `Model.field`, as `FIELDS` holds a manifest's.
+WIRE_FIELDS: dict[str, dict[str, Any]] = {
+    "Condition.question": {"ge": 0, "le": 255},
+    "Condition.labels[]": {"ge": 0, "le": 255},
+    "Condition.min_confidence": {"pattern": "^[a-f0-9]{16}$"},
+    "Condition.min_probability": {"pattern": "^[a-f0-9]{16}$"},
+    "Condition.min_score": {"pattern": "^[a-f0-9]{16}$"},
+    "Condition.max_score": {"pattern": "^[a-f0-9]{16}$"},
+    "Condition.order[]": {"ge": 0, "le": 255},
+    "Condition.mass": {"pattern": "^[a-f0-9]{16}$"},
+    "Condition.outcome": {"choices": ["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"]},
+    "Condition.recommendation": {"ge": 0, "le": 255},
+    "Condition.priority": {"choices": ["routine", "urgent", "asap", "stat"]},
+    "Label.label": {"ge": 0, "le": 255},
+    "Label.threshold": {"pattern": "^[a-f0-9]{16}$"},
+    "Probability.label": {"ge": 0, "le": 255},
+    "Probability.p": {"pattern": "^[a-f0-9]{16}$"},
+    "Answer.question": {"ge": 0, "le": 255},
+    "Answer.label": {"ge": 0, "le": 255},
+    "Answer.confidence": {"pattern": "^[a-f0-9]{16}$"},
+    "Answer.score": {"pattern": "^[a-f0-9]{16}$"},
+    "Failure.question": {"ge": 0, "le": 255},
+    "Failure.category": {"choices": ["unavailable", "timeout", "invalid", "quota", "other"]},
+    "Variant.slot": {"ge": 0, "le": 255},
+    "Variant.allowed[]": {"ge": 0, "le": 16383},
+    "Variant.running": {"ge": 0, "le": 16383},
+    "Proposal.action": {"ge": 0, "lt": 16},
+    "Proposal.effect": {"choices": ["read", "draft", "write", "contact", "order"]},
+    "Proposal.refusal": {"choices": ["undeclared", "invalid_arguments", "composite_member"]},
+    "Upstream.position": {"ge": 0, "le": 255},
+    "Upstream.prefix": {"ge": 0, "le": 255},
+    "Upstream.state": {"choices": ["settled", "waits", "blocked"]},
+    "Upstream.version": {"choices": ["same", "other"]},
+    "Override.source": {"choices": ["fixed", "stored", "external"]},
+    "Cap.kind": {"choices": ["calibration", "repeat", "check"]},
+    "Cap.group": {"ge": 0, "le": 16383},
+    "Evaluation.primary": {"ge": 0, "le": 255},
+    "Evaluation.risk": {"ge": 0, "le": 4},
+    "Evaluation.questions": {"min_length": 1, "max_length": 256},
+    "Evaluation.questions[]": {"ge": 2, "le": 255},
+    "Evaluation.review": {"pattern": "^[a-f0-9]{16}$"},
+    "Evaluation.auto": {"pattern": "^[a-f0-9]{16}$"},
+    "Evaluation.rules": {"max_length": 512},
+    "Evaluation.variants": {"max_length": 256},
+    "Evaluation.holds[]": {"choices": ["operator", "unavailable"]},
+    "Evaluation.origin[]": {
+        "choices": ["unapproved", "unavailable", "withdrawn", "untrusted", "unknown"]
+    },
+    "Evaluation.translated[]": {"ge": 0, "le": 16383},
+    "Evaluation.caps": {"max_length": 2048},
+    "Evaluation.proposals": {"max_length": 512},
+    "Facts.priority": {"choices": ["routine", "urgent", "asap", "stat"]},
+    "Facts.rejections": {"ge": 0, "le": 100000},
+    "Facts.unreadable": {"ge": 0, "le": 100000},
+    "Facts.limits[]": {"ge": 0, "le": 16383},
+    "Facts.upstream": {"max_length": 199},
+    "Facts.after": {"max_length": 16},
+    "Facts.after[]": {"ge": 0, "le": 255},
+    "Facts.outputs": {"max_length": 8},
+    "Facts.outputs[]": {"ge": 0, "le": 255},
+    "Step.code": {
+        "choices": [
+            "rule",
+            "absent",
+            "below_review",
+            "auto",
+            "review",
+            "unapproved_block",
+            "translated_block",
+            "limited_block",
+            "canned_block",
+            "recommendation",
+            "label",
+            "provider",
+            "variant",
+            "governance",
+            "risk",
+            "translated",
+            "limit",
+            "canned",
+            "hold",
+            "calibration_cap",
+            "repeat_cap",
+            "check_cap",
+            "action_invalid",
+            "action_undeclared",
+            "action_composite",
+            "action_disabled",
+            "action_effect",
+            "action_free_text",
+            "workflow_waits",
+            "workflow_blocked",
+            "workflow_other",
+            "workflow_waits_more",
+            "workflow_blocked_more",
+            "workflow_other_more",
+            "refused",
+            "unreadable",
+        ]
+    },
+    "Step.at": {"ge": 0, "le": 16383},
+    "Step.causes": {"max_length": 9},
+    "Step.causes[]": {
+        "choices": [
+            "quota",
+            "origin_unapproved",
+            "origin_unavailable",
+            "origin_withdrawn",
+            "origin_untrusted",
+            "origin_unknown",
+            "operator",
+            "unavailable",
+            "shadow",
+        ]
+    },
+    "Output.output": {"ge": 0, "le": 255},
+    "Output.state": {"choices": ["held", "not_released"]},
+    "Action.position": {"ge": 0, "le": 16383},
+    "Action.disposition": {"choices": ["released", "held", "blocked", "denied"]},
+    "Action.reason": {
+        "choices": [
+            "with_decision",
+            "automated",
+            "confirmed",
+            "awaiting_review",
+            "undeclared",
+            "invalid_arguments",
+            "composite_member",
+            "agent_changed",
+            "decision_blocked",
+            "no_recommendation",
+            "no_reviewer",
+            "not_automated",
+            "earlier_refusal",
+            "review_closed",
+            "overridden",
+            "reviewer_denied",
+            "not_named",
+        ]
+    },
+    "Action.check": {"choices": ["online", "offline"]},
+    "Observed.outcome": {"choices": ["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"]},
+    "Observed.recommendation": {"ge": 0, "le": 255},
+    "Observed.priority": {"choices": ["routine", "urgent", "asap", "stat"]},
+    "Observed.rule": {"ge": 0, "le": 16383},
+    "Observed.held_from": {"choices": ["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"]},
+    "Observed.review": {"choices": ["pending", "not_required"]},
+    "Observed.reasons": {"max_length": 4096},
+    "Observed.outputs": {"max_length": 8},
+    "Observed.actions": {"max_length": 512},
+    "Binding.question": {"ge": 0, "le": 255},
+    "Binding.labels": {"max_length": 255},
+    "Binding.labels[]": {"ge": 0, "le": 255},
+    "Bindings.questions": {"max_length": 256},
+    "Bindings.outputs": {"max_length": 8},
+    "Bindings.outputs[]": {"ge": 0, "le": 255},
+    "Member.format": {"choices": ["mendari.policy-replay/1"]},
+    "Member.policy": {"choices": ["mendari.policy/1"]},
+    "Member.arithmetic": {"choices": ["left64/1", "compensated64/1"]},
+    "Member.spec": {"choices": ["0.4"]},
+    "Member.agent_digest": {"pattern": "^sha256:[a-f0-9]{64}$"},
+    "Member.branch": {"choices": ["policy", "refused", "unreadable"]},
+    "Omitted.format": {"choices": ["mendari.policy-replay/1"]},
+    "Omitted.branch": {"choices": ["unavailable"]},
+    "Omitted.code": {"choices": ["bounds", "no_basis"]},
+    "AgentRef.digest": {"pattern": "^sha256:[a-f0-9]{64}$"},
+    "Shadow.held_from": {"choices": ["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"]},
+    "Usage.input_tokens": {"ge": 0},
+    "Usage.output_tokens": {"ge": 0},
+    "DisplayAnswer.confidence": {"ge": 0, "le": 1},
+    "DisplayAnswer.probabilities[]": {"ge": 0, "le": 1},
+    "Previous.state": {"choices": ["settled", "waits", "blocked"]},
+    "Previous.version": {"choices": ["same", "other"]},
+    "Link.after": {"min_length": 1, "max_length": 16},
+    "Link.upstream": {"min_length": 1, "max_length": 199},
+    "Stored.record_format": {"choices": ["mendari.decision-record/2"]},
+    "Stored.outcome": {"choices": ["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"]},
+    "Stored.priority": {"choices": ["routine", "urgent", "asap", "stat"]},
+    "Stored.written[][]": {"choices": ["held", "not_released"]},
+}
+# Each wire model's fields' defaults (REQUIRED for a field each document gives).
+WIRE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "Condition": {
+        "question": REQUIRED,
+        "labels": REQUIRED,
+        "min_confidence": REQUIRED,
+        "min_probability": REQUIRED,
+        "min_score": REQUIRED,
+        "max_score": REQUIRED,
+        "order": REQUIRED,
+        "mass": REQUIRED,
+        "outcome": REQUIRED,
+        "recommendation": REQUIRED,
+        "priority": REQUIRED,
+    },
+    "Label": {"label": REQUIRED, "allow_auto": REQUIRED, "threshold": REQUIRED},
+    "Probability": {"label": REQUIRED, "p": REQUIRED},
+    "Answer": {
+        "question": REQUIRED,
+        "label": REQUIRED,
+        "confidence": REQUIRED,
+        "score": REQUIRED,
+        "probabilities": REQUIRED,
+    },
+    "Failure": {"question": REQUIRED, "category": REQUIRED},
+    "Variant": {"slot": REQUIRED, "allowed": REQUIRED, "running": REQUIRED},
+    "Proposal": {
+        "action": REQUIRED,
+        "effect": REQUIRED,
+        "allow_auto": REQUIRED,
+        "refusal": REQUIRED,
+        "disputed": REQUIRED,
+        "free_text": REQUIRED,
+    },
+    "Upstream": {"position": REQUIRED, "prefix": None, "state": REQUIRED, "version": REQUIRED},
+    "Override": {"source": REQUIRED, "allow_auto": REQUIRED},
+    "Cap": {"kind": REQUIRED, "group": REQUIRED},
+    "Evaluation": {
+        "primary": REQUIRED,
+        "risk": REQUIRED,
+        "questions": REQUIRED,
+        "labels": REQUIRED,
+        "review": REQUIRED,
+        "auto": REQUIRED,
+        "rules": REQUIRED,
+        "answers": REQUIRED,
+        "failures": REQUIRED,
+        "variants": REQUIRED,
+        "governance": REQUIRED,
+        "holds": REQUIRED,
+        "origin": REQUIRED,
+        "quota": REQUIRED,
+        "translated": REQUIRED,
+        "canned": REQUIRED,
+        "caps": REQUIRED,
+        "proposals": REQUIRED,
+    },
+    "Facts": {
+        "shadow": REQUIRED,
+        "priority": REQUIRED,
+        "fallback": REQUIRED,
+        "rejections": REQUIRED,
+        "unreadable": REQUIRED,
+        "limits": REQUIRED,
+        "upstream": REQUIRED,
+        "after": REQUIRED,
+        "declares_actions": REQUIRED,
+        "outputs": REQUIRED,
+        "evaluation": REQUIRED,
+    },
+    "Step": {"code": REQUIRED, "at": REQUIRED, "changed": False, "causes": []},
+    "Output": {"output": REQUIRED, "state": REQUIRED},
+    "Action": {
+        "position": REQUIRED,
+        "disposition": REQUIRED,
+        "reason": REQUIRED,
+        "check": REQUIRED,
+    },
+    "Observed": {
+        "outcome": REQUIRED,
+        "recommendation": REQUIRED,
+        "priority": REQUIRED,
+        "rule": REQUIRED,
+        "fallback": REQUIRED,
+        "held_from": REQUIRED,
+        "review": REQUIRED,
+        "reasons": REQUIRED,
+        "outputs": REQUIRED,
+        "actions": REQUIRED,
+    },
+    "Binding": {"question": REQUIRED, "labels": REQUIRED},
+    "Bindings": {"questions": REQUIRED, "outputs": REQUIRED},
+    "Member": {
+        "format": REQUIRED,
+        "policy": REQUIRED,
+        "engine": REQUIRED,
+        "arithmetic": REQUIRED,
+        "spec": REQUIRED,
+        "agent_digest": REQUIRED,
+        "branch": REQUIRED,
+        "facts": REQUIRED,
+        "observed": REQUIRED,
+        "bindings": None,
+    },
+    "Omitted": {"format": REQUIRED, "branch": REQUIRED, "code": REQUIRED},
+    "AgentRef": {"id": REQUIRED, "version": REQUIRED, "digest": REQUIRED},
+    "Shadow": {"held_from": REQUIRED},
+    "Usage": {"input_tokens": REQUIRED, "output_tokens": REQUIRED},
+    "Provider": {"slot": REQUIRED, "variant": REQUIRED, "type": REQUIRED, "model": REQUIRED},
+    "DisplayAnswer": {
+        "label": REQUIRED,
+        "confidence": REQUIRED,
+        "probabilities": REQUIRED,
+        "provider": REQUIRED,
+        "evidence": REQUIRED,
+        "value": None,
+    },
+    "Previous": {"id": REQUIRED, "state": REQUIRED, "version": REQUIRED},
+    "Link": {"id": REQUIRED, "after": REQUIRED, "upstream": REQUIRED},
+    "StoredOverride": {"approved_by": REQUIRED, "reference": REQUIRED, "allow_auto": REQUIRED},
+    "Stored": {
+        "record_format": REQUIRED,
+        "policy_replay": REQUIRED,
+        "id": REQUIRED,
+        "created_at": REQUIRED,
+        "agent": REQUIRED,
+        "outcome": REQUIRED,
+        "recommendation": REQUIRED,
+        "priority": REQUIRED,
+        "confidence": REQUIRED,
+        "primary": REQUIRED,
+        "answers": REQUIRED,
+        "reasons": REQUIRED,
+        "rule": REQUIRED,
+        "fallback": REQUIRED,
+        "errors": REQUIRED,
+        "latency_ms": REQUIRED,
+        "cost_usd": REQUIRED,
+        "usage": REQUIRED,
+        "input_hash": REQUIRED,
+        "governance": REQUIRED,
+        "input_issues": REQUIRED,
+        "data_coverage": REQUIRED,
+        "site_codes": REQUIRED,
+        "ehr_declaration": REQUIRED,
+        "input": REQUIRED,
+        "promotion": None,
+        "written": None,
+        "workflow_run": None,
+        "shadow": None,
+    },
+}
+# Every wire model: no key it does not name, no value of another kind, frozen, no infinity or NaN,
+# and no input repeated in an error.
+WIRE = {
+    "extra": "forbid",
+    "strict": True,
+    "frozen": True,
+    "hide_input_in_errors": True,
+    "allow_inf_nan": False,
+}
 # Each name assigned at module level, as the module gives it.
 CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_arithmetic.LEFT": "left64/1",
@@ -578,6 +941,69 @@ CONSTANTS: dict[str, Any] = {
     "mendari.log_format._RECALLS_MEMBERS": frozenset({"format", "origin", "recalls", "size"}),
     "mendari.log_format._RECALL_MEMBERS": frozenset({"event_hash", "index", "version"}),
     "mendari.log_format._NONE_MORE": frozenset(),
+    # The stops' order on a chain (ADR-0037, section 1, point 8).
+    "mendari.core.audit._order.ORDERED_FROM": 4,
+    "mendari.core.audit._order._MARK": re.compile(r"[0-9]{1,9}"),
+    "mendari.core.audit._order.GATED": ("write", "contact", "order"),
+    "mendari.core.audit._order.STARTED_EFFECTS": ("contact", "order"),
+    "mendari.core.audit._order.Stop": Literal["hold", "registry", "approval"],
+    "mendari.core.audit._order._KEYS": ("org", "agent_id", "agent_digest"),
+    "mendari.core.audit._order.STOP_EVENTS": frozenset(
+        {
+            "automation.held",
+            "automation.lifted",
+            "registry_agent.approved",
+            "registry_agent.revoked",
+            "governance.approved",
+            "governance.revoked",
+        }
+    ),
+    "mendari.core.audit._order._READ": frozenset(
+        {
+            "automation.held",
+            "automation.lifted",
+            "registry_agent.approved",
+            "registry_agent.revoked",
+            "governance.approved",
+            "governance.revoked",
+            "decision.created",
+            "action.proposed",
+            "action.started",
+        }
+    ),
+    # The offline replay's closed input (ADR-0040).
+    "mendari.core.replay_wire.FORMAT": "mendari.policy-replay/1",
+    "mendari.core.replay_wire.POLICY": "mendari.policy/1",
+    "mendari.core.replay_wire.RECORD": "mendari.decision-record/2",
+    "mendari.core.replay_wire.MAX_BYTES": 1_048_576,
+    "mendari.core.replay_wire.MAX_RECORD": 33_554_432,
+    "mendari.core.replay_wire.MAX_VALUES": 100_000,
+    "mendari.core.replay_wire.MAX_DEPTH": 16,
+    "mendari.core.replay_wire.ENGINES": frozenset({"0.5.1"}),
+    "mendari.core.replay_wire._ATOM": re.compile(
+        r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+    ),
+    "mendari.core.replay_wire.Priority": Literal["routine", "urgent", "asap", "stat"],
+    "mendari.core.replay_wire.Outcome": Literal["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"],
+    "mendari.core.replay_wire.Effect": Literal["read", "draft", "write", "contact", "order"],
+    "mendari.core.replay_wire.Branch": Literal["policy", "refused", "unreadable"],
+    # What a request sent again is known by (ADR-0037, section 2).
+    "mendari.core.request_key.INFO": b"mendari-idempotency/1",
+    "mendari.core.request_key.MOST_KEY_CHARS": 255,
+    "mendari.core.request_key._REFUSED_KEY": (
+        "an Idempotency-Key is a quoted string (or a bare token) of 1 to 255 printable ASCII "
+        "characters"
+    ),
+}
+# Each type alias at module level, a bounded whole number or text, as written (`ast.unparse` of
+# what it is bound to): what it holds is a `Field(...)` of bounds alone (`alias_bounds`), which
+# `==` compares by identity, so it is held by its text, as a class's fields are, and its bounds
+# at their edges with the fields that name it (`WIRE_FIELDS`).
+ALIASES: dict[str, str] = {
+    "mendari.core.replay_wire.Ordinal": "Annotated[int, Field(ge=0, le=16383)]",
+    "mendari.core.replay_wire.Index": "Annotated[int, Field(ge=0, le=255)]",
+    "mendari.core.replay_wire.Count": "Annotated[int, Field(ge=0, le=100000)]",
+    "mendari.core.replay_wire.Number": "Annotated[str, Field(pattern='^[a-f0-9]{16}$')]",
 }
 # Each enumeration's members, by name and value.
 ENUMS: dict[str, dict[str, Any]] = {
@@ -901,6 +1327,43 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "log_keys": None,
         },
     },
+    # The stops' order on a chain (ADR-0037) and the offline replay (ADR-0040).
+    "mendari.core.audit._order.OrderFinding": {
+        "frozen": True,
+        "fields": {
+            "seq": REQUIRED,
+            "event": REQUIRED,
+            "decision_id": REQUIRED,
+            "stop": REQUIRED,
+            "stop_id": REQUIRED,
+            "legacy": REQUIRED,
+        },
+    },
+    "mendari.core.audit._order.StopOrder": {
+        "frozen": False,
+        "fields": {
+            "holds": {},
+            "registry": {},
+            "unvouched": {},
+            "approvals": {},
+            "automated_online": set(),
+            "findings": [],
+        },
+    },
+    "mendari.core.replay.Report": {
+        "frozen": True,
+        "fields": {
+            "status": REQUIRED,
+            "differences": (),
+            "candidate": None,
+            "candidate_differences": (),
+            "runtime_differences": (),
+            "source_profile": None,
+            "target_profile": None,
+            "authenticated": False,
+            "branch": None,
+        },
+    },
 }
 # Each default a function gives a parameter, as written: mutmut changes `True`, `False`, a
 # number or a string there, never `None` or `()`.
@@ -960,6 +1423,10 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
     "mendari.log_format.client_export": {"proof": "()", "every": "EXPORT_EVERY_MS"},
     "mendari.log_format.verify_stream": {"asked": "None", "introductions": "()"},
     "mendari.log_format.verify_pull": {"max_age": "MAX_HEAD_AGE_MS"},
+    # The offline replay (ADR-0040).
+    "mendari.core.replay.verify": {"candidate": "False"},
+    "mendari.core.replay.document": {"candidate": "False"},
+    "mendari.core.request_key.fingerprint": {"binary": "False", "ordered_values": "False"},
 }
 # Each decorator, as written: which field a validator holds, and when it runs.
 DECORATORS: dict[str, list[str]] = {
@@ -1032,6 +1499,11 @@ DECORATORS: dict[str, list[str]] = {
     "mendari.log_format.Recall": ["dataclass(frozen=True)"],
     "mendari.log_format.RecallList": ["dataclass(frozen=True)"],
     "mendari.log_format.Pull": ["dataclass(frozen=True)"],
+    # The stops' order on a chain (ADR-0037) and the offline replay (ADR-0040).
+    "mendari.core.audit._order.OrderFinding": ["dataclass(frozen=True)"],
+    "mendari.core.audit._order.StopOrder": ["dataclass"],
+    "mendari.core.replay.Report": ["dataclass(frozen=True)"],
+    "mendari.core.replay.Report.exit_code": ["property"],
 }
 
 # Each class of the gate code as written (`ast.unparse`), its methods' bodies aside: its name
@@ -1042,6 +1514,7 @@ DECORATORS: dict[str, list[str]] = {
 # re-check's finding 1). A method's decorators and its parameters' defaults are `DECORATORS`'
 # and `PARAMETER_DEFAULTS`'; its body is mutmut's.
 CLASS_BODIES: dict[str, list[str]] = {
+    "mendari.core.request_key.KeyRefused": ["class KeyRefused(MendariError)"],
     "mendari.core.policy_view.OrderedCondition": [
         "class OrderedCondition(Condition)",
         "traversal: tuple[str, ...]",
@@ -1528,6 +2001,304 @@ CLASS_BODIES: dict[str, list[str]] = {
         "digest: str",
         "log_keys: bytes | None = None",
     ],
+    # The stops' order on a chain (ADR-0037) and the offline replay (ADR-0040).
+    "mendari.core.audit._order.OrderFinding": [
+        "class OrderFinding",
+        "seq: int | None",
+        "event: str",
+        "decision_id: str",
+        "stop: Stop",
+        "stop_id: str",
+        "legacy: bool",
+    ],
+    "mendari.core.audit._order.StopOrder": [
+        "class StopOrder",
+        "holds: dict[str, Mapping[str, Any]] = field(default_factory=dict)",
+        "registry: dict[str, tuple[Any, Any, Any]] = field(default_factory=dict)",
+        "unvouched: dict[tuple[Any, Any, Any], str] = field(default_factory=dict)",
+        "approvals: dict[str, dict[str, Any]] = field(default_factory=dict)",
+        "automated_online: set[str] = field(default_factory=set)",
+        "findings: list[OrderFinding] = field(default_factory=list)",
+    ],
+    "mendari.core.replay.Report": [
+        "class Report",
+        "status: str",
+        "differences: tuple[str, ...] = ()",
+        "candidate: str | None = None",
+        "candidate_differences: tuple[str, ...] = ()",
+        "runtime_differences: tuple[str, ...] = ()",
+        "source_profile: str | None = None",
+        "target_profile: str | None = None",
+        "authenticated: bool = False",
+        "branch: wire.Branch | None = None",
+    ],
+    "mendari.core.replay_wire.Unsupported": [
+        "class Unsupported(ValueError)",
+    ],
+    "mendari.core.replay_wire.Unavailable": [
+        "class Unavailable(ValueError)",
+    ],
+    "mendari.core.replay_wire.Record": [
+        "class Record(BaseModel)",
+        "model_config = ConfigDict(extra='forbid', strict=True, frozen=True, "
+        "hide_input_in_errors=True, allow_inf_nan=False)",
+    ],
+    "mendari.core.replay_wire.Condition": [
+        "class Condition(Record)",
+        "question: Index",
+        "labels: list[Index]",
+        "min_confidence: Number",
+        "min_probability: Number | None",
+        "min_score: Number | None",
+        "max_score: Number | None",
+        "order: list[Index]",
+        "mass: Number | None",
+        "outcome: Outcome",
+        "recommendation: Index | None",
+        "priority: Priority | None",
+    ],
+    "mendari.core.replay_wire.Label": [
+        "class Label(Record)",
+        "label: Index",
+        "allow_auto: bool",
+        "threshold: Number | None",
+    ],
+    "mendari.core.replay_wire.Probability": [
+        "class Probability(Record)",
+        "label: Index",
+        "p: Number",
+    ],
+    "mendari.core.replay_wire.Answer": [
+        "class Answer(Record)",
+        "question: Index",
+        "label: Index",
+        "confidence: Number",
+        "score: Number | None",
+        "probabilities: list[Probability]",
+    ],
+    "mendari.core.replay_wire.Failure": [
+        "class Failure(Record)",
+        "question: Index",
+        "category: Literal['unavailable', 'timeout', 'invalid', 'quota', 'other']",
+    ],
+    "mendari.core.replay_wire.Variant": [
+        "class Variant(Record)",
+        "slot: Index",
+        "allowed: list[Ordinal]",
+        "running: Ordinal | None",
+    ],
+    "mendari.core.replay_wire.Proposal": [
+        "class Proposal(Record)",
+        "action: Annotated[int, Field(ge=0, lt=MAX_ACTIONS)] | None",
+        "effect: Effect | None",
+        "allow_auto: bool",
+        "refusal: Literal['undeclared', 'invalid_arguments', 'composite_member'] | None",
+        "disputed: bool",
+        "free_text: bool",
+    ],
+    "mendari.core.replay_wire.Upstream": [
+        "class Upstream(Record)",
+        "position: Index",
+        "prefix: Index | None = None",
+        "state: Literal['settled', 'waits', 'blocked']",
+        "version: Literal['same', 'other']",
+    ],
+    "mendari.core.replay_wire.Override": [
+        "class Override(Record)",
+        "source: Literal['fixed', 'stored', 'external']",
+        "allow_auto: bool",
+    ],
+    "mendari.core.replay_wire.Cap": [
+        "class Cap(Record)",
+        "kind: CapKind",
+        "group: Ordinal",
+    ],
+    "mendari.core.replay_wire.Evaluation": [
+        "class Evaluation(Record)",
+        "primary: Index",
+        "risk: Annotated[int, Field(ge=0, le=4)]",
+        "questions: Annotated[list[Annotated[int, Field(ge=2, le=255)]], Field(min_length=1, "
+        "max_length=256)]",
+        "labels: list[Label]",
+        "review: Number",
+        "auto: Number",
+        "rules: Annotated[list[Condition], Field(max_length=512)]",
+        "answers: list[Answer]",
+        "failures: list[Failure]",
+        "variants: Annotated[list[Variant], Field(max_length=256)]",
+        "governance: Override | None",
+        "holds: list[Literal['operator', 'unavailable']]",
+        "origin: list[Literal['unapproved', 'unavailable', 'withdrawn', 'untrusted', 'unknown']]",
+        "quota: bool",
+        "translated: list[Ordinal]",
+        "canned: bool",
+        "caps: Annotated[list[Cap], Field(max_length=2048)]",
+        "proposals: Annotated[list[Proposal], Field(max_length=512)]",
+    ],
+    "mendari.core.replay_wire.Facts": [
+        "class Facts(Record)",
+        "shadow: bool",
+        "priority: Priority",
+        "fallback: bool",
+        "rejections: Count",
+        "unreadable: Count",
+        "limits: list[Ordinal]",
+        "upstream: Annotated[list[Upstream], Field(max_length=199)]",
+        "after: Annotated[list[Index], Field(max_length=16)]",
+        "declares_actions: bool",
+        "outputs: Annotated[list[Index], Field(max_length=8)]",
+        "evaluation: Evaluation | None",
+    ],
+    "mendari.core.replay_wire.Step": [
+        "class Step(Record)",
+        "code: Literal['rule', 'absent', 'below_review', 'auto', 'review', 'unapproved_block', "
+        "'translated_block', 'limited_block', 'canned_block', 'recommendation', 'label', "
+        "'provider', 'variant', 'governance', 'risk', 'translated', 'limit', 'canned', 'hold', "
+        "'calibration_cap', 'repeat_cap', 'check_cap', 'action_invalid', 'action_undeclared', "
+        "'action_composite', 'action_disabled', 'action_effect', 'action_free_text', "
+        "'workflow_waits', 'workflow_blocked', 'workflow_other', 'workflow_waits_more', "
+        "'workflow_blocked_more', 'workflow_other_more', 'refused', 'unreadable']",
+        "at: Ordinal | None",
+        "changed: bool = False",
+        "causes: Annotated[list[Literal['quota', 'origin_unapproved', 'origin_unavailable', "
+        "'origin_withdrawn', 'origin_untrusted', 'origin_unknown', 'operator', 'unavailable', "
+        "'shadow']], Field(max_length=9)] = Field(default_factory=list)",
+    ],
+    "mendari.core.replay_wire.Output": [
+        "class Output(Record)",
+        "output: Index",
+        "state: Literal['held', 'not_released']",
+    ],
+    "mendari.core.replay_wire.Action": [
+        "class Action(Record)",
+        "position: Ordinal",
+        "disposition: Disposition",
+        "reason: Reason",
+        "check: Literal['online', 'offline'] | None",
+    ],
+    "mendari.core.replay_wire.Observed": [
+        "class Observed(Record)",
+        "outcome: Outcome",
+        "recommendation: Index | None",
+        "priority: Priority",
+        "rule: Ordinal | None",
+        "fallback: bool",
+        "held_from: Outcome | None",
+        "review: Literal['pending', 'not_required']",
+        "reasons: Annotated[list[Step], Field(max_length=4096)]",
+        "outputs: Annotated[list[Output], Field(max_length=8)]",
+        "actions: Annotated[list[Action], Field(max_length=512)] | None",
+    ],
+    "mendari.core.replay_wire.Binding": [
+        "class Binding(Record)",
+        "question: Index",
+        "labels: Annotated[list[Index], Field(max_length=255)]",
+    ],
+    "mendari.core.replay_wire.Bindings": [
+        "class Bindings(Record)",
+        "questions: Annotated[list[Binding], Field(max_length=256)]",
+        "outputs: Annotated[list[Index], Field(max_length=8)]",
+    ],
+    "mendari.core.replay_wire.Member": [
+        "class Member(Record)",
+        "format: Literal['mendari.policy-replay/1']",
+        "policy: Literal['mendari.policy/1']",
+        "engine: str",
+        "arithmetic: Literal['left64/1', 'compensated64/1']",
+        "spec: Literal['0.4']",
+        "agent_digest: Annotated[str, Field(pattern='^sha256:[a-f0-9]{64}$')]",
+        "branch: Branch",
+        "facts: Facts",
+        "observed: Observed",
+        "bindings: Bindings | None = None",
+    ],
+    "mendari.core.replay_wire.Omitted": [
+        "class Omitted(Record)",
+        "format: Literal['mendari.policy-replay/1']",
+        "branch: Literal['unavailable']",
+        "code: Literal['bounds', 'no_basis']",
+    ],
+    "mendari.core.replay_wire.AgentRef": [
+        "class AgentRef(Record)",
+        "id: str",
+        "version: str",
+        "digest: Annotated[str, Field(pattern='^sha256:[a-f0-9]{64}$')]",
+    ],
+    "mendari.core.replay_wire.Shadow": [
+        "class Shadow(Record)",
+        "held_from: Outcome",
+    ],
+    "mendari.core.replay_wire.Usage": [
+        "class Usage(Record)",
+        "input_tokens: Annotated[int, Field(ge=0)]",
+        "output_tokens: Annotated[int, Field(ge=0)]",
+    ],
+    "mendari.core.replay_wire.Provider": [
+        "class Provider(Record)",
+        "slot: str",
+        "variant: str",
+        "type: str",
+        "model: str | None",
+    ],
+    "mendari.core.replay_wire.DisplayAnswer": [
+        "class DisplayAnswer(Record)",
+        "label: str",
+        "confidence: Annotated[float, Field(ge=0, le=1)]",
+        "probabilities: dict[str, Annotated[float, Field(ge=0, le=1)]]",
+        "provider: Provider",
+        "evidence: list[str]",
+        "value: float | None = None",
+    ],
+    "mendari.core.replay_wire.Previous": [
+        "class Previous(Record)",
+        "id: str",
+        "state: Literal['settled', 'waits', 'blocked']",
+        "version: Literal['same', 'other']",
+    ],
+    "mendari.core.replay_wire.Link": [
+        "class Link(Record)",
+        "id: str",
+        "after: Annotated[list[str], Field(min_length=1, max_length=16)]",
+        "upstream: Annotated[list[Previous], Field(min_length=1, max_length=199)]",
+    ],
+    "mendari.core.replay_wire.StoredOverride": [
+        "class StoredOverride(Record)",
+        "approved_by: str",
+        "reference: str",
+        "allow_auto: bool",
+    ],
+    "mendari.core.replay_wire.Stored": [
+        "class Stored(Record)",
+        "record_format: Literal['mendari.decision-record/2']",
+        "policy_replay: dict[str, Any]",
+        "id: str",
+        "created_at: str",
+        "agent: AgentRef",
+        "outcome: Outcome",
+        "recommendation: str | None",
+        "priority: Priority",
+        "confidence: float | None",
+        "primary: str",
+        "answers: dict[str, DisplayAnswer]",
+        "reasons: list[str]",
+        "rule: str | None",
+        "fallback: str | None",
+        "errors: dict[str, str]",
+        "latency_ms: float",
+        "cost_usd: float | None",
+        "usage: Usage",
+        "input_hash: str",
+        "governance: StoredOverride | None",
+        "input_issues: list[dict[str, Any]]",
+        "data_coverage: dict[str, Any] | None",
+        "site_codes: dict[str, str] | None",
+        "ehr_declaration: dict[str, str] | None",
+        "input: dict[str, Any] | None",
+        "promotion: str | None = None",
+        "written: dict[str, dict[Literal['state'], Literal['held', 'not_released']]] | None = None",
+        "workflow_run: Link | None = None",
+        "shadow: Shadow | None = None",
+    ],
 }
 
 
@@ -1753,6 +2524,194 @@ def test_a_pattern_holds_at_its_edges() -> None:
     ] == [True, True, True, False, False, False, False]
 
 
+# -- the offline replay's closed input (`core/replay_wire.py`) -----------------------------------
+
+
+def wire_models() -> list[type[BaseModel]]:
+    """The replay wire's models (each a `Record`), which a detached document is read into."""
+    return [
+        value
+        for name, value in vars(replay_wire).items()
+        if isinstance(value, type)
+        and issubclass(value, BaseModel)
+        and value.__module__ == replay_wire.__name__
+        and not name.startswith("_")
+    ]
+
+
+def test_every_wire_field_s_bounds_and_choices_are_as_written() -> None:
+    found: dict[str, dict[str, Any]] = {}
+    for model in wire_models():
+        for name, info in own_fields(model).items():
+            path = f"{model.__name__}.{name}"
+            if held := bounds(info.metadata):
+                found.setdefault(path, {}).update(held)
+            assert not info.alias, path  # the wire's names are its fields'
+            held_by(info.annotation, path, found)
+    assert found == WIRE_FIELDS
+
+
+def test_every_wire_field_s_default_is_as_written() -> None:
+    found = {
+        model.__name__: {name: default_of(info) for name, info in own_fields(model).items()}
+        for model in wire_models()
+    }
+    assert {model: held for model, held in found.items() if held} == WIRE_DEFAULTS
+
+
+def test_every_wire_model_is_closed_strict_and_frozen() -> None:
+    for model in wire_models():
+        assert dict(model.model_config) == WIRE, model.__name__
+
+
+def sample(annotation: Any) -> Any:
+    """A value `annotation` takes: the least its bounds allow, the first of its choices, a
+    model's required fields each so."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        inner, *metadata = get_args(annotation)
+        held = bounds(metadata)
+        if "pattern" in held:
+            return WIRE_PATTERNS[held["pattern"]][0][0]
+        if "min_length" in held:
+            return [sample(get_args(inner)[0])] * held["min_length"]
+        if "ge" in held:
+            return held["ge"]
+        return sample(inner)
+    if origin is Literal:
+        return get_args(annotation)[0]
+    if origin in (typing.Union, types.UnionType):
+        return sample(next(a for a in get_args(annotation) if a is not type(None)))
+    if origin is list:
+        return []
+    if origin is dict:
+        return {}
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return {
+            name: sample(
+                Annotated[(info.annotation, *info.metadata)] if info.metadata else info.annotation
+            )
+            for name, info in annotation.model_fields.items()
+            if info.is_required()
+        }
+    return {bool: False, int: 0, float: 0.0, str: "x"}.get(annotation, {})
+
+
+def wire_valid(name: str) -> dict[str, Any]:
+    """A valid value of the wire model `name`, its fields each at `sample`'s."""
+    data = sample(getattr(replay_wire, name))
+    getattr(replay_wire, name).model_validate(data)
+    return dict(data)
+
+
+WIRE_EDGES = [
+    (path, kind)
+    for path, held in WIRE_FIELDS.items()
+    for kind in held
+    if kind in (*REFUSED_AS, "min_length", "max_length")
+]
+
+
+@pytest.mark.parametrize(("path", "kind"), WIRE_EDGES, ids=[f"{p}:{k}" for p, k in WIRE_EDGES])
+def test_each_wire_bound_holds_at_its_edge(path: str, kind: str) -> None:
+    """The value at a bound (or just inside one that excludes it) loads; the next past it is
+    refused, for that bound and at that field: of the field itself, each item of a list or each
+    value of a mapping (`field[]`)."""
+    name, _, field = path.partition(".")
+    field, items = field.removesuffix("[]"), field.endswith("[]")
+    model = getattr(replay_wire, name)
+    info = model.model_fields[field]
+    bound = WIRE_FIELDS[path][kind]
+
+    held = info.annotation  # a list or a mapping, where it may be None too
+    if get_origin(held) in (typing.Union, types.UnionType):
+        (held,) = (a for a in get_args(held) if a is not type(None))
+    if get_origin(held) is Annotated:
+        held = get_args(held)[0]
+
+    def placed(value: Any) -> dict[str, Any]:
+        if not items:
+            return wire_valid(name) | {field: value}
+        return wire_valid(name) | {field: {"k": value} if get_origin(held) is dict else [value]}
+
+    if kind in REFUSED_AS:
+        floating = "float" in str(info.annotation)
+        edge = float(bound) if floating else bound
+        inside = edge if kind in ("ge", "le") else step(edge, 1 if kind == "gt" else -1)
+        outside = edge if kind in ("gt", "lt") else step(edge, -1 if kind == "ge" else 1)
+        model.model_validate(placed(inside))
+        assert refused_for(model, placed(outside), field, {REFUSED_AS[kind]}), (path, outside)
+    else:
+        item = sample(get_args(held)[0])
+        model.model_validate(wire_valid(name) | {field: [item] * bound})
+        past, kinds = (bound - 1, TOO_SHORT) if kind == "min_length" else (bound + 1, TOO_LONG)
+        data = wire_valid(name) | {field: [item] * past}
+        assert refused_for(model, data, field, kinds), (path, kind, past)
+
+
+# Each pattern of the wire, with the texts it takes and those it refuses.
+WIRE_PATTERNS: dict[str, tuple[list[str], list[str]]] = {
+    "^[a-f0-9]{16}$": (
+        ["0000000000000000", "0123456789abcdef", "ffffffffffffffff"],
+        ["000000000000000", "00000000000000000", "000000000000000A", "000000000000000g",
+         "0000000000000000\n", " 0000000000000000", ""],
+    ),
+    "^sha256:[a-f0-9]{64}$": (
+        ["sha256:" + "0" * 64, "sha256:" + "f" * 64],
+        ["sha256:" + "0" * 63, "sha256:" + "0" * 65, "SHA256:" + "0" * 64, "sha256:" + "A" * 64,
+         "sha256:" + "0" * 64 + "\n", "sha512:" + "0" * 64, "0" * 64],
+    ),
+}  # fmt: skip
+
+
+def test_a_wire_pattern_holds_at_its_edges() -> None:
+    patterns = {path: held["pattern"] for path, held in WIRE_FIELDS.items() if "pattern" in held}
+    assert set(patterns.values()) == set(WIRE_PATTERNS)
+    for path, pattern in patterns.items():
+        name, _, field = path.partition(".")
+        model = getattr(replay_wire, name)
+        taken, refused = WIRE_PATTERNS[pattern]
+        for text in taken:
+            model.model_validate(wire_valid(name) | {field: text})
+        for text in refused:
+            data = wire_valid(name) | {field: text}
+            assert refused_for(model, data, field, {"string_pattern_mismatch"}), (path, text)
+
+
+def alias_bounds(value: Any) -> dict[str, Any] | None:
+    """What an alias holds a value to, where it is a whole number or a text held by bounds alone
+    (a `Field(...)` of `BOUND_KEYS`, nothing a function could do): None for anything else."""
+    if get_origin(value) is not Annotated:
+        return None
+    inner, *metadata = get_args(value)
+    if inner not in (int, str) or len(metadata) != 1 or not isinstance(metadata[0], FieldInfo):
+        return None
+    info = metadata[0]
+    if not set(info._attributes_set) <= set(BOUND_KEYS) or info.default_factory is not None:
+        return None
+    return bounds([info]) or None
+
+
+def test_every_type_alias_is_as_written_and_holds_bounds_alone() -> None:
+    """A type alias is held by its text (`ALIASES`), and holds a whole number or a text to bounds
+    alone; the fields that name it hold them at their edges (`WIRE_FIELDS`)."""
+    for name, text in ALIASES.items():
+        module_name, _, short = name.rpartition(".")
+        module = next(m for m in MODULES if m.__name__ == module_name)
+        (written,) = [
+            node.value
+            for node in ast.parse(source_of(module)).body
+            if isinstance(node, ast.Assign)
+            and [ast.unparse(target) for target in node.targets] == [short]
+        ]
+        assert ast.unparse(written) == text, name
+        assert alias_bounds(getattr(module, short)) is not None, name
+    assert alias_bounds(Annotated[int, Field(ge=0, default_factory=list)]) is None
+    assert alias_bounds(Annotated[int, Field(ge=0), AfterValidator(abs)]) is None
+    assert alias_bounds(Annotated[list[int], Field(max_length=2)]) is None
+    assert alias_bounds(Annotated[int, Field(ge=0, le=3)]) == {"ge": 0, "le": 3}
+
+
 # -- each value at module level, and each enumeration ---------------------------------------------
 
 
@@ -1936,7 +2895,8 @@ def test_a_value_of_another_kind_inside_a_table_is_not_as_written() -> None:
 
 
 def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:
-    assert module_names() == set(CONSTANTS)
+    assert module_names() == set(CONSTANTS) | set(ALIASES)
+    assert not set(CONSTANTS) & set(ALIASES)
     for name, expected in CONSTANTS.items():
         module, _, short = name.rpartition(".")
         held = getattr(next(m for m in MODULES if m.__name__ == module), short)
@@ -2092,7 +3052,8 @@ def test_every_value_a_class_binds_is_held_by_a_table() -> None:
             if isinstance(value, type) and issubclass(value, Enum):
                 held = bound in ENUMS.get(name, {})
             elif isinstance(value, type) and issubclass(value, BaseModel):
-                held = bound == "model_config" or bound in DEFAULTS.get(node.name, {})
+                defaults = WIRE_DEFAULTS if value.__module__ == replay_wire.__name__ else DEFAULTS
+                held = bound == "model_config" or bound in defaults.get(node.name, {})
             else:
                 held = bound in DATACLASSES.get(name, {}).get("fields", {})
             if not held:

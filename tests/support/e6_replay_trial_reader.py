@@ -36,7 +36,7 @@ def _compare(raw: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
         rules[0] = rules[0].model_copy(update={"min_score": math64.bits(math.nextafter(2.0, 3.0))})
         return replay.evaluate(changed, profile)
 
-    with patch.object(replay, "_CANDIDATE", stricter):
+    with patch.object(replay, "_candidate", stricter):
         control = _check(raw)
     assert calls == (
         [installed["source_profile"], math64.NATIVE] if installed["status"] == "same" else []

@@ -370,12 +370,12 @@ def test_records_with_a_replay_member_are_replayed(
     assert code == 0 and lines[-1]["candidates"] == {"same": 3}
     assert lines[-1]["policy_changes"] == lines[-1]["runtime_changes"] == 0
 
-    installed = replay._CANDIDATE
+    installed = replay._candidate
 
     def stricter(facts: Any, profile: str) -> dict[str, Any]:
         return {**installed(facts, profile), "outcome": "BLOCK"}
 
-    monkeypatch.setattr(replay, "_CANDIDATE", stricter)
+    monkeypatch.setattr(replay, "_candidate", stricter)
     code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--candidate")
     assert code == 1 and lines[-1]["counts"] == {"same": 3}
     assert lines[-1]["candidates"] == {"changed": 3} and lines[-1]["policy_changes"] == 3

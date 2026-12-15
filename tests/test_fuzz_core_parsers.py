@@ -33,7 +33,6 @@ from mendari.core import (
     agent,
     agent_store,
     checkpoint,
-    idempotency,
     layout,
     layout_catalog,
     nesting,
@@ -43,6 +42,7 @@ from mendari.core import (
     replay,
     replay_arithmetic,
     replay_wire,
+    request_key,
     session_seal,
     telemetry,
     templates,
@@ -507,17 +507,17 @@ def test_trace_context(case: tuple[str, str]) -> None:
 
 @fuzz(
     st.tuples(header_text | wild_text, json_bytes),
-    idempotency.KeyRefused,
+    request_key.KeyRefused,
     examples=(('"a\\"b"', b"{}"), ('"', b""), ("x" * 256, b"\x00"), (LONE, b"[1, 2"), ("", b"")),
 )
 def test_idempotency_key(case: tuple[str, bytes]) -> None:
     """An `Idempotency-Key` header as a caller sends it, and a keyed request's body: a key of
     1 to 255 printable ASCII characters or `KeyRefused`, and a fingerprint either way."""
     sent, body = case
-    key = idempotency.parse_key(sent)
-    assert 1 <= len(key) <= idempotency.MOST_KEY_CHARS
+    key = request_key.parse_key(sent)
+    assert 1 <= len(key) <= request_key.MOST_KEY_CHARS
     assert all(" " <= char <= "~" for char in key)
-    assert len(idempotency.fingerprint(b"", "POST", "/x", {}, [], body)) == 64
+    assert len(request_key.fingerprint(b"", "POST", "/x", {}, [], body)) == 64
 
 
 # -- a release token and its key set (ADR-0037, section 4) -------------------------------------

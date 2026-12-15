@@ -174,12 +174,19 @@ directory = "var/coverage/html"
 # src/ and the files the tests read to mutants/, changes the gate modules one mutant at a time,
 # and runs the tests below that reach the function it changed: the gate code's own tests, which
 # must notice every change a caller could.
+# Of the retry contract, core/request_key.py is among them (a key as its header carries it, its
+# hash, a request's fingerprint). core/idempotency.py, the rows and their fence, is not: it is SQL,
+# held by the tests that run it on both databases, which no mutant's session here does.
 [tool.mutmut]
 source_paths = ["src"]
 only_mutate = [
+    "src/mendari/core/audit/_order.py",
     "src/mendari/core/policy.py",
     "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay.py",
     "src/mendari/core/replay_arithmetic.py",
+    "src/mendari/core/replay_wire.py",
+    "src/mendari/core/request_key.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -206,6 +213,13 @@ pytest_add_cli_args_test_selection = [
     "tests/test_log_tamper.py",
     "tests/test_log_canonical.py",
     "tests/test_log_format.py",
+    "tests/test_stop_order.py",
+    "tests/test_replay_documents.py",
+    "tests/test_policy_replay.py",
+    "tests/test_stop_order_rules.py",
+    "tests/test_replay_rules.py",
+    "tests/test_replay_wire_rules.py",
+    "tests/test_request_key.py",
 ]
 
 [tool.ruff]

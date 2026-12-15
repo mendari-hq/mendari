@@ -164,10 +164,14 @@ holds the function's hash too. Then:
   (`unrelated`): a reason rests on the code it is about, which is what the function names,
   directly or through what that names (a callee, a table, the class it takes, a class with
   its methods and validators), or what names it (a caller). A record cannot name other code to
-  look founded. The rule is loose where code is knit together: 79 of the 81 functions of
-  `core/spec.py` reach the manifest's model or are reached by it (the second re-check), so there
-  a record can rest on almost any of the module's code, and what holds it is its reviewer, who
-  sees it listed whole;
+  look founded. A reason about what its caller does with a value rests on code the function
+  itself never meets (the policy that never reads a placeholder): a record names it apart, in
+  `through`, whose code is hashed with the rest, so that a change to it reopens the reason
+  (`stale`), and which must be code a caller of the function reaches (`unreached`). It founds
+  nothing: `unfounded` never reads it, so a change to it makes no record new. The rule is loose
+  where code is knit together: 79 of the 81 functions of `core/spec.py` reach the manifest's
+  model or are reached by it (the second re-check), so there a record can rest on almost any of
+  the module's code, and what holds it is its reviewer, who sees it listed whole;
 - a function with no mutant that is not recorded as unmutated fails, and so does a record of a
   function mutmut mutates or the gate code does not define;
 - a mutant whose tests mutmut stopped at its limits (15 times what they take on the code as it
@@ -193,9 +197,11 @@ holds the function's hash too. Then:
   code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor` fails.
   The floor only rises, and a record the merge base (with the branch the change merges into) did
-  not hold must rest on code this change made (`unfounded`; in the job `test (3.12)`, whose
-  whole suite holds `tests/test_mutation_score.py`, which `test (3.11)` and `test (3.13)` do not
-  run: they run `-m core`). With `--base` (a pull request's run, given its base and main:
+  not hold must rest on code this change made, or be of a function in a module the merge base did
+  not mutate, where no mutant was made to kill (`unfounded`, `newly_gated`; in the job
+  `test (3.12)`, whose whole suite holds `tests/test_mutation_score.py`, which `test (3.11)` and
+  `test (3.13)` do not run: they run `-m core`). With `--base` (a pull request's run, given its
+  base and main:
   a pull request retargeted runs nothing again, as GitHub documents it, not tried), each record
   the change adds against any of them is listed in the summary, whole, for its reviewer, who
   checks its reason against the code, and each must rest on code changed since each: no machine
@@ -1042,7 +1048,8 @@ def graph_of(files: Iterable[str], read: Reader = checkout) -> Graph:
 @dataclass
 class Recorded:
     """A mutant a reviewer agreed to record, why, the code that reason rests on beyond the
-    mutant's own function, and the hash of all of it when the reason was checked."""
+    mutant's own function (`rests_on`, and `through` a caller of it), and the hash of all of it
+    when the reason was checked."""
 
     function: str
     before: str
@@ -1050,15 +1057,21 @@ class Recorded:
     reason: str
     occurrence: int = 1
     rests_on: list[str] = field(default_factory=list)
+    through: list[str] = field(default_factory=list)
     hash: str = ""
 
     @property
     def key(self) -> Key:
         return (self.function, self.before, self.after, self.occurrence)
 
-    def names(self) -> list[str]:
-        """The code its reason rests on: its function, and what `rests_on` names."""
+    def founding(self) -> list[str]:
+        """The code a change must have made for the record to be new: its function, and what
+        `rests_on` names. Never `through`'s, which is other code than the function's own."""
         return sorted({self.function, *self.rests_on})
+
+    def names(self) -> list[str]:
+        """The code its reason rests on, all of it hashed: `founding`'s, and `through`'s."""
+        return sorted({*self.founding(), *self.through})
 
     def said(self) -> str:
         where = f" ({self.occurrence})" if self.occurrence > 1 else ""
@@ -1083,8 +1096,11 @@ class Unmutated:
     reason: str
     hash: str = ""
 
-    def names(self) -> list[str]:
+    def founding(self) -> list[str]:
         return [self.function]
+
+    def names(self) -> list[str]:
+        return self.founding()
 
     def said(self) -> str:
         return self.function
@@ -1146,15 +1162,24 @@ def stale(baseline: Baseline, read: Reader = checkout) -> list[str]:
     return said
 
 
-def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = checkout) -> list[str]:
+def unfounded(
+    before: Baseline,
+    now: Baseline,
+    then: Reader,
+    read: Reader = checkout,
+    newly: Iterable[str] = (),
+) -> list[str]:
     """Each record `now` holds that `before` did not, whose code is what it was where `before`
     was held (`then`, a reader of that tree): a record is new only for code that changed. A
     mutant of code as it was there was a mutant there too, and there a test killed it or a
     record held it (the check holds the branch a change merges into to that): a new record for
     it would stand for a test that got weaker, or for a record dropped. A function with no
-    mutant there had a record there too. (mutmut's own version is the exception: another can
-    make other mutants of the same code, as `uv.lock` holds it, and the caller leaves this out
-    then.)"""
+    mutant there had a record there too. Not so for a function of a module mutated only since
+    (`newly`, the files `newly_gated` gives): no mutant of it was made there, so its record is
+    new however old the code. The record's own function says which it is, never what it rests on:
+    a record of a module mutated there is held as any other, whatever new module it names.
+    (mutmut's own version is the exception: another can make other mutants of the same code, as
+    `uv.lock` holds it, and the caller leaves this out then.)"""
     said = []
     held = {(kind, record.key) for kind, record in before.records()}
     unmutated_then = {record.function for record in before.unmutated}
@@ -1162,11 +1187,14 @@ def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = chec
         *((kind, r) for kind, r in now.records() if (kind, r.key) not in held),
         *(("unmutated", r) for r in now.unmutated if r.function not in unmutated_then),
     ]
+    new = tuple(f"{module_name(path)}." for path in newly)
     for kind, record in added:
-        if code_hash(record.names(), then) == code_hash(record.names(), read):
+        if record.function.startswith(new):
+            continue
+        if code_hash(record.founding(), then) == code_hash(record.founding(), read):
             said.append(
                 f"recorded as {kind} since the merge base, and the code it rests on is as the "
-                f"merge base holds it: {record.said()} (rests on {', '.join(record.names())})"
+                f"merge base holds it: {record.said()} (rests on {', '.join(record.founding())})"
             )
     return said
 
@@ -1192,6 +1220,30 @@ def unrelated(baseline: Baseline, graph: Graph) -> list[str]:
     return said
 
 
+def unreached(baseline: Baseline, files: Iterable[str], read: Reader = checkout) -> list[str]:
+    """Each name a record rests on `through` a caller that no caller of its function reaches.
+    The graph holds the gate code (`files`) and each module such a name is of, gated or not:
+    what hands a value on (`decision._policed`) need not be mutated for a reason to rest on it.
+    A name that is not there is `stale`'s to say."""
+    records = [(kind, record) for kind, record in baseline.records() if record.through]
+    named = {module_file(name.rpartition(".")[0]) for _, r in records for name in r.through}
+    graph = graph_of(sorted({*files, *(path for path in named if read(path) is not None)}), read)
+    said = []
+    for kind, record in records:
+        function = graph.owner.get(record.function)
+        reached: set[str] = set()
+        for node in graph.names:
+            if function in (found := graph.reached(node)) and node != function:
+                reached |= found
+        far = [n for n in record.through if n in graph.owner and graph.owner[n] not in reached]
+        if far:
+            said.append(
+                f"recorded as {kind}, and it rests, through a caller, on code no caller of its "
+                f"function reaches: {record.said()} ({', '.join(far)})"
+            )
+    return said
+
+
 def added_records(before: Baseline | None, now: Baseline) -> list[str]:
     """Each record `now` holds that `before` (the merge base's) did not, said whole for the
     reviewer of the change, who checks its reason against the code: its function, its
@@ -1202,6 +1254,9 @@ def added_records(before: Baseline | None, now: Baseline) -> list[str]:
     for kind, record in now.records():
         if (kind, record.key) not in then:
             rests = ", ".join(f"`{name}`" for name in record.rests_on) or "its function alone"
+            if record.through:
+                rests += ", and through a caller on "
+                rests += ", ".join(f"`{name}`" for name in record.through)
             said.append(f"{kind}, `{record.said()}`: {record.reason} (rests on {rests})")
     for unmutated in now.unmutated:
         if unmutated.function not in unmutated_then:
@@ -1243,6 +1298,22 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
+def gated(pyproject: str | None) -> set[str]:
+    """The files `[tool.mutmut]` mutates (`only_mutate`), as the text of a `pyproject.toml`
+    holds them: none where there is no such file or no such table."""
+    if pyproject is None:
+        return set()
+    config = tomllib.loads(pyproject).get("tool", {}).get("mutmut", {})
+    return set(config.get("only_mutate", []))
+
+
+def newly_gated(commit: str) -> set[str]:
+    """The files this checkout mutates that `commit` did not (`unfounded`'s `newly`). No mutant
+    of their code was made there, so none was killed or recorded, and a record of one stands for
+    no test that got weaker: it is new however old the code, as for code this change made."""
+    return gated(checkout("pyproject.toml")) - gated(shown(commit, "pyproject.toml"))
+
+
 def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], list[str], list[str]]:
     """`baseline` against each of `refs` (`--base`), once for each merge base they give: the
     records it adds against any of them, each listed once (`added_records`); those that do not
@@ -1277,7 +1348,8 @@ def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], li
                 "the code it rests on (`unfounded`): each is listed above, whole, for its reviewer"
             )
             continue
-        said = unfounded(before, baseline, then=functools.partial(shown, merge))
+        then = functools.partial(shown, merge)
+        said = unfounded(before, baseline, then=then, newly=newly_gated(merge))
         failures += [f"{where}: {line}" if len(merges) > 1 else line for line in said]
     return added, failures, uncompared
 
@@ -1786,7 +1858,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     verdict = judge(mutants, baseline, functions)
     failures = otherwise + verdict.failures(baseline.floor) + stale(baseline)
-    failures += unrelated(baseline, graph)
+    failures += unrelated(baseline, graph) + unreached(baseline, files)
     if read_run() is None:
         failures.insert(
             0,
