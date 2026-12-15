@@ -413,6 +413,63 @@
       "scope": "A backup made before the erasure, restored, opened both texts and passed the full verification with no sign of the erasure. The same held for a raw copy of the SQLite files. Erasing again in the copy removed both. There is no independent denial replay"
     }
   },
+  "writes": {
+    "case_off": {
+      "input": {"sources": ["decisions.record"], "written": ["decisions.record"]},
+      "evidence": {"sources": ["decisions.record"], "written": ["decisions.record"]},
+      "review": {"sources": ["notes.sealed"], "written": ["notes.sealed"]}
+    },
+    "case_encrypt": {
+      "input": {"sources": ["decision_inputs.ciphertext"], "written": ["decision_inputs.ciphertext"]},
+      "evidence": {"sources": ["decision_inputs.details"], "written": ["decision_inputs.details"]},
+      "review": {"sources": ["notes.sealed"], "written": ["notes.sealed"]}
+    },
+    "case_hash": {
+      "input": {"sources": ["decision_inputs.ciphertext"], "written": []},
+      "evidence": {"sources": ["decision_inputs.details"], "written": []},
+      "review": {"sources": ["notes.sealed"], "written": []}
+    },
+    "held_texts": {
+      "input": {"sources": ["decision_inputs.ciphertext"], "written": ["decision_inputs.ciphertext"]},
+      "draft": {"sources": ["notes.sealed"], "written": ["notes.sealed"]},
+      "chart": {"sources": ["notes.sealed"], "written": ["notes.sealed"]},
+      "argument": {"sources": ["notes.sealed"], "written": ["notes.sealed"]}
+    },
+    "improvement": {
+      "input": {"sources": ["decision_inputs.ciphertext"], "written": ["decision_inputs.ciphertext", "store_datasets.data"]},
+      "dataset": {"sources": ["store_datasets.id"], "written": ["store_datasets.id", "store_proposals.dataset_id", "audit_events.decision_id", "audit_events.payload"]}
+    },
+    "evaluation": {
+      "input": {"sources": ["store_upload_parts.data"], "written": ["store_upload_parts.data", "store_datasets.data"]},
+      "case": {"sources": ["store_upload_parts.data"], "written": ["store_upload_parts.data", "store_datasets.data"]},
+      "subgroup": {"sources": ["store_upload_parts.data"], "written": ["store_upload_parts.data", "store_datasets.data", "store_jobs.lines", "eval_reports.ledger", "eval_reports.report"]},
+      "tail": {"sources": ["store_upload_parts.data"], "written": ["store_upload_parts.data", "store_datasets.data"]},
+      "name": {"sources": ["store_datasets.name"], "written": ["store_datasets.name", "store_datasets.report", "store_jobs.header", "eval_reports.dataset", "eval_reports.ledger", "eval_reports.report"]}
+    },
+    "grading": {
+      "draft": {"sources": ["written_items.body"], "written": ["written_items.body"]},
+      "case": {"sources": ["written_items.body"], "written": []}
+    },
+    "addresses": {
+      "invited": {"sources": ["invitations.email", "users.email"], "written": ["invitations.email", "users.email"]},
+      "pending": {"sources": ["memberships.pending_email", "users.email"], "written": ["memberships.pending_email", "users.email"]},
+      "token": {"sources": ["invitations.token_sha256"], "written": []}
+    },
+    "sessions": {
+      "pending": {"sources": ["smart_sessions.data"], "written": ["smart_sessions.data"]},
+      "session": {"sources": ["smart_sessions.data"], "written": ["smart_sessions.data"]},
+      "member": {"sources": ["smart_sessions.data"], "written": ["smart_sessions.data"]},
+      "user": {"sources": ["smart_sessions.data"], "written": ["smart_sessions.data"]},
+      "oidc-pending": {"sources": ["smart_sessions.data"], "written": ["smart_sessions.data"]},
+      "jti": {"sources": ["smart_sessions.data"], "written": []},
+      "cds-jti": {"sources": ["smart_sessions.data"], "written": []}
+    },
+    "registry": {
+      "member": {"sources": ["hub_archives.data"], "written": ["hub_archives.data"]},
+      "note": {"sources": ["hub_claims.note"], "written": ["hub_claims.note", "hub_events.payload"]},
+      "reason": {"sources": ["hub_deletions.reason"], "written": ["hub_deletions.reason", "hub_events.payload"]}
+    }
+  },
   "tables": {
     "access_requests": {
       "stores": ["engine"],

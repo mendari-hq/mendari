@@ -88,6 +88,15 @@ class Column(_Contract):
     proofs: list[str] = Field(default_factory=list)
 
 
+class Written(_Contract):
+    """Where one marker of a write witness was ever sent, the copies cleared since included:
+    `sources` by a caller, each on its own, the rest as a copy. An empty list says it was never
+    sent to the database at all."""
+
+    sources: list[str] = Field(min_length=1)
+    written: list[str]
+
+
 class Table(_Contract):
     stores: list[str] = Field(min_length=1)
     purpose: str
@@ -108,6 +117,8 @@ class Inventory(_Contract):
     common_copies: list[str] = Field(min_length=1)
     retention: dict[str, Retention]
     observations: dict[str, Observation]
+    # By write witness (`tests/test_data_lifetime_writes.py`), then by its marker.
+    writes: dict[str, dict[str, Written]]
     tables: dict[str, Table]
 
 
@@ -230,6 +241,28 @@ def fields(reader: Reader) -> Catalog:
             }
             if metadata.get("schema") != LAYOUTS[store] or metadata.get("layout", "0") != "0":
                 raise ValueError(f"unreviewed layout in {table}")
+    return found
+
+
+_POSTGRES_KEYS = """
+SELECT c.relname AS "table", a.attname AS "column"
+FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+WHERE c.relnamespace = current_schema()::regnamespace AND i.indisprimary
+ORDER BY c.relname, array_position(i.indkey::int2[], a.attnum)
+"""
+_SQLITE_KEYS = """
+SELECT t.name AS "table", c.name AS "column"
+FROM sqlite_master t JOIN pragma_table_xinfo(t.name) c
+WHERE t.type = 'table' AND t.name NOT GLOB 'sqlite_*' AND c.pk > 0 ORDER BY t.name, c.pk
+"""
+
+
+def keys(reader: Reader) -> dict[str, tuple[str, ...]]:
+    """The columns that name a row of each table, in the primary key's order."""
+    found: dict[str, tuple[str, ...]] = {}
+    for row in reader.rows(_POSTGRES_KEYS if reader.kind == "postgres" else _SQLITE_KEYS):
+        found[row["table"]] = (*found.get(row["table"], ()), row["column"])
     return found
 
 
@@ -369,6 +402,31 @@ def variant(rules: dict[Key, Rule], table: str, key: str) -> str:
     return matched[0]
 
 
+def _check_writes(book: Inventory, rules: dict[Key, Rule]) -> None:
+    """A field a marker reached is a source of it, or a declared copy of one it had reached."""
+    for witness, markers in book.writes.items():
+        if not markers:
+            raise ValueError(f"no marker in {witness}")
+        for marker, seen in markers.items():
+            written = set(seen.written)
+            known = {".".join(key) for key in rules}
+            if not {*seen.sources, *written} <= known or len(written) != len(seen.written):
+                raise ValueError(f"unknown or repeated field in {witness} {marker}")
+            reached = written.intersection(seen.sources)
+            while (
+                more := {
+                    target
+                    for field in reached
+                    for target in rules[tuple(field.split("."))].copies  # type: ignore[index]
+                    if target in written
+                }
+                - reached
+            ):
+                reached |= more
+            if reached != written:
+                raise ValueError(f"undeclared copy in {witness} {marker}")
+
+
 def checked(data: dict[str, Any]) -> dict[Key, Rule]:
     """A table supplies shared ownership and policy. Never classify by a name heuristic."""
     book = Inventory.model_validate(data)
@@ -451,6 +509,7 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
     for name, observation in book.observations.items():
         if sorted(witnesses[name]) != sorted(observation.fields):
             raise ValueError(f"unsupported proof scope for {name}")
+    _check_writes(book, rules)
     for store in LAYOUTS:
         stock = data_inventory.expected((store,))
         compare(rules, (store,), {(t, c): k for t, cols in stock.items() for c, k in cols})
