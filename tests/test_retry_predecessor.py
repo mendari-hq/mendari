@@ -1,14 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""E4 across v0.5.0. The same engine mark does not imply the same key protocol."""
+"""E4 across v0.5.0. The same engine mark does not imply the same key protocol.
+
+Each trial runs on a private SQLite file, on Postgres (`MENDARI_TEST_DATABASE_URL`) and on Postgres
+through PgBouncer in transaction mode (`MENDARI_TEST_POOLER_URL`), a database of its own each time,
+which the v0.5.0 process and this tree both open. A path whose variable is unset is skipped."""
 
 from __future__ import annotations
 
+import re
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
+import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +27,18 @@ from scripts import contract_snapshot
 
 from mendari import AuditStore
 from mendari.core import failpoints
+from mendari.core.db import PostgresBackend
 from mendari.core.idempotency import KeyRow, KeyScope, claimed, key_hash
 from mendari.core.migration import migrate_database
 from mendari.errors import NotMigrated
 from mendari.hub.registry import RegistryStore
 from mendari.server.app import create_app
+from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
 from tests.support import older
 from tests.support.log_tables import direct
+from tests.support.retry_effects_app import _loopback
+from tests.test_idempotency import POOLER_URL
+from tests.test_record_write import cut
 
 pytestmark = pytest.mark.older
 AGENT = "mendari-test/actions-mini"
@@ -80,10 +94,105 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(older, "DRIVER", older.DRIVER.with_name("retry_predecessor.py"))
 
 
+@dataclass(frozen=True)
+class Database:
+    """One trial's empty database. `target` is what both engines serve; `unpooled` is the same
+    database without the pooler, where an operator migrates it and dumps it."""
+
+    path: str
+    target: str
+    unpooled: str
+
+
 @contextmanager
-def opened(tag: older.Installed, home: Path) -> Iterator[TestClient]:
+def fresh(path: str, home: Path) -> Iterator[Database]:
+    """An empty database on the path, dropped afterwards: whole, not a schema, since a pooler in
+    transaction mode keeps no `search_path`."""
+    if path == "sqlite":
+        yield Database(path, str(home / "trial.db"), str(home / "trial.db"))
+        return
+    if not POSTGRES_URL:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL to run the trials on Postgres")
+    if path == "pooler" and not POOLER_URL:
+        pytest.skip("set MENDARI_TEST_POOLER_URL to run the trials through PgBouncer")
+    name = f"predecessor_{uuid.uuid4().hex[:12]}"
+
+    def named(base: str) -> str:
+        return _loopback(re.sub(r"/[^/?]+(\?|$)", f"/{name}\\1", base, count=1))
+
+    server = _loopback(POSTGRES_URL)
+    with direct(server) as admin:
+        # One at a time: two CREATE DATABASE at once can each find the template in use.
+        admin.all("SELECT pg_advisory_lock(?)", (_WORKER_DB_LOCK,))
+        try:
+            admin.all(f'CREATE DATABASE "{name}"')
+        finally:
+            admin.all("SELECT pg_advisory_unlock(?)", (_WORKER_DB_LOCK,))
+    try:
+        served = named(POOLER_URL if path == "pooler" else POSTGRES_URL)
+        yield Database(path, served, named(POSTGRES_URL))
+    finally:
+        with direct(server) as admin:
+            admin.all(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture(params=["sqlite", "postgres", "pooler"])
+def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Database]:
+    with fresh(request.param, tmp_path) as made:
+        yield made
+
+
+@pytest.fixture
+def restored(db: Database, tmp_path: Path) -> Iterator[Database]:
+    """Another empty database on the same path, for the trial's backup."""
+    home = tmp_path / "restored"
+    home.mkdir()
+    with fresh(db.path, home) as made:
+        yield made
+
+
+def back_up(live: Database, into: Database, archive: Path) -> None:
+    """The runbook's backup of a database in use, restored into an empty one (as
+    `tests/test_restore.py`): SQLite's online backup, or `pg_dump` and `pg_restore`."""
+    if live.path == "sqlite":
+        with (
+            closing(sqlite3.connect(live.target)) as src,
+            closing(sqlite3.connect(into.target)) as to,
+        ):
+            src.backup(to)
+        return
+    dump, restore = shutil.which("pg_dump"), shutil.which("pg_restore")
+    assert dump and restore, "the trial backs Postgres up: pg_dump and pg_restore must be installed"
+    subprocess.run([dump, "--format=custom", f"--file={archive}", live.unpooled], check=True)
+    subprocess.run([restore, "--no-owner", f"--dbname={into.unpooled}", str(archive)], check=True)
+
+
+@contextmanager
+def predecessor(tag: older.Installed, home: Path, db: Database) -> Iterator[older.OlderEngine]:
+    """The tagged engine, told its database as its deployments are."""
+    with older.older_engine(tag, home, {"DATABASE_URL": db.target}) as old:
+        yield old
+
+
+def with_registry(old: older.OlderEngine) -> None:
+    """A registry of the old release's beside its engine: one namespace, one chained event."""
+    assert old.step("registry", create="synthetic").result is True
+
+
+def verify_chains(db: Database) -> None:
+    """The engine's chain and the registry's, whole, each with its events."""
+    with AuditStore(db.target, read_only=True) as audit:
+        assert audit.verify()["ok"]
+    with RegistryStore(db.target, read_only=True) as hub:
+        assert hub.verify()["ok"]
+    after = older.snapshot(db.target)
+    assert after.events > 0 and after.rows["hub_events"] == 1
+
+
+@contextmanager
+def opened(tag: older.Installed, db: Database) -> Iterator[TestClient]:
     mini = tag.folder / "tests/fixtures/mini-agents/actions-mini"
-    app = create_app(db_path=home / "trial.db", agents_paths=[mini])
+    app = create_app(db_path=db.target, agents_paths=[mini])
     with getattr(app.state, "registry_store", nullcontext()), TestClient(app) as client:
         yield client
 
@@ -123,9 +232,10 @@ class Call:
 DECIDE = Call("decision", f"{BASE}/decide", {"message": {"body": "Synthetic refill request"}})
 
 
-def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path) -> None:
-    target = str(tmp_path / "trial.db")
-    with older.older_engine(tag, tmp_path) as old:
+def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: Database) -> None:
+    target = db.target
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
         decision = DECIDE.send(old)
         did = decision["id"]
         contact = next(a for a in decision["actions"] if a["name"] == "send_template")
@@ -150,12 +260,12 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path) -> N
     before = older.snapshot(target)
     assert before.marks["mendari-engine"] == "mendari-engine/5"
     assert before.rows["decisions"] == before.rows["automation_holds"] == 1
-    with direct(target) as db:
-        assert db.all(
+    with direct(target) as rows:
+        assert rows.all(
             "SELECT result_kind, status FROM idempotency_keys "
             "WHERE state = 'committed' ORDER BY result_kind"
         ) == [("decision", 200), ("hold", 201), ("lift", 204), ("receipt", 200), ("start", 200)]
-    with opened(tag, tmp_path) as new:
+    with opened(tag, db) as new:
         again = DECIDE.send(new, replay=True)
         for field in ("id", "outcome", "recommendation", "agent", "actions"):
             assert again[field] == decision[field]
@@ -173,24 +283,24 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path) -> N
         assert wrong.send(new, 422)["error"] == "KeyMismatch"
     assert older.snapshot(target) == before
     # A second key for an existing receipt now commits that key alone.
-    with opened(tag, tmp_path) as new:
+    with opened(tag, db) as new:
         assert another.send(new)["receipt_id"] == recorded["receipt_id"]
     after = older.snapshot(target)
     assert before.changed(after) == {"idempotency_keys": (5, 6)}
-    with older.older_engine(tag, tmp_path) as rollback:
+    with predecessor(tag, tmp_path, db) as rollback:
         assert another.send(rollback, replay=True)["receipt_id"] == recorded["receipt_id"]
-    with opened(tag, tmp_path) as new:
+    with opened(tag, db) as new:
         assert another.send(new, replay=True)["receipt_id"] == recorded["receipt_id"]
-    with AuditStore(target, read_only=True) as store:
-        assert store.verify()["ok"]
+    verify_chains(db)
     assert older.snapshot(target) == after
 
 
 def test_an_old_action_key_cannot_prove_the_judgment_and_new_keys_need_a_new_reader(
-    tag: older.Installed, tmp_path: Path
+    tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
-    target = str(tmp_path / "trial.db")
-    with older.older_engine(tag, tmp_path) as old:
+    target = db.target
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
         did = DECIDE.send(old)["id"]
         ask = Call(
             "ask",
@@ -212,13 +322,13 @@ def test_an_old_action_key_cannot_prove_the_judgment_and_new_keys_need_a_new_rea
             "outcome", f"/api/audit/{did}/outcome", {"final_label": "refill", "source": "ehr"}
         )
         assert outcome.send(old, 400)["error"] == "KeyRefused"
-    with direct(target) as db:
+    with direct(target) as rows:
         assert (
-            db.all("SELECT ids FROM idempotency_keys WHERE result_kind='action'")
+            rows.all("SELECT ids FROM idempotency_keys WHERE result_kind='action'")
             == [(f"{proposed['id']} {did}",)] * 2
         )
     fresh = replace(ask, key="fresh")
-    with opened(tag, tmp_path) as new:
+    with opened(tag, db) as new:
         for call in (ask, stopped):
             conflict = call.send(new, 409)
             assert conflict["error"] == "KeyConflict"
@@ -236,23 +346,22 @@ def test_an_old_action_key_cannot_prove_the_judgment_and_new_keys_need_a_new_rea
         assert outcome.send(new)["id"] == did
     committed = older.snapshot(target)
     assert committed.events == warm.events + 2 and committed.rows["idempotency_keys"] == 7
-    with direct(target) as db:
-        assert db.all("SELECT decision_id FROM audit_events WHERE event='outcome.recorded'") == [
+    with direct(target) as rows:
+        assert rows.all("SELECT decision_id FROM audit_events WHERE event='outcome.recorded'") == [
             (did,)
         ]
-        assert db.all(
-            "SELECT result_kind FROM idempotency_keys WHERE result_kind LIKE 'action/%'"
+        assert rows.all(
+            "SELECT result_kind FROM idempotency_keys WHERE result_kind LIKE ?", ("action/%",)
         ) == [("action/1/blocked/not_automated/offline",)]
-    with older.older_engine(tag, tmp_path) as rollback:
+    with predecessor(tag, tmp_path, db) as rollback:
         assert fresh.send(rollback, 410)["error"] == "KeyGone"
         assert outcome.send(rollback, 400)["error"] == "KeyRefused"
-    with opened(tag, tmp_path) as restarted:
+    with opened(tag, db) as restarted:
         replayed = fresh.send(restarted, replay=True)
         assert (replayed["disposition"], replayed["reason"]) == ("blocked", "not_automated")
         assert "release" not in replayed
         assert outcome.send(restarted, replay=True)["final_label"] == "refill"
-    with AuditStore(target, read_only=True) as store:
-        assert store.verify()["ok"]
+    verify_chains(db)
     assert older.snapshot(target) == committed
 
 
@@ -272,31 +381,44 @@ def pause(old: older.OlderEngine, target: str) -> KeyRow:
     return row
 
 
+def recycle(target: str, first: KeyRow) -> None:
+    """Model expiry of the whole retention period, so that the next request reserves generation
+    zero again. Purge and reserve are real statements."""
+    with direct(target) as rows:
+        rows.all(
+            "UPDATE idempotency_keys SET lease_until=0, expires_at=0 WHERE claim=?",
+            (first.claim,),
+        )
+    with AuditStore(target) as store:
+        assert store.idempotency.purge() == 1
+
+
 def test_killed_predecessor_leaves_one_live_reservation_for_takeover(
-    tag: older.Installed, tmp_path: Path
+    tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
-    target = str(tmp_path / "trial.db")
-    with older.older_engine(tag, tmp_path) as old:
+    target = db.target
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
         first = pause(old, target)
         old.process.kill()  # no stack unwinding or middleware cleanup
         old.process.wait(timeout=older.GRACE_SECONDS)
     before = older.snapshot(target)
     for _ in range(2):  # even a second cold open must respect the same live lease
-        with opened(tag, tmp_path) as new:
+        with opened(tag, db) as new:
             held = new.request(**DECIDE.request())
             assert held.status_code == 409 and held.json()["error"] == "KeyConflict"
             assert int(held.headers["Retry-After"]) > 0
             assert "Idempotent-Replayed" not in held.headers
         assert older.snapshot(target) == before
     # Advance only the lease, leaving the original request, lifetime and owner intact.
-    with direct(target) as db:
-        db.all("UPDATE idempotency_keys SET lease_until=0 WHERE claim=?", (first.claim,))
-    with opened(tag, tmp_path) as restarted:
+    with direct(target) as rows:
+        rows.all("UPDATE idempotency_keys SET lease_until=0 WHERE claim=?", (first.claim,))
+    with opened(tag, db) as restarted:
         assert DECIDE.send(restarted)["id"] == first.ids[0]
     after = older.snapshot(target)
     assert after.rows["decisions"] == after.rows["idempotency_keys"] == 1
-    with direct(target) as db:
-        assert db.all("SELECT decision_id FROM audit_events WHERE event='decision.created'") == [
+    with direct(target) as rows:
+        assert rows.all("SELECT decision_id FROM audit_events WHERE event='decision.created'") == [
             first.ids
         ]
     with AuditStore(target, read_only=True) as reader:
@@ -311,27 +433,21 @@ def test_killed_predecessor_leaves_one_live_reservation_for_takeover(
             status=200,
             now=kept.now,
         )
-        assert reader.verify()["ok"]
-    with opened(tag, tmp_path) as restarted:
+    with opened(tag, db) as restarted:
         assert DECIDE.send(restarted, replay=True)["id"] == first.ids[0]
+    verify_chains(db)
     assert older.snapshot(target) == after
 
 
 def test_a_paused_predecessor_can_release_a_reused_generation(
-    tag: older.Installed, tmp_path: Path
+    tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
     """Hold the exact request fixed so only ownership and the reserved id distinguish it."""
-    target = str(tmp_path / "trial.db")
-    with older.older_engine(tag, tmp_path) as old:
+    target = db.target
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
         first = pause(old, target)
-        # Model expiry of the whole retention period. Purge and reserve are real statements.
-        with direct(target) as db:
-            db.all(
-                "UPDATE idempotency_keys SET lease_until=0, expires_at=0 WHERE claim=?",
-                (first.claim,),
-            )
-        with AuditStore(target) as store:
-            assert store.idempotency.purge() == 1
+        recycle(target, first)
         attempts: list[KeyRow] = []
 
         def overlap(name: str, context: Any) -> None:
@@ -357,33 +473,101 @@ def test_a_paused_predecessor_can_release_a_reused_generation(
                 fresh, state="released", lease_until=left.lease_until, now=left.now
             )
 
-        with opened(tag, tmp_path) as new, failpoints.install({"decision.record.before": overlap}):
+        with opened(tag, db) as new, failpoints.install({"decision.record.before": overlap}):
             refused = new.request(**DECIDE.request())
             assert refused.status_code == 503 and int(refused.headers["Retry-After"]) > 0
     (replacement,) = attempts
     assert older.snapshot(target).rows["decisions"] == 0
-    with opened(tag, tmp_path) as restarted:
+    with opened(tag, db) as restarted:
         assert DECIDE.send(restarted)["id"] == replacement.ids[0]
     after = older.snapshot(target)
     assert after.rows["decisions"] == after.rows["idempotency_keys"] == 1
     with AuditStore(target, read_only=True) as reader:
         kept = reader.idempotency.look_up(OPEN, HASH)
         assert kept and kept.generation == 1 and kept.ids == replacement.ids
-        assert kept.state == "committed" and reader.verify()["ok"]
+        assert kept.state == "committed"
+    verify_chains(db)
+
+
+@pytest.mark.parametrize("db", ["postgres", "pooler"], indirect=True)
+def test_a_cut_commit_is_looked_up_and_a_paused_predecessor_releases_nothing(
+    tag: older.Installed, tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The candidate's reply is lost after the server committed its keyed decision. SQLite has no
+    such reply to lose: its `COMMIT` is a call in the process."""
+    target = db.target
+    outcomes: list[str | None] = []
+    look_up = PostgresBackend.outcome
+
+    def observed(self: PostgresBackend, xid: str, pid: int) -> Any:
+        outcomes.append(look_up(self, xid, pid))
+        return outcomes[-1]
+
+    monkeypatch.setattr(PostgresBackend, "outcome", observed)
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
+        first = pause(old, target)
+        recycle(target, first)
+        attempts: list[KeyRow] = []
+        pids: list[int] = []
+        lose = cut(completed=True, url=target, pids=pids)
+
+        def reserved(name: str, context: Any) -> None:
+            current = claimed("decision")
+            assert current and not attempts
+            row = current.keys.look_up(OPEN, HASH)
+            assert row and row.live and row.generation == first.generation
+            assert row.claim != first.claim and row.ids != first.ids
+            attempts.append(row)
+
+        def sent(name: str, context: Any) -> None:
+            if attempts and not pids:  # the decision's own commit, the first after its reservation
+                lose(name, context)
+
+        points = {"decision.record.before": reserved, "db.commit.sent": sent}
+        with opened(tag, db) as new:
+            with failpoints.install(points):
+                decision = DECIDE.send(new)
+            (reservation,) = attempts
+            assert len(pids) == 1 and outcomes == ["committed"]
+            assert decision["id"] == reservation.ids[0]
+            settled = older.snapshot(target)
+            assert settled.rows["decisions"] == settled.rows["idempotency_keys"] == 1
+            # The old request, paused since before the newer reservation, now unwinds.
+            reply = old.step("busy")
+            assert reply.ok and reply.result[0] == 503, reply
+            assert older.snapshot(target) == settled
+            assert DECIDE.send(new, replay=True)["id"] == decision["id"]
+        assert DECIDE.send(old, replay=True)["id"] == decision["id"]
+    with AuditStore(target, read_only=True) as reader:
+        kept = reader.idempotency.look_up(OPEN, HASH)
+    assert kept and kept == replace(
+        reservation, state="committed", status=200, lease_until=kept.lease_until, now=kept.now
+    )
+    with direct(target) as rows:
+        assert rows.all("SELECT decision_id FROM audit_events WHERE event='decision.created'") == [
+            reservation.ids
+        ]
+    verify_chains(db)
+    assert older.snapshot(target) == settled
 
 
 def test_only_the_registry_moves_and_fences_its_old_writer(
-    tag: older.Installed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tag: older.Installed,
+    tmp_path: Path,
+    db: Database,
+    restored: Database,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two independent old stores. The candidate mounts both on the same synthetic database."""
-    target = str(tmp_path / "trial.db")
-    restore = tmp_path / "restored"
-    restore.mkdir()
-    backup = str(restore / "trial.db")
+    target = db.target
+    # As a deployment behind a pooler migrates: over its direct URL, the served one compared.
+    direct_url = db.unpooled if db.path == "pooler" else None
+    migrate = partial(migrate_database, target, migrate_url=direct_url)
     ready = "/api/health/ready"
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
-    with older.older_engine(tag, tmp_path) as old:
-        assert old.step("registry", create="synthetic").result is True
+    with predecessor(tag, tmp_path, db) as old:
+        with_registry(old)
         did = DECIDE.send(old)["id"]
         original = older.snapshot(target)
         assert original.marks == {
@@ -393,17 +577,16 @@ def test_only_the_registry_moves_and_fences_its_old_writer(
         assert original.rows["hub_events"] == 1 and original.rows["hub_idempotency"] == 0
         with RegistryStore(target) as hub, pytest.raises(NotMigrated):
             hub.create_namespace("early", "community", "Too early")
-        with opened(tag, tmp_path) as waiting:
+        with opened(tag, db) as waiting:
             probe = waiting.get(ready)
             assert probe.status_code == 503 and probe.json()["checks"]["registry"] == "not_migrated"
             assert replace(DECIDE, key="early").send(waiting, 503)["error"] == "NotMigrated"
-        assert [s.due for s in migrate_database(target, check=True)] == [False, True]
+        assert [s.due for s in migrate(check=True)] == [False, True]
         assert older.snapshot(target) == original
-        with direct(target) as src, direct(backup) as copy:
-            src.connection.backup(copy.connection)
-        assert older.snapshot(backup) == original
+        back_up(db, restored, tmp_path / "trial.dump")
+        assert older.snapshot(restored.target) == original
 
-        assert [(s.found, s.current, s.migrated) for s in migrate_database(target)] == [
+        assert [(s.found, s.current, s.migrated) for s in migrate()] == [
             (5, 5, False),
             (3, 4, True),
         ]
@@ -414,11 +597,11 @@ def test_only_the_registry_moves_and_fences_its_old_writer(
         }
         for table in ("audit_events", "idempotency_keys", "hub_events"):
             assert moved.digests[table] == original.digests[table]
-        with direct(target) as db:
-            assert db.all("SELECT leaf, seq FROM hub_log_leaves") == [(0, 1)]
+        with direct(target) as rows:
+            assert rows.all("SELECT leaf, seq FROM hub_log_leaves") == [(0, 1)]
         stale = old.step("registry", create="stale")
         assert not stale.ok and stale.error_type == "WriterFenced", stale
-        assert not any(s.migrated for s in migrate_database(target))
+        assert not any(s.migrated for s in migrate())
         assert older.snapshot(target) == moved
 
         # The engine still writes /5. This hold would be missing after restoring the copy.
@@ -426,18 +609,17 @@ def test_only_the_registry_moves_and_fences_its_old_writer(
         held = hold.send(old, 201)
     live = older.snapshot(target)
     assert live.events == moved.events + 1 and live.rows["idempotency_keys"] == 2
-    with older.older_engine(tag, tmp_path) as cold:
+    with predecessor(tag, tmp_path, db) as cold:
         refused = cold.step("registry")
         assert not refused.ok and "newer Mendari" in refused.error
-    with opened(tag, tmp_path) as new:
+    with opened(tag, db) as new:
         probe = new.get(ready)
         assert probe.status_code == 200 and probe.json()["checks"]["registry"] == "ok"
         assert DECIDE.send(new, replay=True)["id"] == did
         assert hold.send(new, 201, replay=True)["id"] == held["id"]
-    with RegistryStore(target, read_only=True) as hub, AuditStore(target, read_only=True) as audit:
-        assert hub.verify()["ok"] and audit.verify()["ok"]
+    verify_chains(db)
     assert older.snapshot(target) == live
-    with older.older_engine(tag, restore) as restored:
-        assert restored.step("registry").result is True
-        assert DECIDE.send(restored, replay=True)["id"] == did
-    assert older.snapshot(backup) == original and original.rows["automation_holds"] == 0
+    with predecessor(tag, tmp_path / "rollback", restored) as rollback:
+        assert rollback.step("registry").result is True
+        assert DECIDE.send(rollback, replay=True)["id"] == did
+    assert older.snapshot(restored.target) == original and original.rows["automation_holds"] == 0

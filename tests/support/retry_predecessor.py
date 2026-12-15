@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run by filename under the extracted tag's isolated Python. See test_retry_predecessor."""
+"""Run by filename under the extracted tag's isolated Python. See test_retry_predecessor.
+
+`DATABASE_URL` names the database, a SQLite file or a Postgres URL, which the tag's own
+`create_app(db_path=...)` and `RegistryStore` take as they are. Python opens no socket here: the
+driver of Postgres (libpq) reaches the local test server by its address."""
 
 from __future__ import annotations
 
@@ -50,7 +54,7 @@ def main() -> None:
     assert mendari.__version__ == "0.5.0"
     assert Path(mendari.__file__).resolve() == root / "src/mendari/__init__.py"
     mini = root / "tests/fixtures/mini-agents/actions-mini"
-    target = Path.cwd() / "trial.db"
+    target = os.environ["DATABASE_URL"]
     registry = None
     with (
         ExitStack() as stack,

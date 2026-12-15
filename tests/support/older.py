@@ -411,9 +411,10 @@ def _drain(stream: IO[str], into: queue.Queue[str | None] | list[str]) -> None:
 
 class OlderEngine:
     """An older release's engine (`older_driver.py`) in a process of its own, alive until
-    `close`: each `step` sends one line and waits for one, at most its time limit and a grace."""
+    `close`: each `step` sends one line and waits for one, at most its time limit and a grace.
+    `env` is set besides, as `child_environment` takes it."""
 
-    def __init__(self, installed: Installed, home: Path):
+    def __init__(self, installed: Installed, home: Path, env: Mapping[str, str] | None = None):
         self.version = installed.version
         home.mkdir(parents=True, exist_ok=True)
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -426,7 +427,7 @@ class OlderEngine:
             text=True,
             encoding="utf-8",
             cwd=home,
-            env=child_environment(home),
+            env=child_environment(home, **(env or {})),
         )
         assert self.process.stdout is not None and self.process.stderr is not None
         for stream, into in (
@@ -498,8 +499,10 @@ def bundled_by(installed: Installed) -> Path:
 
 
 @contextlib.contextmanager
-def older_engine(installed: Installed, home: Path) -> Iterator[OlderEngine]:
-    engine = OlderEngine(installed, home)
+def older_engine(
+    installed: Installed, home: Path, env: Mapping[str, str] | None = None
+) -> Iterator[OlderEngine]:
+    engine = OlderEngine(installed, home, env)
     try:
         yield engine
     finally:
