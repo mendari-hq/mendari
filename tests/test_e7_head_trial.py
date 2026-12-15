@@ -7,6 +7,8 @@ import hashlib
 import json
 import socket
 import sqlite3
+import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime
@@ -372,6 +374,15 @@ def test_overlapping_stores_fold_as_writers_move_between_pooled_backends(clients
         check(observer, store, history)
 
 
+def until(ready: Callable[[], object], what: str, within: float = 60.0) -> None:
+    """Wait for a state that comes at once on any machine, and say so where it never does."""
+    deadline = time.monotonic() + within
+    while not ready():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"waited {within:g} seconds, and never saw {what}")
+        time.sleep(0.01)
+
+
 class Cut(Relay):
     """Drop both ends of every connection at one exact point of a COMMIT's exchange, told by the
     bytes themselves, never by time."""
@@ -379,9 +390,25 @@ class Cut(Relay):
     at: str | None = None
     running: Callable[[], None]
     cuts = 0
+    done: threading.Event
+    missed: Exception | None = None  # why the write was never seen `running`
 
     def arm(self, at: str, running: Callable[[], None] = lambda: None) -> None:
-        self.at, self.running = at, running
+        self.at, self.running, self.done = at, running, threading.Event()
+
+    def loses(self, send: Callable[[], None]) -> None:
+        """Send, and hold that the cut fell where it was armed and left the client no answer. A
+        write that never waited may be answered before the cut: the reason is raised first."""
+        heard = True
+        try:
+            send()
+        except psycopg.OperationalError:
+            heard = False
+        assert self.done.wait(120), "the bytes to cut at never passed"
+        if self.missed is not None:
+            raise self.missed
+        assert not heard, "the client was answered"
+        assert self.cuts == 1
 
     def _pump(self, source: socket.socket, sink: socket.socket, asked: bool) -> None:
         tail = b""
@@ -393,10 +420,14 @@ class Cut(Relay):
                 if self.at is not None and asked == (self.at != "answer") and b"COMMIT\0" in seen:
                     if self.at == "running":
                         sink.sendall(data)
-                        self.running()
+                        try:
+                            self.running()
+                        except Exception as error:  # cut all the same: the client waits on us
+                            self.missed = error
                     self.at = None
                     self.cuts += 1
                     self.cut()
+                    self.done.set()
                     return
                 sink.sendall(data)
         except OSError:
@@ -416,6 +447,19 @@ def relay(db_target: str) -> Iterator[Cut]:
 
 
 @pytest.mark.parametrize("db_target", ["postgres", "pooled"], indirect=True)
+def test_a_write_that_never_waits_is_cut_and_the_reason_raised(
+    clients: Clients, db_target: str, relay: Cut
+) -> None:
+    """Nothing holds the head here, so the state waited for never comes: the test ends, with why."""
+    with closing(trial.Writer(relay.url(db_target))) as lost:
+        tip, _ = lost.begin("engine", "two")
+        relay.arm("running", lambda: until(lambda: False, "a synthetic state", within=0.1))
+        rows = trial.linked("engine", BATCH["engine"], tip, lost.stamp)
+        with pytest.raises(TimeoutError, match="never saw a synthetic state"):
+            relay.loses(lambda: lost.send("engine", "two", rows))
+
+
+@pytest.mark.parametrize("db_target", ["postgres", "pooled"], indirect=True)
 @pytest.mark.parametrize("at", ["request", "running", "answer"])
 @pytest.mark.parametrize("store", MARK)
 def test_connection_lost_after_commit_is_sent_never_advances_twice(
@@ -430,14 +474,15 @@ def test_connection_lost_after_commit_is_sent_never_advances_twice(
     assert b.request(store, "one", one) == "accepted"
     before = check(observer, store, [("one", one)])
 
-    def waits() -> None:
-        """Until the write is at the head's lock: the one state this cut is to fall in."""
-        while not observer.execute(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
-            "AND wait_event_type = 'Lock' AND query LIKE ?)",
-            (f"INSERT INTO e7_{store} %",),
-        ).fetchone()[0]:
-            pass
+    def waiting() -> bool:
+        """Whether the write is at the head's lock: the one state this cut is to fall in."""
+        return bool(
+            observer.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock' AND query LIKE ?)",
+                (f"INSERT INTO e7_{store} %",),
+            ).fetchone()[0]
+        )
 
     with closing(trial.Writer(relay.url(db_target))) as lost:
         prev, seen = lost.begin(store, "two")
@@ -446,11 +491,10 @@ def test_connection_lost_after_commit_is_sent_never_advances_twice(
         if at == "running":
             b.execute("BEGIN")
             b.execute("SELECT seq FROM e7_heads WHERE store = ? FOR UPDATE", (store,)).fetchall()
-        relay.arm(at, waits)
-        with pytest.raises(psycopg.OperationalError):
-            lost.send(store, "two", rows)
+        relay.arm(at, lambda: until(waiting, "the write wait for the head's lock"))
+        relay.loses(lambda: lost.send(store, "two", rows))
         assert isinstance(lost.conn, psycopg.Connection)
-        assert lost.conn.closed and relay.cuts == 1
+        assert lost.conn.closed
     if at == "answer":
         committed = check(observer, store, [("one", one), ("two", many)])
     else:
@@ -469,6 +513,7 @@ def test_connection_lost_after_commit_is_sent_never_advances_twice(
             assert retry.ids == [] and found == committed
         else:  # Which of the two is the server's to decide, and nothing between them.
             assert retry.ids in ([], found[1:])
+            print(f"the lost write {'rolled back' if retry.ids else 'committed'}")  # -rP shows it
         assert retry.request(store, "two", many) == "accepted" and retry.ids == []
         assert check(observer, store, history) == found
     assert b.request(store, "three", one) == "accepted"

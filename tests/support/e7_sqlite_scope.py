@@ -53,8 +53,9 @@ KEYS = {
     "decision_inputs": frozenset({"decision_inputs", "decisions"}),
     "notes": frozenset({"notes", "decisions"}),
 }
-# Functions that raise for no value of a row. One that can (`json_extract`) tells a scope about
-# the rows it may not see, where an index lets SQLite run it before the owner's filter.
+# Functions that raise for no value of a row. The list is a second wall only: the authorizer is
+# never asked about an operator, and `||` raises for a value too long. What keeps an expression
+# of the scope's off the rows it may not see is the fence (`Physical._install`).
 FUNCTIONS = frozenset({PRIVATE, "count", "coalesce", "max", "min"})
 
 
@@ -71,7 +72,7 @@ class Variant:
     private: bool = True  # filter in views of a reserved name, refused in a scope's SQL
     renew: bool = True  # install the authorizer again when what it allows changes
     recursive_triggers: bool = True
-    fenced: bool = False  # a view SQLite cannot merge with the query around it
+    fenced: bool = True  # views SQLite cannot merge with the query around them
     functions: frozenset[str] = frozenset()
 
 
@@ -139,6 +140,8 @@ class Physical:
         return self.scope
 
     def _install(self) -> None:
+        # SQLite moves no condition from outside into a query that has a LIMIT, so the owner's
+        # filter has run before anything of the scope's is evaluated. A negative one limits nothing.
         fence = " LIMIT -1" if self.variant.fenced else ""
         for table, owned in OWNED.items():
             seen = SEEN[table].format(row="item")
@@ -247,11 +250,12 @@ class Lease:
             raise Refused("a reserved name")
         return physical.conn.execute(sql, params).fetchall()
 
-    def write(self, template: str | Template, params: Sequence[Any] = ()) -> list[Any]:
-        physical = self._held()
-        chosen = TEMPLATES[template] if isinstance(template, str) else template
-        with physical.allowing(chosen):
-            return physical.conn.execute(chosen.sql, params).fetchall()
+    def write(self, template: str, params: Sequence[Any] = ()) -> list[Any]:
+        """A reviewed write, by its name. Its own text is trusted for what it reads."""
+        self._held()
+        if template not in TEMPLATES:
+            raise Refused("no such template")
+        return unreviewed(self, TEMPLATES[template], params)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -269,6 +273,13 @@ class Lease:
 
     def end(self) -> None:
         self._physical = None
+
+
+def unreviewed(lease: Lease, template: Template, params: Sequence[Any] = ()) -> list[Any]:
+    """The tests' own way to run a template no review would pass, as a lease runs a reviewed one."""
+    physical = lease._held()
+    with physical.allowing(template):
+        return physical.conn.execute(template.sql, params).fetchall()
 
 
 class Pool:

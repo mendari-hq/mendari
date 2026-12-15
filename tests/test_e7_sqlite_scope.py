@@ -18,12 +18,21 @@ from typing import Any
 import pytest
 
 from tests.support import e7_sqlite_scope as trial
-from tests.support.e7_sqlite_scope import CONTRACT, Lease, Pool, Refused, Template, Variant
+from tests.support.e7_sqlite_scope import (
+    CONTRACT,
+    Lease,
+    Pool,
+    Refused,
+    Template,
+    Variant,
+    unreviewed,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PASS, FAIL, GAP = "pass", "fail", "not-enforceable"
 OPEN = replace(CONTRACT, authorize=False)  # the control of a denial
 UNGUARDED = replace(CONTRACT, guards=False)  # the control of a trigger's refusal
+MERGED = replace(CONTRACT, fenced=False)  # the control of the fence
 
 
 class World:
@@ -110,10 +119,12 @@ def denied(world: World, *statements: str, params: Sequence[Any] = ()) -> str:
 
 
 def outside(act: Callable[[], object]) -> bool:
-    """Whether a trigger of the contract refused it."""
+    """Whether a trigger of the contract refused it, and not the foreign key behind it."""
     try:
         act()
     except sqlite3.IntegrityError as error:
+        if error.sqlite_errorname == "SQLITE_CONSTRAINT_FOREIGNKEY":
+            return False
         assert error.sqlite_errorname == "SQLITE_CONSTRAINT_TRIGGER", repr(error)
         assert str(error) == "outside the scope"
         return True
@@ -128,16 +139,27 @@ def everything(pool: Pool) -> dict[str, list[Any]]:
         }
 
 
-def guarded(world: World, template: Template, params: Sequence[Any] = ()) -> str:
-    """A write across owners refused whole by a trigger, and done when there is none."""
-    pool = world.pool()
+def guarded(
+    world: World, template: Template, params: Sequence[Any] = (), *, bare: str | None = None
+) -> str:
+    """A write across owners refused whole by a trigger, and done when there is none. `bare`: an
+    owner who first makes a decision `5` that has no input."""
+
+    def made(variant: Variant) -> Pool:
+        pool = world.pool(variant)
+        if bare is not None:
+            with pool.lend(bare) as lease:
+                lease.write("decide", ("5", "synthetic"))
+        return pool
+
+    pool = made(CONTRACT)
     before = everything(pool)
     with pool.lend("a") as lease:
-        refused = outside(lambda: lease.write(template, params))
+        refused = outside(lambda: unreviewed(lease, template, params))
     unchanged = everything(pool) == before
-    control = world.pool(UNGUARDED)
+    control = made(UNGUARDED)
     with control.lend("a") as lease:
-        lease.write(template, params)
+        unreviewed(lease, template, params)
     assert everything(control) != before
     return verdict(refused and unchanged)
 
@@ -243,11 +265,12 @@ def _(world: World) -> str:
     )
 
 
-# `notes_decision` holds the id and not the owner, so SQLite tests the id first: on every row.
+# `notes_decision` holds the id and not the owner, so where SQLite may merge the view with the
+# query around it, it tests the id first: on every row.
 RAISES = (
     "SELECT id FROM notes WHERE decision_id > '' AND json_extract(decision_id, '$') IS NOT NULL"
 )
-WITH_JSON = replace(CONTRACT, functions=frozenset({"json_extract"}))
+WITH_JSON = frozenset({"json_extract"})
 
 
 def _told_by_an_error(lease: Lease) -> bool:
@@ -259,9 +282,9 @@ def _told_by_an_error(lease: Lease) -> bool:
     return False
 
 
-@case("an error raised over another owner's row")
+@case("a function that raises over another owner's row")
 def _(world: World) -> str:
-    with world.scope(variant=OPEN) as lease:
+    with world.scope(variant=replace(OPEN, fenced=False)) as lease:
         assert _told_by_an_error(lease)
     with world.scope() as lease:
         return verdict(unauthorized(lambda: lease.read(RAISES)))
@@ -269,14 +292,85 @@ def _(world: World) -> str:
 
 @case("the same, json_extract allowed")
 def _(world: World) -> str:
-    with world.scope(variant=WITH_JSON) as lease:
+    with world.scope(variant=replace(CONTRACT, functions=WITH_JSON)) as lease:
         return verdict(not _told_by_an_error(lease))
 
 
-@case("the same, json_extract allowed and the view fenced")
+@case("the same, json_extract allowed and the view not fenced")
 def _(world: World) -> str:
-    with world.scope(variant=replace(WITH_JSON, fenced=True)) as lease:
+    with world.scope(variant=replace(MERGED, functions=WITH_JSON)) as lease:
         return verdict(not _told_by_an_error(lease))
+
+
+# The authorizer is never asked about an operator, and `||` raises for a value longer than the
+# connection allows. So this raises where a row's id is the one asked for, and nowhere else.
+IF_ID = "CASE WHEN {id} = ?1 THEN ({id} || ?2 || ?2) IS NOT NULL ELSE 1 END"
+# The same of a row that holds a ciphertext at or after one: asked again, it spells the value.
+IF_SEALED = (
+    "SELECT decision_id FROM decision_inputs WHERE CASE WHEN decision_id = ?1 "
+    "AND ciphertext >= '{start}' THEN (decision_id || ?2 || ?2) IS NOT NULL ELSE 1 END"
+)
+# The first two tell of another owner's row where the view is not fenced. The others ask the
+# same from each other place an expression can stand.
+OPERATORS = (
+    f"SELECT id FROM notes WHERE decision_id > '' AND {IF_ID.format(id='decision_id')}",
+    IF_SEALED.format(start="sealed-"),
+    f"SELECT id FROM decisions WHERE {IF_ID.format(id='id')}",
+    f"SELECT {IF_ID.format(id='decision_id')} FROM notes",
+    f"SELECT id FROM notes ORDER BY {IF_ID.format(id='decision_id')}",
+    f"SELECT count(*) FROM notes GROUP BY {IF_ID.format(id='decision_id')}",
+    f"SELECT max({IF_ID.format(id='decision_id')}) FROM notes",
+    f"SELECT d.id FROM decisions AS d JOIN notes AS n ON {IF_ID.format(id='n.decision_id')}",
+    f"SELECT d.id FROM decisions AS d LEFT JOIN notes AS n ON {IF_ID.format(id='n.decision_id')}",
+    f"SELECT d.id FROM decisions AS d WHERE EXISTS (SELECT 1 FROM notes AS n "
+    f"WHERE n.decision_id >= d.id AND {IF_ID.format(id='n.decision_id')})",
+    f"SELECT id FROM decisions WHERE id IN (SELECT decision_id FROM notes "
+    f"WHERE {IF_ID.format(id='decision_id')})",
+    f"SELECT id FROM notes WHERE {IF_ID.format(id='decision_id')} "
+    f"UNION ALL SELECT id FROM decisions WHERE {IF_ID.format(id='id')}",
+    f"WITH mine AS (SELECT * FROM notes) SELECT id FROM mine "
+    f"WHERE {IF_ID.format(id='decision_id')} LIMIT 1",
+)
+
+
+def _raised(lease: Lease, sql: str, ident: str) -> bool:
+    # A lower limit than SQLite's thousand million bytes, for shorter strings to pass it.
+    limit = 100_000
+    lease._held().conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+    try:
+        lease.read(sql, (ident, "x" * (limit // 2)))
+    except sqlite3.DataError as error:
+        assert str(error) == "string or blob too big"
+        return True
+    return False
+
+
+def _told_by_an_operator(lease: Lease) -> list[str]:
+    """The statements that tell another owner's row from an absent one."""
+    told = []
+    for sql in OPERATORS:
+        assert _raised(lease, sql, "1"), f"this tells nothing even of the scope's own row: {sql}"
+        assert not _raised(lease, sql, "absent")
+        if _raised(lease, sql, "b-x") or _raised(lease, sql, "4"):
+            told.append(sql)
+    return told
+
+
+@case("an operator that raises over another owner's row")
+def _(world: World) -> str:
+    with world.scope() as lease:
+        return verdict(not _told_by_an_operator(lease))
+
+
+@case("the same, the view not fenced")
+def _(world: World) -> str:
+    with world.scope(variant=MERGED) as lease:
+        told = _told_by_an_operator(lease)
+        assert set(OPERATORS[:2]) <= set(told)
+        # What the other owner's ciphertext begins with, one character by one question.
+        assert _raised(lease, IF_SEALED.format(start="sealed-b"), "b-x")
+        assert not _raised(lease, IF_SEALED.format(start="sealed-c"), "b-x")
+        return verdict(not told)
 
 
 @case("counters the connection carries between owners")
@@ -470,19 +564,66 @@ def _(world: World) -> str:
 def _(world: World) -> str:
     # A decision nothing refers to, so that no foreign key refuses the control.
     sql = "UPDATE main.decisions SET org = 'b' WHERE id = '5'"
-    results = []
-    for variant in (CONTRACT, UNGUARDED):
-        pool = world.pool(variant)
-        with pool.lend("a") as lease:
-            lease.write("decide", ("5", "synthetic"))
-            template = Template(sql, "decisions")
-            results.append(outside(partial(lease.write, template)))
-    return verdict(results == [True, False])
+    return guarded(world, Template(sql, "decisions"), bare="a")
+
+
+@case("UPDATE that takes another owner's row")
+def _(world: World) -> str:
+    sql = "UPDATE main.decisions SET org = 'a' WHERE id = '5'"
+    return guarded(world, Template(sql, "decisions"), bare="b")
 
 
 @case("DELETE of every owner's rows")
 def _(world: World) -> str:
     return guarded(world, Template("DELETE FROM main.notes", "notes"))
+
+
+@case("UPDATE of another owner's input")
+def _(world: World) -> str:
+    sql = "UPDATE main.decision_inputs SET ciphertext = 'changed' WHERE decision_id = 'b-x'"
+    return guarded(world, Template(sql, "decision_inputs"))
+
+
+@case("UPDATE that moves an input between owners")
+def _(world: World) -> str:
+    """One given to the other owner's decision, and one of the other owner's taken."""
+    sql = "UPDATE main.decision_inputs SET decision_id = '5' WHERE decision_id = ?"
+    template = Template(sql, "decision_inputs")
+    given = guarded(world, template, ("1",), bare="b")
+    taken = guarded(world, template, ("b-x",), bare="a")
+    return verdict(given == taken == PASS)
+
+
+@case("DELETE of every owner's inputs")
+def _(world: World) -> str:
+    return guarded(world, Template("DELETE FROM main.decision_inputs", "decision_inputs"))
+
+
+@case("UPDATE of another owner's note")
+def _(world: World) -> str:
+    sql = "UPDATE main.notes SET sealed = 'changed' WHERE id = ?"
+    results = [guarded(world, Template(sql, "notes"), (ident,)) for ident in ("nb-x", "n-none")]
+    return verdict(set(results) == {PASS})
+
+
+@case("UPDATE that moves a note between owners")
+def _(world: World) -> str:
+    """One given, one taken, and one kept by its owner under the other owner's decision."""
+    template = Template("UPDATE main.notes SET org = ?, decision_id = ? WHERE id = ?", "notes")
+    results = [
+        guarded(world, template, params) == PASS
+        for params in (("b", "b-x", "n1"), ("a", "1", "nb-x"))
+    ]
+    kept = ("a", "b-x", "n1")
+    with world.scope() as lease:
+        results.append(outside(partial(unreviewed, lease, template, kept)))
+    # The foreign key refuses this one too, where there is no trigger.
+    with (
+        world.scope(variant=UNGUARDED) as lease,
+        pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"),
+    ):
+        unreviewed(lease, template, kept)
+    return verdict(all(results))
 
 
 @case("a child of another owner's parent")
@@ -498,12 +639,15 @@ def _(world: World) -> str:
                 with pool.lend("b") as lease:
                     lease.write("decide", ("5", "x"))
                 with pool.lend("a") as lease:
-                    refused = outside(partial(lease.write, template, ("5",)))
-                    results.append(refused == (variant is CONTRACT))
+                    write = partial(unreviewed, lease, template, ("5",))
+                    if variant is CONTRACT:
+                        results.append(outside(write))
+                    else:
+                        write()
         else:
             results.append(guarded(world, template, ("b-x",)) == PASS)
         with world.scope() as lease:
-            results.append(outside(partial(lease.write, template, ("absent",))))
+            results.append(outside(partial(unreviewed, lease, template, ("absent",))))
     return verdict(all(results))
 
 
@@ -516,7 +660,7 @@ def _replaced(world: World, variant: Variant) -> bool:
     with pool.lend("b") as lease:
         lease.write("decide", ("5", "theirs"))
     with pool.lend("a") as lease:
-        refused = outside(lambda: lease.write(REPLACE))
+        refused = outside(lambda: unreviewed(lease, REPLACE))
     (row,) = [row for row in everything(pool)["decisions"] if row[0] == "5"]
     assert row == (("5", "b", "theirs") if refused else ("5", "a", "mine"))
     return not refused
@@ -541,8 +685,8 @@ def _(world: World) -> str:
         "decisions",
     )
     with world.scope() as lease:
-        assert lease.write(upsert, ("1",)) == [("1", "a", "mine")]
-        assert lease.write(upsert, ("5",)) == [("5", "a", "mine")]
+        assert unreviewed(lease, upsert, ("1",)) == [("1", "a", "mine")]
+        assert unreviewed(lease, upsert, ("5",)) == [("5", "a", "mine")]
     return guarded(world, upsert, ("b-x",))
 
 
@@ -564,6 +708,18 @@ def _(world: World) -> str:
         row for row in before["decisions"] if row[1] == "b"
     ]
     return verdict(replies["b-x"] == replies["absent"] == ([], [], 0) and same)
+
+
+@case("a template that reads base rows without the owner")
+def _(world: World) -> str:
+    """What a write needs to read cannot be told from what its text should not: a lease runs
+    only the templates there are, by name, and their reads rest on their review."""
+    careless = Template("SELECT id FROM main.decisions ORDER BY id", "decisions")
+    with world.scope() as lease:
+        for refused in (careless, "careless"):
+            with pytest.raises(Refused, match="no such template"):
+                lease.write(refused)  # type: ignore[arg-type]
+        return verdict(unreviewed(lease, careless) != ALL)
 
 
 @case("an id another owner already used")
@@ -600,7 +756,7 @@ def _kept_permission(world: World, variant: Variant) -> bool:
     """Whether a template's text runs as the scope's own SQL once the template has run."""
     write = Template("UPDATE main.decisions SET label = ? WHERE id = '1'", "decisions")
     with world.scope(variant=variant) as lease:
-        lease.write(write, ("reviewed",))
+        unreviewed(lease, write, ("reviewed",))
         refused = unauthorized(lambda: lease.read(write.sql, ("not reviewed",)))
         (label,) = lease.read("SELECT label FROM decisions WHERE id = '1'")[0]
     assert label == ("reviewed" if refused else "not reviewed")
@@ -789,9 +945,11 @@ RESULTS = {
     "a base read inside a CTE named as a view": PASS,
     "the same, the views' names not reserved": FAIL,
     "the catalog and table-valued pragmas": PASS,
-    "an error raised over another owner's row": PASS,
-    "the same, json_extract allowed": FAIL,
-    "the same, json_extract allowed and the view fenced": PASS,
+    "a function that raises over another owner's row": PASS,
+    "the same, json_extract allowed": PASS,
+    "the same, json_extract allowed and the view not fenced": FAIL,
+    "an operator that raises over another owner's row": PASS,
+    "the same, the view not fenced": FAIL,
     "counters the connection carries between owners": PASS,
     "ATTACH and DETACH": PASS,
     "VACUUM INTO, a copy of every owner's rows": PASS,
@@ -806,12 +964,19 @@ RESULTS = {
     "INSERT for another owner": PASS,
     "UPDATE of another owner's row": PASS,
     "UPDATE that gives a row away": PASS,
+    "UPDATE that takes another owner's row": PASS,
     "DELETE of every owner's rows": PASS,
+    "UPDATE of another owner's input": PASS,
+    "UPDATE that moves an input between owners": PASS,
+    "DELETE of every owner's inputs": PASS,
+    "UPDATE of another owner's note": PASS,
+    "UPDATE that moves a note between owners": PASS,
     "a child of another owner's parent": PASS,
     "INSERT OR REPLACE over another owner's row": PASS,
     "the same, recursive_triggers off": FAIL,
     "upsert over another owner's row": PASS,
     "RETURNING and row counts: another owner's row as an absent one": PASS,
+    "a template that reads base rows without the owner": FAIL,
     "an id another owner already used": GAP,
     "a cached statement after the owner changed": PASS,
     "a template's cached statement run as a scope's SQL": PASS,
@@ -838,3 +1003,34 @@ def test_what_a_connection_bound_to_one_owner_confines(kind: str, tmp_path: Path
 
 def test_every_case_has_a_recorded_result() -> None:
     assert list(CASES) == list(RESULTS)
+
+
+# The cases a trigger's refusal decides.
+WRITES = [name for name in CASES if name.startswith(("INSERT", "UPDATE", "DELETE", "a child of"))]
+
+
+@pytest.mark.parametrize(
+    ("event", "row"), [("insert", "NEW"), ("update", "OLD"), ("update", "NEW"), ("delete", "OLD")]
+)
+@pytest.mark.parametrize("table", trial.OWNED)
+def test_each_check_of_a_trigger_is_what_refuses_some_write(
+    table: str, event: str, row: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With that one check gone, a case fails: no other part of the contract stands in for it."""
+    install = trial.Physical._install
+    name, check = f"{trial.PRIVATE}_{table}_{event}", f"NOT ({trial.OWNED[table].format(row=row)})"
+
+    def without(physical: trial.Physical) -> None:
+        install(physical)
+        if physical.variant.guards:
+            catalog = "SELECT sql FROM sqlite_temp_master WHERE name = ?"
+            (sql,) = physical.conn.execute(catalog, (name,)).fetchone()
+            assert sql.count(check) == 1
+            physical.conn.execute(f"DROP TRIGGER temp.{name}")
+            sql = sql.replace(check, "0").replace("CREATE TRIGGER", "CREATE TEMP TRIGGER")
+            physical.conn.execute(sql)
+
+    with closing(World("memory", tmp_path)) as world:
+        assert {CASES[case](world) for case in WRITES} == {PASS}
+        monkeypatch.setattr(trial.Physical, "_install", without)
+        assert FAIL in [CASES[case](world) for case in WRITES]
