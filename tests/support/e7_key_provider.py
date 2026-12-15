@@ -14,6 +14,7 @@ client's protocol, never a manager's custody (`notes/plans/e7-key-provider-trial
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import math
 import selectors
@@ -194,7 +195,7 @@ class CallHung(KeyFault):
 
 
 class ColdMissRefused(KeyFault):
-    words = "the key could not be had within the bound on a request's wait"
+    words = "the manager's answer did not come within the bound on a request's wait"
 
 
 class QueueFull(KeyFault):
@@ -345,38 +346,51 @@ class KeyCache:
 
 
 class Slots:
-    """At most `size` at work and `queue` waiting, in order; one more is refused at once."""
+    """At most `size` at work and `queue` waiting, in order; one more is refused at once. A
+    second queue, as long, goes ahead of the first: revocations wait there (`ahead`)."""
 
     def __init__(self, size: int = SLOTS, queue: int = QUEUE) -> None:
         self._size, self._queue = size, queue
         self.busy = 0
+        self._first: deque[asyncio.Future[None]] = deque()
         self._waiting: deque[asyncio.Future[None]] = deque()
 
     async def __aenter__(self) -> None:
-        if self.busy < self._size:
-            self.busy += 1
-            return
-        if len(self._waiting) >= self._queue:
-            raise QueueFull
-        turn = asyncio.get_running_loop().create_future()
-        self._waiting.append(turn)
-        try:
-            await turn
-        except asyncio.CancelledError:
-            if turn.cancelled():
-                if turn in self._waiting:
-                    self._waiting.remove(turn)
-            else:
-                self._release()  # handed a slot in the instant it stopped waiting
-            raise
+        await self._take(self._waiting)
 
     async def __aexit__(self, *_: object) -> None:
         self._release()
 
+    @asynccontextmanager
+    async def ahead(self) -> AsyncIterator[None]:
+        await self._take(self._first)
+        try:
+            yield
+        finally:
+            self._release()
+
+    async def _take(self, line: deque[asyncio.Future[None]]) -> None:
+        if self.busy < self._size:
+            self.busy += 1
+            return
+        if len(line) >= self._queue:
+            raise QueueFull
+        turn = asyncio.get_running_loop().create_future()
+        line.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if turn.cancelled():
+                if turn in line:
+                    line.remove(turn)
+            else:
+                self._release()  # handed a slot in the instant it stopped waiting
+            raise
+
     def _release(self) -> None:
         """Hand the slot to the next in line, so nobody can take it in between."""
-        while self._waiting:
-            turn = self._waiting.popleft()
+        while line := self._first or self._waiting:
+            turn = line.popleft()
             if not turn.done():
                 turn.set_result(None)
                 return
@@ -402,8 +416,10 @@ class KeyClient:
         self.slots = Slots()
         self._flights: dict[tuple[Key, int | None], _Flight] = {}
         # A revoked reader's lowest fence still good, and until when an older grant could live;
-        # infinite while the manager has not confirmed the revocation.
+        # infinite where the manager was asked to revoke it and its answer was not heard.
         self._floors: dict[tuple[str, Scope], tuple[float, float]] = {}
+        # Revocations asked for here and not answered yet: the reader is denied meanwhile.
+        self._revoking: Counter[tuple[str, Scope]] = Counter()
         self.requests = 0
         self.served: Counter[str] = Counter()
         self.refused: Counter[str] = Counter()
@@ -443,7 +459,7 @@ class KeyClient:
         if for_s >= LEASE_S:
             raise OperationTooLong
         reader, scope, _, _ = key
-        if self._floor(reader, scope) == math.inf:
+        if self._revoking[reader, scope] or self._floor(reader, scope) == math.inf:
             raise KeyUnauthorized
         self._sweep()
         entry = self._live(key)
@@ -483,7 +499,8 @@ class KeyClient:
 
     def _live(self, key: Key) -> Entry | None:
         entry = self.cache.get(key)
-        return None if entry is None or self._dead(key, entry) else entry
+        denied = self._revoking[key[0], key[1]] > 0
+        return None if entry is None or denied or self._dead(key, entry) else entry
 
     def _dead(self, key: Key, entry: Entry) -> bool:
         reader, scope, _, _ = key
@@ -562,29 +579,56 @@ class KeyClient:
         return await self._ask(lambda: self._manager.rewrap(caller, scope, wrapped))
 
     async def version(self, caller: str, owner: str, purpose: str) -> int:
-        return await self._ask(lambda: self._manager.version(caller, owner, purpose))
+        return await self._ask_in_time(lambda: self._manager.version(caller, owner, purpose))
 
     async def sign(self, caller: str, scope: Scope, message: bytes) -> bytes:
-        return await self._ask(lambda: self._manager.sign(caller, scope, message))
+        return await self._ask_in_time(lambda: self._manager.sign(caller, scope, message))
 
     async def revoke(self, caller: str, reader: str, scope: Scope) -> Revocation:
-        """End a reader's access to a scope. This process denies it before it asks, and goes on
-        denying it if the manager does not confirm."""
+        """End a reader's access to a scope. This process denies it while it asks, and goes on
+        denying it if the answer was not heard. If the manager refuses the revocation, nothing
+        was revoked, and the reader keeps what it had."""
         if self._under_lock():
             raise CallUnderLock
-        self._floors[reader, scope] = (math.inf, math.inf)
-        self._sweep()
-        done = await self._ask(lambda: self._manager.revoke(caller, reader, scope))
+        at = (reader, scope)
+        self._revoking[at] += 1
+        try:
+            done = await self._revoke(caller, reader, scope)
+        except KeyFault as fault:
+            if isinstance(fault, UNHEARD):
+                self._fence_off(at, math.inf, math.inf)
+            raise
+        except BaseException:  # its caller left: the manager may have been told
+            self._fence_off(at, math.inf, math.inf)
+            raise
+        finally:
+            self._revoking[at] -= 1
+            self._revoking += Counter()  # forget those at zero
         # A load asked before the revocation may still land, its lease running from its asking.
-        until = clock.monotonic() + LEASE_S
-        self._floors[reader, scope] = (done.fence, until)
+        self._fence_off(at, done.fence, clock.monotonic() + LEASE_S)
         return done
+
+    def _fence_off(self, at: tuple[str, Scope], fence: float, until: float) -> None:
+        self._floors[at] = (fence, until)
+        self._sweep()
+
+    async def _revoke(self, caller: str, reader: str, scope: Scope) -> Revocation:
+        """Ahead of everything else that waits: a process is stopped by it elsewhere too."""
+        async with self.slots.ahead():
+            return await _bounded(self._manager.revoke(caller, reader, scope))
 
     async def _ask(self, call: Callable[[], Awaitable[T]]) -> T:
         if self._under_lock():
             raise CallUnderLock
         async with self.slots:
             return await _bounded(call())
+
+    async def _ask_in_time(self, call: Callable[[], Awaitable[T]]) -> T:
+        """What a request waits for: within its bound, the queue for a slot included."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(COLD_BOUND_S):
+                return await self._ask(call)
+        raise ColdMissRefused
 
     # Values. Neither asks the manager.
 
@@ -678,8 +722,9 @@ class FakeDatabase:
 
 class SyntheticManager:
     """A key manager in this process, with a wrapping key or a signing key of its own for each
-    scope. `delay_s` is a call's round trip, half of it before the manager decides. `faults`
-    gives a kind of call an answer of its own. `calls` counts what arrived, by kind."""
+    scope. `delay_s` is a call's round trip, half of it before the manager decides and half after,
+    a refusal's too. `window_s` is the lease it grants. `faults` gives a kind of call an answer
+    of its own. `calls` counts what arrived, by kind."""
 
     def __init__(self) -> None:
         self._grants: set[tuple[str, Scope, Use]] = set()
@@ -688,8 +733,11 @@ class SyntheticManager:
         self._current: dict[Scope, str] = {}
         self._signing: dict[Scope, Ed25519PrivateKey] = {}
         self._leases: dict[int, tuple[str, Scope, Use, float]] = {}  # by fence
+        # When the last lease a revoked reader was ever given is over, kept until it is.
+        self._ends: dict[tuple[str, Scope], float] = {}
         self._fence = 0
         self.delay_s = 0.0
+        self.window_s = LEASE_S
         self.faults: dict[Kind, Fault] = {}
         self.calls: Counter[Kind] = Counter()
         self.under_lock: list[Kind] = []
@@ -741,8 +789,11 @@ class SyntheticManager:
             if fence is None or self._leases.get(fence, ())[:3] != (caller, scope, use):
                 self._fence += 1
                 fence = self._fence
-            self._leases[fence] = (caller, scope, use, now + LEASE_S)
-            return Grant(fence, LEASE_S)
+            # A client that does not hear this answer goes by the one before it.
+            before = self._leases[fence][3] if fence in self._leases else now
+            ends = max(before, now + self.window_s)
+            self._leases[fence] = (caller, scope, use, ends)
+            return Grant(fence, self.window_s)
 
     async def unwrap(self, caller: str, scope: Scope, use: Use, wrapped: WrappedKey) -> bytes:
         async with self._call("unwrap"):
@@ -777,14 +828,17 @@ class SyntheticManager:
             return self.revoke_now(reader, scope)
 
     def revoke_now(self, reader: str, scope: Scope) -> Revocation:
-        """The revocation itself, as an operator at the manager makes it past any partition."""
-        self._grants = {kept for kept in self._grants if kept[:2] != (reader, scope)}
-        ends = [kept[3] for kept in self._leases.values() if kept[:2] == (reader, scope)]
-        self._leases = {
-            at: kept for at, kept in self._leases.items() if kept[:2] != (reader, scope)
-        }
+        """The revocation itself, as an operator at the manager makes it past any partition.
+        Made again, it gives no earlier end: the leases it ended are still in use where no
+        renewal has been refused."""
+        now, at = clock.monotonic(), (reader, scope)
+        self._grants = {kept for kept in self._grants if kept[:2] != at}
+        ends = [kept[3] for kept in self._leases.values() if kept[:2] == at]
+        self._leases = {n: kept for n, kept in self._leases.items() if kept[:2] != at}
+        self._ends = {kept: end for kept, end in self._ends.items() if now < end}
+        self._ends[at] = max([now, self._ends.get(at, now), *ends])
         self._fence += 1
-        return Revocation(self._fence, max([clock.monotonic(), *ends]))
+        return Revocation(self._fence, self._ends[at])
 
     async def sign(self, caller: str, scope: Scope, message: bytes) -> bytes:
         async with self._call("sign"):
@@ -805,9 +859,13 @@ class SyntheticManager:
             if fault == "hang":
                 await asyncio.get_running_loop().create_future()
             await asyncio.sleep(self.delay_s / 2)
-            if fault is not None:
-                self._refuse(fault)
-            yield
+            try:
+                if fault is not None:
+                    self._refuse(fault)
+                yield
+            except ManagerError:
+                await asyncio.sleep(self.delay_s / 2)
+                raise
             await asyncio.sleep(self.delay_s / 2)
         finally:
             self.busy -= 1

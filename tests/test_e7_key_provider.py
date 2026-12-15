@@ -8,6 +8,7 @@ figures are the constants here)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import traceback
 from collections import Counter
@@ -17,6 +18,7 @@ from typing import Any, NamedTuple
 
 import pytest
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from mendari.core import clock
 from tests.support import e7_key_provider as trial
@@ -98,8 +100,9 @@ def fresh(w: World) -> KeyClient:
 @pytest.mark.parametrize("name", [field.name for field in fields(Envelope)])
 def test_an_envelope_with_any_one_field_of_another_fails_closed(name: str, warm: bool) -> None:
     """A and B hold the same row id, purpose and column. One field of A's envelope is replaced
-    by a genuine one from elsewhere. The reader is authorized for every scope, so it is the
-    envelope that is refused, read where it is kept or where it now says it belongs."""
+    by a genuine one from elsewhere (`format`, which has one value, by one nobody writes). The
+    reader is authorized for every scope, so it is the envelope that is refused, read where it is
+    kept or where it now says it belongs."""
 
     async def run() -> None:
         w = world()
@@ -166,6 +169,101 @@ def test_a_key_held_opens_no_envelope_that_names_another() -> None:
             w.client.open(held, other.place, other.envelope)
         with pytest.raises(trial.KeyUnauthorized):
             w.client.seal(held, mine.place, TEXT)
+
+    simulate(run)
+
+
+def test_a_hold_taken_to_seal_neither_opens_nor_seals_for_another_owner() -> None:
+    async def run() -> None:
+        w = world()
+        mine, other = await owners(w, 2)
+        held = await w.client.hold(WRITER, mine.place.scope, "seal", mine.envelope.wrapped)
+        again = w.client.seal(held, mine.place, TEXT)
+        assert await w.client.read(READER, mine.place, again) == TEXT
+        with pytest.raises(trial.KeyUnauthorized):
+            w.client.open(held, mine.place, mine.envelope)
+        with pytest.raises(trial.KeyUnauthorized):
+            w.client.seal(held, other.place, TEXT)
+
+    simulate(run)
+
+
+@pytest.mark.parametrize("name", ["owner", "purpose", "version"])
+def test_the_value_s_tag_covers_its_scope_even_where_two_scopes_share_a_data_key(
+    name: str,
+) -> None:
+    """Every other layer is taken away: the manager wrapped one data key for both scopes, the
+    reader may open both, and the moved envelope says where it was put. Only the tag is left."""
+
+    async def run() -> None:
+        w = world()
+        mine, _ = await scope_of(w, "clinic-a")
+        owner, purpose = {
+            "owner": ("clinic-b", "case"),
+            "purpose": ("clinic-a", "credential"),
+            "version": ("clinic-a", "case"),
+        }[name]
+        data_key = b"k" * 32
+        wrapped = await w.manager.wrap(MANAGER, mine, data_key)
+        kept = await seal(w, mine, wrapped)
+        other, _ = await scope_of(w, owner, purpose)
+        assert [f.name for f in fields(Scope) if getattr(mine, f.name) != getattr(other, f.name)]
+        for_other = await w.manager.wrap(MANAGER, other, data_key)
+        moved = replace(
+            kept.envelope,
+            owner=other.owner,
+            purpose=other.purpose,
+            version=other.version,
+            key_reference=for_other.reference,
+            wrapped_key=for_other.body,
+        )
+        with pytest.raises(trial.KeyInvalid):
+            await w.client.read(READER, replace(kept.place, scope=other), moved)
+        assert await w.client.read(READER, kept.place, kept.envelope) == TEXT
+
+    simulate(run)
+
+
+def test_a_reference_picks_among_its_own_scope_s_keys_only() -> None:
+    """A row of A names B's wrapping key, over a body that key did seal, for A. Only the
+    manager's look at whose key it is refuses it."""
+
+    async def run() -> None:
+        w = world()
+        a, wrapped = await scope_of(w, "clinic-a")
+        b, for_b = await scope_of(w, "clinic-b")
+
+        def body(key_of: WrappedKey, scope: Scope) -> bytes:
+            bound = trial.framed(scope.owner, scope.purpose, str(scope.version), key_of.reference)
+            wrapping = w.manager._wrapping[key_of.reference][1]
+            return b"n" * 12 + AESGCM(wrapping).encrypt(b"n" * 12, b"k" * 32, bound)
+
+        good = WrappedKey(wrapped.reference, body(wrapped, a))
+        assert await w.manager.unwrap(READER, a, "open", good) == b"k" * 32
+        for reference, forged in (
+            (for_b.reference, body(for_b, a)),  # another owner's key, bound to this scope
+            (wrapped.reference, body(wrapped, b)),  # this scope's key, bound to another
+        ):
+            with pytest.raises(trial.ManagerError) as refused:
+                await w.manager.unwrap(READER, a, "open", WrappedKey(reference, forged))
+            assert refused.value.code == "invalid_tag"
+
+    simulate(run)
+
+
+def test_a_data_key_of_another_length_is_refused_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def short(*_: object) -> bytes:
+        return b"k" * 16  # AES-128: the cipher would take it
+
+    async def run() -> None:
+        w = world()
+        scope, wrapped = await scope_of(w, "clinic-a")
+        monkeypatch.setattr(w.manager, "unwrap", short)
+        with pytest.raises(trial.KeyInvalid):
+            await w.client.hold(WRITER, scope, "seal", wrapped)
+        assert len(w.client.cache) == 0
 
     simulate(run)
 
@@ -274,8 +372,8 @@ def test_each_fault_of_each_call_has_its_class_and_tells_nothing_more(
         with pytest.raises(KeyFault) as refused:
             await calls[kind]()
         waited = clock.monotonic() - began
-        if fault == "hang" and kind in ("authorize", "unwrap"):
-            # A request leaves a load before the call itself is given up.
+        if fault == "hang" and kind in ("authorize", "unwrap", "version", "sign"):
+            # What a request waits for is left before the call itself is given up.
             assert refused.type is trial.ColdMissRefused
             assert waited == pytest.approx(trial.COLD_BOUND_S)
         else:
@@ -394,6 +492,7 @@ def test_only_identical_authorized_requests_share_a_load() -> None:
         ends = await settled([client.read(r, kept.place, kept.envelope) for r in readers])
         assert ends == {"ok": 25, "KeyUnauthorized": 3}
         assert w.manager.calls == {"authorize": 3, "unwrap": 2}
+        assert len(client.cache) == 2  # one version, an entry for each reader of it
         # What another reader has in the cache is no answer to one who is refused.
         assert (await settled([client.read("stranger", kept.place, kept.envelope)]))["ok"] == 0
 
@@ -506,6 +605,57 @@ def test_a_hung_load_ends_though_requests_keep_joining_it() -> None:
     simulate(run)
 
 
+@pytest.mark.parametrize("kind", ["version", "sign"])
+def test_a_signature_or_a_version_waits_no_longer_than_a_key_the_queue_included(
+    kind: Kind,
+) -> None:
+    async def run() -> None:
+        w = world()
+        signing = w.manager.add_version("clinic-a", "release", signing=True)
+        w.manager.grant("signer", signing, "sign")
+
+        def ask() -> Awaitable[object]:
+            if kind == "sign":
+                return w.client.sign("signer", signing, b"release 1")
+            return w.client.version("signer", "clinic-a", "release")
+
+        w.manager.faults[kind] = "hang"
+        ends = await settled([ask() for _ in range(41)])
+        assert ends == {"ColdMissRefused": 40, "QueueFull": 1}
+        assert clock.monotonic() == pytest.approx(trial.COLD_BOUND_S)
+        await asyncio.sleep(0)
+        assert (w.client.slots.busy, w.manager.busy) == (0, 0)
+        w.manager.faults.clear()
+        w.manager.delay_s = 0.100  # two in a row fit, and a third does not
+        assert await settled([ask() for _ in range(24)]) == {"ok": 16, "ColdMissRefused": 8}
+
+    simulate(run)
+
+
+def test_a_revocation_goes_ahead_of_a_full_queue() -> None:
+    async def run() -> None:
+        w = world()
+        scope, _ = await scope_of(w, "clinic-a")
+        w.manager.faults["wrap"] = "hang"
+        crowd = [asyncio.create_task(w.client.provision(MANAGER, scope)) for _ in range(40)]
+        await asyncio.sleep(0.001)
+        with pytest.raises(trial.QueueFull):
+            await w.client.version(MANAGER, "clinic-a", "case")
+        # More of them than there are slots: all are told as the first calls are given up.
+        revoked = await settled([w.client.revoke(MANAGER, f"r-{n}", scope) for n in range(20)])
+        assert revoked == {"ok": 20}
+        assert clock.monotonic() == pytest.approx(trial.CALL_BOUND_S)
+        assert await settled(list(crowd)) == {"CallHung": 40}
+
+        # Their own queue has the same bound.
+        w.manager.faults["revoke"] = "hang"
+        ends = await settled([w.client.revoke(MANAGER, f"r-{n}", scope) for n in range(41)])
+        assert ends == {"CallHung": 40, "QueueFull": 1}
+        assert w.client.slots.busy == 0
+
+    simulate(run)
+
+
 def test_the_simulation_tells_a_deadlock() -> None:
     """The control: what the tests above would see if slots were waited for in a circle."""
 
@@ -524,7 +674,8 @@ def test_the_simulation_tells_a_deadlock() -> None:
 def test_the_cache_keeps_at_most_256_versions_and_drops_the_least_recent() -> None:
     async def run() -> None:
         w = world()
-        rows = await owners(w, trial.CACHE_VERSIONS + 4)
+        assert trial.CACHE_VERSIONS == 256
+        rows = await owners(w, 260)
         client = fresh(w)
         for kept in rows[:-4]:
             await client.read(READER, kept.place, kept.envelope)
@@ -532,7 +683,7 @@ def test_the_cache_keeps_at_most_256_versions_and_drops_the_least_recent() -> No
         w.manager.calls.clear()
         for kept in rows[-4:]:
             await client.read(READER, kept.place, kept.envelope)
-            assert len(client.cache) == trial.CACHE_VERSIONS
+            assert len(client.cache) == 256
         await client.read(READER, rows[0].place, rows[0].envelope)
         assert w.manager.calls["unwrap"] == 4
         await client.read(READER, rows[1].place, rows[1].envelope)
@@ -695,6 +846,156 @@ def test_a_revocation_here_stops_the_reader_at_once_even_unconfirmed() -> None:
     simulate(run)
 
 
+@pytest.mark.parametrize(("granted_s", "used_s"), [(10, 10), (30, 30), (60, 30)])
+def test_a_lease_lasts_what_the_manager_grants_and_never_past_the_client_s_cap(
+    granted_s: float, used_s: float
+) -> None:
+    async def run() -> None:
+        w = world()
+        w.manager.window_s = granted_s
+        kept, held = await a_hold(w)
+        await asyncio.sleep(used_s - 0.001)
+        assert w.client.open(held, kept.place, kept.envelope) == TEXT
+        await asyncio.sleep(0.001)
+        with pytest.raises(trial.LeaseLost):
+            w.client.open(held, kept.place, kept.envelope)
+
+    simulate(run)
+
+
+def test_the_key_s_bytes_leave_the_cache_once_its_lease_ends_or_is_revoked() -> None:
+    async def run() -> None:
+        w = world()
+        a, b, c = await owners(w, 3)
+        client = fresh(w)
+        await client.read(READER, a.place, a.envelope)
+        await asyncio.sleep(trial.LEASE_S)
+        assert len(client.cache) == 1  # an idle process has it still, and cannot use it
+        await client.read(READER, b.place, b.envelope)
+        assert len(client.cache) == 1  # the next request, though another's, drops it
+        await client.read(READER, c.place, c.envelope)
+        await client.revoke(MANAGER, READER, b.place.scope)
+        assert len(client.cache) == 1
+        w.manager.faults["revoke"] = "unavailable"
+        with pytest.raises(trial.KeysUnavailable):
+            await client.revoke(MANAGER, READER, c.place.scope)
+        assert (len(client.cache), client.cache.bytes) == (0, 0)
+
+    simulate(run)
+
+
+def test_a_revocation_the_manager_refuses_takes_nothing_from_the_reader() -> None:
+    async def run() -> None:
+        w = world()
+        kept, held = await a_hold(w)
+        scope = kept.place.scope
+        w.manager.delay_s = 0.100
+        asking = asyncio.create_task(w.client.revoke("stranger", READER, scope))
+        await asyncio.sleep(0.050)
+        with pytest.raises(trial.LeaseLost):  # denied while the answer is not known
+            w.client.check(held)
+        with pytest.raises(trial.KeyUnauthorized):
+            await w.client.read(READER, kept.place, kept.envelope)
+        with pytest.raises(trial.KeyUnauthorized):
+            await asking
+        w.manager.calls.clear()
+        assert w.client.open(held, kept.place, kept.envelope) == TEXT
+        assert await w.client.read(READER, kept.place, kept.envelope) == TEXT
+        assert w.manager.calls == {}
+        assert (len(w.client._revoking), len(w.client._floors)) == (0, 0)  # nothing is kept
+
+        # It lifts no denial that another revocation left or is still asking for.
+        w.manager.delay_s = 0.0
+        w.manager.faults["revoke"] = "unavailable"
+        with pytest.raises(trial.KeysUnavailable):
+            await w.client.revoke(MANAGER, READER, scope)
+        w.manager.faults.clear()
+        with pytest.raises(trial.KeyUnauthorized):
+            await w.client.revoke("stranger", READER, scope)
+        await asyncio.sleep(3600)
+        with pytest.raises(trial.KeyUnauthorized):
+            await w.client.read(READER, kept.place, kept.envelope)
+
+    simulate(run)
+
+
+def test_a_refused_revocation_beside_one_under_way_lifts_nothing() -> None:
+    async def run() -> None:
+        w = world()
+        kept, held = await a_hold(w)
+        scope = kept.place.scope
+        w.manager.delay_s = 0.100
+        good = asyncio.create_task(w.client.revoke(MANAGER, READER, scope))
+        await asyncio.sleep(0)
+        w.manager.delay_s = 0.010
+        with pytest.raises(trial.KeyUnauthorized):
+            await w.client.revoke("stranger", READER, scope)
+        with pytest.raises(trial.LeaseLost):
+            w.client.check(held)
+        await good
+        with pytest.raises(trial.LeaseLost):
+            w.client.check(held)
+
+    simulate(run)
+
+
+def test_a_revocation_whose_caller_left_is_kept_as_one_unheard() -> None:
+    async def run() -> None:
+        w = world()
+        kept, _ = await a_hold(w)
+        w.manager.faults["revoke"] = "hang"
+        asking = asyncio.create_task(w.client.revoke(MANAGER, READER, kept.place.scope))
+        await asyncio.sleep(0.050)
+        asking.cancel()
+        await asyncio.wait([asking])
+        with pytest.raises(trial.KeyUnauthorized):
+            await w.client.read(READER, kept.place, kept.envelope)
+
+    simulate(run)
+
+
+def test_revoking_again_never_gives_an_earlier_end_than_a_lease_still_has() -> None:
+    """A retry after a lost answer, or a second operator: the process that was not told still
+    holds its lease, so the end is the same until it has passed."""
+
+    async def run() -> None:
+        w = world()
+        kept = await kept_for(w, "clinic-a")
+        scope = kept.place.scope
+        client = fresh(w)
+        began = clock.monotonic()
+        assert await client.read(READER, kept.place, kept.envelope) == TEXT
+        first = w.manager.revoke_now(READER, scope)
+        w.manager.faults["authorize"] = "unavailable"
+        assert w.manager.revoke_now(READER, scope).ends_at == first.ends_at == began + 30
+        await asyncio.sleep(20)
+        assert await client.read(READER, kept.place, kept.envelope) == TEXT
+        again = w.manager.revoke_now(READER, scope)
+        assert again.ends_at == first.ends_at and again.fence > first.fence
+        # Other readers' ends are their own.
+        assert w.manager.revoke_now("second", scope).ends_at == clock.monotonic()
+        await asyncio.sleep(10)
+        with pytest.raises(trial.KeysUnavailable):
+            await client.read(READER, kept.place, kept.envelope)
+        assert w.manager.revoke_now(READER, scope).ends_at == clock.monotonic()
+
+    simulate(run)
+
+
+def test_a_renewal_with_a_shorter_window_leaves_the_end_a_client_may_still_go_by() -> None:
+    async def run() -> None:
+        w = world()
+        kept, held = await a_hold(w)
+        scope = kept.place.scope
+        w.manager.window_s = 5.0
+        await w.manager.authorize(
+            READER, scope, "open", held.fence
+        )  # renewed, and the answer was lost
+        assert w.manager.revoke_now(READER, scope).ends_at == trial.LEASE_S
+
+    simulate(run)
+
+
 @pytest.mark.parametrize("fault", ["unauthorized", "destroyed"])
 def test_a_renewal_refused_ends_the_operations_already_under_way(fault: trial.Fault) -> None:
     async def run() -> None:
@@ -727,6 +1028,33 @@ def test_an_answer_given_before_a_revocation_and_heard_after_it_is_worth_nothing
     simulate(run)
 
 
+def test_a_confirmed_revocation_is_remembered_past_other_requests() -> None:
+    """The requests in between sweep: the late answer must find the revocation still known."""
+
+    async def run() -> None:
+        w = world()
+        kept, other = await owners(w, 2)
+        client = fresh(w)
+        w.manager.delay_s = 0.100
+        loading = asyncio.create_task(client.read(READER, kept.place, kept.envelope))
+        await asyncio.sleep(0.180)
+        w.manager.delay_s = 0.0
+        await client.revoke(MANAGER, READER, kept.place.scope)
+        await asyncio.sleep(0.001)
+        await client.read(READER, other.place, other.envelope)
+        with pytest.raises(trial.LeaseLost):
+            await loading
+        assert len(client.cache) == 1
+
+        # And it is forgotten once no lease from before it can live.
+        await asyncio.sleep(trial.LEASE_S)
+        with pytest.raises(trial.KeyUnauthorized):
+            await client.read(READER, kept.place, kept.envelope)
+        assert client._floors == {}
+
+    simulate(run)
+
+
 # The longest a revoked reader went on reading in a process that was not told, in ms: one read
 # every 250 ms, the revocation tried at each quarter second of a renewal's cycle. The note's table.
 READ_EVERY_S = 0.250
@@ -735,8 +1063,8 @@ STOPPED_MS = {
     (10, None): 4754,
     (100, None): 4799,
     (0, "unavailable"): 29749,
-    (10, "unavailable"): 29879,
-    (100, "unavailable"): 29749,
+    (10, "unavailable"): 29754,
+    (100, "unavailable"): 29849,
     (0, "hang"): 29749,
 }
 
@@ -789,6 +1117,68 @@ def test_how_long_a_revoked_reader_reads_on(delay_ms: int, partition: trial.Faul
         bound = trial.LEASE_S if partition else trial.RENEW_S + delay_ms / 1000 + READ_EVERY_S
         assert worst <= bound
         assert round(worst * 1000) == STOPPED_MS[delay_ms, partition]
+
+    simulate(run)
+
+
+# The same where the manager is reachable and no fault is set, by the round trip from the moment
+# of the revocation, in ms. The lease was had at a delay of 0 just before. The note's table.
+SLOW_MS = {100: 4750, 240: 4750, 300: 29750, 500: 29750}
+
+
+async def reads_until_refused(client: KeyClient, kept: Kept) -> float:
+    last = -math.inf
+    while True:
+        try:
+            await client.read(READER, kept.place, kept.envelope)
+        except KeyFault:
+            return last
+        last = clock.monotonic()
+        await asyncio.sleep(READ_EVERY_S)
+
+
+@pytest.mark.parametrize("delay_ms", SLOW_MS)
+def test_a_renewal_that_cannot_finish_in_the_bound_leaves_the_lease_its_whole_window(
+    delay_ms: int,
+) -> None:
+    async def run() -> None:
+        w = world()
+        kept = await kept_for(w, "clinic-a")
+        client = fresh(w)
+        await client.read(READER, kept.place, kept.envelope)
+        w.manager.delay_s = delay_ms / 1000
+        ends_at = w.manager.revoke_now(READER, kept.place.scope).ends_at
+        last = await reads_until_refused(client, kept)
+        assert round(last * 1000) == SLOW_MS[delay_ms]
+        assert last < ends_at
+
+    simulate(run)
+
+
+def test_a_crowd_at_the_manager_leaves_a_revoked_reader_its_whole_window_too() -> None:
+    """The manager answers at once, but every slot and the queue are taken."""
+
+    async def run() -> None:
+        w = world()
+        kept = await kept_for(w, "clinic-a")
+        client = fresh(w)
+        await client.read(READER, kept.place, kept.envelope)
+        w.manager.faults["wrap"] = "hang"
+
+        async def busy() -> None:
+            while True:
+                with contextlib.suppress(KeyFault):
+                    await client.provision(MANAGER, kept.place.scope)
+
+        crowd = [asyncio.create_task(busy()) for _ in range(trial.SLOTS + trial.QUEUE)]
+        await asyncio.sleep(0)
+        ends_at = w.manager.revoke_now(READER, kept.place.scope).ends_at
+        last = await reads_until_refused(client, kept)
+        assert ends_at - 2 * READ_EVERY_S <= last < ends_at
+        assert client.served["unconfirmed"] > 0
+        for task in crowd:
+            task.cancel()
+        await asyncio.wait(crowd)
 
     simulate(run)
 
