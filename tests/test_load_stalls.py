@@ -311,11 +311,13 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
     monkeypatch.setattr(job, "Probes", lambda *_: SimpleNamespace(summary=dict))
     monkeypatch.setattr(job, "Offer", Offered)
     monkeypatch.setattr(job, "sleep_until", until)
-    monkeypatch.setattr(job, "STARTING_S", 0.0)
+    # The run is fixed before its setup, so what the setup takes must fit before it begins, and a
+    # tick inside it: on a slow runner under the tracer a run of 0.2 s was over by then.
+    monkeypatch.setattr(job, "STARTING_S", 1.0)
     monkeypatch.setattr(job, "WARM_S", 0.0)
     monkeypatch.setattr(load_stalls, "LATE_S", 0.0)  # every tick of the driver's is kept
     args = argparse.Namespace(
-        tree=ROOT, shape="install", database_url="", seconds=0.2, factor=1.0, diagnostics=None
+        tree=ROOT, shape="install", database_url="", seconds=1.0, factor=1.0, diagnostics=None
     )
     found = job.overload(args, json.loads(job.BASELINE.read_text()), "direct", "", tmp_path)
     stalls = found["stalls"]
