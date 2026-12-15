@@ -13,7 +13,7 @@ Use a checkout with the annotated `v0.5.0` tag, uv and Python 3.12. The
 ```sh
 uv sync --frozen
 uv run --frozen python scripts/check_contracts.py
-uv run --frozen pytest -n0 tests/test_contract_history.py tests/test_contract_observations.py tests/test_contract_counterexamples.py tests/test_next_layout.py
+uv run --frozen pytest -n0 tests/test_contract_history.py tests/test_contract_observations.py tests/test_contract_counterexamples.py tests/test_api_compatibility.py tests/test_next_layout.py
 ```
 
 The first full run may need PyPI for the pinned wheel and dependencies. The
@@ -102,9 +102,62 @@ the revised pin digest. The physical catalog, event payloads and value sets
 must still match the predecessor. Duplicate, wildcard, stale and
 unclassified differences fail. A changed constraint or unknown keyword also
 changes its operation digest. Phase 0 makes no inference that an undemonstrated
-change is compatible. The checker reads regular files only, each at most 1 MiB,
-rejects duplicate names and nonfinite numbers, and bounds nesting and node count.
+change is compatible. The HTTP gate below makes that inference for schemas and
+removes nothing from this one. The checker reads regular files only, each at most
+1 MiB (4 MiB for OpenAPI documents), rejects duplicate names and nonfinite numbers, and bounds nesting and node count.
 It reports a location without dumping payloads.
+
+## HTTP compatibility
+
+After equality, a second gate reads the OpenAPI operations themselves.
+[openapi-0.5.0.json](openapi-0.5.0.json) holds every operation 0.5.0 documented,
+with the definitions it reaches. Each is stored under its digest in the pinned
+`http.json`, so the file cannot say anything the release did not. The full check
+collects it again from the wheel.
+`tests/support/http_inclusion.py` then asks, for each operation of 0.5.0 in each
+application configuration:
+
+- does the new request schema accept everything the old one did (old ⊆ new)?
+- does the old response schema accept everything the new one allows (new ⊆ old,
+  for each status)?
+- does the new request still declare every field and parameter the old one did, with the
+  same default? An open object accepts any name, so without this a removed field would pass and
+  a client's value would be ignored;
+- are security, scopes, permissions, roles, the retry policy, required headers and
+  the set of statuses the same?
+
+`tests/support/schema_inclusion.py` decides A ⊆ B for a declared subset of JSON
+Schema 2020-12, and never guesses. A keyword outside the subset, two different
+patterns or a comparison past its work limit is `unknown`, with a JSON pointer, and
+fails like a break does. `tests/test_api_compatibility.py` holds the
+counterexamples and checks the answer against jsonschema on generated schemas.
+
+Some limits are deliberate. An optional request property is compatible only where
+the old schema refused unknown properties, since it could otherwise already arrive
+with any value. A parameter 0.5.0 never declared counts as never sent. Added response
+headers are compatible. Hidden routes publish no schema, so each is `unknown`. The
+gate compares what is documented and does not prove that a server keeps to it.
+
+[http-compatibility.json](http-compatibility.json) lists what the gate cannot show,
+reviewed, with a reason for each group. An entry names its exact pointer, operation
+and configurations, and the digest of both sides. Wildcards, duplicates and stale
+entries fail, and the file's own digest is pinned in `scripts/check_contracts.py`.
+Most entries are statuses and error bodies that 0.5.0 already used and did not
+document, and the keyed replay it refused. A `409` is grouped by what could conflict
+in 0.5.0: the operation itself, the guard's check of `X-Mendari-Org` (memberships only),
+or nothing without a key. Three reasons say otherwise. Some 404, 429 and 401 entries are
+documented for a whole family and given by neither release on that operation. The CDS
+hook's 409 and 410, and the 409 of conflicting card feedback, are new even for a client
+that sends no key, and were accepted on purpose. Reviewing an entry means finding out
+what 0.5.0 did. Any other change that breaks a 0.5.0 client does not belong there.
+To see every difference with its digest, call `http_inclusion.differences`.
+
+To collect the released operations again, write them to a new file:
+
+```sh
+uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/again" --documents "$scratch/openapi.json"
+cmp tests/contracts/openapi-0.5.0.json "$scratch/openapi.json"
+```
 
 **The tag has no layout hook.** The external test adapter in
 `tests/support/next_layout.py` runs two named tests from the tagged source.
@@ -119,6 +172,6 @@ failure or a passing negative control fails the check.
 
 This evidence does not establish expanded-layout compatibility. The full
 predecessor suite, Postgres and in-memory coverage, migration and rollback
-proofs, complete versioned schemas, protocol inclusion and mixed-version client
+proofs, complete versioned schemas, agent protocol inclusion and mixed-version client
 tests, independent release signatures, policy replay and recovery drills remain
 separate work. Existing writer-pin, older-release and E5 checks still apply.
