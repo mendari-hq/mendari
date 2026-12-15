@@ -23,6 +23,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.support.older import LATEST
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 
@@ -572,10 +574,12 @@ def test_the_history_is_scanned_for_secrets() -> None:
                 r'[a-z0-9_.]+)": "[0-9a-f]{64}",?',
                 line,
             )
-    for version, rule in zip(("0.5.0", "0.5.1"), rules, strict=True):
-        release = ROOT / f"tests/contracts/releases/{version}/http.json"
-        public = json.loads(release.read_bytes())["auth_rules"]
-        assert rule["regexes"] == [f'^auth_rules": "{public}"$']
+    # One rule for each contract the history holds; the release tested against is the last, and
+    # its file is still here to compare. The one before it is in the history alone.
+    _, latest = rules
+    release = ROOT / f"tests/contracts/releases/{LATEST.version}/http.json"
+    public = json.loads(release.read_bytes())["auth_rules"]
+    assert latest["regexes"] == [f'^auth_rules": "{public}"$']
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
     marker = "gitleaks" + ":allow"

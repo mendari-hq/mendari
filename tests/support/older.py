@@ -2,14 +2,14 @@
 """Released Mendari, from PyPI, against the current tree on one database (ADR-0028, point 5;
 `tests/test_older_releases.py`).
 
-**The releases** (`RELEASES`). Each named release is installed once into a virtual environment
-of its own, in a cache directory kept between test sessions (`cache_dir`: `var/older-releases`,
-or `MENDARI_OLDER_CACHE`), and reused while it still imports as that release. The install is
-repeatable: the release's own wheel is downloaded from PyPI and checked against the sha256
-pinned here before anything is installed, and its dependencies are resolved as of the moment
-that wheel was uploaded (uv's `--exclude-newer`), from PyPI, from wheels only: a dependency
-released later never changes what "0.1.2" means. Each release also adds the one before it
-(`tests/test_older_releases_rule.py`).
+**The release** (`LATEST`, the only entry of `RELEASES`): the latest one published, and no earlier
+one. It is installed once into a virtual environment of its own, in a cache directory kept between
+test sessions (`cache_dir`: `var/older-releases`, or `MENDARI_OLDER_CACHE`), and reused while it
+still imports as that release. The install is repeatable: the release's own wheel is downloaded
+from PyPI and checked against the sha256 pinned here before anything is installed, and its
+dependencies are resolved as of the moment that wheel was uploaded (uv's `--exclude-newer`), from
+PyPI, from wheels only: a dependency released later never changes what "0.5.1" means. The next
+release published replaces it (`tests/test_older_releases_rule.py`).
 
 **An older engine** (`OlderEngine`) runs in that environment's Python, as a long-lived child the
 test steps one JSON line at a time (`older_driver.py`), each step with a time limit; **an older
@@ -55,6 +55,7 @@ import httpx
 
 from mendari import AuditStore
 from mendari.cli import build_parser
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.errors import MendariError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,141 +86,30 @@ class Release:
     mark: str  # the engine store's mark this release writes, as `ENGINE_SCHEMA.mark` names it
 
 
-RELEASES: dict[str, Release] = {
-    release.version: release
-    for release in (
-        Release(
-            version="0.1.2",
-            wheel="mendari-0.1.2-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/06/96/"
-            "3a58a1b6d0b936d0f8689278001b587d2fef93c1f85b2b09a90b2ea17b70/"
-            "mendari-0.1.2-py3-none-any.whl",
-            sha256="6c31cde310dbb656d70ba847835db29acf913d7605e3228ef3946462135027ab",
-            uploaded="2026-11-28T01:14:12Z",
-            mark="mendari-engine/1",
-        ),
-        Release(
-            version="0.2.0",
-            wheel="mendari-0.2.0-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/fc/c5/"
-            "3ed96d3ea5fb026151e3103fa950c0839efe5dab3b1f5e7161783a5fbc4c/"
-            "mendari-0.2.0-py3-none-any.whl",
-            sha256="94fd097f251716df5f3369ef821e0e3d6835500735ef660afb76ae996d6ebd72",
-            uploaded="2026-11-28T19:16:01Z",
-            mark="mendari-engine/1",
-        ),
-        Release(
-            version="0.2.1",
-            wheel="mendari-0.2.1-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/13/75/"
-            "8a8b6410720e66ce0f308086fe7875876f90ba14bf28e92ebd3092dcf40b/"
-            "mendari-0.2.1-py3-none-any.whl",
-            sha256="020cff3849173ae020a7988fbd1b05a1004c6d547c174b6eda080f8e660bc45a",
-            uploaded="2026-11-29T10:55:10Z",
-            mark="mendari-engine/2",
-        ),
-        Release(
-            version="0.2.2",
-            wheel="mendari-0.2.2-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/aa/ef/"
-            "7bd3d2f23e1a0110541872d30ee0d23fa1fe2892bd6c9387275034d23fd3/"
-            "mendari-0.2.2-py3-none-any.whl",
-            sha256="1cc2c72d6984835cfa7e76d11e977fc3db106117737c6ee30f338d6bb56e3402",
-            uploaded="2026-12-05T02:07:24Z",
-            mark="mendari-engine/2",
-        ),
-        Release(
-            version="0.3.0",
-            wheel="mendari-0.3.0-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/62/37/"
-            "410642eb48fdd97812170cfa4740919365f19c9cd1680795efa560e21f3e/"
-            "mendari-0.3.0-py3-none-any.whl",
-            sha256="0fadabfd0448451aeaf12213bca4726231f956e53311c5333072dd6853ef3698",
-            uploaded="2026-12-05T16:30:24Z",
-            mark="mendari-engine/3",
-        ),
-        Release(
-            version="0.3.1",
-            wheel="mendari-0.3.1-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/ff/a4/"
-            "5fe846f618dc41367aee369eb3f42924c0e51c2055d47677e553e458032a/"
-            "mendari-0.3.1-py3-none-any.whl",
-            sha256="ba8138666773bd1723159ef873905d483c628eaf4aa74df31c4f6f1bc0b155e3",
-            uploaded="2026-12-06T02:42:46Z",
-            mark="mendari-engine/3",
-        ),
-        Release(
-            version="0.3.2",
-            wheel="mendari-0.3.2-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/8f/aa/"
-            "9e2751350db90055fc2c34f173f09bae63a1b0ed0188ed117f4093b06b4d/"
-            "mendari-0.3.2-py3-none-any.whl",
-            sha256="0549c263ce4fde2fb931391c99f285aec8eab31f1e537c3a53e14b80e8c68f7b",
-            uploaded="2026-12-07T05:44:19Z",
-            mark="mendari-engine/3",
-        ),
-        Release(
-            version="0.3.3",
-            wheel="mendari-0.3.3-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/da/d5/"
-            "3755d258be7c41533f4b76652ba2c67e0e6f7d8552fe56d6f8091b123d56/"
-            "mendari-0.3.3-py3-none-any.whl",
-            sha256="14a0a50eef7872b7405a240770742595e523a2b7422ee9ae37c99b6801bfcf44",
-            uploaded="2026-12-08T00:10:39Z",
-            mark="mendari-engine/3",
-        ),
-        Release(
-            version="0.4.0",
-            wheel="mendari-0.4.0-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/b2/72/"
-            "eaa7b82ae87cada56a96913af55bf99a5aa4dbe4922bf32012144d0be02e/"
-            "mendari-0.4.0-py3-none-any.whl",
-            sha256="f9f8dc35e7b7988d1cacb2c52276e97358fe753fd55ff231edcc73c21159c745",
-            uploaded="2026-12-09T01:16:52Z",
-            mark="mendari-engine/4",
-        ),
-        Release(
-            version="0.4.1",
-            wheel="mendari-0.4.1-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/70/cd/"
-            "17cf80bf14686e83f83afdebda66fd6f8236da96e08ebce120e9649c7467/"
-            "mendari-0.4.1-py3-none-any.whl",
-            sha256="3a64235808b8a0e69b44adcac3be999174d390ef40ae90567824fa629706b021",
-            uploaded="2026-12-09T11:13:54Z",
-            mark="mendari-engine/4",
-        ),
-        Release(
-            version="0.4.2",
-            wheel="mendari-0.4.2-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/51/c2/"
-            "897e58014b85aebe7a36862abef63e9c4084d17ccde42456ecb8dd00c7be/"
-            "mendari-0.4.2-py3-none-any.whl",
-            sha256="060d5d47acce7849823ab865558ccd3623cc7ed080eca2bd6dad0a42bff58d12",
-            uploaded="2026-12-10T02:10:14Z",
-            mark="mendari-engine/4",
-        ),
-        Release(
-            version="0.5.0",
-            wheel="mendari-0.5.0-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/0c/cb/"
-            "8cc347d0ddc6944bf564c21e961a1caeb5703c9554b7f5a633f90964936d/"
-            "mendari-0.5.0-py3-none-any.whl",
-            sha256="b40ca2c37da866bb396c67f8eb978f389b881d59a84e9f94cc4db08419847ecc",
-            uploaded="2026-12-12T04:40:20Z",
-            mark="mendari-engine/5",
-        ),
-        Release(
-            version="0.5.1",
-            wheel="mendari-0.5.1-py3-none-any.whl",
-            url="https://files.pythonhosted.org/packages/d3/66/"
-            "0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/"
-            "mendari-0.5.1-py3-none-any.whl",
-            sha256="04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
-            uploaded="2026-12-14T08:51:44Z",
-            mark="mendari-engine/5",
-        ),
-    )
-}
+# The latest published release, alone (the owner's decision of 2026-12-15, ADR-0028's note): the
+# next one published replaces it here. `tests/test_older_releases_rule.py` holds the rule.
+LATEST = Release(
+    version="0.5.1",
+    wheel="mendari-0.5.1-py3-none-any.whl",
+    url="https://files.pythonhosted.org/packages/d3/66/"
+    "0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/"
+    "mendari-0.5.1-py3-none-any.whl",
+    sha256="04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
+    uploaded="2026-12-14T08:51:44Z",
+    mark="mendari-engine/5",
+)
+RELEASES: dict[str, Release] = {LATEST.version: LATEST}
+
+
+def is_fenced(release: Release, current: str = ENGINE_SCHEMA.mark) -> bool:
+    """Whether this tree's engine mark (`current`) is past the release's: it is then fenced once
+    the database is migrated, and shares the database with this tree otherwise. A release at a
+    newer mark than this tree's is neither: its pin, or the tree, is wrong."""
+    theirs, ours = (int(mark.removeprefix("mendari-engine/")) for mark in (release.mark, current))
+    if theirs > ours:
+        raise ValueError(f"{release.version} writes {release.mark}, newer than {current}")
+    return theirs < ours
+
 
 # -- the releases, installed --------------------------------------------------------------------
 

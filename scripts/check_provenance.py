@@ -45,14 +45,14 @@ if __name__ == "__main__":
 from scripts import check_contracts, verify_release  # noqa: E402
 from scripts.verify_release import Wrong  # noqa: E402
 
-PREDECESSOR = "0.5.0"
-PROVENANCE = check_contracts.BASE / "releases" / PREDECESSOR / check_contracts.PROVENANCE
+(VERSION,) = check_contracts.BASELINES  # the latest published release, alone
+PROVENANCE = check_contracts.BASE / "releases" / VERSION / check_contracts.PROVENANCE
 # Pinned apart from the files, as the contract index's digest is.
-WHEEL_SHA256 = "09f8b349dd832bbe07e70f25f39fa13b39c944c594111716bcb4217196d5249d"
+WHEEL_SHA256 = "594ee9a5c32e2a036d78e57bfcd0d840f7ab00d84d51267e5138289550be309a"
 # Sigstore's public-good root, as its TUF repository publishes it (sigstore/root-signing,
 # targets/trusted_root.json).
 TRUSTED_ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
-IMAGE_DIGEST = "sha256:de70587fa1bd5dd918438b399160bc6426c24169f173b0fcb5be5230cb718931"
+IMAGE_DIGEST = "sha256:3e33b983f935531764ea5adf800a4f71a4d71e96b7272d851e9c45c6ab3709f0"
 IDENTITY = (
     "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v{version}"
 )
@@ -63,7 +63,7 @@ LIMIT = 1 << 20  # bytes of one provenance document
 
 def released() -> dict[str, Any]:
     """The predecessor as the pinned contract index names it."""
-    found: dict[str, Any] = check_contracts.index(PREDECESSOR)["release"]
+    found: dict[str, Any] = check_contracts.index(VERSION)["release"]
     return found
 
 

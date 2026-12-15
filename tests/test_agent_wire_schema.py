@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The published schemas of the agent protocol (`tests/contracts/agent-wire/`, written by
-`scripts/agent_wire_schema.py`) say what this tree's engine and kit do, and what 0.5.0 was
-observed to do. The cases are the ones `tests/test_agent_compatibility.py` replays between the
-releases and this tree (`tests/support/agent_wire.py`)."""
+`scripts/agent_wire_schema.py`) say what this tree's engine and kit do, and what the latest
+published release was observed to do. The cases are the ones `tests/test_agent_compatibility.py`
+replays between that release and this tree (`tests/support/agent_wire.py`)."""
 
 from __future__ import annotations
 
@@ -22,8 +22,9 @@ from mendari.core.spec import Question
 from mendari.errors import ProviderError
 from mendari.providers import agent as provider
 from tests.support import agent_wire as wire
+from tests.support.older import LATEST
 
-OBSERVED = wire.ROOT / "tests" / "contracts" / "releases" / "0.5.0" / "agent.json"
+OBSERVED = wire.ROOT / "tests" / "contracts" / "releases" / LATEST.version / "agent.json"
 
 
 def _held(name: str) -> Draft202012Validator:
@@ -99,11 +100,11 @@ def test_the_labels_a_question_may_have_are_the_schemas() -> None:
 
 
 @pytest.mark.parametrize("mode", ["minimal", "declared"])
-def test_what_0_5_0_was_observed_to_exchange_is_valid(mode: str) -> None:
+def test_what_the_latest_release_was_observed_to_exchange_is_valid(mode: str) -> None:
     observed = json.loads(OBSERVED.read_text())[mode]
     assert _broken(REQUEST, observed["request"]) == []
     assert _broken(RESPONSE, observed["response"]) == []
-    # And this tree's kit reads the request as 0.5.0's did.
+    # And this tree's kit reads the request as the release's did.
     parsed = json.loads(json.dumps(asdict(agent_kit.Case.parse(observed["request"]))))
     assert {name: parsed[name] for name in observed["parsed"]} == observed["parsed"]
 

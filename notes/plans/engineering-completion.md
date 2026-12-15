@@ -27,6 +27,11 @@ lists the acceptance checks. A release proves only the work its checks cover.
   cannot run on the expanded layout: the whole-suite hook needs a later release before any `/6`
   writer (ADR-0040, "Proof and rollback"). What the hosted service runs was not checked
   for this entry. The section below describes the work as it stood before that release.
+- Since 2026-12-15 the tree is tested against the latest published release alone, 0.5.1, and the
+  next release replaces it (ADR-0028's note). Upgrades from earlier releases are no longer tested.
+  0.5.1 writes this tree's marks, so until one rises the fence is proven with stores made by hand
+  and no released older engine. The runs named below against 0.5.0 and earlier stand as records of
+  their revisions, and no job repeats them.
 
 ## Local integration
 

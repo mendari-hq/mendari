@@ -55,6 +55,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   starts the recorded image, when that one opens both stores and the two
   share one retry protocol. In that state `upgrade --check` and `rollback`
   still refuse, and now name `./mendari-site start`, which finishes it.
+- **Tested against the latest release only.** Upgrades are now tested from 0.5.1
+  alone, and no longer from any release before it. The migrations from older
+  releases are unchanged. See [upgrades](docs/operations/upgrades.md).
 
 ## 0.5.1
 

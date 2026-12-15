@@ -6,6 +6,9 @@ and ownership of recycled reservations. Migrating the registry from
 `mendari-registry/3` to `mendari-registry/4` leaves that engine boundary
 unchanged.
 
+*Since 2026-12-15 `tests/test_retry_predecessor.py` runs against 0.5.1 alone, which keeps this
+tree's retry protocol. The trials below are the record of what 0.5.0 did, and nothing repeats them.*
+
 ## What survived a restart
 
 The [five trials](../../tests/test_retry_predecessor.py) ran on 2026-12-13

@@ -4,22 +4,23 @@ install (`deploy/site`), and back again (ADR-0040, "Proof and rollback"):
 
     MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 
-Skipped unless asked for: it pulls two published images by digest, builds this tree's (the
-candidate) and runs the whole stack with Docker, about twenty minutes. Every person, message and
+Skipped unless asked for: it pulls the latest published image by digest, builds this tree's (the
+candidate) and runs the whole stack with Docker, several minutes. Every person, message and
 namespace in it is synthetic, and its project, subnet and ports are its own.
 
-- **The pins are the releases'.** The digest each tag serves anyone is the one pinned here, and
+- **The pin is the release's.** The digest its tag serves anyone is the one pinned here, and
   the signature and the provenance on it are `release.yml`'s at that tag
   (`scripts/verify_release.py`, the identity it holds every release to). Without cosign that
   second check is skipped, and says so.
 - **0.5.1, there and back.** The same marks and retry protocol: the release writes, the candidate
   writes, the release resumes. Both sets of work persist, with no restore.
 - **0.5.1, cut.** The command is killed before and after each durable step, and run again.
-- **0.5.0, there and back.** The same engine mark and an older retry protocol: the upgrade drains
-  and the way back is a restore of its own stopped backup. The work since is kept beside, read
-  with the candidate, and neither copy of it is ever given to 0.5.0.
-- **0.5.0 with a registry, cut.** Its `/3` goes to `/4`, so the migration is a real one. The
-  command is killed before and after each durable step, and resumed until it finishes, once.
+
+It starts from that release alone (`tests/support/older.py`), and a new release takes its place.
+Nothing between the two migrates now, so no run here stops the engine, migrates with the images
+or goes back by a restore: `tests/test_site_upgrade.py`, `tests/test_site_cutover.py` and
+`tests/test_deploy.py` hold those steps with stores made by hand and a stand-in Docker. The
+release that raises a mark next brings its own rehearsal of them.
 
 Each transition's digests, marks, outage, refusals and invariants are printed, and written as
 JSON lines to the file MENDARI_REHEARSAL_REPORT names.
@@ -27,14 +28,11 @@ JSON lines to the file MENDARI_REHEARSAL_REPORT names.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -45,12 +43,13 @@ from typing import Any
 
 import httpx
 import pytest
+from scripts import check_provenance, verify_release
 
 from mendari import install
 from mendari.core import audit
-from mendari.hub.registry import REGISTRY_SCHEMA
 from tests.conftest import ROOT
-from tests.test_site_e2e import ADA, DEMO, Install, head, in_order
+from tests.support.older import LATEST
+from tests.test_site_e2e import ADA, DEMO, Install, head
 
 pytestmark = [
     pytest.mark.skipif(
@@ -61,57 +60,38 @@ pytestmark = [
 ]
 
 ENGINE = "ghcr.io/mendari-hq/mendari-engine"
-# The images `release.yml` published, each by the digest of its index (both architectures).
-PUBLISHED = {
-    "0.5.0": "sha256:de70587fa1bd5dd918438b399160bc6426c24169f173b0fcb5be5230cb718931",
-    "0.5.1": "sha256:3e33b983f935531764ea5adf800a4f71a4d71e96b7272d851e9c45c6ab3709f0",
-}
-
-
-def published(version: str) -> str:
-    return f"{ENGINE}:v{version}@{PUBLISHED[version]}"
-
-
-OLDER, RELEASED = published("0.5.0"), published("0.5.1")
+# The image `release.yml` published, by the digest of its index (both architectures): the one
+# whose signature and provenance `scripts/check_provenance.py` holds.
+RELEASED = f"{ENGINE}:v{LATEST.version}@{check_provenance.IMAGE_DIGEST}"
 WRITES = audit.ENGINE_SCHEMA.version
-RESTORED = "restored from a backup"
 LISTED = "SELECT count(*) FROM"
 
 
-def verifier(version: str, work: Path) -> Any:
-    """The release check's own reader (`scripts/verify_release.py`), for one release."""
-    spec = importlib.util.spec_from_file_location(
-        "verify_release", ROOT / "scripts" / "verify_release.py"
-    )
-    assert spec is not None and spec.loader is not None
-    script = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = script  # its dataclasses look their module up
-    spec.loader.exec_module(script)
-    return script.Verifier(version=version, work=work)
+def verifier(work: Path) -> verify_release.Verifier:
+    """The release check's own reader (`scripts/verify_release.py`), for that release."""
+    return verify_release.Verifier(version=LATEST.version, work=work)
 
 
-def test_each_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
-    for version, digest in PUBLISHED.items():
-        release = verifier(version, tmp_path)
-        image = release.image("mendari-engine")
-        assert image == ENGINE
-        assert digest in release.index(image, release.tag)
-    report("the pins", digests=PUBLISHED)
+def test_the_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
+    release = verifier(tmp_path)
+    image = release.image("mendari-engine")
+    assert image == ENGINE
+    assert check_provenance.IMAGE_DIGEST in release.index(image, release.tag)
+    report("the pin", image=RELEASED)
 
 
 @pytest.mark.skipif(
     shutil.which("cosign") is None,
     reason="cosign is not installed: no signature or provenance was checked",
 )
-def test_each_pin_is_signed_by_its_release(tmp_path: Path) -> None:
-    for version, digest in PUBLISHED.items():
-        release = verifier(version, tmp_path)
-        image = release.image("mendari-engine")
-        # What cosign is asked about is the digest this index gives.
-        assert digest in release.index(image, release.tag)
-        assert release.signer in release.signature(image, release.tag)
-        assert release.signer in release.attested(image, release.tag)
-    report("the pins' signatures and provenance", verified=sorted(PUBLISHED))
+def test_the_pin_is_signed_by_its_release(tmp_path: Path) -> None:
+    release = verifier(tmp_path)
+    image = release.image("mendari-engine")
+    # What cosign is asked about is the digest this index gives.
+    assert check_provenance.IMAGE_DIGEST in release.index(image, release.tag)
+    assert release.signer in release.signature(image, release.tag)
+    assert release.signer in release.attested(image, release.tag)
+    report("the pin's signature and provenance", verified=RELEASED)
 
 
 # -- the install, and how its command is cut -------------------------------------------------------
@@ -211,29 +191,6 @@ class Rehearsal(Install):
             self.sql("SELECT value FROM settings WHERE name = 'schema'"),
             self.sql("SELECT value FROM hub_meta WHERE key = 'schema'") if registry else "-",
         )
-
-    def with_image(self, image: str, command: str) -> subprocess.CompletedProcess[str]:
-        """`command` in a container of `image`, on this deployment's settings and database."""
-        return subprocess.run(
-            [
-                *("docker", "compose", "run", "--rm", "--no-deps", "-T"),
-                *("engine", "sh", "-c", command),
-            ],
-            cwd=self.folder,
-            env={**self.environment, "MENDARI_IMAGE": image, "COMPOSE_PROGRESS": "quiet"},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-
-    def running(self) -> set[str]:
-        listed = self.docker(
-            *("ps", "--filter", f"label=com.docker.compose.project={self.project}"),
-            *("--format", '{{.Label "com.docker.compose.service"}}'),
-        )
-        return set(listed.stdout.split())
 
     def recorded(self) -> str:
         return install.parse(self.settings())["MENDARI_IMAGE"]
@@ -412,7 +369,7 @@ def report(transition: str, **found: Any) -> None:
             kept.write(line + "\n")
 
 
-# -- the same retry protocol: 0.5.1 ----------------------------------------------------------------
+# -- there and back, and cut ----------------------------------------------------------------------
 
 
 def test_the_published_release_upgrades_and_comes_back_with_both_sets_of_work(
@@ -433,7 +390,7 @@ def test_the_published_release_upgrades_and_comes_back_with_both_sets_of_work(
     newer = persists(site, operator, hold, before, after)
     assert site.marks() == marks and fenced(site) == 0
     report(
-        "0.5.1 to the candidate",
+        f"{LATEST.version} to the candidate",
         source=RELEASED,
         target=candidate,
         marks=marks,
@@ -453,7 +410,7 @@ def test_the_published_release_upgrades_and_comes_back_with_both_sets_of_work(
     assert site.marks() == marks and fenced(site) == 0
     assert "mendari_before_" not in site.sql("SELECT datname FROM pg_database")
     report(
-        "the candidate back to 0.5.1",
+        f"the candidate back to {LATEST.version}",
         source=candidate,
         target=RELEASED,
         marks=marks,
@@ -514,190 +471,11 @@ def test_an_upgrade_in_place_cut_at_each_durable_step_finishes_when_run_again(
     verified = persists(site, operator, hold, work, write(operator, "after"))
     assert site.marks() == marks and fenced(site) == 0
     report(
-        "0.5.1 to the candidate, cut",
+        f"{LATEST.version} to the candidate, cut",
         source=RELEASED,
         target=candidate,
         marks=marks,
         cuts=[f"{when} {step}" for when, step, _ in cuts]
         + [f"after {switch} (rollback)", "after up"],
-        events=verified["events"],
-    )
-
-
-# -- the retry protocol's change: 0.5.0 ------------------------------------------------------------
-
-
-def test_the_release_before_the_retry_change_upgrades_and_comes_back_by_restore(
-    site: Rehearsal, candidate: str
-) -> None:
-    operator = site.installed(OLDER)
-    site.done("hold", "a rehearsal")
-    (hold,) = [each["id"] for each in held(site)]
-    before = write(operator, "before")
-    at_upgrade = persists(site, operator, hold, before)
-    marks = site.marks()
-
-    with watched(site) as forward:
-        told = site.done("upgrade", "--image", candidate)
-    in_order(told, "Retry cutover 0.5.0 to ", "5 of 9. Stopping", "The store marks are unchanged")
-    site.serves_on(candidate)
-    dump = site.note()["backup"]
-    operator = site.sign_in(ADA)
-    persists(site, operator, hold, before)
-    after = write(operator, "after")
-    newer = persists(site, operator, hold, before, after)
-    assert site.marks() == marks and fenced(site) == 0
-
-    # The same engine mark does not let 0.5.0 have the candidate's retry records back.
-    unchanged = site.settings()
-    assert f"rollback --restore backups/{dump}" in site.refused("rollback")
-    assert "cannot safely read later retry records" in site.refused("upgrade", "--image", OLDER)
-    assert site.settings() == unchanged
-    site.serves_on(candidate)
-    report(
-        "0.5.0 to the candidate",
-        source=OLDER,
-        target=candidate,
-        marks=marks,
-        outage_s=round(forward.seconds, 1),
-        refusals=["a plain rollback", "an upgrade aimed at 0.5.0"],
-        events=newer["events"],
-    )
-
-    with watched(site) as back:
-        told = site.done("rollback", "--restore", f"backups/{dump}", "--yes")
-    site.serves_on(OLDER)
-    # 0.5.0 serves what it wrote, as it was at the upgrade's stopped backup.
-    assert head(told)["events"] >= at_upgrade["events"]
-    operator = site.sign_in(ADA)
-    persists(site, operator, hold, before)
-    assert {each["reason"] for each in held(site)} == {"a rehearsal", RESTORED}
-    assert operator.get(f"/api/audit/{after.keyed}").status_code == 404
-    write(operator, "resumed")
-    assert fenced(site) == 0
-
-    # The work since is kept beside, whole, and verifies with the release that wrote it.
-    (kept,) = re.findall(r"^    \./mendari-site forget (mendari_before_\d+)$", told, re.M)
-    url = f"postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/{kept}"
-    verified = site.with_image(candidate, f'mendari audit verify --db "{url}"')
-    assert verified.returncode == 0, verified.stderr[-3000:]
-    assert head(verified.stdout)["events"] >= newer["events"]
-    exported = site.with_image(candidate, f'mendari audit export --db "{url}"')
-    assert exported.returncode == 0, exported.stderr[-3000:]
-    for decision in (*before.ids, *after.ids):
-        assert decision in exported.stdout
-
-    # Neither its stopped copy nor that copy under another name is ever given to 0.5.0.
-    (newest,) = [name for name in site.backups() if name.endswith("-after-0.5.0.dump")]
-    renamed = "mendari-20200101T000000Z.dump"
-    shutil.copyfile(site.folder / "backups" / newest, site.folder / "backups" / renamed)
-    databases = site.sql("SELECT count(*) FROM pg_database")
-    for name in (newest, renamed):
-        assert "retry" in site.refused("restore", f"backups/{name}", "--yes").lower()
-        site.serves_on(OLDER)
-    assert site.sql("SELECT count(*) FROM pg_database") == databases
-    report(
-        "the candidate back to 0.5.0, by restore",
-        source=candidate,
-        target=OLDER,
-        marks=site.marks(),
-        outage_s=round(back.seconds, 1),
-        refusals=["the newer dump", "the newer dump renamed"],
-        events=persists(site, operator, hold, before)["events"],
-    )
-
-
-def test_a_cutover_cut_at_each_durable_step_is_never_mixed_and_finishes_once(
-    site: Rehearsal, candidate: str
-) -> None:
-    operator = site.installed(OLDER)
-    # A registry in the same database, as 0.5.0 makes one: at /3, which the candidate migrates.
-    claim = (
-        "mendari registry claim --namespace {} --org default --reason synthetic "
-        '--db "$DATABASE_URL"'
-    )
-    claimed = site.with_image(OLDER, claim.format("rehearsal"))
-    assert claimed.returncode == 0, claimed.stderr[-3000:]
-    site.done("hold", "a rehearsal")
-    (hold,) = [each["id"] for each in held(site)]
-    work = write(operator, "before")
-    persists(site, operator, hold, work)
-    engine, older = site.marks()
-    newer = f"mendari-registry/{REGISTRY_SCHEMA.version}"
-    assert older == "mendari-registry/3" and newer != older
-    claims = site.sql(f"{LISTED} hub_events")
-
-    first, resume = ("upgrade", "--image", candidate), ("upgrade", "--resume")
-    drain, finish = "/site/upgrade.py drain", "/site/upgrade.py finish"
-    dump, migrate, switch = (
-        "jobs upgrade-backup",
-        "run --rm -T migrate",
-        "mendari.install image --dir",
-    )
-    # Each cut, the registry's mark it leaves and the image .env names. The first is cut in the
-    # command itself, and each later one in the resumption of the cut before it.
-    cuts = [
-        ("after", drain, older, OLDER),
-        ("before", dump, older, OLDER),
-        ("after", dump, older, OLDER),
-        ("before", migrate, older, OLDER),
-        ("after", migrate, newer, OLDER),
-        ("before", switch, newer, OLDER),
-        ("after", switch, newer, candidate),
-    ]
-    # The transaction that wrote the registry's mark: another migration would write it again.
-    marked_by = "SELECT xmin FROM hub_meta WHERE key = 'schema'"
-    pinned = migration = ""
-    with watched(site) as outage:
-        for at, (when, step, registry, recorded) in enumerate(cuts):
-            site.cut(when, step, *(resume if at else first))
-            where = (when, step)
-            assert site.marks() == (engine, registry) and site.recorded() == recorded, where
-            assert site.pending(), where
-            if at:  # cut after the drain was recorded and before the stop, 0.5.0 still serves
-                assert site.running() - {"postgres"} == set(), where
-            # No way round it: nothing starts, and nothing else is switched to.
-            for command in (("start",), first, ("rollback",), ("backup",)):
-                assert "--resume" in site.refused(*command), (where, command)
-            checked = site.done(*resume, "--check")
-            assert f"mendari-registry: /{registry[-1]}, " in checked, where
-            assert site.marks() == (engine, registry) and site.recorded() == recorded, where
-            if step in (migrate, switch):
-                # One stopped backup is pinned, and it is the one kept to the end.
-                pinned = pinned or site.note()["backup"]
-                assert site.note()["backup"] == pinned and pinned in site.backups(), where
-            if registry == newer:
-                migration = migration or site.sql(marked_by)
-                # 0.5.0, started by hand here, is refused and leaves nothing.
-                events = site.sql(f"{LISTED} hub_events")
-                stale = site.with_image(OLDER, claim.format("stale"))
-                assert stale.returncode != 0 and newer in stale.stderr, (where, stale.stderr)
-                assert site.sql(f"{LISTED} hub_events") == events, where
-        # The last: the record is finished, and nothing was started. The command finishes it.
-        site.cut("after", finish, *resume)
-        assert not site.pending() and site.recorded() == candidate
-        assert site.running() - {"postgres"} == set()
-        told = site.done(*first)
-        assert f"Already on {candidate}, which is not serving: starting it." in told
-    site.serves_on(candidate)
-    assert "Nothing to do" in site.done(*first)
-    assert site.note()["backup"] == pinned
-    assert site.marks() == (engine, newer) and site.sql(f"{LISTED} hub_events") == claims
-    assert migration and site.sql(marked_by) == migration  # migrated once, by the cut command
-    assert site.sql("SELECT count(*) FROM hub_log_leaves WHERE leaf = 0") == "1"  # its log is open
-    operator = site.sign_in(ADA)
-    persists(site, operator, hold, work)
-    verified = persists(site, operator, hold, work, write(operator, "after"))
-    assert fenced(site) == 0
-    registry_chain = site.with_image(candidate, 'mendari registry verify --db "$DATABASE_URL"')
-    assert registry_chain.returncode == 0, registry_chain.stderr[-3000:]
-    report(
-        "0.5.0 with a registry to the candidate, cut",
-        source=OLDER,
-        target=candidate,
-        marks=[engine, f"{older} to {newer}"],
-        outage_s=round(outage.seconds, 1),  # every cut and the checks after it included
-        cuts=[f"{when} {step}" for when, step, *_ in cuts] + [f"after {finish}"],
-        refusals=["start", "a fresh upgrade", "rollback", "backup", "0.5.0 on the migrated store"],
         events=verified["events"],
     )

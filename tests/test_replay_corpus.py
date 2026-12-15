@@ -87,11 +87,11 @@ def test_the_reducers_are_the_adrs() -> None:
 
 
 def test_a_mutated_old_case_fails(folder: Path) -> None:
-    path = folder / "0.5.0" / "auto.json"
+    path = folder / "0.5.1" / "auto.json"
     path.write_bytes(path.read_bytes().replace(b'"AUTO"', b'"BLOCK"', 1))
     _fails(folder, corpus.INDEX_SHA256, "auto.json: not the file the index lists")
     pin = _reindex(folder)
-    _fails(folder, pin, "auto.json: not what the observation gives", derive=("0.5.0",))
+    _fails(folder, pin, "auto.json: not what the observation gives", derive=("0.5.1",))
 
 
 def test_a_mutated_candidate_fails_its_historical_replay(folder: Path) -> None:
@@ -149,7 +149,7 @@ def test_a_gate_constant_changed_in_the_candidate_fails(monkeypatch: pytest.Monk
 
 def test_an_edited_index_digest_fails(folder: Path) -> None:
     index = json.loads((folder / corpus.INDEX).read_bytes())
-    item = index["sets"]["0.5.0"]["files"]["0.5.0/review.json"]
+    item = index["sets"]["0.5.1"]["files"]["0.5.1/review.json"]
     item["sha256"] = "0" * 64
     data = corpus._pretty(index)
     (folder / corpus.INDEX).write_bytes(data)
@@ -172,7 +172,7 @@ def test_an_unlisted_file_fails(folder: Path) -> None:
     ],
 )
 def test_no_file_holds_input_notes_salts_or_tokens(folder: Path, planted: bytes, said: str) -> None:
-    path = folder / "0.5.0" / "expected.json"
+    path = folder / "0.5.1" / "expected.json"
     data = path.read_bytes()
     path.write_bytes(data.replace(b'"cases": {', b'"cases": {"x": {"y": 0' + planted + b"},", 1))
     pin = _reindex(folder)
@@ -196,7 +196,7 @@ def test_no_file_holds_a_demo_message(folder: Path) -> None:
 
 def test_the_candidate_set_is_unfrozen_and_says_so() -> None:
     index = json.loads((corpus.FOLDER / corpus.INDEX).read_bytes())
-    assert index["sets"]["0.5.0"]["frozen"] is True
+    assert index["sets"]["0.5.1"]["frozen"] is True
     assert index["sets"]["candidate"]["frozen"] is False
     assert (
         "**The candidate set is unreleased and not frozen.**"

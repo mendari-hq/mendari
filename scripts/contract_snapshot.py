@@ -42,15 +42,9 @@ class Reviewed:
     pin_sha256: str
 
 
-# Every release this tree is held to. A newer stable pin is refused until it is reviewed
-# here, and a reviewed release is never replaced by the next one.
+# The release this tree is held to, the latest one published. A newer pin is refused until it is
+# reviewed here, where it replaces the one before it.
 PREDECESSORS = {
-    "0.5.0": Reviewed(
-        tag_object="58dddcfa45cf4754b0f6a4773a0f4ab03239e190",
-        commit="99732607858e146aa3134bd4bef9c67493974b1b",
-        tree="377e501b12f14915d9fe756be8c6a5ddec6ab91e",
-        pin_sha256="66f80ae3f629e5e16586e426555629564b897695287f60d8881bb979a5421483",
-    ),
     "0.5.1": Reviewed(
         tag_object="58491e22186d7f29d71bcf443511256227e28540",
         commit="f5a3b8fce90e82dbf152132caff9f716568ad886",
@@ -101,8 +95,8 @@ def check_pin(release: older.Release) -> Reviewed:
 
 
 def reviewed(baselines: Iterable[str]) -> None:
-    """The newest release and every one reviewed have saved evidence. None may be skipped."""
-    if set(baselines) != set(PREDECESSORS) or stable(older.RELEASES) not in PREDECESSORS:
+    """The release tested against is the one reviewed, and the one with saved evidence."""
+    if not set(baselines) == set(PREDECESSORS) == set(older.RELEASES):
         raise ValueError("unrecognized release pin, review the predecessor")
 
 

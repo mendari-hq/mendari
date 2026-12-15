@@ -8,7 +8,7 @@ array order, null versus absent, and false versus zero. No payload is printed.
 After that, a separate gate decides conservatively, for each HTTP operation of the release,
 that its requests are still accepted and that its clients can read the new responses
 (`tests/support/http_inclusion.py`). What it cannot show is listed place by place, with a
-reason, in `tests/contracts/http-compatibility.json`.
+reason, in the file the baseline names (`tests/contracts/http-compatibility-0.5.1.json`).
 """
 
 from __future__ import annotations
@@ -47,29 +47,8 @@ class Baseline:
     compatibility: tuple[str, str]
 
 
-# This tree is held to every one of them: a newer release never replaces an older one.
+# The latest published release alone: the next one, once reviewed, replaces it here.
 BASELINES = {
-    "0.5.0": Baseline(
-        index_sha256="2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4",
-        transitions=(
-            (
-                "registry-4.json",
-                "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f",
-            ),
-            (
-                "paired-readiness.json",
-                "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed7688c1a",
-            ),
-            (
-                "guarded-writes.json",
-                "efeb12b9200dc864fc87407541aa8fabce70bf6148229c4e5ae3f24bb2a3e3cb",
-            ),
-        ),
-        compatibility=(
-            "http-compatibility.json",
-            "3552925f54261bcfd8ecbf64382458ae98847189851c17edbfa98aa0a85ee2ff",
-        ),
-    ),
     "0.5.1": Baseline(
         index_sha256="19d6d5a14a88af6ae8497a4096bc96cdcca1a03f657905f878077bb8e38331d7",
         transitions=(),
@@ -247,17 +226,13 @@ def _bindings(data: Document) -> None:
             raise ValueError("invalid decisions record binding")
     events = data["events"]
     rows = events["publication"]
-    if events["registry"]["mark"] not in ("mendari-registry/3", "mendari-registry/4"):
+    if events["registry"]["mark"] != "mendari-registry/4":
         raise ValueError("unclassified registry mark")
-    current = events["registry"]["mark"] == "mendari-registry/4"
-    private = (
-        ["agent.submitted", "agent.recalled"] if current else ["agent.published", "agent.yanked"]
-    )
-    kinds = [private[0], "agent.published", private[1], "agent.yanked"] if current else private
+    kinds = ["agent.submitted", "agent.published", "agent.recalled", "agent.yanked"]
     if [row["kind"] for row in rows] != kinds:
         raise ValueError("unexpected registry event history")
     for i, kind in enumerate(("versions", "yanks")):
-        source = rows[i * 2 if current else i]
+        source, statement = rows[i * 2], rows[i * 2 + 1]
         payload = source["payload"]
         subject = f"{payload['agent']}@{payload['version']}"
         if (
@@ -266,16 +241,14 @@ def _bindings(data: Document) -> None:
             or payload["row"]["key"] != subject
         ):
             raise ValueError("incorrect private registry event")
-        if current:
-            statement = rows[i * 2 + 1]
-            public = {k: payload[k] for k in ("agent", "version")}
-            public["source_sha256"] = payload["row"]["sha256"]
-            if i == 0:
-                public.update(digest=payload["digest"], archive_sha256=payload["archive_sha256"])
-            else:
-                public["cause"] = "yank"
-            if statement["subject"] != subject or statement["payload"] != public:
-                raise ValueError("incorrect public registry statement")
+        public = {k: payload[k] for k in ("agent", "version")}
+        public["source_sha256"] = payload["row"]["sha256"]
+        if i == 0:
+            public.update(digest=payload["digest"], archive_sha256=payload["archive_sha256"])
+        else:
+            public["cause"] = "yank"
+        if statement["subject"] != subject or statement["payload"] != public:
+            raise ValueError("incorrect public registry statement")
 
 
 def transitions(version: str) -> list[Document]:

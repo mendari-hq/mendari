@@ -19,7 +19,7 @@
     }
   },
   "format": "mendari.replay-corpus/1",
-  "readme_sha256": "27c0ee44a1c8eb27b310865858e05d7fa5633fabdf4426491282042c37aaef09",
+  "readme_sha256": "4c2aa4a6361dd348cc5c8c2115409666a3aab618e4a230e36acb5cde36bb240d",
   "record": "mendari.decision-record/2",
   "revisions": {
     "arithmetic": [
@@ -40,37 +40,37 @@
     ]
   },
   "sets": {
-    "0.5.0": {
+    "0.5.1": {
       "files": {
-        "0.5.0/auto.json": {
+        "0.5.1/auto.json": {
           "cases": [
             "auto"
           ],
           "sha256": "bbf4aa0f722bd38c36e8713b7c9ed1ab897629ab0341d088dd4e717463ca136e"
         },
-        "0.5.0/expected.json": {
+        "0.5.1/expected.json": {
           "cases": [],
           "sha256": "67ca555b7728e40f5016d6bda6790336dc97a1c78bcd2ea0dfe9ea3ed09e072d"
         },
-        "0.5.0/legacy-with-member.json": {
+        "0.5.1/legacy-with-member.json": {
           "cases": [
             "legacy-with-member"
           ],
           "sha256": "8871a60b891d3619bb01a06a8a934af888870f40a305b629f79701da4d55f549"
         },
-        "0.5.0/refused.json": {
+        "0.5.1/refused.json": {
           "cases": [
             "refused"
           ],
           "sha256": "b1f7fd85c9de3274aca53d149e82e220dcd28118e49325405963373ef7d577a1"
         },
-        "0.5.0/review.json": {
+        "0.5.1/review.json": {
           "cases": [
             "review"
           ],
           "sha256": "852ce293e3c27ce75eb6f0dd02e3f78e4e4f085837d9d257eff22409660dd637"
         },
-        "0.5.0/shadow.json": {
+        "0.5.1/shadow.json": {
           "cases": [
             "shadow"
           ],

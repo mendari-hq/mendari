@@ -12,9 +12,11 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2, 0.5.0 and 0.5.1, from PyPI (cached in
+# The latest published release alone (tests/support/older.py: 0.5.1), from PyPI (cached in
 # var/older-releases), against this tree, as CI's older-releases job (ADR-0028): with
-# MENDARI_TEST_DATABASE_URL, on Postgres too.
+# MENDARI_TEST_DATABASE_URL, on Postgres too. A new release replaces it there (the rule:
+# tests/test_older_releases_rule.py). It is at this tree's marks, so nothing is fenced now: the
+# tests of a release at an older mark are skipped until a mark rises.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
@@ -87,8 +89,8 @@ uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules fr
 docker compose up --build                 # HAPI FHIR + engine + worker sandbox, on the demo agent
 # The one-machine install (deploy/site), run for real with Docker: builds the image, a few minutes.
 MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
-# The upgrade from the published 0.5.1 and 0.5.0, by digest, to this tree and back, and cut at each
-# durable step (about twenty minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
+# The upgrade from the published 0.5.1, by digest, to this tree and back, and cut at each
+# durable step (several minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
 MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/mendari-site /mnt/jobs.sh
 # The Hub (hub/, Next.js) against a seeded local registry, as CI's hub-site job: npm ci, lint, typecheck, build, test.

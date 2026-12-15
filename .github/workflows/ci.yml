@@ -1340,16 +1340,12 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2, 0.5.0 and 0.5.1, installed
-    # from PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as
-    # of its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
-    # older engine mark refuses the migrated database. Neither a running writer nor a
-    # restarting one can commit to it. Releases 0.5.0 and 0.5.1 share the engine mark /5 and
-    # exercise a rolling upgrade in both directions. The registry moves to /4.
-    # Its migration preserves the old chain and fences old writers. A 0.5.0 pull
-    # still works after opening and rotating the registry log. The old site nonce
-    # overlap and the 0.3.1 digest trial still run against the compatible layouts.
-    # Each run resolves the published release pins again.
+    # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
+    # tests/support/older.py pins, 0.5.1 now), installed from PyPI (its wheel checked by that
+    # sha256, its dependencies as of its upload, wheels only), against this tree on one database,
+    # SQLite and Postgres. It is at this tree's marks (engine /5, registry /4), so both write in
+    # turn, upgrade and come back with no migration, and neither is fenced. The tests of a release
+    # at an older mark are skipped until this tree raises one. A new release takes its place.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -1373,7 +1369,7 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
-      # A trial beside 0.5.0 backs its database up and restores it, as the runbook says.
+      # A trial beside the release backs its database up and restores it, as the runbook says.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
@@ -1390,7 +1386,7 @@ jobs:
           cosign-release: "v3.1.6"  # the cosign release.yml signs with
       - name: The predecessor's wheel and image were published by release.yml at the release's tag
         run: uv run --frozen python scripts/check_provenance.py --attempts 7 --wait 10
-      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2, 0.5.0 and 0.5.1 against this tree, on SQLite and Postgres
+      - name: The latest published release against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto
 
   postgres-hosted:
@@ -1398,7 +1394,7 @@ jobs:
     # and the jobs above test on. A store's catalog differs by major version: PostgreSQL 18
     # records each NOT NULL column as a constraint, and 0.5.1's layout check refused every start
     # there and nowhere CI ran. So the layout, migration, restore and Postgres backend tests, and the
-    # released versions against this tree, run here on the hosted deployment's major version,
+    # latest published release against this tree, run here on the hosted deployment's major version,
     # held to tests/baselines/postgres.json's `hosted` record (MENDARI_TEST_POSTGRES=hosted).
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1454,7 +1450,7 @@ jobs:
           tests/test_registry_migration.py tests/test_registry_upgrade_check.py
           tests/test_schema_baseline.py tests/test_writer_fence.py tests/test_backend_services.py
           tests/test_audit_store_rows.py tests/test_state_machine_postgres.py tests/test_restore.py
-      - name: The released versions against this tree, on SQLite and PostgreSQL 18
+      - name: The latest published release against this tree, on SQLite and PostgreSQL 18
         run: uv run pytest -m older -n auto
       - name: Postgres container logs on failure
         if: failure()

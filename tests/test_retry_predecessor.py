@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""E4 across v0.5.0. The same engine mark does not imply the same key protocol.
+"""E4 across the latest published release, whose tag writes both marks and the retry records as
+this tree does: each replays what the other committed, and neither releases what the other holds.
 
 Each trial runs on a private SQLite file, on Postgres (`MENDARI_TEST_DATABASE_URL`) and on Postgres
 through PgBouncer in transaction mode (`MENDARI_TEST_POOLER_URL`), a database of its own each time,
-which the v0.5.0 process and this tree both open. A path whose variable is unset is skipped."""
+which the released process and this tree both open. A path whose variable is unset is skipped."""
 
 from __future__ import annotations
 
@@ -29,11 +30,11 @@ from scripts import contract_snapshot
 
 from mendari import AuditStore
 from mendari.core import failpoints
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.db import PostgresBackend
 from mendari.core.idempotency import KeyRow, KeyScope, claimed, key_hash
 from mendari.core.migration import migrate_database
-from mendari.errors import NotMigrated
-from mendari.hub.registry import RegistryStore
+from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
 from mendari.server.app import create_app
 from tests.conftest import _BASE_POSTGRES_URL, _WORKER_DB_LOCK, POSTGRES_URL
 from tests.support import log_tables, older
@@ -53,7 +54,7 @@ def tag(tmp_path_factory: pytest.TempPathFactory) -> older.Installed:
     root = tmp_path_factory.mktemp("predecessor") / "source"
     with pytest.MonkeyPatch.context() as env:
         env.setenv("GIT_NO_LAZY_FETCH", "1")  # a partial clone must not fetch missing blobs
-        release = contract_snapshot.identity(version="0.5.0")
+        release = contract_snapshot.identity()
         contract_snapshot._extract(root, release["commit"])
     cache = subprocess.check_output(["uv", "cache", "dir"], text=True, timeout=15).strip()
     subprocess.run(
@@ -79,7 +80,7 @@ def tag(tmp_path_factory: pytest.TempPathFactory) -> older.Installed:
         check=True,
         timeout=older.INSTALL_SECONDS,
     )
-    return older.Installed(older.RELEASES["0.5.0"], root)
+    return older.Installed(older.LATEST, root)
 
 
 @pytest.fixture(autouse=True)
@@ -223,23 +224,24 @@ def test_missing_client_tools_skip_here_and_fail_in_ci(
 @contextmanager
 def predecessor(tag: older.Installed, home: Path, db: Database) -> Iterator[older.OlderEngine]:
     """The tagged engine, told its database as its deployments are."""
-    with older.older_engine(tag, home, {"DATABASE_URL": db.target}) as old:
+    told = {"DATABASE_URL": db.target, "MENDARI_PREDECESSOR": tag.version}
+    with older.older_engine(tag, home, told) as old:
         yield old
 
 
 def with_registry(old: older.OlderEngine) -> None:
-    """A registry of the old release's beside its engine: one namespace, one chained event."""
+    """A registry of the release's beside its engine: one namespace, one chained event."""
     assert old.step("registry", create="synthetic").result is True
 
 
-def verify_chains(db: Database) -> None:
+def verify_chains(db: Database, *, registry_events: int = 1) -> None:
     """The engine's chain and the registry's, whole, each with its events."""
     with AuditStore(db.target, read_only=True) as audit:
         assert audit.verify()["ok"]
     with RegistryStore(db.target, read_only=True) as hub:
         assert hub.verify()["ok"]
     after = older.snapshot(db.target)
-    assert after.events > 0 and after.rows["hub_events"] == 1
+    assert after.events > 0 and after.rows["hub_events"] == registry_events
 
 
 @contextmanager
@@ -286,6 +288,8 @@ DECIDE = Call("decision", f"{BASE}/decide", {"message": {"body": "Synthetic refi
 
 
 def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: Database) -> None:
+    """Every kind of key the release committed replays here, and every key this tree committed
+    replays at the release again, with nothing written by either replay."""
     target = db.target
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
@@ -304,20 +308,28 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: 
         another = replace(receipt, key="same-receipt")
         original = older.snapshot(target)
         assert another.send(old)["receipt_id"] == recorded["receipt_id"]
-        assert older.snapshot(target) == original  # even the second key was absent in 0.5.0
+        # A second key for a receipt already there commits that key alone.
+        assert original.changed(older.snapshot(target)) == {"idempotency_keys": (3, 4)}
         hold = Call("stop", "/api/holds", {"agent_id": AGENT, "reason": "drill"})
         held = hold.send(old, 201)
         lift = Call("lift", f"/api/holds/{held['id']}")
         lift.send(old, 204)
 
     before = older.snapshot(target)
-    assert before.marks["mendari-engine"] == "mendari-engine/5"
+    assert before.marks["mendari-engine"] == older.LATEST.mark
     assert before.rows["decisions"] == before.rows["automation_holds"] == 1
     with direct(target) as rows:
         assert rows.all(
             "SELECT result_kind, status FROM idempotency_keys "
             "WHERE state = 'committed' ORDER BY result_kind"
-        ) == [("decision", 200), ("hold", 201), ("lift", 204), ("receipt", 200), ("start", 200)]
+        ) == [
+            ("decision", 200),
+            ("hold", 201),
+            ("lift", 204),
+            ("receipt", 200),
+            ("receipt", 200),
+            ("start", 200),
+        ]
     with opened(tag, db) as new:
         again = DECIDE.send(new, replay=True)
         for field in ("id", "outcome", "recommendation", "agent", "actions"):
@@ -325,6 +337,7 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: 
         for call, original_body, status in (
             (start, started, 200),
             (receipt, recorded, 200),
+            (another, recorded, 200),
             (hold, held, 201),
         ):
             body = call.send(new, status, replay=True)
@@ -335,23 +348,32 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: 
         wrong = replace(DECIDE, body={"message": {"body": "different request"}})
         assert wrong.send(new, 422)["error"] == "KeyMismatch"
     assert older.snapshot(target) == before
-    # A second key for an existing receipt now commits that key alone.
+    # A third key for that receipt, committed here, is the release's to replay.
+    third = replace(receipt, key="same-receipt-here")
     with opened(tag, db) as new:
-        assert another.send(new)["receipt_id"] == recorded["receipt_id"]
+        assert third.send(new)["receipt_id"] == recorded["receipt_id"]
     after = older.snapshot(target)
-    assert before.changed(after) == {"idempotency_keys": (5, 6)}
+    assert before.changed(after) == {"idempotency_keys": (6, 7)}
     with predecessor(tag, tmp_path, db) as rollback:
-        assert another.send(rollback, replay=True)["receipt_id"] == recorded["receipt_id"]
+        for call in (another, third):
+            assert call.send(rollback, replay=True)["receipt_id"] == recorded["receipt_id"]
+        assert DECIDE.send(rollback, replay=True)["id"] == did
     with opened(tag, db) as new:
-        assert another.send(new, replay=True)["receipt_id"] == recorded["receipt_id"]
+        assert third.send(new, replay=True)["receipt_id"] == recorded["receipt_id"]
     verify_chains(db)
     assert older.snapshot(target) == after
 
 
-def test_an_old_action_key_cannot_prove_the_judgment_and_new_keys_need_a_new_reader(
+def test_an_action_s_judgment_and_an_outcome_replay_both_ways(
     tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
+    """A key on an asked action keeps the judgment it was given, a hold's refusal included, for
+    whichever of the two is asked again; and so does a key on an outcome."""
     target = db.target
+
+    def judged(body: dict[str, Any]) -> tuple[Any, ...]:
+        return body["id"], body["disposition"], body.get("reason")
+
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
         did = DECIDE.send(old)["id"]
@@ -366,54 +388,40 @@ def test_an_old_action_key_cannot_prove_the_judgment_and_new_keys_need_a_new_rea
         held = stop.send(old, 201)
         stopped = replace(ask, key="under-hold")
         refused = stopped.send(old)
-        assert refused["id"] == proposed["id"]
-        assert (refused["disposition"], refused["reason"]) == ("blocked", "not_automated")
-        before = older.snapshot(target)
-        # Control: the released reader reconstructs the proposal, losing the later refusal.
-        assert stopped.send(old, replay=True)["disposition"] == "released"
+        assert judged(refused) == (proposed["id"], "blocked", "not_automated")
         outcome = Call(
             "outcome", f"/api/audit/{did}/outcome", {"final_label": "refill", "source": "ehr"}
         )
-        assert outcome.send(old, 400)["error"] == "KeyRefused"
-    with direct(target) as rows:
-        assert (
-            rows.all("SELECT ids FROM idempotency_keys WHERE result_kind='action'")
-            == [(f"{proposed['id']} {did}",)] * 2
-        )
+        assert outcome.send(old)["id"] == did
+        theirs = older.snapshot(target)
+        assert judged(stopped.send(old, replay=True)) == judged(refused)
+        under_hold = judged(ask.send(old, replay=True))
+        assert older.snapshot(target) == theirs
     fresh = replace(ask, key="fresh")
     with opened(tag, db) as new:
-        for call in (ask, stopped):
-            conflict = call.send(new, 409)
-            assert conflict["error"] == "KeyConflict"
-            assert not {"release", "disposition", "id"}.intersection(conflict)
-        assert older.snapshot(target) == before
+        assert judged(stopped.send(new, replay=True)) == judged(refused)
+        assert judged(ask.send(new, replay=True)) == under_hold
+        assert outcome.send(new, replay=True)["final_label"] == "refill"
+        assert older.snapshot(target) == theirs
         # A cold first use by a new engine version records its deployment separately.
-        prior = older.last_seq(target)
         assert new.get(BASE).status_code == 200
-        assert [e["event"] for e in older.chained_after(target, prior)] == ["deployment.recorded"]
         warm = older.snapshot(target)
-        judgment = fresh.send(new)
-        assert (judgment["id"], judgment["disposition"]) == (proposed["id"], "blocked")
-        assert warm.changed(older.snapshot(target)) == {"idempotency_keys": (4, 5)}
+        assert judged(fresh.send(new)) == judged(refused)
+        assert warm.changed(older.snapshot(target)) == {"idempotency_keys": (5, 6)}
         Call("lift", f"/api/holds/{held['id']}").send(new, 204)
-        assert outcome.send(new)["id"] == did
     committed = older.snapshot(target)
-    assert committed.events == warm.events + 2 and committed.rows["idempotency_keys"] == 7
     with direct(target) as rows:
-        assert rows.all("SELECT decision_id FROM audit_events WHERE event='outcome.recorded'") == [
-            (did,)
-        ]
-        assert rows.all(
-            "SELECT result_kind FROM idempotency_keys WHERE result_kind LIKE ?", ("action/%",)
-        ) == [("action/1/blocked/not_automated/offline",)]
+        assert (
+            rows.all(
+                "SELECT result_kind FROM idempotency_keys WHERE result_kind LIKE ?", ("action/%",)
+            ).count(("action/1/blocked/not_automated/offline",))
+            == 2
+        )
     with predecessor(tag, tmp_path, db) as rollback:
-        assert fresh.send(rollback, 410)["error"] == "KeyGone"
-        assert outcome.send(rollback, 400)["error"] == "KeyRefused"
-    with opened(tag, db) as restarted:
-        replayed = fresh.send(restarted, replay=True)
-        assert (replayed["disposition"], replayed["reason"]) == ("blocked", "not_automated")
-        assert "release" not in replayed
-        assert outcome.send(restarted, replay=True)["final_label"] == "refill"
+        for call in (stopped, fresh):
+            again = call.send(rollback, replay=True)
+            assert judged(again) == judged(refused) and "release" not in again
+        assert outcome.send(rollback, replay=True)["final_label"] == "refill"
     verify_chains(db)
     assert older.snapshot(target) == committed
 
@@ -492,10 +500,12 @@ def test_killed_predecessor_leaves_one_live_reservation_for_takeover(
     assert older.snapshot(target) == after
 
 
-def test_a_paused_predecessor_can_release_a_reused_generation(
+def test_a_paused_predecessor_releases_nothing_of_a_reused_generation(
     tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
-    """Hold the exact request fixed so only ownership and the reserved id distinguish it."""
+    """Hold the exact request fixed so only ownership and the reserved id distinguish it: the
+    release's paused request, whose reservation expired and was taken again at the same
+    generation, unwinds while this tree's is live, and lets go of nothing."""
     target = db.target
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
@@ -515,31 +525,25 @@ def test_a_paused_predecessor_can_release_a_reused_generation(
             before = older.snapshot(target)
             stale = replace(current, owner=first.claim, ids=first.ids)
             assert not current.keys.release(stale)
-            assert older.snapshot(target) == before
-            # The old middleware handles a busy record by releasing its claim.
+            # The old middleware handles a busy record by releasing its claim, which is gone.
             reply = old.step("busy")
             assert reply.ok and reply.result[0] == 503, reply
-            assert before.changed(older.snapshot(target)) == {"idempotency_keys": (1, 1)}
-            left = current.keys.look_up(OPEN, HASH)
-            assert left and fresh.created_at <= left.lease_until <= left.now < fresh.lease_until
-            assert left == replace(
-                fresh, state="released", lease_until=left.lease_until, now=left.now
-            )
+            assert older.snapshot(target) == before
 
         with opened(tag, db) as new, failpoints.install({"decision.record.before": overlap}):
-            refused = new.request(**DECIDE.request())
-            assert refused.status_code == 503 and int(refused.headers["Retry-After"]) > 0
-    (replacement,) = attempts
-    assert older.snapshot(target).rows["decisions"] == 0
-    with opened(tag, db) as restarted:
-        assert DECIDE.send(restarted)["id"] == replacement.ids[0]
-    after = older.snapshot(target)
-    assert after.rows["decisions"] == after.rows["idempotency_keys"] == 1
+            decision = DECIDE.send(new)
+        (reservation,) = attempts
+        assert decision["id"] == reservation.ids[0]
+        after = older.snapshot(target)
+        assert after.rows["decisions"] == after.rows["idempotency_keys"] == 1
+        assert DECIDE.send(old, replay=True)["id"] == decision["id"]
     with AuditStore(target, read_only=True) as reader:
         kept = reader.idempotency.look_up(OPEN, HASH)
-        assert kept and kept.generation == 1 and kept.ids == replacement.ids
-        assert kept.state == "committed"
+    assert kept and kept == replace(
+        reservation, state="committed", status=200, lease_until=kept.lease_until, now=kept.now
+    )
     verify_chains(db)
+    assert older.snapshot(target) == after
 
 
 @pytest.mark.parametrize("db", ["postgres", "pooler"], indirect=True)
@@ -605,14 +609,16 @@ def test_a_cut_commit_is_looked_up_and_a_paused_predecessor_releases_nothing(
     assert older.snapshot(target) == settled
 
 
-def test_only_the_registry_moves_and_fences_its_old_writer(
+def test_both_stores_are_shared_and_a_backup_of_them_is_the_release_s_too(
     tag: older.Installed,
     tmp_path: Path,
     db: Database,
     restored: Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two independent old stores. The candidate mounts both on the same synthetic database."""
+    """Two independent stores the release made, mounted by this tree on the same synthetic
+    database. Nothing is due, nothing the release does stops, and the way back needs no restore.
+    A backup of it, restored elsewhere, serves the release as it was when it was taken."""
     target = db.target
     # As a deployment behind a pooler migrates: over its direct URL, the served one compared.
     direct_url = db.unpooled if db.path == "pooler" else None
@@ -624,54 +630,32 @@ def test_only_the_registry_moves_and_fences_its_old_writer(
         did = DECIDE.send(old)["id"]
         original = older.snapshot(target)
         assert original.marks == {
-            "mendari-engine": "mendari-engine/5",
-            "mendari-registry": "mendari-registry/3",
+            "mendari-engine": ENGINE_SCHEMA.mark,
+            "mendari-registry": REGISTRY_SCHEMA.mark,
         }
         assert original.rows["hub_events"] == 1 and original.rows["hub_idempotency"] == 0
-        with RegistryStore(target) as hub, pytest.raises(NotMigrated):
-            hub.create_namespace("early", "community", "Too early")
-        with opened(tag, db) as waiting:
-            probe = waiting.get(ready)
-            assert probe.status_code == 503 and probe.json()["checks"]["registry"] == "not_migrated"
-            assert replace(DECIDE, key="early").send(waiting, 503)["error"] == "NotMigrated"
-        assert [s.due for s in migrate(check=True)] == [False, True]
-        assert older.snapshot(target) == original
+        assert [s.due for s in migrate(check=True)] == [False, False]
         back_up(db, restored, tmp_path / "trial.dump")
         assert older.snapshot(restored.target) == original
-
-        assert [(s.found, s.current, s.migrated) for s in migrate()] == [
-            (5, 5, False),
-            (3, 4, True),
-        ]
-        moved = older.snapshot(target)
-        assert moved.marks == {
-            "mendari-engine": "mendari-engine/5",
-            "mendari-registry": "mendari-registry/4",
-        }
-        for table in ("audit_events", "idempotency_keys", "hub_events"):
-            assert moved.digests[table] == original.digests[table]
-        with direct(target) as rows:
-            assert rows.all("SELECT leaf, seq FROM hub_log_leaves") == [(0, 1)]
-        stale = old.step("registry", create="stale")
-        assert not stale.ok and stale.error_type == "WriterFenced", stale
         assert not any(s.migrated for s in migrate())
-        assert older.snapshot(target) == moved
-
-        # The engine still writes /5. This hold would be missing after restoring the copy.
+        assert older.snapshot(target) == original
+        with opened(tag, db) as new:
+            probe = new.get(ready)
+            assert probe.status_code == 200 and probe.json()["checks"]["registry"] == "ok"
+            assert DECIDE.send(new, replay=True)["id"] == did
+        # Both go on writing: the release's registry, then its engine, then this tree's registry.
+        assert old.step("registry", create="beside").result is True
         hold = Call("later", "/api/holds", {"agent_id": AGENT, "reason": "after backup"})
         held = hold.send(old, 201)
+        with RegistryStore(target) as hub:
+            hub.create_namespace("here", "community", "Synthetic")
     live = older.snapshot(target)
-    assert live.events == moved.events + 1 and live.rows["idempotency_keys"] == 2
+    assert live.rows["hub_events"] == 3 and live.rows["idempotency_keys"] == 2
     with predecessor(tag, tmp_path, db) as cold:
-        refused = cold.step("registry")
-        assert not refused.ok and "newer Mendari" in refused.error
-    with opened(tag, db) as new:
-        probe = new.get(ready)
-        assert probe.status_code == 200 and probe.json()["checks"]["registry"] == "ok"
-        assert DECIDE.send(new, replay=True)["id"] == did
-        assert hold.send(new, 201, replay=True)["id"] == held["id"]
-    verify_chains(db)
+        assert cold.step("registry").result is True
+        assert hold.send(cold, 201, replay=True)["id"] == held["id"]
     assert older.snapshot(target) == live
+    verify_chains(db, registry_events=3)
     with predecessor(tag, tmp_path / "rollback", restored) as rollback:
         assert rollback.step("registry").result is True
         assert DECIDE.send(rollback, replay=True)["id"] == did

@@ -51,7 +51,7 @@ def main() -> None:
         assert json.loads(sys.stdin.readline())["op"] == "busy"
         raise StoreBusy("lock")
 
-    assert mendari.__version__ == "0.5.0"
+    assert mendari.__version__ == os.environ["MENDARI_PREDECESSOR"]
     assert Path(mendari.__file__).resolve() == root / "src/mendari/__init__.py"
     mini = root / "tests/fixtures/mini-agents/actions-mini"
     target = os.environ["DATABASE_URL"]

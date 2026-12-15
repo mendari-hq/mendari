@@ -6,6 +6,13 @@ the rest of its audit trail). An upgrade across a mark is forward only: going ba
 of a backup made before it
 ([ADR-0028](../decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
 
+**What is tested.** Each change to Mendari is tested against the latest published release
+only, 0.5.1 now: upgrading from it, and going back to it. Upgrades from releases before 0.5.1
+are no longer tested with those releases. Their migrations are still in Mendari, and are tested
+on databases made by hand in each older layout. From an older release, try the upgrade on a
+restored copy of your database first, and keep the backup. The sections below for releases
+before 0.5.1 describe what was tested when each was released.
+
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row

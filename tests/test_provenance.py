@@ -21,7 +21,7 @@ from scripts import check_contracts, verify_release
 from scripts import check_provenance as check
 
 from tests import test_verify_release
-from tests.support.older import RELEASES
+from tests.support.older import LATEST
 
 WHEEL = (check.PROVENANCE / "wheel.json").read_bytes()
 TRUSTED = (check.PROVENANCE / "trusted_root.json").read_bytes()
@@ -77,11 +77,14 @@ def test_the_committed_provenance_proves_who_published_the_pinned_wheel(
     check.verify_wheel(WHEEL, TRUSTED, RELEASE)
     assert check.main(["--offline"]) == 0
     assert "published by release.yml at its tag" in capsys.readouterr().out
-    # The same wheel the older releases install, and the policy as it is written out.
-    pinned = RELEASES[RELEASE["version"]]
-    assert (pinned.wheel, pinned.sha256) == (RELEASE["wheel"], RELEASE["sha256"])
-    assert check.IDENTITY.format(version="0.5.0") == (
-        "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.5.0"
+    # The same wheel the `older` tests install, and the policy as it is written out.
+    assert (LATEST.version, LATEST.wheel, LATEST.sha256) == (
+        RELEASE["version"],
+        RELEASE["wheel"],
+        RELEASE["sha256"],
+    )
+    assert check.IDENTITY.format(version="0.5.1") == (
+        "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.5.1"
     )
     assert check.ISSUER == "https://token.actions.githubusercontent.com"
 
@@ -91,9 +94,9 @@ def test_another_signer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     for other in (
         identity.replace("release.yml", "ci.yml"),
         identity.replace("refs/tags/v{version}", "refs/heads/main"),
-        identity.replace("refs/tags/v{version}", "refs/tags/v0.5.1"),
+        identity.replace("refs/tags/v{version}", "refs/tags/v0.5.9"),
         identity.replace("mendari-hq/mendari", "mendari-hq/mendari-fork"),
-        identity.format(version="0.5.0") + "\n",
+        identity.format(version="0.5.1") + "\n",
     ):
         monkeypatch.setattr(check, "IDENTITY", other)
         refused(SIGNER)
@@ -103,10 +106,10 @@ def test_another_signer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_another_release_is_refused() -> None:
-    refused(SIGNER, version="0.5.1")
+    refused(SIGNER, version="0.5.9")
     refused(SIGNER, commit="0" * 40)
     refused("the wheel's provenance is of another file", sha256="0" * 64)
-    refused("the wheel's provenance is of another file", wheel="mendari-0.5.0.tar.gz")
+    refused("the wheel's provenance is of another file", wheel="mendari-0.5.1.tar.gz")
 
 
 def test_a_changed_attestation_is_refused() -> None:
@@ -242,11 +245,11 @@ def verifier(
     def fetch(url: str, headers: object) -> verify_release.Answer:
         asked.append(url)
         assert url == (
-            "https://pypi.org/integrity/mendari/0.5.0/mendari-0.5.0-py3-none-any.whl/provenance"
+            "https://pypi.org/integrity/mendari/0.5.1/mendari-0.5.1-py3-none-any.whl/provenance"
         )
         return answer
 
-    made = verify_release.Verifier(version="0.5.0", work=tmp_path, fetch=fetch)
+    made = verify_release.Verifier(version="0.5.1", work=tmp_path, fetch=fetch)
     made.manifest = lambda image, reference: (digest, {})  # type: ignore[method-assign]
     made.index = lambda image, reference: "index"  # type: ignore[method-assign]
     return made

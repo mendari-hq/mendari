@@ -394,7 +394,9 @@ it could not; what it stops is a second set of files automating under the approv
    `registry_accepts.py`'s publishes. Two organizations' rows with one digest (written past the
    API) each served its own version from the cache. Two versions' tickets with one digest grouped,
    counted live and corrected apart (point 4).
-4. **Older releases** (`-m older`, with 0.3.1 at this tree's mark).
+4. **Older releases** (`-m older`, with 0.3.1 at this tree's mark). *Note, 2026-12-15:* the latest
+   release alone runs now (ADR-0028's note), so (a), (c) and (d) are held with it, and (b), with the
+   refused publish of (c), on versions made here as 0.3.1 admitted them (`tests/test_nul_bytes.py`).
    - (a) A version 0.3.1 admitted with no NUL byte is served here under its name; its author
      approves it on neither route (first review, F1); a job here and a report 0.3.1 made both
      count toward its promotion (F2); `store verify` reports it `ok` (F3). An author's benchmark

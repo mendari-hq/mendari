@@ -40,7 +40,8 @@ and independent signed-history verification remain live gates.
 wrapper with Docker from the published images to this tree's build and back.
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14
 (US Eastern), one arm64 Mac under other load, synthetic work, all five tests
-passed in 18.6 minutes:
+passed in 18.6 minutes. Since 2026-12-15 the file starts from 0.5.1 alone: the 0.5.0 rows below
+are a record, and nothing repeats them.
 
 | Image | Digest |
 |---|---|
@@ -92,5 +93,5 @@ written by the transaction of the cut command, so no resumption migrated again.
 
 Not rehearsed here: a kill while a container is in the middle of its step, host
 or Docker failure, a host with a signed registry, amd64, and a candidate with
-another release number or a raised engine mark (the 0.2.0 trial in
-`tests/test_site_e2e.py` crosses one).
+another release number or a raised engine mark (a trial from 0.2.0 crossed one
+until 2026-12-15; no test does with real images now).

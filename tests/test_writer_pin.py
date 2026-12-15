@@ -10,9 +10,9 @@ cannot change. The schema, the kinds, the documents and the declared vocabularie
 here, from where they are listed; the keys and the values written are collected from what the
 whole suite writes, and compared at the end of the run (`tests/support/writer_pin.py`).
 
-The pin is the tripwire that says a new mark is due; the older releases run against this one
-(`tests/test_older_releases.py`) are the proof. Neither catches a change of rules that touches
-no table, kind or key: that is what a decision record is for."""
+The pin is the tripwire that says a new mark is due; the latest release run against this
+one (`tests/test_older_releases.py`) is the proof, once it is at an older mark. Neither catches
+a change of rules that touches no table, kind or key: that is what a decision record is for."""
 
 from __future__ import annotations
 

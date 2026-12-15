@@ -1,29 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ADR-0034 across releases (its Test plan, 4): 0.3.1, the last release that admits a NUL byte in
-a file an agent digest covers, beside this tree on one database and one registry. 0.3.1
-writes `mendari-engine/3`; this tree, since ADR-0039's log, `/5`: what 0.3.1 wrote is read
-here once this tree's named step has migrated the database (`bring_to_current`), and 0.3.1 is
-fenced after it (ADR-0028: going back is a restore). `uv run pytest -m older`, with
-`tests/test_older_releases.py` (`tests/support/older.py`: 0.3.1 from PyPI, pinned; ADR-0028,
-point 5).
+"""ADR-0034 across releases (its Test plan, 4): the latest published release beside this tree on
+one database and one registry (`tests/support/older.py`'s `LATEST`, from PyPI, pinned; ADR-0028,
+point 5, and its note of 2026-12-15). Both name an agent by one digest of one set of files, so
+what one admitted, measured, published or held is the same agent's to the other. `uv run pytest
+-m older`, with `tests/test_older_releases.py`.
 
-- **(a) A version 0.3.1 admitted with no NUL byte** keeps its name here: this tree serves it
-  under the digest 0.3.1 computed; whoever wrote it, or added it from a registry, approves it on
-  neither route (first review, F1); a job here and a report 0.3.1 made both count toward its
-  promotion (F2); `mendari store verify` calls it intact and lists no NUL byte (F3). An author's
-  benchmark and the window 0.3.1's server started stay the agent's here (second review, F8),
-  shown on an agent from disk: a store version keeps no benchmark and records no deployment.
-- **(b) A version 0.3.1 admitted with one** does not load here: its organization is not served
-  it, the System view names it, and `store verify` lists it with the approval 0.3.1 gave it and
-  calls it intact. 0.3.1, deployed again after the migration, is fenced.
-- **(c) This tree's registry, served to 0.3.1 over HTTP:** 0.3.1 pulls a version under the
-  digest this tree computes; the registry refuses 0.3.1's push of a version with one, naming the
-  file, and takes it without; a site ticket 0.3.1 opens is reported and corrected here (first
-  review, F4).
-- **(d) A hold** 0.3.1 set holds this tree's decisions after the migration, by the one name
-  both compute (second review, F3), on one set of files both serve from disk: a copy of the
-  demo agent 0.3.1 bundles, so that the name compared is of the same files whatever either
-  release bundles.
+- **(a) A version the release admitted** keeps its name here: this tree serves it under the
+  digest the release computed; whoever wrote it, or added it from a registry, approves it on
+  neither route (first review, F1); a job here and a report the release made both count toward
+  its promotion (F2); `mendari store verify` calls it intact and lists no NUL byte (F3). The
+  release, deployed again after it, serves it as promoted here. An author's benchmark and the
+  window the release's server started stay the agent's here (second review, F8), shown on an
+  agent from disk: a store version keeps no benchmark and records no deployment.
+- **(b) This tree's registry, served to the release over HTTP:** the release pulls a version
+  under the digest this tree computes and pushes one of its own; a site ticket it opens is
+  reported and corrected here (first review, F4).
+- **(c) A hold** the release set holds this tree's decisions, by the one name both compute
+  (second review, F3), on one set of files both serve from disk: a copy of the demo agent the
+  release bundles, so that the name compared is of the same files whatever either bundles.
+  Lifted here, it is lifted for the release too.
+
+A version held before ADR-0034 with a NUL byte in a covered file, which a release up to 0.3.1
+admitted, is made here as that release left it: `tests/test_nul_bytes.py`.
 
 Each scenario records what it saw and asserts once, so a failure reports every number. Every
 agent is a copy of a synthetic fixture; every message, dataset and site is synthetic."""
@@ -32,7 +30,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import functools
 import json
 import shutil
 from collections.abc import Iterator, Mapping
@@ -45,10 +42,7 @@ from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core.accounts import person_id
-from mendari.core.agent_store import AgentStore
-from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.card import card_of
-from mendari.errors import MendariError
 from mendari.evals.harness import evaluation, resolve_dataset
 from mendari.evals.monitoring import monitor, recorded_providers
 from mendari.evals.share import shareable
@@ -65,14 +59,11 @@ from tests.conftest import (
 )
 from tests.support.collisions import covered
 from tests.support.older import (
-    RELEASES,
+    LATEST,
     Evidence,
-    Installed,
     Reply,
-    bring_to_current,
     bundled_by,
     current_command,
-    install,
     older_command,
     older_engine,
     older_server,
@@ -81,34 +72,22 @@ from tests.support.older import (
 )
 from tests.support.registry import HTTPS
 from tests.test_auth import IDP
+from tests.test_older_releases import installed
 from tests.test_store_uploads import _env
 
 pytestmark = pytest.mark.older
 
-BEFORE = "0.3.1"  # the last release that admits a covered NUL byte (ADR-0034, point 5)
+BEFORE = LATEST.version
 ORG_A = "clinic-a"
 UPLOADED = f"{ORG_A}/clinical-review"  # risk level 2: a governance approval is its route
 PULLED = "mendari/inbox-router"  # from a registry: a registry approval is its route
-HELD = {"notes/build.txt": b"made\0here"}  # a covered file that holds a NUL byte
-# A copy of the demo agent 0.3.1 bundles, which both releases serve from disk (scenario d).
+# A copy of the demo agent the release bundles, which both serve from disk (scenario c).
 DEMO_COPY = "mendari-test/portal-message-copy"
 DATASET = "examples"  # each fixture's own, of 12 cases: a job ends in a few slices
 BENCHMARK = "evals/benchmark.json"  # an author's benchmark: an attestation, not covered
 REFERENCE = "CAB-2026-12 (synthetic)"
 # The demo agent automates a refill; held, a person decides it.
 AUTOMATED = message("Please refill my lisinopril, I am running low.", subject="Refill")
-
-
-@functools.cache
-def before() -> Installed:
-    return install(RELEASES[BEFORE])
-
-
-def test_0_3_1_is_at_the_mark_before_this_trees() -> None:
-    """ADR-0034 moved no mark (its point 5); ADR-0037's keys did: 0.3.1 writes the mark this
-    tree's named step migrates from."""
-    assert RELEASES[BEFORE].mark == "mendari-engine/3"
-    assert ENGINE_SCHEMA.mark == "mendari-engine/5"
 
 
 def copied(
@@ -181,20 +160,20 @@ def job_here(client: TestClient, digest: str, headers: Mapping[str, str]) -> dic
     raise AssertionError(f"the job never finished: {job}")
 
 
-# -- (a) a version 0.3.1 admitted with no NUL byte -------------------------------------------------
+# -- (a) a version the release admitted ------------------------------------------------------------
 
 
-def test_a_version_0_3_1_admitted_with_no_nul_byte_keeps_its_name_its_authors_and_its_reports(
+def test_a_version_the_release_admitted_keeps_its_name_its_authors_and_its_reports(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """0.3.1 admits two versions into `clinic-a`'s store, one uploaded by ada (a copy of the
+    """The release admits two versions into `clinic-a`'s store, one uploaded by ada (a copy of the
     clinical-review fixture, risk level 2) and one bo pulled from this tree's registry (a copy of
     the triage fixture), and runs a job on each. This tree, deployed on the database, runs a job
-    on each too, and promotes each on both reports (F2); it serves each under the digest 0.3.1
+    on each too, and promotes each on both reports (F2); it serves each under the digest the release
     computed; it refuses ada's governance approval of hers and bo's registry approval of his,
     and takes each from someone who wrote neither (F1); `store verify` calls both intact and
-    lists no NUL byte (F3)."""
-    release = before()
+    lists no NUL byte (F3). The release, deployed again, serves both as promoted here."""
+    release = installed()
     evidence = Evidence()
     uploaded = copied(CLINICAL_DIR, UPLOADED, tmp_path / "uploaded")
     published = load_agent(copied(TRIAGE_DIR, PULLED, tmp_path / "published", version="0.1.0"))
@@ -233,7 +212,6 @@ def test_a_version_0_3_1_admitted_with_no_nul_byte_keeps_its_name_its_authors_an
         f"{his['digest']}; this tree names them {named}"
     )
     evidence.add(f"{BEFORE}'s jobs: {[(j['state'], j['report_id']) for j in theirs.values()]}")
-    evidence.add(f"the database brought to this tree's mark: {bring_to_current(db_target)}")
     with signed_in(db_target, monkeypatch) as (client, db):
         author = member(db, org=ORG_A, roles=["agent_author"], sub="cy")
         governance = member(db, org=ORG_A, roles=["governance"], sub="dee")
@@ -278,6 +256,10 @@ def test_a_version_0_3_1_admitted_with_no_nul_byte_keeps_its_name_its_authors_an
     verified = current_command("store", "verify", "--db", db_target)
     evidence.add(f"mendari store verify: exit {verified.returncode}: {said(verified)}")
     found = json.loads(verified.stdout) if verified.returncode == 0 else {}
+    with older_engine(release, tmp_path / "again") as engine:
+        reopened = engine.step("open", target=db_target)
+        served_again = engine.step("served", org=ORG_A) if reopened.ok else reopened
+    evidence.add(f"{BEFORE}, deployed again, serves: {served_again.result or served_again.error}")
     chain = verify_with_current(db_target)
     evidence.add(f"the chain, verified by this tree: {chain.get('ok')}")
     assert (
@@ -294,19 +276,21 @@ def test_a_version_0_3_1_admitted_with_no_nul_byte_keeps_its_name_its_authors_an
         and found.get("problems") == []
         and found.get("versions") == 2
         and found.get("nul_bytes", {}).get("versions") == []
+        and served_again.result
+        == {agent_id: {"digest": digest} for agent_id, digest in named.items()}
         and chain.get("ok") is True
-    ), f"versions {BEFORE} admitted with no NUL byte, here:\n{evidence}"
+    ), f"versions {BEFORE} admitted, here:\n{evidence}"
 
 
-def test_an_authors_benchmark_and_the_window_0_3_1_served_stay_the_agents_here(
+def test_an_authors_benchmark_and_the_window_the_release_served_stay_the_agents_here(
     db_target: str, tmp_path: Path
 ) -> None:
-    """(a), the second review's F8. 0.3.1 measures a copy of the triage fixture and writes its
-    benchmark, and 0.3.1's server serves the copy and decides twice, recording the build and
-    providers it ran. This tree's monitoring compares that benchmark against them, as 0.3.1's
-    own monitoring does, and its window starts where 0.3.1's server started; this tree's card
+    """(a), the second review's F8. The release measures a copy of the triage fixture and writes its
+    benchmark, and the release's server serves the copy and decides twice, recording the build and
+    providers it ran. This tree's monitoring compares that benchmark against them, as the release's
+    own monitoring does, and its window starts where the release's server started; this tree's card
     shows the benchmark as the agent's own."""
-    release = before()
+    release = installed()
     evidence = Evidence()
     agents = tmp_path / "agents"
     root = copied(TRIAGE_DIR, "mendari-test/triage", agents / "triage", benchmark=BENCHMARK)
@@ -353,114 +337,18 @@ def test_an_authors_benchmark_and_the_window_0_3_1_served_stay_the_agents_here(
     ), f"an author's benchmark and {BEFORE}'s window, here:\n{evidence}"
 
 
-# -- (b) a version 0.3.1 admitted with one ---------------------------------------------------------
+# -- (b) this tree's registry, served to the release -----------------------------------------------
 
 
-def test_a_version_0_3_1_admitted_with_a_nul_byte_loads_nowhere_here_and_is_counted(
-    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """0.3.1 admits a copy of the clinical-review fixture with a NUL byte in a covered file, runs
-    a job on it, promotes it on that report and approves it for automation: it serves it. This
-    tree, deployed on the database, does not load it, naming the file: `clinic-a` is not served
-    it and the System view names it. `store verify` lists it with 0.3.1's approval and calls it
-    intact. 0.3.1, deployed again, serves it again."""
-    release = before()
-    evidence = Evidence()
-    files = {**covered(copied(CLINICAL_DIR, UPLOADED, tmp_path / "held")), **HELD}
-    with older_engine(release, tmp_path / BEFORE) as engine:
-        answered(engine.step("open", target=db_target))
-        held = answered(engine.step("admit", org=ORG_A, files=sent(files), by=person("ada")))
-        digest = held["digest"]
-        job = answered(
-            engine.step("evaluate", org=ORG_A, digest=digest, by=person("ada"), dataset=DATASET)
-        )
-        answered(
-            engine.step(
-                "promote",
-                org=ORG_A,
-                digest=digest,
-                approver=person("dee"),
-                reports=[job["report_id"]],
-            )
-        )
-        approval = answered(
-            engine.step(
-                "approve",
-                org=ORG_A,
-                agent_id=UPLOADED,
-                digest=digest,
-                risk_level=2,
-                approver=person("dee"),
-            )
-        )
-        served_before = answered(engine.step("served", org=ORG_A))
-    evidence.add(
-        f"{BEFORE} admitted {digest}, promoted it, approved it ({approval['id']}), and serves "
-        f"{served_before}"
-    )
-    evidence.add(f"the database brought to this tree's mark: {bring_to_current(db_target)}")
-    with signed_in(db_target, monkeypatch) as (client, db):
-        viewer = member(db, org=ORG_A, roles=["viewer"], sub="eve")
-        listed = client.get("/api/agents", headers=viewer)
-        assert listed.status_code == 200, listed.text
-        served_here = [agent["id"] for agent in listed.json() if agent["id"] == UPLOADED]
-        admin = member(db, org=ORG_A, roles=["admin"], sub="fay")
-        checks = client.get("/api/system/checks", headers=admin)
-        assert checks.status_code == 200, checks.text
-        (agents_check,) = [check for check in checks.json()["checks"] if check["key"] == "agents"]
-    evidence.add(f"served here: {served_here or 'none'}; the System view: {agents_check}")
-    try:
-        with AuditStore(db_target, read_only=True) as store:
-            AgentStore(store, scratch=tmp_path / "scratch").load(ORG_A, digest)
-        refused = ""
-    except MendariError as error:
-        refused = str(error)
-    evidence.add(f"loaded here: {refused or 'loaded'}")
-    verified = current_command("store", "verify", "--db", db_target)
-    evidence.add(f"mendari store verify: exit {verified.returncode}: {said(verified)}")
-    found = json.loads(verified.stdout) if verified.returncode == 0 else {}
-    with older_engine(release, tmp_path / "again") as engine:
-        reopened = engine.step("open", target=db_target)
-        served_again = engine.step("served", org=ORG_A) if reopened.ok else reopened
-    evidence.add(f"{BEFORE}, deployed again: {served_again.summary()}")
-    counted = found.get("nul_bytes", {})
-    assert (
-        served_before == {UPLOADED: {"digest": digest}}
-        and not served_here
-        and agents_check["state"] == "attention"
-        and f"did not load and is not served: {UPLOADED}" in agents_check["detail"]
-        and "notes/build.txt: holds a NUL byte" in refused
-        and found.get("ok") is True
-        and found.get("problems") == []
-        and counted.get("versions")
-        == [
-            {
-                "org": ORG_A,
-                "agent_id": UPLOADED,
-                "version": held["version"],
-                "digest": digest,
-                "path": "notes/build.txt",
-            }
-        ]
-        and [(a["kind"], a["id"]) for a in counted.get("approvals", [])]
-        == [("governance", approval["id"])]
-        and not served_again.ok  # fenced: going back is a restore (ADR-0028)
-    ), f"a version {BEFORE} admitted with a NUL byte, here and back:\n{evidence}"
-
-
-# -- (c) this tree's registry, served to 0.3.1 -----------------------------------------------------
-
-
-def test_this_trees_registry_served_to_0_3_1_names_refuses_and_takes_its_tickets(
+def test_this_trees_registry_served_to_the_release_names_and_takes_its_agents_and_tickets(
     db_target: str, tmp_path: Path
 ) -> None:
-    """This tree's registry, on the database, served over HTTP. 0.3.1 pulls a version this tree
-    published, under the digest this tree computes. 0.3.1's push of a version with a NUL byte in
-    a covered file is refused naming the file, and the same push without it is published. A
-    site's ticket 0.3.1 opens (its signature, its client) is reported here, and corrected here:
-    the correction supersedes the report, and the agent's tickets count both, under that version
-    and digest (F4)."""
-    release = before()
+    """This tree's registry, on the database, served over HTTP. The release pulls a version this
+    tree published, under the digest this tree computes, and publishes one of its own. A site's
+    ticket it opens (its signature, its client) is reported here, and corrected here: the
+    correction supersedes the report, and the agent's tickets count both, under that version and
+    digest (F4)."""
+    release = installed()
     evidence = Evidence()
     first = load_agent(copied(TRIAGE_DIR, PULLED, tmp_path / "first", version="0.1.0"))
     pushed = copied(TRIAGE_DIR, PULLED, tmp_path / "pushed", version="0.2.0")
@@ -478,14 +366,12 @@ def test_this_trees_registry_served_to_0_3_1_names_refuses_and_takes_its_tickets
         key = tmp_path / "publisher.pem"
         key.write_bytes(registry.key_pem)
         push = ["push", str(pushed), "--key", str(key), "--registry", registry.url]
-        (pushed / "notes").mkdir()
-        (pushed / "notes" / "build.txt").write_bytes(HELD["notes/build.txt"])
-        refused = older_command(release, cli, *push)
-        (pushed / "notes" / "build.txt").write_bytes(b"made here")
         taken = older_command(release, cli, *push)
-        evidence.add(f"{BEFORE} mendari push, with one: exit {refused.returncode}: {said(refused)}")
-        evidence.add(f"{BEFORE} mendari push, without: exit {taken.returncode}: {said(taken)}")
+        evidence.add(f"{BEFORE} mendari push: exit {taken.returncode}: {said(taken)}")
         operator = registry.operator
+        theirs = (
+            operator.version(namespace, name, "0.2.0")["digest"] if not taken.returncode else ""
+        )
         record = operator.register_site(org="north-health", name="North (synthetic)", by="user:1")
         made = site_signing.init_site(record["id"], directory=tmp_path / "site")
         operator.add_site_key(record["id"], made["public_pem"], made["proof"], org=None, by="o")
@@ -539,9 +425,8 @@ def test_this_trees_registry_served_to_0_3_1_names_refuses_and_takes_its_tickets
     assert (
         pull.returncode == 0
         and first.digest in pull.stdout
-        and refused.returncode != 0
-        and "notes/build.txt: holds a NUL byte" in said(refused)
         and taken.returncode == 0
+        and theirs == load_agent(pushed).digest
         and issued["ticket"]["digest"] == first.digest
         and listed
         == sorted([("0.1.0", None, corrected["id"]), ("0.1.0", shared["id"], None)], key=str)
@@ -551,20 +436,19 @@ def test_this_trees_registry_served_to_0_3_1_names_refuses_and_takes_its_tickets
     ), f"this tree's registry, served to {BEFORE}:\n{evidence}"
 
 
-# -- (d) a hold set by either release --------------------------------------------------------------
+# -- (c) a hold set by either release --------------------------------------------------------------
 
 
-def test_a_hold_0_3_1_set_holds_this_trees_decisions_by_the_one_name_both_compute(
+def test_a_hold_the_release_set_holds_this_trees_decisions_by_the_one_name_both_compute(
     db_target: str, tmp_path: Path
 ) -> None:
-    """Both releases serve one set of files from disk: a copy of the demo agent 0.3.1 bundles,
-    under an id of its own, so that neither serves the agent it bundles. 0.3.1's server automates
-    a refill with it, recording the build it ran, and 0.3.1 holds that build (`mendari automation
-    hold --digest`, the name it computed). The database is brought to this tree's mark: this
-    tree's decision of the same refill waits for a person, on that hold; lifted here, this tree
-    automates the refill again. 0.3.1, fenced since the migration, decides nothing. The chain
-    verifies."""
-    release = before()
+    """Both serve one set of files from disk: a copy of the demo agent the release bundles, under
+    an id of its own, so that neither serves the agent it bundles. The release's server automates
+    a refill with it, recording the build it ran, and the release holds that build (`mendari
+    automation hold --digest`, the name it computed). This tree's decision of the same refill
+    waits for a person, on that hold; lifted here, this tree automates the refill again, and so
+    does the release. The chain verifies."""
+    release = installed()
     evidence = Evidence()
     agents = tmp_path / "agents"
     copied(bundled_by(release) / "portal-message-agent", DEMO_COPY, agents / "demo-copy")
@@ -581,19 +465,20 @@ def test_a_hold_0_3_1_set_holds_this_trees_decisions_by_the_one_name_both_comput
     set_there = older_command(release, cli, *hold, "--digest", theirs, "--db", db_target, env=found)
     assert set_there.returncode == 0, said(set_there)
     held_there = json.loads(set_there.stdout)
-    evidence.add(f"the database brought to this tree's mark: {bring_to_current(db_target)}")
     here = json.loads(current_command(*decide, env=found).stdout)
     lifted = current_command("automation", "lift", held_there["id"], "--db", db_target, env=found)
     free = json.loads(current_command(*decide, env=found).stdout)
     ours = str(free["agent"]["digest"])
-    there = older_command(release, cli, *decide, env=found)
+    again = older_command(release, cli, *decide, env=found)
+    assert again.returncode == 0, said(again)
+    there = json.loads(again.stdout)
     for who, answer in (
         (f"{BEFORE}'s server", first.json()),
         (f"this tree, under {BEFORE}'s hold {held_there['id']}", here),
         (f"this tree, after it lifted that hold (exit {lifted.returncode})", free),
+        (f"{BEFORE}, after this tree lifted it", there),
     ):
         evidence.add(f"{who}: {answer.get('outcome')} {answer.get('reasons')}")
-    evidence.add(f"{BEFORE} after the migration: exit {there.returncode}: {said(there)}")
     verified = verify_with_current(db_target)
     evidence.add(f"the chain, verified by this tree: {verified.get('ok')}")
     assert (
@@ -603,6 +488,7 @@ def test_a_hold_0_3_1_set_holds_this_trees_decisions_by_the_one_name_both_comput
         and f"automation is on hold: hold {held_there['id']}" in here["reasons"]
         and lifted.returncode == 0
         and free["outcome"] == "AUTO"
-        and there.returncode != 0
+        and there["outcome"] == "AUTO"
+        and there["agent"]["digest"] == theirs
         and verified.get("ok") is True
     ), f"a hold set by either release:\n{evidence}"

@@ -324,6 +324,10 @@ yet has nothing to check or back up.
 
 ### Crossing from 0.5.0 or earlier to 0.5.1 or later
 
+Upgrades from releases before 0.5.1 are no longer tested with those releases. Try yours on a
+restored copy first
+([what is tested](../operations/upgrades.md)).
+
 **Schedule downtime, even on an engine-only site.** Both 0.5.0 and 0.5.1
 write `mendari-engine/5`. An old worker can release a newer worker's retry
 reservation without writing an audit event. A registry migration cannot stop
