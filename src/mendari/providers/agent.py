@@ -134,6 +134,8 @@ MAX_TOOL_CALLS = 64
 MAX_RATIONALE_CHARS = 500
 MAX_TOOL_NAME_CHARS = 128
 PROBABILITY_SUM_TOLERANCE = 0.01
+MOST_PROBABLE_TOLERANCE = 1e-5  # how far below the most probable label an answer's may be
+CHANCE_TOLERANCE = 1e-6  # how far below uniform chance a confidence may be
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
 
@@ -773,7 +775,7 @@ def _validate_answer(key: str, question: Question, answer: Any) -> dict[str, Any
 
     if raw_probabilities is not None:
         probabilities = _validate_probabilities(key, question, raw_probabilities)
-        if probabilities[label] < max(probabilities.values()) - 1e-5:
+        if probabilities[label] < max(probabilities.values()) - MOST_PROBABLE_TOLERANCE:
             raise _invalid(f"answer {key!r} value is not the most probable label")
         if raw_confidence is not None:
             if not _probability(raw_confidence):
@@ -785,7 +787,7 @@ def _validate_answer(key: str, question: Question, answer: Any) -> dict[str, Any
         if not _probability(raw_confidence):
             raise _invalid(f"answer {key!r} has malformed confidence")
         confidence = float(raw_confidence)
-        if confidence < (1.0 / len(question.labels)) - 1e-6:
+        if confidence < (1.0 / len(question.labels)) - CHANCE_TOLERANCE:
             raise _invalid(f"answer {key!r} confidence is below uniform chance for a chosen label")
         other_labels = [candidate for candidate in question.labels if candidate != label]
         remainder = max(0.0, 1.0 - confidence)
