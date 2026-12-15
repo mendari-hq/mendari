@@ -1,0 +1,100 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:registry:site.correction_opened:1",
+ "title": "Registry event site.correction_opened, revision 1",
+ "x-mendari": {
+  "store": "registry",
+  "kind": "site.correction_opened",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4
+  ],
+  "equal": {
+   "subject": "site:{site}",
+   "row.key": "{ticket}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "registry"
+  },
+  "event": {
+   "const": "site.correction_opened"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^site:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "row",
+    "site",
+    "supersedes",
+    "ticket"
+   ],
+   "properties": {
+    "row": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "key",
+      "kind",
+      "sha256"
+     ],
+     "properties": {
+      "key": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "kind": {
+       "const": "corrections"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      }
+     }
+    },
+    "site": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    },
+    "supersedes": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    },
+    "ticket": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    }
+   }
+  }
+ }
+}

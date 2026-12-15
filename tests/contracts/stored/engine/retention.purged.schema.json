@@ -1,0 +1,91 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:retention.purged:1",
+ "title": "Engine event retention.purged, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "retention.purged",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "retention.purged"
+  },
+  "subject": {
+   "const": "retention"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "inputs",
+    "notes",
+    "retention_days",
+    "source"
+   ],
+   "properties": {
+    "idempotency_keys": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "inputs": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "notes": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "retention_days": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "source": {
+     "enum": [
+      "command",
+      "schedule"
+     ]
+    },
+    "written": {
+     "type": "integer",
+     "minimum": 1
+    }
+   }
+  }
+ }
+}

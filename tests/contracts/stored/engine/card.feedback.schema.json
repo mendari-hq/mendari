@@ -1,0 +1,146 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:card.feedback:1",
+ "title": "Engine event card.feedback, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "card.feedback",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "card.feedback"
+  },
+  "subject": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "accepted_suggestions",
+    "org",
+    "outcome",
+    "outcome_timestamp",
+    "override_reason",
+    "reporter",
+    "service"
+   ],
+   "properties": {
+    "accepted_suggestions": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/text"
+     }
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "outcome": {
+     "enum": [
+      "accepted",
+      "overridden"
+     ]
+    },
+    "outcome_timestamp": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "override_reason": {
+     "anyOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "code",
+        "system"
+       ],
+       "properties": {
+        "code": {
+         "$ref": "urn:mendari:stored:common:1#/$defs/text"
+        },
+        "system": {
+         "$ref": "urn:mendari:stored:common:1#/$defs/text"
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "reporter": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "service": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    }
+   },
+   "if": {
+    "properties": {
+     "outcome": {
+      "const": "accepted"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "override_reason": {
+      "type": "null"
+     }
+    }
+   },
+   "else": {
+    "properties": {
+     "accepted_suggestions": {
+      "maxItems": 0
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,112 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:registry:site.key_revoked:1",
+ "title": "Registry event site.key_revoked, revision 1",
+ "x-mendari": {
+  "store": "registry",
+  "kind": "site.key_revoked",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4
+  ],
+  "equal": {
+   "subject": "site:{site}",
+   "row.key": "{key_id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "registry"
+  },
+  "event": {
+   "const": "site.key_revoked"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^site:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "by",
+    "compromised",
+    "key_id",
+    "org",
+    "reason",
+    "row",
+    "site"
+   ],
+   "properties": {
+    "by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "compromised": {
+     "type": "boolean"
+    },
+    "key_id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/publisher_key"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "reason": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "row": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "key",
+      "kind",
+      "sha256"
+     ],
+     "properties": {
+      "key": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "kind": {
+       "const": "site_keys"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      }
+     }
+    },
+    "site": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,124 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:eval.recorded:1",
+ "title": "Engine event eval.recorded, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "eval.recorded",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "eval:{report}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "eval.recorded"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^eval:.+$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "agent_digest",
+    "agent_id",
+    "dataset_sha256",
+    "ledger",
+    "org",
+    "report",
+    "result_sha256"
+   ],
+   "properties": {
+    "agent_digest": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "agent_id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "dataset_sha256": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "ledger": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "report": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "result_sha256": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

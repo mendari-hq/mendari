@@ -1,0 +1,104 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:registry:site.verified:1",
+ "title": "Registry event site.verified, revision 1",
+ "x-mendari": {
+  "store": "registry",
+  "kind": "site.verified",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4
+  ],
+  "equal": {
+   "subject": "site:{site}",
+   "row.key": "{site}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "registry"
+  },
+  "event": {
+   "const": "site.verified"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^site:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "by",
+    "note",
+    "org",
+    "row",
+    "site"
+   ],
+   "properties": {
+    "by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "note": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "row": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "key",
+      "kind",
+      "sha256"
+     ],
+     "properties": {
+      "key": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "kind": {
+       "const": "sites"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      }
+     }
+    },
+    "site": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    }
+   }
+  }
+ }
+}

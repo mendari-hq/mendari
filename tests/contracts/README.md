@@ -191,6 +191,31 @@ failure or a passing negative control fails the check.
 
 This evidence does not establish expanded-layout compatibility. The full
 predecessor suite, Postgres and in-memory coverage, migration and rollback
-proofs, complete versioned schemas, agent protocol inclusion and mixed-version client
+proofs, mixed-version client
 tests, independent release signatures, policy replay and recovery drills remain
 separate work. Existing writer-pin, older-release and E5 checks still apply.
+
+## The stored record and the chained events
+
+[`stored/`](stored) holds a JSON Schema for each kind of chained event, by store and revision,
+and one for a decision's stored record. Each names the writer marks it is of. They are test
+evidence, and no page of the documentation site publishes them: ADR-0040 is still a proposal.
+`uv run python scripts/event_schemas.py --check` holds their inventory equal to the writer pins
+and to the code's kinds. `tests/test_stored_contracts.py` runs the same check on every run, with
+the vectors in `stored/vectors`. At the end of a run, `tests/support/stored_contracts.py` checks
+every event and record the product wrote against its schema, and a row that breaks one fails the
+run.
+
+[`stored/rules.json`](stored/rules.json) lists what no pin holds: the equalities between an event
+and its payload, and each place a schema closes with the values it allows there. The inventory
+check holds the schemas to it, and nothing writes it: a rule that changes is changed in both by
+hand.
+
+A vector of the current mark was written by Mendari's code in a test, on synthetic data. One
+record's prefetch entry has lost its `resource`, as the code writes for a key with no template.
+For an earlier mark, `agent.published` and `agent.yanked` hold what the released 0.5.0 chained, in the
+envelope of a current row. The earlier `decision.created`, `report.shared` and
+`site.ticket_issued` are current events put into the shape of the tagged source: none was read
+from a released database. Their hashes are therefore not their rows' own.
+The evaluations' ids and one publisher key's subject were replaced with plain ones, which the
+secret scan does not take for keys.

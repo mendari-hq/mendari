@@ -1,0 +1,118 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:key.created:1",
+ "title": "Engine event key.created, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "key.created",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "key:{id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "key.created"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^key:[0-9a-f]{12}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "created_at",
+    "created_by",
+    "expires_at",
+    "id",
+    "name",
+    "org",
+    "role",
+    "scope"
+   ],
+   "properties": {
+    "created_at": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "created_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "expires_at": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "id": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{12}$"
+    },
+    "name": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "preset": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "replaces": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{12}$"
+    },
+    "role": {
+     "enum": [
+      "service",
+      "viewer"
+     ]
+    },
+    "scope": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,89 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:written.erased:1",
+ "title": "Engine event written.erased, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "written.erased",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "written:{round}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "written.erased"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^written:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "erased",
+    "org",
+    "reason",
+    "retention_days",
+    "round"
+   ],
+   "properties": {
+    "erased": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "reason": {
+     "const": "retention"
+    },
+    "retention_days": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "round": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+    }
+   }
+  }
+ }
+}

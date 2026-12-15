@@ -139,13 +139,13 @@ def test_expiry_is_checked_across_the_reader_turn(
         )
         store.approve_automation(
             agent_id="test/reader",
-            agent_digest="v1",
+            agent_digest="sha256:" + "1" * 64,
             risk_level=2,
             approver="fixture",
             reference="example",
             expires_at=key["expires_at"],
         )
-        assert store.active_approval("test/reader", "v1")
+        assert store.active_approval("test/reader", "sha256:" + "1" * 64)
         original = db._pipelined
 
         def returned(*args: Any, **kwargs: Any) -> Any:
@@ -173,7 +173,7 @@ def test_expiry_is_checked_across_the_reader_turn(
         if subject == "key":
             assert store.api_key(key["key"]) is None
         else:
-            assert store.active_approval("test/reader", "v1") is None
+            assert store.active_approval("test/reader", "sha256:" + "1" * 64) is None
         assert now == later
 
 
@@ -192,15 +192,15 @@ def test_approval_expiry_follows_the_record_writers_instant(db_target: str, expi
     with clock.override(utc=lambda: now, monotonic=lambda: 0.0), AuditStore(db_target) as store:
         store.approve_automation(
             agent_id="test/reader",
-            agent_digest="v1",
+            agent_digest="sha256:" + "1" * 64,
             risk_level=2,
             approver="test",
             reference="test",
             expires_at=expires,
         )
-        assert store.active_approval("test/reader", "v1")
+        assert store.active_approval("test/reader", "sha256:" + "1" * 64)
         now = expiry
-        assert store.active_approval("test/reader", "v1") is None
+        assert store.active_approval("test/reader", "sha256:" + "1" * 64) is None
 
 
 def test_failpoints_surround_one_whole_reader_pipeline(target: str) -> None:
