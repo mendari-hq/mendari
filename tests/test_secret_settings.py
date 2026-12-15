@@ -9,7 +9,9 @@ is scanned (`tests/support/environment_reads.py`), never imported for it:
 - a name the package reads that the inventory does not list fails, and so does an entry the
   package no longer reads;
 - a read whose name is built at run time is a dynamic site; a new one fails until the
-  inventory lists the names it is given;
+  inventory lists it, and the names it lists are exactly those the package gives it: each call
+  of a listed helper is followed, so a new name given to one fails whatever its spelling, and
+  so does a name the scan cannot follow;
 - `install.py` writes only listed settings, and generates only secrets;
 - the templates (`docker-compose.yml`, `deploy/site`, `deploy/kubernetes`) set only listed
   settings, and give a secret only by reference, never a value.
@@ -91,24 +93,19 @@ def test_every_read_whose_name_is_built_at_run_time_is_listed_with_its_names(
     assert sorted(scanned.dynamic) == sorted(DYNAMIC), "a dynamic read the inventory does not list"
 
 
-def test_each_name_a_dynamic_read_is_given_is_spelled_in_the_package(
+def test_each_dynamic_read_is_given_exactly_the_names_listed(
     scanned: environment_reads.Scan,
 ) -> None:
-    """A name given to a helper is written somewhere as a string, whole or as a listed prefix
-    and the rest: an entry no code spells any more is read nowhere."""
-    spelled = set(scanned.spelled)
-    for site, names in DYNAMIC.items():
-        for name in names:
-            whole = name in spelled or name in scanned.reads
-            joined = any(
-                name.startswith(prefix) and name[len(prefix) :] in spelled for prefix in PREFIXES
-            )
-            assert whole or joined, f"{site}: {name}"
+    """The names are traced from the calls of each helper, its defaults and its loops. One that
+    cannot be traced fails too: the scan says where, and is taught it or the code is written
+    plainly."""
+    assert scanned.untraced == {}, "a read whose names the scan cannot follow"
+    assert {site: sorted(names) for site, names in scanned.given.items()} == DYNAMIC
 
 
 def test_every_setting_the_package_spells_is_listed(scanned: environment_reads.Scan) -> None:
     """Each `MENDARI_` string in the source is a listed setting or a listed prefix: a setting
-    added behind a helper the scan cannot follow is still found."""
+    added behind a read the scan does not know (a mapping of another name) is still found."""
     named = {name for name in scanned.spelled if name.startswith("MENDARI_")}
     assert sorted(named - set(SETTINGS) - set(PREFIXES)) == []
     assert set(PREFIXES) <= named
@@ -195,8 +192,9 @@ def test_kubernetes_keeps_secrets_in_its_secret_and_settings_in_its_config_map()
 
 SAMPLE = """
 import os
-from os import environ
-from .names import IMPORTED
+from os import environ, getenv
+from os import environ as held, getenv as asked
+from .names import ENDPOINTS, IMPORTED
 from . import names
 
 OWN = "MENDARI_OWN"
@@ -210,27 +208,118 @@ def reads(name: str, mapping=os.environ) -> None:
     mapping.get("MENDARI_OTHER")
     environ.get(name)
     os.environ.get("MENDARI_" + name)
+    getenv("VENDOR_TOKEN", "")
+    asked(key="VENDOR_KEY")
+    held.get("VENDOR_HELD")
+
+
+def helper(name: str, default: str = "", *, second: str = "VENDOR_DEFAULT") -> str:
+    return getenv(name, default) + getenv(second, "")
+
+
+def loops() -> None:
+    for name, _ in (("VENDOR_PAIR", 1), (OWN, 2)):
+        os.environ.get(name)
+    [os.environ.get(each) for each in ENDPOINTS]
+    asked_for = ["VENDOR_LISTED"] if OWN else []
+    asked_for.append(names.ATTRIBUTE)
+
+    def inner() -> None:
+        [os.environ.get(item) for item in asked_for]
+
+    base = "VENDOR_"
+
+    def joined(end: str) -> None:
+        os.environ.get(base + end)
+
+    joined("JOINED")
+"""
+CALLER = """
+from . import reader
+from .reader import helper
+from .reader import helper as other
+
+
+def calls(value: str) -> None:
+    helper("VENDOR_LITERAL")
+    other(name="VENDOR_KEYWORD", second="VENDOR_SECOND")
+    reader.helper("VENDOR_MODULE")
+    forwarded("VENDOR_FORWARDED")
+
+
+def forwarded(value: str) -> None:
+    helper(value)
+"""
+LOST = """
+import os
+
+from .reader import helper
+
+
+def opaque(names: dict[str, str]) -> None:
+    helper(names["a"])
+    map(helper, names)
+    helper(*names)
 """
 
 
-def test_the_scan_finds_each_way_a_module_reads_the_environment(tmp_path: Path) -> None:
-    """The control: a package of two modules that reads in every form the scan knows."""
+def sample(tmp_path: Path, **modules: str) -> environment_reads.Scan:
     package = tmp_path / "sample"
     package.mkdir()
     (package / "__init__.py").write_text("")
-    (package / "names.py").write_text('IMPORTED = "MENDARI_IMPORTED"\nATTRIBUTE = "MENDARI_ATTR"\n')
-    (package / "reader.py").write_text(SAMPLE)
-    found = scan(package)
+    (package / "names.py").write_text(
+        'IMPORTED = "MENDARI_IMPORTED"\nATTRIBUTE = "MENDARI_ATTR"\n'
+        'ENDPOINTS = (IMPORTED, "VENDOR_ENDPOINT")\n'
+    )
+    for name, source in modules.items():
+        (package / f"{name}.py").write_text(source)
+    return scan(package)
+
+
+def test_the_scan_finds_each_way_a_module_reads_the_environment(tmp_path: Path) -> None:
+    """The control: a package that reads in every form the scan knows."""
+    found = sample(tmp_path, reader=SAMPLE, caller=CALLER)
     assert set(found.reads) == {
         "MENDARI_LITERAL",
         "MENDARI_OWN",
         "MENDARI_IMPORTED",
         "MENDARI_ATTR",
+        "VENDOR_TOKEN",
+        "VENDOR_KEY",
+        "VENDOR_HELD",
     }
     # `mapping.get` is not `environ`'s, and is not a read the scan sees: the package's own
     # helpers that take a mapping name it `environ` (agent_kit.py `_authorized`).
-    assert found.dynamic == {"sample.reader:reads": [16, 17]}
     assert SETTING_NAME.fullmatch("MENDARI_OTHER") and "MENDARI_OTHER" in found.spelled
+    # Each name a helper is given, from every module that calls it, by whatever name.
+    assert found.untraced == {}
+    assert found.given == {
+        "sample.reader:reads": set(),  # nothing calls it
+        "sample.reader:helper": {
+            "VENDOR_LITERAL",
+            "VENDOR_KEYWORD",
+            "VENDOR_SECOND",
+            "VENDOR_MODULE",
+            "VENDOR_FORWARDED",
+            "VENDOR_DEFAULT",
+        },
+        "sample.reader:loops": {
+            "VENDOR_PAIR",
+            "MENDARI_OWN",
+            "MENDARI_IMPORTED",
+            "VENDOR_ENDPOINT",
+        },
+        "sample.reader:loops.inner": {"VENDOR_LISTED", "MENDARI_ATTR"},
+        "sample.reader:loops.joined": {"VENDOR_JOINED"},
+    }
+    assert set(found.dynamic) == set(found.given)
+
+
+def test_the_scan_says_where_a_name_cannot_be_followed(tmp_path: Path) -> None:
+    """A helper given a value no source spells, handed on uncalled, or called with a spread."""
+    found = sample(tmp_path, reader=SAMPLE, lost=LOST)
+    line = LOST.splitlines().index('    helper(names["a"])') + 1
+    assert found.untraced == {"sample.reader:helper": {f"sample.lost:{line + n}" for n in range(3)}}
 
 
 def test_secrets_read_are_what_the_canary_plants() -> None:

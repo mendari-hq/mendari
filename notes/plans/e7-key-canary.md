@@ -24,15 +24,20 @@ them out is still blocked.
   - `os.environ.get`, `.pop`, `.setdefault` and `os.getenv`;
   - subscripts;
   - `in os.environ` tests;
-  - the same reads on a mapping named `environ`.
+  - the same reads on a mapping named `environ`, and `environ` and `getenv` imported from `os`
+    under any name.
 
   It resolves literals, module constants, imported constants and `module.CONSTANT`. Any other
-  read is reported as a dynamic site, named `module:function`.
+  read is reported as a dynamic site, named `module:function`. The scan traces the names each
+  site is given: the argument at every call of the helper in the package, its default, the items
+  of a loop's tuple or list, and a local variable's values. It reports any name it cannot trace.
 - `tests/test_secret_settings.py` checks these rules:
   - A name the package reads must be in the inventory.
   - Every package entry in the inventory must still be read.
   - A new dynamic site fails until it is listed.
-  - Each name a dynamic site is given must be written as a string somewhere in the package.
+  - The names listed for a dynamic site are exactly the ones traced to it. A new name passed to a
+    listed helper fails, with or without the `MENDARI_` prefix, and so does one that cannot be
+    traced.
   - Every `MENDARI_` string in the source must be listed.
   - `install.MANAGED` contains only listed settings, and `install.GENERATED` contains only
     secrets. The secrets the installer writes are exactly the ones it generates plus the two a
@@ -41,12 +46,15 @@ them out is still blocked.
     to a secret, with no default.
   - The Kubernetes ConfigMap, including its commented-out keys, holds no secret. Its
     `--from-literal` names are all secrets.
-  - A control package of two modules is read in every form the scan knows.
+  - Control packages are read in every form the scan knows, and three calls that cannot be traced
+    are reported.
 - `tests/test_key_canary.py` draws a fresh value for each of the 26 secrets the package reads:
   32-byte base64 keys, an EC private key in PEM, addresses whose password or path is the
   secret, and tokens. It searches for the raw, base64, URL-safe base64, hex, PEM body,
-  JSON-escaped and percent-encoded forms, plus the key's bytes in files. It searches these
-  surfaces:
+  JSON-escaped and percent-encoded forms of each value's text. For a 32-byte key, whose setting is
+  already base64 text, it also searches for the key's own bytes in hex, in base64 and URL-safe
+  base64 (padded or not) and as Python shows them (`repr`, also inside JSON), plus the bytes
+  themselves in files. It searches these surfaces:
   - A server on SQLite with all secrets but one set. It runs with sign-in (the fake identity
     provider), PHI mode `encrypt`, both log keys with their names, the registry mounted, and
     the agent bearer sent to the calm agent service. The test sends these requests:
@@ -65,17 +73,21 @@ them out is still blocked.
   - Exception chains, with cause, hidden context, arguments and traceback, from these failures:
     - a sealed value that names a missing key;
     - a value whose GCM tag fails, with its `InvalidTag` context;
-    - malformed PHI, log, release and checkpoint keys;
+    - PHI, log, release and checkpoint keys, each malformed as invalid base64 and as 35 bytes;
     - the log settings a start reads, refused for an incomplete hosted archive (its mapping key alone).
   - Every file under the test folder, including the database. The in-process server's
     `tempfile` folder and the child's `TMPDIR` both point there.
 
   A failure reports only counts, the surface, the class and the encoding. It never reports a
   value or a setting's name.
-- Controls:
-  - Each encoding of each secret is found in text, and the key's bytes are found in a file.
+- Controls. They write each encoding from the secret itself (`leaks`), separately from the forms the
+  search uses:
+  - Each encoding of each secret is found in text and in a file of its own, and the key's bytes
+    are found in a file. Two hundred more drawn keys are found in every encoding.
   - A server with a leaking stub turned on is caught in every encoding of both classes, in its
-    responses and its log.
+    responses, its log, its telemetry and a temporary file it writes.
+  - A child process that prints two secrets is caught (as raw text only), and so is an error whose
+    hidden context holds a key's bytes.
   - Removing an inventory entry or adding a stale one fails seven of the inventory tests.
 
 ## Result
@@ -92,6 +104,9 @@ None of these gaps is asserted as covered.
   - httpx's proxy variables;
   - the Vercel library's `VERCEL_OIDC_TOKEN`;
   - a deployment's own OpenTelemetry SDK variables.
+- An encoding not listed above is not searched. Examples are a key encoded from the middle of a
+  longer value (its base64 groups then fall elsewhere), a key as a list of integers, base32, and
+  anything compressed or encrypted.
 - A read through a mapping not named `environ`, or through `os.environ.copy()`, is not seen. The
   control test shows `mapping.get` is not seen.
 - These secrets are planted, but the canary does not run the paths that use them:
