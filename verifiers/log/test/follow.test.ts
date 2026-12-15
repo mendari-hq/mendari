@@ -84,7 +84,7 @@ function ran(args: readonly string[], ...node: readonly string[]): Ran {
   const gap = String.raw`(?:none|\d+ at size \d+)`;
   const form = new RegExp(
     String.raw`^(?:valid|refused: [a-z_]+(?: at \d+)?|kept: (?:none|\d+)|` +
-      String.raw`longest uncovered: ${gap}|uncovered now: ${gap})$`,
+      String.raw`longest uncovered: ${gap}|uncovered now: ${gap}|not measured: [1-9]\d* heads)$`,
   );
   for (const line of lines) assert.match(line, form);
   for (const secret of [key.text, ORIGIN, "payload", "a secret"])
@@ -131,6 +131,17 @@ describe("follow", () => {
     const keys = file(logKeys(key));
     const given = ["--head", await head(5), "--log-keys", keys, "--export", await exported(5)];
     ends(follow(newState(), 7, ...given), 0, "valid", ...measured("5", "0 at size 5"));
+  });
+
+  it("says how many heads were dropped before an export covered them", async () => {
+    const state = newState();
+    follow(state, 0, "--head", await head(3));
+    const before = readFileSync(state, "utf8");
+    const dropped = before.replace('"unmeasured":0', '"unmeasured":2');
+    assert.notEqual(dropped, before);
+    writeFileSync(state, dropped);
+    const run = follow(state, 4, "--export", await exported(3));
+    ends(run, 0, "valid", ...measured("3", "4 at size 3"), "not measured: 2 heads");
   });
 
   it("says stale_export at the first head past T, until an export covers it", async () => {
@@ -238,6 +249,13 @@ describe("follow", () => {
       assert.deepEqual(readFileSync(state), before);
       assert.deepEqual(readdirSync(dirname(state)), ["state.json"]);
     }
+    // Renamed into a folder that is not on stable storage, the state is whole and may yet be lost.
+    const folder =
+      "const { open } = fs; fs.open = async (...args) => { const file = await open(...args);" +
+      "if ((await file.stat()).isDirectory()) file.sync = fail; return file }";
+    const run = ran([...given, ...grown], "--import", broken(folder));
+    assert.deepEqual(run, { status: 2, lines: [], stderr: unwritten });
+    ends(follow(state, 1, ...grown), 0, "valid", ...measured("8", "none", "1 at size 5"));
   });
 
   it("exits 2 for a state of another entry or out of its form, and leaves it", async () => {

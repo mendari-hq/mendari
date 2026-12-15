@@ -120,9 +120,14 @@ EXPORT=https://log.example.net/a-deployment
 FOLLOW="node /srv/verifiers/log/dist/src/cli.js follow --entry entry.json --state state.json"
 cd /srv/mendari-follow
 engine() { curl -fsS --max-time 30 -H @header.txt "$ENGINE/api/log/$1"; }
+# The size a note says, or 0 where it says none: nothing else goes into a test or an address.
+size_in() {
+    found=$(LC_ALL=C sed -n '2{/^[1-9][0-9]\{0,17\}$/p;}' "$1")
+    echo "${found:-0}"
+}
 # The proof between two sizes, the smaller first. One the engine does not give proves nothing.
 proof() {
-    if [ "$1" -eq 0 ]; then echo '{"proof": []}'; return; fi # no head kept yet
+    if [ "$1" -eq 0 ] || [ "$2" -eq 0 ]; then echo '{"proof": []}'; return; fi # no head, or no size
     if [ "$1" -lt "$2" ]; then pair="from=$1&to=$2"; else pair="from=$2&to=$1"; fi
     engine "proof/consistency?$pair" || echo '{"proof": []}'
 }
@@ -130,10 +135,10 @@ rm -rf new
 mkdir -p new/export
 KEPT=$(cat kept.txt 2>/dev/null || echo 0)
 set --
-# An engine that serves no head does not put off the export's check.
+# An engine that serves no head, or something that is none, does not put off the export's check.
 if engine head > new/head.json && engine keys > new/keys.json; then
-    jq -rj .note new/head.json > new/head
-    HEAD=$(sed -n 2p new/head)
+    jq -rj .note new/head.json > new/head || : # what is no note is for `follow` to refuse
+    HEAD=$(size_in new/head)
     proof "$KEPT" "$HEAD" > new/proof
     set -- --head new/head --proof new/proof --log-keys new/keys.json
     if [ "$HEAD" -gt "$KEPT" ]; then KEPT=$HEAD; fi
@@ -141,7 +146,7 @@ fi
 # The export, never through the engine: the checkpoint first, then the keys that cover it.
 curl -fsS --max-time 30 "$EXPORT/checkpoint" > new/export/checkpoint
 curl -fsS --max-time 30 "$EXPORT/log-keys.json" > new/export/log-keys.json
-EXPORTED=$(sed -n 2p new/export/checkpoint)
+EXPORTED=$(size_in new/export/checkpoint)
 proof "$KEPT" "$EXPORTED" > new/export-proof
 code=0
 $FOLLOW "$@" --export new/export --export-proof new/export-proof > new/said || code=$?

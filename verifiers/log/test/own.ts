@@ -560,6 +560,43 @@ async function followers(): Promise<void> {
   }
 }
 
+/** A state is read back whatever order its trust entry lists its keys in: they have none. */
+async function reordered(): Promise<void> {
+  const keys = [await signer(), await mldsa65()] as const;
+  const [entry, other] = [await entryOf(...keys), await entryOf(keys[1], keys[0])];
+  ok(entry.keys[0]?.text === other.keys[1]?.text, "the two entries are in one order");
+  const note = text(await signed(headText(1, await leafHash(bridge())), ...keys));
+  const served = { note, clock: 1n, proof: [] };
+  const { follower, refused } = await log.followHead(log.newFollower(entry), served);
+  ok(refused === undefined, `${refused?.message}`);
+  const written = log.writeFollower(follower);
+  const read = await log.readFollower(written, other);
+  ok(read.client.kept?.head.size === 1n, "the head kept is not read back");
+  ok(equal(log.writeFollower(read), written), "another state is written under the other order");
+}
+
+/** A state, and each note in it, is read up to its cap and no further. The notes of a fork are its
+ * evidence, which nothing else measures: the others are verified again. */
+async function stateCaps(): Promise<void> {
+  const entry = await entryOf(await signer());
+  const empty = log.newFollower(entry);
+  const forkedBy = (length: number): Bytes => {
+    const notes = [new Uint8Array(length), new Uint8Array(1)] as const;
+    const fork = { of: "heads", notes, proof: [], introductions: [] } as const;
+    return log.writeFollower({ ...empty, client: { ...empty.client, fork } });
+  };
+  await ends("valid", () => log.readFollower(forkedBy(log.MAX_NOTE), entry), "a note at its cap");
+  const over = forkedBy(log.MAX_NOTE + 1);
+  await ends("RangeError", () => log.readFollower(over, entry), "a note past its cap");
+
+  const written = log.writeFollower(empty);
+  const padded = new Uint8Array(log.MAX_STATE + 1).fill(0x20);
+  padded.set(written);
+  const atCap = padded.subarray(0, log.MAX_STATE);
+  await ends("valid", () => log.readFollower(atCap, entry), "a state at its cap");
+  await ends("RangeError", () => log.readFollower(padded, entry), "a state past its cap");
+}
+
 /** A bridge and the events after it, all of one stream. */
 function chainOf(size: number): Bytes[] {
   const hash = (i: number): string => `${i}`.padStart(64, "0");
@@ -619,4 +656,6 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "a reader may use one buffer for every file": oneBuffer,
   "an export's tiles give the proof from a smaller head": exportedProofs,
   "a follower measures how long each head waited, and reads back only its own state": followers,
+  "a follower's state is read back with its entry's keys in another order": reordered,
+  "a follower's state and its notes are read up to their caps": stateCaps,
 };
