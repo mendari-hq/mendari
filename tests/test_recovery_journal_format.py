@@ -202,6 +202,8 @@ def test_the_drafts_limits_are_the_verifiers() -> None:
         f"({rj.MAX_BATCH_BYTES:,} bytes)",
         f"at most {rj.MAX_LANE_ENTRIES:,} entries in one generation",
         f"at most {rj.MAX_INTRODUCTIONS}",
+        f"A cut's `statement`, at most {rj.MAX_CUT_BYTES // 1024} KiB with its signatures",
+        f"is one document, at most {rj.MAX_CUT_BYTES // 1024} KiB",
     ):
         assert said in page, said
 
@@ -224,6 +226,15 @@ def test_a_batch_of_256_kib_passes_and_one_byte_more_does_not() -> None:
         with pytest.raises(rj.JournalRefused) as refused:
             verify(journal.given())
         assert (refused.value.code, refused.value.lane, refused.value.at) == ("bound", ORDINARY, 0)
+
+
+@pytest.mark.parametrize("member", ["cut", "trusted"])
+def test_a_document_of_256_kib_is_read_and_one_byte_more_is_not(member: str) -> None:
+    """Neither can verify at that size, so the one at the limit is refused for what it says."""
+    for size, code in ((rj.MAX_CUT_BYTES, "malformed"), (rj.MAX_CUT_BYTES + 1, "bound")):
+        text = '"' + "a" * (size - 2) + '"'
+        with pytest.raises(rj.JournalRefused, match=f"^{code}$"):
+            verify({**VALID[writer.ONE], member: text})
 
 
 class Endless(io.RawIOBase):
@@ -250,12 +261,6 @@ def test_no_more_of_a_line_is_read_than_a_batch_may_have() -> None:
             (given["trusted"] or "").encode(),
         )
     assert endless.given <= rj.MAX_BATCH_BYTES + 1 + io.DEFAULT_BUFFER_SIZE
-    for cut, trusted in (
-        ("[" * (rj.MAX_CUT_BYTES + 1), given["trusted"]),
-        (given["cut"], "[" * (rj.MAX_CUT_BYTES + 1)),
-    ):
-        with pytest.raises(rj.JournalRefused, match=r"^bound$"):
-            verify({**given, "cut": cut, "trusted": trusted})
 
 
 def test_a_long_lane_is_held_one_batch_at_a_time(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ ids come from fixed seeds, every byte is the same each time, and everything is s
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import functools
 import hashlib
@@ -237,7 +238,7 @@ class Journal:
                 "accepted": (accepted or new).sign(statement),
             }
         )
-        self.keys, self.epoch = new, self.epoch + 1
+        self.keys, self.epoch = new, statement["epoch"]  # what follows says the same epoch
         self.entry = {"epoch": self.epoch, "keys": new.public()}
         return self
 
@@ -428,6 +429,14 @@ def long_entry(size: int, name: str = "long") -> Entry:
     return made
 
 
+def spare_bits(text: str) -> str:
+    """Base64 that ends in `==`, with a bit set that no byte takes: it decodes to the same."""
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    made = text[:-3] + letters[letters.index(text[-3]) + 1] + "=="
+    assert text.endswith("==") and base64.b64decode(made) == base64.b64decode(text)
+    return made
+
+
 def replaced(text: str, old: str, new: str) -> str:
     assert text.count(old) >= 1, old
     return text.replace(old, new, 1)
@@ -479,6 +488,16 @@ def valid_cases(cases: Cases) -> None:
     full = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, *map(intent, names)).seal()
     cases.gives(
         "a batch of 256 entries", full.given(), full.holds(emergency=["hold"], ordinary=names)
+    )
+    last = Journal(generation=2**53 - 1).seal()
+    cases.gives("a generation of 2^53 - 1, the last number", last.given(), last.holds())
+    rotated = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, A)
+    for at in range(16):
+        rotated.introduce(Keys(f"rotation {at}")).batch(ORDINARY, intent(f"r{at}"))
+    cases.gives(
+        "16 introductions",
+        rotated.seal().given(),
+        rotated.holds(emergency=["hold"], ordinary=["a", *(f"r{at}" for at in range(16))]),
     )
     long = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, long_entry(8192)).seal()
     cases.gives(
@@ -587,6 +606,8 @@ def statement_cases(cases: Cases) -> None:
         ("checksum", "checksum", 6, {"sha256": zero}),
     ):
         cut(f"a cut with another {name}", error, ORDINARY, at, lanes={ORDINARY: changed})
+    at_limit = {ORDINARY: {"entries": 65_536}}  # allowed, and not what this lane has
+    cut("a cut with a lane at its limit", "cut", ORDINARY, 6, lanes=at_limit)
     cut("a cut with a lane past its limit", "bound", lanes={ORDINARY: {"entries": 65_537}})
     tampered = replaced(one.cut(), '"fence":2', '"fence":3')
     cases.refuses("a cut changed", ONE, one.given(cut=tampered), "signature")
@@ -606,6 +627,9 @@ def entry_cases(cases: Cases) -> None:
     ordinary("an operation of the other lane", "operation", 5, HOLD)
     other_witness = committed(A, "state:" + "1" * 64)
     ordinary("an operation with another witness", "operation", 5, other_witness)
+    free_text = committed(A, "synthetic free text")
+    ordinary("a witness in free text", "malformed", 5, free_text)
+    ordinary("a witness of another kind", "malformed", 5, committed(A, "note:" + "1" * 64))
     ordinary("a confirmation of nothing", "intent", 5, committed(D))
     ordinary("a confirmation before its intent", "intent", 5, committed(D), D)
     ordinary("a confirmation of the other lane's", "intent", 5, committed(HOLD))
@@ -660,6 +684,9 @@ def key_cases(cases: Cases) -> None:
     signed("an ML-DSA signature with no context", "signature", HYBRID, "")
     signed("an ML-DSA signature for a cut", "signature", HYBRID, "mendari.recovery-cut/1")
     journal = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, A, B).introduce(HYBRID)
+    journal.batch(ORDINARY, committed(A), C, signatures=lambda told: HYBRID.sign(told)[::-1])
+    refuses("signatures out of order", journal.seal(), "malformed", ORDINARY, 2)
+    journal = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, A, B).introduce(HYBRID)
     journal.batch(ORDINARY, committed(A), C, signatures=lambda told: HYBRID.sign(told)[1:])
     refuses(
         "a batch without its Ed25519 signature", journal.seal(), "missing_signature", ORDINARY, 2
@@ -709,6 +736,7 @@ def key_cases(cases: Cases) -> None:
     introduced("an introduction by a stranger", "signature", by=Keys("thief"))
     introduced("a key its holder did not accept", "signature", accepted=Keys("first", "thief"))
     introduced("an introduction that passes over an epoch", "introduction", epoch=3)
+    introduced("an introduction of the same epoch", "introduction", epoch=1)
     introduced("an introduction after another entry", "introduction", after="0" * 64)
     introduced("an introduction of the same key", "introduction", new=FIRST)
     start = one_key().lanes[ORDINARY].start
@@ -754,6 +782,7 @@ def key_cases(cases: Cases) -> None:
     then("an introduction that drops the ML-DSA key", Keys("second"), "introduction")
     back = {ORDINARY: {"first": 1}}
     then("an introduction before the last one", ROTATED, "introduction", at=back)
+    then("an introduction of an earlier epoch", ROTATED, "introduction", epoch=1)
     journal = Journal().batch(EMERGENCY, HOLD).introduce(Keys("second"))
     journal.batch(ORDINARY, A, B).introduce(FIRST).batch(ORDINARY, committed(A))
     refuses("a key that comes back", journal.seal(), "introduction")
@@ -826,6 +855,8 @@ def shape_cases(cases: Cases) -> None:
     entry("a tag with no key epoch", payload(targets=[target("a").replace(":1:", ":0:")]))
     entry("an upper-case operation", lambda made: made.update(operation="A" * 32))
     entry("an operation with a line's end", lambda made: made.update(operation="a" * 32 + "\n"))
+    entry("an operation that is a number", lambda made: made.update(operation=1))
+    entry("a restriction that is a list", payload(restriction=["erase"]))
     entry("a payload that is no object", lambda made: made.update(payload=None))
 
     def batch(name: str, **changes: Any) -> None:
@@ -842,9 +873,9 @@ def shape_cases(cases: Cases) -> None:
     batch("no store", stores={})
     batch("a member the batch has not", note="synthetic free text")
 
-    def signatures(name: str, change: Callable[[list[dict[str, str]]], Any]) -> None:
+    def signatures(name: str, change: Callable[[list[dict[str, Any]]], Any]) -> None:
         def told(statement: Any) -> Any:
-            made = FIRST.sign(statement)
+            made: list[dict[str, Any]] = [*FIRST.sign(statement)]
             return change(made) or made
 
         batch(name, signatures=told)
@@ -855,6 +886,12 @@ def shape_cases(cases: Cases) -> None:
         "a signature with no padding",
         lambda made: made[0].update(signature=made[0]["signature"].rstrip("=")),
     )
+    signatures(
+        "a signature in another base64 of the same bytes",
+        lambda made: made[0].update(signature=spare_bits(made[0]["signature"])),
+    )
+    signatures("a signature that is a number", lambda made: made[0].update(signature=1))
+    signatures("a signature that is not ASCII", lambda made: made[0].update(signature="é"))
     signatures("an unknown algorithm", lambda made: made[0].update(algorithm="rsa"))
 
     def ordinary(name: str, change: Callable[[str], str]) -> None:
@@ -875,23 +912,35 @@ def shape_cases(cases: Cases) -> None:
     ordinary("nested 100,000 deep", lambda text: "[" * 100_000 + "\n" + text)
 
     for name, changed in (
-        ("a cut with one lane", {"lanes": {}}),
+        ("a cut with no lane", {"lanes": {}}),
         ("a cut with no introductions' list", {"introductions": None}),
     ):
         text = canonical(
             {"statement": {**json.loads(one.cut())["statement"], **changed}, "signatures": []}
         )
         cases.refuses(name, ONE, one.given(cut=text), "malformed")
+    unnamed = json.loads(one.cut())
+    del unnamed["statement"]["format"]
+    cases.refuses("a cut with no format", ONE, one.given(cut=canonical(unnamed)), "malformed")
     cases.refuses("a cut that is cut", ONE, one.given(cut=one.cut()[:-9]), "malformed")
     cases.refuses("trust that is cut", ONE, one.given(trusted=one.trusted()[:-9]), "malformed")
     reversed_keys = {"epoch": 1, "keys": HYBRID.public()[::-1]}
     cases.refuses(
         "keys out of order", ONE, one.given(trusted=one.trusted(root=reversed_keys)), "malformed"
     )
+    # The last of the two is the right one, so that only their number is wrong.
+    twice = {"epoch": 1, "keys": [*Keys("thief").public(), *FIRST.public()]}
+    cases.refuses(
+        "two keys of one algorithm", ONE, one.given(trusted=one.trusted(root=twice)), "malformed"
+    )
     alone = {"epoch": 1, "keys": HYBRID.public()[1:]}
     cases.refuses(
         "an ML-DSA key alone", ONE, one.given(trusted=one.trusted(root=alone)), "malformed"
     )
+
+    # Every document of one scope, so that the scope itself is all that is wrong.
+    for name, stores in (("a scope of an unknown store", ["log"]), ("a scope of no store", [])):
+        cases.refuses(name, ONE, Journal(stores=stores).seal().given(), "malformed")
 
 
 # -- writing and checking -------------------------------------------------------------------------

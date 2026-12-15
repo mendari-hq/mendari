@@ -157,9 +157,9 @@ A cut's `statement`, at most 256 KiB with its signatures:
 
 `head` covers the statements alone. `sha256` covers the signatures too.
 
-**What the verifier is told apart from the cut** (`mendari.recovery-trusted/1`): `deployment`,
-`stores`, `generation`, the `root` trust entry, and the custodian's current `fence` and `marks`,
-an `entries` and a `head` for each lane.
+**What the verifier is told apart from the cut** is one document, at most 256 KiB, with a `format`
+of `mendari.recovery-trusted/1`, `deployment`, `stores`, `generation`, the `root` trust entry, and
+the custodian's current `fence` and `marks`, an `entries` and a `head` for each lane.
 
 ## 8. Tags
 
@@ -182,7 +182,8 @@ several codes and a document earns two of them, either will do. It opens no conn
 reads no clock and looks for no credential. It MUST NOT let anything be used before the last step
 passes: the caller keeps a private copy, verifies that, and then reads that.
 
-1. Read what is trusted (`malformed`).
+1. Read what is trusted: its size (`bound`), its text and members (`malformed`) and its `format`
+   (`version`).
 2. Read the cut: its size (`bound`), its text and members (`malformed`), each `format`
    (`version`), at most 16 introductions (`bound`), and each lane's entries (`bound`).
 3. `deployment` and `stores` are those trusted (`deployment`). A `generation`, `fence` or lane's

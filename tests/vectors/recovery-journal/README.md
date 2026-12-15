@@ -22,5 +22,6 @@ refusal has none.
 `from` names the valid case a refused one changes. Its `input` holds only the members that differ,
 and the others are that case's.
 
-The 256 KiB limit of a batch has no case here, for its size alone.
-`tests/test_recovery_journal_format.py` makes one on each side of it.
+The 256 KiB limits of a batch, of a cut and of what is trusted have no case here, for their size
+alone. `tests/test_recovery_journal_format.py` makes one on each side of each. No cut that verifies
+is that long: 16 introductions of two keys each come to some 200 KB.
