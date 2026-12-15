@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import gc
 import json
 import os
 import re
@@ -1427,6 +1428,14 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
         f"could not listen on {host}:{port} (in use, or not allowed here): choose another "
         "--port or --host"
     )
+    # What the start made (the app, its routes, every module it imports) lives as long as the
+    # server: what of it is garbage is freed, and the rest set aside, so that a full collection
+    # walks only what is made from here on (by uvicorn's and the app's own start-up, and by
+    # requests).
+    # A collection holds the interpreter's lock until it ends, and the event loop, which answers
+    # liveness and refuses work under overload, waits for all of it.
+    gc.collect()
+    gc.freeze()
     try:
         server.run()
     except KeyboardInterrupt:
@@ -1434,6 +1443,8 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
     except SystemExit as stop:
         if stop.code not in (None, 0):
             raise refused from None
+    finally:
+        gc.unfreeze()
     if not server.started:
         raise refused
 

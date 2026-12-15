@@ -6,6 +6,10 @@ statement 5 says of overload, of one organization against another, and of connec
     uv run python -m tests.support.load_job --part overload --part orgs \\
         [--shape install] [--pooler] [--seconds 60] [--json load.json] [--summary FILE] [--tree DIR]
 
+The `overload` part also records what stalled, in the server, its clients and the idle driver,
+and where each late refusal's time went (`tests/support/load_stalls.py`): reported by every run,
+judged by none.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -89,6 +93,8 @@ from mendari.core.db import Bounds
 from tests.support.connection_budget import OPEN, Shape, most_connections, per_process
 from tests.support.e3_latency_routing import PATTERNS, ROUTE_HEADER, Plan, Trial, confirm
 from tests.support.load_server import SETTINGS_CLEARED
+from tests.support.load_stalls import HEADER as SEEN_HEADER
+from tests.support.load_stalls import Watch, Watched, attribute, joined, summary
 from tests.support.timing import time_bound
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -253,6 +259,7 @@ class Answer:
     confirmed_keyed: bool | None = None
     mixed: bool | None = None
     idle_band: str = "unknown"
+    seen: str | None = None  # when the server's application had the request, and answered it
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -324,6 +331,12 @@ def judge_overload(found: dict[str, Any]) -> list[str]:
             f"{wrong['count']} answer(s) neither a success nor a 503 with Retry-After within "
             f"{SHED_S * 1000:.0f} ms: {wrong['examples']}"
         )
+        if found.get("stalls") and found["stalls"]["late_refusals"]["latest"]:
+            late = found["stalls"]["late_refusals"]
+            said[-1] += (
+                f"; the late refusals by what stalled for half of their time or more: "
+                f"{late['causes']}, the latest: {late['latest'][0]}"
+            )
     for name, probe in found["probes"].items():
         if probe["failed"]:
             said.append(f"the probe {name} failed {probe['failed']} time(s): {probe['why']}")
@@ -729,6 +742,7 @@ class _Stream:
                 answer.took = (finished - sent_ns) / 1e9
                 answer.status = got.status
                 answer.retry_after = got.getheader("retry-after")
+                answer.seen = got.getheader(SEEN_HEADER)
                 if self.trial:
                     last_read[worker] = finished
                     confirm(answer, got.getheader(ROUTE_HEADER))
@@ -785,8 +799,12 @@ def _offer(
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
     stream = _Stream(ports, key, org, body, strangers, diagnostics, trial, client)
+    watch = Watch()
+    if diagnostics is None and trial is None:  # a trial times its own requests
+        watch.collector().on_thread()
     answers = stream.run(schedule, ends, workers)
-    out.send([astuple(answer) for answer in answers])
+    watch.stop()
+    out.send(([astuple(answer) for answer in answers], watch.take()))
     out.close()
 
 
@@ -821,6 +839,7 @@ class Offer:
     ):
         context = multiprocessing.get_context("spawn")
         self.answers: list[Answer] = []
+        self.stalls: list[Watched] = []  # each client process's, in order
         self._running: list[tuple[multiprocessing.process.BaseProcess, Connection]] = []
         body = bench._routine_message()
         share = [(starts, rate / processes) for starts, rate in schedule]
@@ -855,7 +874,9 @@ class Offer:
         for process, ours in self._running:
             if not ours.poll(max(0.0, self.ends - time.perf_counter()) + 120):
                 raise RuntimeError("a client process sent no answers")
-            self.answers += [Answer(*each) for each in ours.recv()]
+            answers, stalls = ours.recv()
+            self.answers += [Answer(*each) for each in answers]
+            self.stalls.append(stalls)
             process.join(30)
         return self.answers
 
@@ -1030,6 +1051,25 @@ def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[
             + (f" (Retry-After {each.retry_after})" if each.retry_after else "")
             for each in wrong[:5]
         ],
+    }
+
+
+def stalls_found(
+    answers: Sequence[Answer],
+    taken: Sequence[dict[str, Any]],
+    clients: Sequence[Watched],
+    driver: Watched,
+    began: float,
+    ends: float,
+) -> dict[str, Any]:
+    """What stalled in the run, by whose process it was, and where each late refusal's time went
+    (`load_stalls.py`): reported by every run, for `judge_overload` to say beside a failure."""
+    servers = [server["stalls"] for server in taken]
+    return {
+        "late_refusals": attribute(late_refusals(answers), servers, clients, driver, began),
+        "server": summary(servers, began, ends),
+        "clients": summary(clients, began, ends),
+        "runner": summary([driver], began, ends),
     }
 
 
@@ -1298,10 +1338,20 @@ def overload(
             run.take()
             if watch is not None:
                 watch.start()
+            # The runner's own stalls; a trial times its own requests.
+            idle = None if run.diagnostics else Watch().collector().on_thread()
             sleep_until(ends)
             taken = run.take()
+            idled = idle.take() if idle is not None else None
             pooler = watch.stop() if watch is not None else None
             stream.collect()
+            if idle is not None and idled is not None:
+                # A stall still running at `ends` is recorded when it ends, and a refusal sent
+                # before `ends` can have waited for it. Only the stalls: the rest is the run's.
+                idle.stop()
+                idled = joined(idled, idle.take())
+                for server, after in zip(taken, run.take(), strict=True):
+                    server["stalls"] = joined(server["stalls"], after["stalls"])
             probed = probes.summary()
         answers = stream.between(began, ends)
         checked = run_in_tree(run, "check", run.admin)
@@ -1324,6 +1374,9 @@ def overload(
             "latency_shed_keyed": latency([a for a in answers if a.keyed], 503),
             "pool_wait_ms": wait_ms(taken),
             "misanswered": misanswered_summary(answers),
+            "stalls": None
+            if idled is None
+            else stalls_found(answers, taken, stream.stalls, idled, began, ends),
             "probes": probed,
             "unrecorded": unrecorded(run, answers, held_ids),
             "verified": checked["ok"],
@@ -1683,7 +1736,11 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         lines.append("```")
         lines.append(
             json.dumps(
-                {k: v for k, v in found.items() if k not in ("connections", "diagnostics")},
+                {
+                    k: v
+                    for k, v in found.items()
+                    if k not in ("connections", "diagnostics", "stalls")
+                },
                 indent=1,
             )[:6000]
         )
@@ -1692,6 +1749,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
             + " most by process "
             + str(found["connections"]["most_by_process"])
         )
+        for of, stalled in (found.get("stalls") or {}).items():
+            lines.append(f"stalls, {of}: {json.dumps(stalled)}")
         lines.append("```")
     return lines
 

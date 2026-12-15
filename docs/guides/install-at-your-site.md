@@ -393,6 +393,13 @@ separate copy of `.env` up to date.
 
 ### If the upgrade stops
 
+With no pending record, an upgrade that keeps the current version serving can
+be run again as it was. If the new image is already recorded in `.env`, the
+command starts it. Until then `upgrade --check` and `rollback` refuse and name
+`./mendari-site start`, which finishes the switch. A `rollback` that keeps the
+database and stops at the same point is finished with `start` too. The rest of this section is for an upgrade that stops the
+services.
+
 A lost reply can mean the database committed before the connection failed. If
 `./mendari-site status` reports an unfinished upgrade, **keep writers stopped**.
 Wait for the original command and its one-off containers to exit. Check

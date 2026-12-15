@@ -16,7 +16,8 @@ it (an exclusive session's hold of the chain's lock: when it was granted and rel
 process opens to the database**, counted as psycopg makes and closes them, never sampled: how
 many were open at most at once, in all and by the pool that made each (the store's open and a
 one-off read make theirs outside any pool), and each pool's own figures (`psycopg_pool`'s
-`get_stats()`). The driver asks for them over a local connection (`multiprocessing`'s, with a
+`get_stats()`), and **every stall** of its garbage collector and its event loop
+(`load_stalls.py`). The driver asks for them over a local connection (`multiprocessing`'s, with a
 key of its own), and each answer is what happened since the last.
 
 Synthetic data only."""
@@ -184,6 +185,17 @@ def _observe(path: str) -> dict[str, int | None]:
     }
 
 
+def _watch() -> Any:
+    """This process's stalls, its collector's and its event loop's (`load_stalls.py`, this
+    driver's even with --tree, loaded as `_observe` loads its own)."""
+    import runpy
+
+    stalls = runpy.run_path(str(Path(__file__).with_name("load_stalls.py")), run_name="load_stalls")
+    watch = stalls["Watch"]()
+    stalls["install"](watch)
+    return watch
+
+
 def serve(
     port: str,
     database: str,
@@ -208,6 +220,7 @@ def serve(
     counter = round_trips.install(lightweight=True) if lightweight else round_trips.install()
     sessions = Sessions(counter)
     trial = {"limits": _observe(observe)} if observe else {}
+    watch = None if observe else _watch()  # a trial times its own requests
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 
     def answer() -> None:
@@ -216,7 +229,10 @@ def serve(
                 control.recv()
             except (EOFError, OSError):
                 return
-            control.send({"sessions": sessions.take(), "connections": tally.take(), **trial})
+            stalls = {} if watch is None else {"stalls": watch.take()}
+            control.send(
+                {"sessions": sessions.take(), "connections": tally.take(), **trial, **stalls}
+            )
 
     threading.Thread(target=answer, daemon=True).start()
     from mendari import cli
