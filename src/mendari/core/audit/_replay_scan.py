@@ -29,8 +29,12 @@ from mendari.core.audit._verify import _chain_pages
 from mendari.core.canonical import canonical
 from mendari.core.db import SCHEMA_ROW, _busy, _unanswered
 from mendari.core.db import Session as _Session
-from mendari.core.replay_wire import MAX_BYTES, MAX_RECORD
 from mendari.errors import NotMigrated, StoreBusy
+
+# The detached reader's own bounds (`core/replay_wire.py`), held equal to them by
+# `tests/test_replay_scan.py`: importing that module here would load every provider with the store.
+MAX_BYTES = 1_048_576
+MAX_RECORD = 32 * MAX_BYTES
 
 # A page of the scan: whichever bound it reaches first (ADR-0040, the limits table).
 PAGE_ROWS = 128

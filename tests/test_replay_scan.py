@@ -775,3 +775,10 @@ sys.exit(9)
     lines = [json.loads(line) for line in completed.stdout.splitlines()]
     assert completed.returncode == 2, completed.stderr
     assert [row["decision"] for row in lines[:-1]] == made
+
+
+def test_the_scans_bounds_are_the_readers() -> None:
+    assert (scanner.MAX_BYTES, scanner.MAX_RECORD) == (
+        replay_wire.MAX_BYTES,
+        replay_wire.MAX_RECORD,
+    )
