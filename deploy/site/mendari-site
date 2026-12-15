@@ -724,17 +724,22 @@ cmd_upgrade() {
     fi
     if [ "$image" = "$current" ] && [ -z "$check_only" ]; then
         if serving; then
-            current_id=$(image_id "$current") && engine_matches "$current_id" ||
+            current_id=$(image_id "$current") || die "cannot identify $current. Nothing was changed."
+            if engine_matches "$current_id"; then
+                say "Already on $image, and it serves. Nothing to do."
+                return 0
+            fi
+            cut_before_start ||
                 die "the running engine does not match the recorded image. Pause admission and inspect the deployment."
-            say "Already on $image, and it serves. Nothing to do."
-            return 0
+            say "$image is recorded, and $previous still serves: starting the one recorded."
+        else
+            if has_database; then
+                need_database
+                opens_with "$image"
+                [ "$verdict" = same ] || die "the recorded image does not match both stores. Check backups/.upgrade and the installed version. Nothing was started."
+            fi
+            say "Already on $image, which is not serving: starting it."
         fi
-        if has_database; then
-            need_database
-            opens_with "$image"
-            [ "$verdict" = same ] || die "the recorded image does not match both stores. Check backups/.upgrade and the installed version. Nothing was started."
-        fi
-        say "Already on $image, which is not serving: starting it."
         start_all
         say ""
         say "Mendari is up at $(setting MENDARI_PUBLIC_URL), on $image."
@@ -869,6 +874,19 @@ expect_marks() {
         [ "$release" = "$target_version" ] || return 1
     fi
     [ "$db_id" = "$database" ] && [ "$observed" = "$2" ] && [ "$supported" = "$3" ] && same_logs
+}
+
+# Whether an upgrade in place to $image was cut once it was recorded and before it was started:
+# the image before it still runs, and each opens both stores and reads the other's retry records.
+cut_before_start() {
+    previous=$(setting MENDARI_IMAGE_PREVIOUS)
+    [ -n "$previous" ] && previous_id=$(image_id "$previous") && engine_matches "$previous_id" ||
+        return 1
+    opens_with "$previous"
+    [ "$verdict" = same ] || return 1
+    previous_retries=$retries
+    opens_with "$image"
+    [ "$verdict" = same ] && [ "$retries" = "$previous_retries" ]
 }
 
 # No migration or change of retry protocol.

@@ -24,6 +24,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   counted as `legacy`, and the scan exits 2. A stopped scan resumes with
   `--resume` and `--end`. See
   [offline policy replay](docs/spec/replay.md#scanning-a-store).
+- **An interrupted upgrade in place finishes when run again.** Killed after
+  `.env` named the new image and before it started, `./mendari-site upgrade`
+  refused to go on while the image before still served. Run again, it now
+  starts the recorded image, when that one opens both stores and the two
+  share one retry protocol.
 
 ## 0.5.1
 

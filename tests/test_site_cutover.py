@@ -504,6 +504,43 @@ def test_the_running_engine_must_be_the_release_that_preflight_checked(tmp_path:
         assert not site.made()
 
 
+def test_an_upgrade_in_place_cut_before_its_start_is_finished_by_running_it_again(
+    tmp_path: Path,
+) -> None:
+    """Killed once .env names the new version and before it was started: the one before still
+    serves, nothing is pending, and both read each other's records."""
+    site = Site(
+        tmp_path, image=OTHER, previous=CURRENT, marks="5.0", writers=WRITERS, serving_image=CURRENT
+    )
+    ran = site.run("upgrade", "--image", OTHER)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert f"{OTHER} is recorded, and {CURRENT} still serves: starting the one recorded." in (
+        ran.stdout
+    )
+    assert len([line for line in site.lines() if re.search(STARTS, line)]) == 1
+    assert not [line for line in site.lines() if "backup" in line or SWITCH in line]
+    again = site.run("upgrade", "--image", OTHER)
+    assert again.returncode == 0 and "Nothing to do" in again.stdout
+
+
+@pytest.mark.parametrize("fault", ["older-retries", "unknown-image", "marks"])
+def test_no_other_running_engine_is_replaced_by_running_the_upgrade_again(
+    tmp_path: Path, fault: str
+) -> None:
+    serving = {"older-retries": PREVIOUS, "unknown-image": PREVIOUS, "marks": CURRENT}[fault]
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        previous=PREVIOUS if fault == "older-retries" else CURRENT,
+        marks="5.3" if fault == "marks" else "5.0",
+        writers=WRITERS,
+        serving_image=serving,
+    )
+    refused = site.run("upgrade", "--image", OTHER)
+    assert refused.returncode == 1 and "does not match the recorded image" in refused.stderr
+    no_switch(site)
+
+
 @pytest.mark.parametrize("fault", ["wrong-image", "unready"])
 def test_after_possible_admission_a_bad_start_can_only_point_forward(
     tmp_path: Path, fault: str
