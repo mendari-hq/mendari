@@ -7,7 +7,8 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -159,24 +160,83 @@ class Rule:
         return "No separate seal assumed for this scalar. Check the source or commitment"
 
 
-def catalog(path: Path) -> Catalog:
-    """Fresh real stores, closed by the caller. Include generated and hidden columns."""
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        rows = db.execute(
-            "SELECT t.name, c.name, c.type FROM sqlite_master t JOIN pragma_table_xinfo(t.name) c "
-            "WHERE t.type='table' AND t.name NOT GLOB 'sqlite_*'"
-        )
-        fields = {(table, column): kind for table, column, kind in rows}
-        for table, key, store in (("settings", "name", "engine"), ("hub_meta", "key", "registry")):
-            if (table, key) in fields:
-                metadata = dict(
-                    db.execute(
-                        f"SELECT {key}, value FROM {table} WHERE {key} IN ('schema', 'layout')"
-                    )
+@dataclass(frozen=True)
+class Reader:
+    """One read-only snapshot of a whole database, on a connection of the inspector's own."""
+
+    kind: Literal["sqlite", "postgres"]
+    rows: Callable[[str], list[dict[str, Any]]]
+
+
+@contextmanager
+def reading(target: str | Path) -> Iterator[Reader]:
+    """Never through the store under test: its sessions, pools and readers are the subject."""
+    if str(target).startswith(("postgresql://", "postgres://")):
+        import psycopg
+        from psycopg import IsolationLevel
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(str(target), row_factory=dict_row) as remote:
+            remote.isolation_level = IsolationLevel.REPEATABLE_READ
+            remote.read_only = True
+            yield Reader("postgres", lambda sql: remote.execute(sql.encode()).fetchall())
+            remote.rollback()
+        return
+    uri = Path(target).absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as local:
+        local.row_factory = sqlite3.Row
+        local.execute("BEGIN")  # one snapshot of the catalog and of every row
+        yield Reader("sqlite", lambda sql: [dict(row) for row in local.execute(sql)])
+
+
+# Anything that can hold rows, a view and a foreign table included: one that no store declares
+# is unclassified. A column under a type of its own keeps that type's name, which matches none.
+_POSTGRES_FIELDS = """
+SELECT c.relname AS "table", a.attname AS "column", a.attidentity <> '' AS counted,
+       format_type(a.atttypid, a.atttypmod) AS kind
+FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'm', 'v', 'f')
+  AND a.attnum > 0 AND NOT a.attisdropped
+"""
+_SQLITE_FIELDS = """
+SELECT t.name AS "table", c.name AS "column", c.type AS kind, 0 AS counted
+FROM sqlite_master t JOIN pragma_table_xinfo(t.name) c
+WHERE t.type IN ('table', 'view') AND t.name NOT GLOB 'sqlite_*'
+"""
+
+
+def fields(reader: Reader) -> Catalog:
+    """Every physical column, as the inventory names its type, generated and hidden included."""
+    found: Catalog = {}
+    rows = reader.rows(_POSTGRES_FIELDS if reader.kind == "postgres" else _SQLITE_FIELDS)
+    for row in rows:
+        kind = row["kind"]
+        if reader.kind == "postgres":
+            kind = data_inventory.TYPES.get(kind, kind)
+            # SQLite's INTEGER PRIMARY KEY is also a signed 64-bit sequence.
+            if row["counted"] and (row["table"], row["column"]) in (
+                ("audit_events", "seq"),
+                ("hub_events", "seq"),
+            ):
+                kind = "INTEGER"
+        found[row["table"], row["column"]] = kind
+    for table, key, store in (("settings", "name", "engine"), ("hub_meta", "key", "registry")):
+        if (table, key) in found:
+            metadata = {
+                row["name"]: row["value"]
+                for row in reader.rows(
+                    f"SELECT {key} AS name, value FROM {table} WHERE {key} IN ('schema', 'layout')"
                 )
-                if metadata.get("schema") != LAYOUTS[store] or metadata.get("layout", "0") != "0":
-                    raise ValueError(f"unreviewed layout in {table}")
-    return fields
+            }
+            if metadata.get("schema") != LAYOUTS[store] or metadata.get("layout", "0") != "0":
+                raise ValueError(f"unreviewed layout in {table}")
+    return found
+
+
+def catalog(target: str | Path) -> Catalog:
+    """Fresh real stores, closed by the caller. Include generated and hidden columns."""
+    with reading(target) as reader:
+        return fields(reader)
 
 
 def compare(rules: dict[Key, Rule], stores: tuple[str, ...], actual: Catalog) -> None:

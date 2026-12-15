@@ -26,9 +26,8 @@ from tests.test_improvement_sources import ORG_A, ORG_B
 
 
 @pytest.mark.parametrize("mapped", [True, False], ids=["fhir-text", "nested-json"])
-def test_covered_attachment(tmp_path: Path, mapped: bool) -> None:
+def test_covered_attachment(db_target: str, mapped: bool) -> None:
     """The chart mapper stores text. A direct JSON input can keep the original attachment."""
-    path = tmp_path / "chart.sqlite"
     marker = "synthetic-céramique-91"
     text = unicodedata.normalize("NFD", marker)
     content = text if mapped else json.dumps({"items": [{"description": text}]})
@@ -37,14 +36,14 @@ def test_covered_attachment(tmp_path: Path, mapped: bool) -> None:
     marks = {"decoded": marker, "encoded": encoded}
 
     def check(current: AuditStore) -> None:
-        assert not inspect_store(path, current.phi, marks)
+        assert not inspect_store(db_target, current.phi, marks)
         with current._db.snapshot() as db:
             assert not db.all("SELECT decision_id, ciphertext FROM decision_inputs")
         read = current.get(case.id, reader="reviewer")
         assert read and read["record"]["input"] is None and read["record"]["input_hash"] == digest
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as store, tenancy.acting_for(ORG_A):
         decide = Decision(load_agent(CHART_DIR), store=store)
         if mapped:
             doc = {
@@ -75,13 +74,13 @@ def test_covered_attachment(tmp_path: Path, mapped: bool) -> None:
         expected = {"decoded": ["decision_inputs.ciphertext"]}
         if not mapped:
             expected["encoded"] = ["decision_inputs.ciphertext"]
-        assert inspect_store(path, store.phi, marks) == expected
+        assert inspect_store(db_target, store.phi, marks) == expected
         with tenancy.acting_for(ORG_B):
             assert store.get(case.id, reader="reviewer") is None
         erased = store.erase_input(case.id, erased_by="operator", reason="request")
         assert erased["input"] and not erased["still_in_chain"]
         check(store)
-    with encrypted_store(path) as reopened, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as reopened, tenancy.acting_for(ORG_A):
         check(reopened)
 
 
@@ -122,9 +121,8 @@ REVIEW = "[review] synthetic-lilas-31"
 
 
 @pytest.mark.parametrize("mode", ["hash", "encrypt", "off"])
-def test_covered_hash_outputs(tmp_path: Path, mode: str) -> None:
+def test_covered_hash_outputs(tmp_path: Path, db_target: str, mode: str) -> None:
     """Deployment hash and agent hash both omit drafts. Only the former refuses human notes."""
-    path = tmp_path / "hash.sqlite"
     policy = drafts.MODES[mode]
     rating = "synthetic-apricot-18"
     markers = {**MARKS, "review": REVIEW, "feedback": rating}
@@ -137,10 +135,10 @@ def test_covered_hash_outputs(tmp_path: Path, mode: str) -> None:
         assert all(
             a["arguments_status"] == "not_kept" and a["arguments"] is None for a in shown["actions"]
         )
-        assert not inspect_store(path, policy, markers)
+        assert not inspect_store(db_target, policy, markers)
         assert current.verify(notes=True)["ok"]
 
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         folder = drafts.writing(tmp_path, store_input="full" if mode == "hash" else "hash")
         case = drafts.held(store, folder)(message(drafts.LETTER))
         assert (
@@ -152,7 +150,7 @@ def test_covered_hash_outputs(tmp_path: Path, mode: str) -> None:
             store, case.id, "action.proposed"
         )
         assert len(held) == 5 and all(e["payload"]["note_ref"] is None for e in held)
-        assert not inspect_store(path, policy, markers)
+        assert not inspect_store(db_target, policy, markers)
         if mode == "hash":
             with pytest.raises(NoteError, match="keeps no free text"):
                 store.resolve_review(
@@ -167,20 +165,19 @@ def test_covered_hash_outputs(tmp_path: Path, mode: str) -> None:
                 case.id, reviewer="reviewer", final_label="refill", texts=VERDICTS, note=REVIEW
             )
             store.record_feedback(case.id, rating="up", note=rating)
-            assert inspect_store(path, policy, markers) == {
+            assert inspect_store(db_target, policy, markers) == {
                 "review": ["notes.sealed"],
                 "feedback": ["notes.sealed"],
             }
             gone = store.erase_input(case.id, erased_by="operator", reason="request")
             assert not gone["input"] and len(gone["notes"]) == 2
         check(store)
-    with AuditStore(path, phi=policy) as reopened:
+    with AuditStore(db_target, phi=policy) as reopened:
         check(reopened)
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_retained_verdict(tmp_path: Path, mode: str) -> None:
-    path = tmp_path / "verdict.sqlite"
+def test_retained_verdict(tmp_path: Path, db_target: str, mode: str) -> None:
     policy = drafts.MODES[mode]
     expected = {name: ["notes.sealed"] for name in MARKS}
 
@@ -191,28 +188,27 @@ def test_retained_verdict(tmp_path: Path, mode: str) -> None:
         (action,) = [a for a in shown["actions"] if a["name"] == "send_reply"]
         assert action["arguments"] == {"message": f"{drafts.ARGUMENT} Received."}
         assert action["disposition"] == ("held" if "held" in states.values() else "denied")
-        assert inspect_store(path, policy, MARKS) == expected
+        assert inspect_store(db_target, policy, MARKS) == expected
         assert _refs(current, case.id) == refs
         assert current.verify(notes=True)["ok"]
 
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         case = drafts.held(store, drafts.writing(tmp_path))(message(drafts.LETTER))
         refs = _refs(store, case.id)
         assert len(refs) == 5
         check(store, dict.fromkeys(OUTPUTS, "held"))
         store.resolve_review(case.id, final_label="refill", reviewer="reviewer", texts=VERDICTS)
         check(store, OUTPUTS)
-    with AuditStore(path, phi=policy) as reopened:
+    with AuditStore(db_target, phi=policy) as reopened:
         check(reopened, OUTPUTS)
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_covered_held_erasure(tmp_path: Path, mode: str) -> None:
-    path = tmp_path / "erased.sqlite"
+def test_covered_held_erasure(tmp_path: Path, db_target: str, mode: str) -> None:
     policy = drafts.MODES[mode]
 
     def check(current: AuditStore) -> None:
-        assert not inspect_store(path, policy, markers)
+        assert not inspect_store(db_target, policy, markers)
         assert _refs(current, case.id) == refs
         shown = drafts.shown(current, case.id, reader="reviewer")
         assert shown["record"]["input"] == (message(drafts.LETTER) if mode == "off" else None)
@@ -231,7 +227,7 @@ def test_covered_held_erasure(tmp_path: Path, mode: str) -> None:
         verified = current.verify(notes=True)
         assert verified["ok"] and verified["notes"] == {"checked": 0, "erased": 6, "unchecked": 0}
 
-    with AuditStore(path, phi=policy) as store:
+    with AuditStore(db_target, phi=policy) as store:
         case = drafts.held(store, drafts.writing(tmp_path))(message(drafts.LETTER))
         store.resolve_review(
             case.id, final_label="refill", reviewer="reviewer", texts=VERDICTS, note=REVIEW
@@ -241,7 +237,7 @@ def test_covered_held_erasure(tmp_path: Path, mode: str) -> None:
         assert len(salts) == 6
         markers = {**MARKS, "review": REVIEW, **salts}
         expected = {key: ["notes.sealed"] for key in markers}
-        assert inspect_store(path, policy, markers) == expected
+        assert inspect_store(db_target, policy, markers) == expected
         (reply,) = [
             e["payload"]["note_ref"]["id"]
             for e in drafts.of(store, case.id, "output.held")
@@ -249,18 +245,17 @@ def test_covered_held_erasure(tmp_path: Path, mode: str) -> None:
         ]
         store.erase_note(reply, erased_by="first", reason="request")
         del expected["draft"], expected[reply]
-        assert inspect_store(path, policy, markers) == expected
+        assert inspect_store(db_target, policy, markers) == expected
         erased = store.erase_input(case.id, erased_by="second", reason="request")
         assert erased["still_in_chain"] == (mode == "off")
         assert set(erased["notes"]) == refs.keys() - {reply}
         check(store)
-    with AuditStore(path, phi=policy) as reopened:
+    with AuditStore(db_target, phi=policy) as reopened:
         check(reopened)
 
 
-def test_retained_feedback(tmp_path: Path, triage_agent: Agent) -> None:
+def test_retained_feedback(db_target: str, triage_agent: Agent) -> None:
     """Supersession changes a projection. Only erasure removes the two bodies and salts."""
-    path = tmp_path / "ratings.sqlite"
     reporter = "synthetic-rater-51"
     reviewer = "synthetic-reviewer-68"
     first, second = "synthetic-first-52", "synthetic-replacement-81"
@@ -310,13 +305,13 @@ def test_retained_feedback(tmp_path: Path, triage_agent: Agent) -> None:
 
     def erased(current: AuditStore) -> None:
         history(current)
-        assert inspect_store(path, current.phi, markers) == attributed
+        assert inspect_store(db_target, current.phi, markers) == attributed
         (shown,) = current.feedback(reader="reader")
         assert shown["id"] == new["id"] and shown["expected"] == FRONT_DESK
         assert shown["note_status"] == "erased" and shown["note"] is None
         assert feedback_dataset(current, agent_id=triage_agent.id, reader="reader") == ([], 1)
 
-    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as store, tenancy.acting_for(ORG_A):
         case = Decision(triage_agent, store=store)(message(AUTO_REFILL))
         review = store.resolve_review(case.id, final_label="nurse", reviewer=reviewer, note=REVIEW)
         old = store.record_feedback(case.id, rating="up", reporter=reporter, note=first)
@@ -344,24 +339,23 @@ def test_retained_feedback(tmp_path: Path, triage_agent: Agent) -> None:
             "reporter": ["audit_events.payload"] * 2 + ["feedback.reporter"] * 2,
             "reviewer": ["audit_events.payload", "decisions.reviewer"],
         }
-        assert inspect_store(path, store.phi, markers) == {
+        assert inspect_store(db_target, store.phi, markers) == {
             **attributed,
             **{key: ["notes.sealed"] for key in bodies},
         }
-    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as store, tenancy.acting_for(ORG_A):
         history(store)
         shown = drafts.shown(store, case.id, reader="reader")
         assert [e["note"] for e in shown["events"] if e.get("note")] == [REVIEW, first, second]
         removed = store.erase_input(case.id, erased_by="operator", reason="request")
         assert removed["input"] and set(removed["notes"]) == refs.keys()
         erased(store)
-    with encrypted_store(path) as reopened, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as reopened, tenancy.acting_for(ORG_A):
         erased(reopened)
 
 
-def test_retained_governance(tmp_path: Path) -> None:
+def test_retained_governance(db_target: str) -> None:
     """Use the serving decision's actual approval and hold readers, with no server or registry."""
-    path = tmp_path / "history.sqlite"
     marks = {
         "hold": "synthetic hold reason sepia",
         "minutes": "synthetic approval minutes azure",
@@ -386,10 +380,10 @@ def test_retained_governance(tmp_path: Path) -> None:
             assert db.all("SELECT record FROM decisions WHERE id = ?", (case.id,)) == [original]
         assert current.approvals()[0]["reference"] == marks["minutes"]
         assert current.registry_approvals()[0]["reference"] == marks["local"]
-        assert inspect_store(path, current.phi, marks) == expected
+        assert inspect_store(db_target, current.phi, marks) == expected
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as store, tenancy.acting_for(ORG_A):
         serving = start_serving(
             store=store,
             agents_paths=[CLINICAL_DIR],
@@ -436,11 +430,11 @@ def test_retained_governance(tmp_path: Path) -> None:
         with store._db.snapshot() as db:
             (original,) = db.all("SELECT record FROM decisions WHERE id = ?", (case.id,))
         assert lifetime.parse(original["record"])["governance"]["reference"] == marks["minutes"]
-        assert inspect_store(path, store.phi, marks) == expected
+        assert inspect_store(db_target, store.phi, marks) == expected
         assert store.lift_hold(hold["id"], lifted_by="operator", org=ORG_A)
         assert store.revoke_approval(risk["id"], revoked_by="operator")
         assert store.revoke_registry_approval(approval["id"], revoked_by="operator")
         assert store.erase_input(case.id, erased_by="operator", reason="request")["input"]
         check(store)
-    with encrypted_store(path) as reopened, tenancy.acting_for(ORG_A):
+    with encrypted_store(db_target) as reopened, tenancy.acting_for(ORG_A):
         check(reopened)

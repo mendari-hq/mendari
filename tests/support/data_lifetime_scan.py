@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read-only canary checks for small synthetic SQLite fixtures, never an erasure certificate."""
+"""Read-only canary checks for small synthetic fixtures, never an erasure certificate."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import math
-import sqlite3
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from mendari.core import actions
+from mendari.core import actions, session_seal
+from mendari.core.audit._schema import SEALED_KINDS
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError
 from mendari.evals.ledger import Ledger
@@ -57,15 +57,17 @@ def _archive(data: bytes) -> dict[str, Any]:
     return {name: _decoded(value.decode()) for name, value in members.items()}
 
 
-def _uploads(db: sqlite3.Connection) -> Iterable[Any]:
-    """A compressed member or even one UTF-8 character may span multiple parts."""
+def uploads(
+    parents: Iterable[Mapping[str, Any]], children: Iterable[Mapping[str, Any]]
+) -> Iterable[Any]:
+    """Each upload assembled from its parts: a compressed member, or even one UTF-8 character,
+    may span several."""
     parts: dict[str, list[tuple[int, bytes]]] = defaultdict(list)
-    for upload, index, data in db.execute(
-        "SELECT upload_id, n, data FROM store_upload_parts ORDER BY upload_id, n"
-    ):
-        parts[upload].append((index, data))
-    for upload, size, digest in db.execute("SELECT id, size, sha256 FROM store_uploads"):
-        ordered = parts.pop(upload, [])
+    for part in children:
+        parts[part["upload_id"]].append((part["n"], part["data"]))
+    for parent in parents:
+        size, digest = parent["size"], parent["sha256"]
+        ordered = sorted(parts.pop(parent["id"], []))
         if (
             not ordered
             or size > _CELL
@@ -156,8 +158,17 @@ def _valid_salt(value: Any) -> bool:
     return isinstance(value, str) and len(base64.b64decode(value, validate=True)) == 32
 
 
-def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
+def _open(
+    field: str, row: Mapping[str, Any], phi: PhiPolicy, value: Any, secrets: Mapping[str, str]
+) -> Any:
     """Use stored format indicators, never infer absence from the current deployment mode."""
+    if field == "smart_sessions.data" and row["kind"] in SEALED_KINDS:
+        key = row["key_sha256"]
+        return json.dumps(
+            session_seal.unseal(
+                lifetime.parse(value), secret=secrets[key], kind=row["kind"], row_key=key
+            )
+        )
     if field == "decision_inputs.ciphertext":
         return phi.decrypt(row["decision_id"], value)
     if field == "decision_inputs.details":
@@ -233,7 +244,7 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     return value
 
 
-def _check_erasure(table: str, row: sqlite3.Row) -> None:
+def _check_erasure(table: str, row: Mapping[str, Any]) -> None:
     """Check nullable bodies before skipping SQL NULL. Verification checks the chain separately."""
     column = "sealed" if table == "notes" else "body"
     stamps = ("erased_at", "erased_by") if table == "notes" else ("erased_at",)
@@ -264,23 +275,86 @@ def check_document(rule: lifetime.Rule, field: str, variant: str, document: Any)
         raise ValueError(f"unclassified event or nested path in {field}")
 
 
-def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dict[str, list[str]]:
-    """Inspect every non-null logical cell, including surviving seals, without a service read."""
+def opened(
+    rules: Mapping[lifetime.Key, lifetime.Rule],
+    table: str,
+    column: str,
+    row: Mapping[str, Any],
+    phi: PhiPolicy,
+    secrets: Mapping[str, str],
+) -> Any:
+    """One non-null cell as its reader sees it, checked against its rule. `row` holds the
+    columns that say how the cell is stored."""
+    field = f"{table}.{column}"
+    rule = rules.get((table, column))
+    if rule is None:
+        raise ValueError(f"unclassified column {field}")
+    value = row[column]
+    try:
+        if isinstance(value, str | bytes) and len(value) > _CELL:
+            raise ValueError
+        if rule.check == "number" and not isinstance(value, int | float):
+            raise ValueError
+        found = _open(field, row, phi, value, secrets)
+        if rule.encoding == "JSON":
+            found = lifetime.parse(found)
+        if rule.paths:
+            kind = row["event"] if field in lifetime.EVENTS.values() else "document"
+            check_document(rule, field, kind, found)
+    except (ValueError, TypeError, KeyError, RecursionError, MendariError, session_seal.SealError):
+        raise ValueError(f"unreadable or unclassified content in {field}") from None
+    return found
+
+
+def check_key(
+    rules: dict[lifetime.Key, lifetime.Rule],
+    table: str,
+    row: Mapping[str, Any],
+    secrets: Mapping[str, str],
+) -> None:
+    """A row whose kind or name says what its value is: a known one, and one that opens here."""
+    case = lifetime.variant(rules, table, row[_TAGS[table]])
+    if case == "log.archive.{sha}.{sha}" or (
+        case in SEALED_KINDS and table == "smart_sessions" and row["key_sha256"] not in secrets
+    ):
+        raise ValueError(f"unreadable fixture envelope in {table}")
+
+
+_TAGS = {"settings": "name", "hub_meta": "key", "smart_sessions": "kind"}
+
+
+def inspect_store(
+    target: str | Path,
+    phi: PhiPolicy,
+    markers: Mapping[str, str],
+    *,
+    secrets: Mapping[str, str] | None = None,
+) -> dict[str, list[str]]:
+    """Inspect every non-null logical cell, including surviving seals, without a service read.
+
+    `secrets` gives the cookie that opens a sealed session row, by the row's `key_sha256`. A
+    sealed row without one stops the inspection: it is never reported as clear."""
     rules = lifetime.checked(lifetime.read())
-    catalog = lifetime.catalog(path)
-    stores = tuple(
-        s for s, t in (("engine", "settings"), ("registry", "hub_meta")) if (t, "value") in catalog
-    )
-    lifetime.compare(rules, stores, catalog)
+    secrets = secrets or {}
     cells: dict[str, list[Any]] = defaultdict(list)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
+    with lifetime.reading(target) as reader:
+        catalog = lifetime.fields(reader)
+        stores = tuple(
+            s
+            for s, t in (("engine", "settings"), ("registry", "hub_meta"))
+            if (t, "value") in catalog
+        )
+        lifetime.compare(rules, stores, catalog)
         if "engine" in stores:
-            cells["store_upload_parts.data"].extend(_uploads(db))
+            cells["store_upload_parts.data"].extend(
+                uploads(
+                    reader.rows("SELECT id, size, sha256 FROM store_uploads"),
+                    reader.rows("SELECT upload_id, n, data FROM store_upload_parts"),
+                )
+            )
         for table in sorted({t for t, _ in catalog}):
             # Table names already matched the closed inventory and pin above.
-            for row in db.execute(f'SELECT * FROM "{table}"'):
+            for row in reader.rows(f'SELECT * FROM "{table}"'):
                 if table in {"notes", "written_items"}:
                     _check_erasure(table, row)
                 if table == "written_assignments" and (
@@ -288,30 +362,13 @@ def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dic
                     or (row["grades"] is not None and row["ended_at"] is None)
                 ):
                     raise ValueError("unreadable submission in written_assignments.grades")
-                if table in {"settings", "hub_meta", "smart_sessions"}:
-                    tag = {"settings": "name", "hub_meta": "key", "smart_sessions": "kind"}[table]
-                    case = lifetime.variant(rules, table, row[tag])
-                    if case in {"pending", "member", "session", "log.archive.{sha}.{sha}"}:
-                        raise ValueError(f"unreadable fixture envelope in {table}")
-                for column, value in dict(row).items():
-                    if value is None:
+                if table in _TAGS:
+                    check_key(rules, table, row, secrets)
+                for column, value in row.items():
+                    # An upload's parts are inspected above as one body, once per upload.
+                    if value is None or (table, column) == ("store_upload_parts", "data"):
                         continue
-                    field = f"{table}.{column}"
-                    if field == "store_upload_parts.data":
-                        continue  # Inspected above as an assembled body, once per upload.
-                    rule = rules[table, column]
-                    try:
-                        if isinstance(value, str | bytes) and len(value) > _CELL:
-                            raise ValueError
-                        if rule.check == "number" and not isinstance(value, int | float):
-                            raise ValueError
-                        opened = _open(field, row, phi, value)
-                        if rule.encoding == "JSON":
-                            opened = lifetime.parse(opened)
-                        if rule.paths:
-                            kind = row["event"] if field in lifetime.EVENTS.values() else "document"
-                            check_document(rule, field, kind, opened)
-                    except (ValueError, TypeError, RecursionError, MendariError):
-                        raise ValueError(f"unreadable or unclassified content in {field}") from None
-                    cells[field].append(opened)
+                    cells[f"{table}.{column}"].append(
+                        opened(rules, table, column, row, phi, secrets)
+                    )
     return locations(cells, markers)

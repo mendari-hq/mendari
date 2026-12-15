@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,13 +23,12 @@ from tests.support import data_lifetime as lifetime
     ],
 )
 def test_each_catalog_matches_the_inventory_in_both_directions(
-    tmp_path: Path, order: tuple[str, ...], tables: int, fields: int
+    db_target: str, order: tuple[str, ...], tables: int, fields: int
 ) -> None:
-    path = tmp_path / "fresh.sqlite"
     for name in order:
-        with AuditStore(path) if name == "engine" else RegistryStore(str(path)):
+        with AuditStore(db_target) if name == "engine" else RegistryStore(db_target):
             pass
-    actual = lifetime.catalog(path)
+    actual = lifetime.catalog(db_target)
     assert len(actual) == fields
     assert len({table for table, column in actual}) == tables
     rules = lifetime.checked(lifetime.read())
@@ -54,11 +52,10 @@ def test_each_catalog_matches_the_inventory_in_both_directions(
         }
 
 
-def test_a_new_column_fails_even_if_the_writer_pin_did_not_change(tmp_path: Path) -> None:
-    path = tmp_path / "fresh.sqlite"
-    with AuditStore(path):
+def test_a_new_column_fails_even_if_the_writer_pin_did_not_change(db_target: str) -> None:
+    with AuditStore(db_target):
         pass
-    actual = lifetime.catalog(path)
+    actual = lifetime.catalog(db_target)
     rules = lifetime.checked(lifetime.read())
     lifetime.compare(rules, ("engine",), actual)
     # Mutate only the observed catalog. No production DDL or writer pin is changed.

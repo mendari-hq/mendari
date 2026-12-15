@@ -65,9 +65,8 @@ def _record(store: AuditStore, agent: Agent, keep: Literal["full", "hash"] = "fu
     return result.id
 
 
-def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
-    path = tmp_path / "request.sqlite"
-    with encrypted_store(path) as store:
+def test_covered_source(db_target: str, triage_agent: Agent) -> None:
+    with encrypted_store(db_target) as store:
         with tenancy.acting_for(ORG_B):
             other = Decision(triage_agent, store=store)(message(CONTROL))
         with tenancy.acting_for(ORG_A):
@@ -81,7 +80,7 @@ def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
             assert EVIDENCE in json.dumps(shown["record"]["answers"])
             assert {e["note"] for e in shown["events"] if e.get("note")} == {REVIEW, RATING}
             assert store.verify(notes=True)["notes"] == {"checked": 2, "erased": 0, "unchecked": 0}
-        before = inspect_store(path, store.phi, MARKERS)
+        before = inspect_store(db_target, store.phi, MARKERS)
         assert before == {
             "input": ["decision_inputs.ciphertext"],
             "evidence": ["decision_inputs.details"],
@@ -92,19 +91,21 @@ def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
         with tenancy.acting_for(ORG_A):
             store.erase_note(rating["note_ref"]["id"], erased_by="operator", reason="request")
             interim = {name: fields for name, fields in before.items() if name != "rating"}
-            assert inspect_store(path, store.phi, MARKERS) == interim
-    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
-        assert inspect_store(path, store.phi, MARKERS) == interim
+            assert inspect_store(db_target, store.phi, MARKERS) == interim
+    with encrypted_store(db_target) as store, tenancy.acting_for(ORG_A):
+        assert inspect_store(db_target, store.phi, MARKERS) == interim
         assert store.verify(notes=True)["notes"] == {"checked": 1, "erased": 1, "unchecked": 0}
         erased = store.erase_input(case, erased_by="operator", reason="request")
         assert erased["input"] and not erased["still_in_chain"]
         assert erased["notes"] == [review["note_ref"]["id"]]
-        assert inspect_store(path, store.phi, MARKERS) == {"other": ["decision_inputs.ciphertext"]}
+        assert inspect_store(db_target, store.phi, MARKERS) == {
+            "other": ["decision_inputs.ciphertext"]
+        }
         with pytest.raises(NoteError, match="keeps no input or note"):
             store.erase_input(case, erased_by="operator", reason="request")
 
-    with encrypted_store(path) as reopened:
-        assert inspect_store(path, reopened.phi, MARKERS) == {
+    with encrypted_store(db_target) as reopened:
+        assert inspect_store(db_target, reopened.phi, MARKERS) == {
             "other": ["decision_inputs.ciphertext"]
         }
         with tenancy.acting_for(ORG_A):
@@ -128,16 +129,15 @@ def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
 
 @pytest.mark.parametrize("source", ["command", "schedule"])
 def test_covered_cutoff(
-    tmp_path: Path, triage_agent: Agent, source: Literal["command", "schedule"]
+    db_target: str, triage_agent: Agent, source: Literal["command", "schedule"]
 ) -> None:
-    path = tmp_path / "cutoff.sqlite"
     cutoff = datetime(2026, 10, 8, 13, 50, 0, 123000, UTC)
     tick = timedelta(milliseconds=1)
     now = cutoff - tick
     markers = {"before": INPUT, "equal": EVIDENCE, "after": CONTROL, "newer": REVIEW}
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
-        encrypted_store(path) as store,
+        encrypted_store(db_target) as store,
     ):
         decide = Decision(triage_agent, store=store)
         first = decide(message(INPUT))
@@ -152,32 +152,31 @@ def test_covered_cutoff(
             "after": ["decision_inputs.ciphertext"],
             "newer": ["notes.sealed"],
         }
-        assert inspect_store(path, store.phi, markers) == expected
+        assert inspect_store(db_target, store.phi, markers) == expected
         now = cutoff + timedelta(days=1)
         result = store.purge(1, source=source)
         assert (result["inputs"], result["notes"], result["source"]) == (1, 0, source)
         del expected["before"]
         # A newer note has its own clock. This assertion deliberately counts the survivor.
-        assert inspect_store(path, store.phi, markers) == expected
+        assert inspect_store(db_target, store.phi, markers) == expected
         assert store.purge(1, source=source)["inputs"] == 0
         now += 2 * tick
         result = store.purge(1, source=source)
         assert (result["inputs"], result["notes"]) == (2, 1)
-        assert not inspect_store(path, store.phi, markers)
+        assert not inspect_store(db_target, store.phi, markers)
         assert store.verify(notes=True)["ok"]
-    with encrypted_store(path) as reopened:
-        assert not inspect_store(path, reopened.phi, markers)
+    with encrypted_store(db_target) as reopened:
+        assert not inspect_store(db_target, reopened.phi, markers)
         assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("deployment", ["hash", "encrypt", "off"])
-def test_covered_omission(tmp_path: Path, triage_agent: Agent, deployment: str) -> None:
-    path = tmp_path / "hash.sqlite"
+def test_covered_omission(db_target: str, triage_agent: Agent, deployment: str) -> None:
     policies = {"hash": PhiPolicy("hash", hash_key=INPUT_HASH_KEY), "off": PhiPolicy()}
     with (
-        encrypted_store(path)
+        encrypted_store(db_target)
         if deployment == "encrypt"
-        else AuditStore(path, phi=policies[deployment])
+        else AuditStore(db_target, phi=policies[deployment])
     ) as store:
         case = _record(store, triage_agent, keep="full" if deployment == "hash" else "hash")
         if deployment == "hash":
@@ -187,36 +186,34 @@ def test_covered_omission(tmp_path: Path, triage_agent: Agent, deployment: str) 
         assert row is not None and row["record"]["input_hash"] and row["record"]["input"] is None
         with store._db.snapshot() as db:
             assert not db.all("SELECT * FROM decision_inputs")
-        assert not inspect_store(path, store.phi, MARKERS)
+        assert not inspect_store(db_target, store.phi, MARKERS)
         assert store.verify(notes=True)["ok"]
-    with AuditStore(path, phi=store.phi) as reopened:
-        assert not inspect_store(path, reopened.phi, MARKERS)
+    with AuditStore(db_target, phi=store.phi) as reopened:
+        assert not inspect_store(db_target, reopened.phi, MARKERS)
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> None:
-    path = tmp_path / "off.sqlite"
-    with AuditStore(path, phi=PhiPolicy()) as store:
+def test_unsupported_immutable_input(db_target: str, triage_agent: Agent) -> None:
+    with AuditStore(db_target, phi=PhiPolicy()) as store:
         case = _record(store, triage_agent)
         expected = {"input": ["decisions.record"], "evidence": ["decisions.record"]}
-        assert inspect_store(path, store.phi, MARKERS) == expected
+        assert inspect_store(db_target, store.phi, MARKERS) == expected
         with pytest.raises(NoteError, match="chained record holds its input and evidence"):
             store.erase_input(case, erased_by="operator", reason="request")
-        assert inspect_store(path, store.phi, MARKERS) == expected
+        assert inspect_store(db_target, store.phi, MARKERS) == expected
         assert store.verify(notes=True)["ok"]
-    with AuditStore(path, phi=PhiPolicy()) as reopened:
-        assert inspect_store(path, reopened.phi, MARKERS) == expected
+    with AuditStore(db_target, phi=PhiPolicy()) as reopened:
+        assert inspect_store(db_target, reopened.phi, MARKERS) == expected
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
-    path = tmp_path / "legacy.sqlite"
-    with AuditStore(path, phi=PhiPolicy()) as store:
+def test_retained_legacy(db_target: str, triage_agent: Agent) -> None:
+    with AuditStore(db_target, phi=PhiPolicy()) as store:
         case = _record(store, triage_agent)
         store.resolve_review(case, reviewer="reviewer", final_label="nurse", note=REVIEW)
         with store._db.snapshot() as db:
             original = db.one("SELECT record FROM decisions WHERE id = ?", (case,))
-        assert inspect_store(path, store.phi, MARKERS) == {
+        assert inspect_store(db_target, store.phi, MARKERS) == {
             "input": ["decisions.record"],
             "evidence": ["decisions.record"],
             "review": ["notes.sealed"],
@@ -224,8 +221,8 @@ def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
         erased = store.erase_input(case, erased_by="operator", reason="request")
         assert erased["still_in_chain"] and not erased["input"] and len(erased["notes"]) == 1
         assert store.purge(0, source="command")["inputs"] == 0
-    with encrypted_store(path) as reopened:
-        assert inspect_store(path, reopened.phi, MARKERS) == {
+    with encrypted_store(db_target) as reopened:
+        assert inspect_store(db_target, reopened.phi, MARKERS) == {
             "input": ["decisions.record"],
             "evidence": ["decisions.record"],
         }
@@ -234,14 +231,13 @@ def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_improvement(tmp_path: Path, triage_agent: Agent) -> None:
-    path = tmp_path / "improvement.sqlite"
+def test_retained_improvement(tmp_path: Path, db_target: str, triage_agent: Agent) -> None:
     markers = {
         "gone": f"hello? {MARKER} {ORG_A}",
         "sibling": f"an appointment {MARKER} {ORG_A}",
         "other": f"hello? {MARKER} {ORG_B}",
     }
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         mine = reviewed(store, tmp_path, triage_agent)
         other = reviewed(store, tmp_path, triage_agent, ORG_B)
         made, control = mine.add(), other.add()
@@ -251,7 +247,7 @@ def test_retained_improvement(tmp_path: Path, triage_agent: Agent) -> None:
         job = jobs.create(ORG_A, by="author", digest=mine.digest, dataset={"id": dataset})
         assert job["state"] == "queued"
         before = {name: ["decision_inputs.ciphertext", "store_datasets.data"] for name in markers}
-        assert inspect_store(path, store.phi, markers) == before
+        assert inspect_store(db_target, store.phi, markers) == before
         removed = next(
             row["id"] for row in mine.records if row["input"] == message(markers["gone"])
         )
@@ -269,7 +265,7 @@ def test_retained_improvement(tmp_path: Path, triage_agent: Agent) -> None:
         assert state["state"] == "failed" and state["done"] == 0 and not state["report_id"]
         assert store.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         agents = AgentStore(reopened, scratch=tmp_path / "reopened")
         with pytest.raises(StoreError) as denied:
             agents.dataset_records(ORG_A, dataset)
@@ -282,17 +278,16 @@ def test_retained_improvement(tmp_path: Path, triage_agent: Agent) -> None:
             assert not db.all("SELECT * FROM eval_reports")
         body = reopened.phi.open("dataset", row["data"], dataset)[0]
         assert [json.loads(line) for line in body.splitlines()] == mine.records
-        assert inspect_store(path, reopened.phi, markers) == {
+        assert inspect_store(db_target, reopened.phi, markers) == {
             **before,
             "gone": ["store_datasets.data"],
         }
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
+def test_retained_proposal(tmp_path: Path, db_target: str, triage_agent: Agent) -> None:
     """Accept while both sources are live. Check the case id separately from the input."""
-    path = tmp_path / "accepted.sqlite"
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         mine = reviewed(store, tmp_path, triage_agent)
         dataset = mine.add()["id"]
         case = mine.records[0]["id"]
@@ -307,7 +302,7 @@ def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
         with tenancy.acting_for(ORG_A):
             assert store.erase_input(case, erased_by="operator", reason="request")["input"]
 
-    with encrypted_store(path) as reopened:
+    with encrypted_store(db_target) as reopened:
         agents = AgentStore(reopened, scratch=tmp_path / "reopened")
         with refused():
             agents.dataset_bytes(ORG_A, dataset)
@@ -339,7 +334,9 @@ def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
         assert (
             row["sealed"] and reopened.phi.open("dataset", row["data"], dataset)[0].encode() == raw
         )
-        hits = inspect_store(path, reopened.phi, {"case": case, "text": text, "dataset": dataset})
+        hits = inspect_store(
+            db_target, reopened.phi, {"case": case, "text": text, "dataset": dataset}
+        )
         assert hits["dataset"].count("audit_events.decision_id") == 2
         assert hits["dataset"].count("audit_events.payload") == 2
         assert {"store_datasets.id", "store_proposals.dataset_id"} <= set(hits["dataset"])
@@ -350,10 +347,9 @@ def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_registry(tmp_path: Path) -> None:
-    path = tmp_path / "shared.sqlite"
+def test_retained_registry(db_target: str) -> None:
     markers = {"display": "synthetic-cobalt-51", "note": "synthetic-coral-39"}
-    with RegistryStore(str(path)) as registry:
+    with RegistryStore(db_target) as registry:
         registry.claim("example-test", org=ORG_A, by="author", display_name=markers["display"])
         registry.decide_claim("example-test", by="operator", approve=False, note=markers["note"])
         assert registry.verify()["ok"]
@@ -361,18 +357,17 @@ def test_retained_registry(tmp_path: Path) -> None:
         "display": ["hub_namespaces.display_name"],
         "note": ["hub_claims.note", "hub_events.payload"],
     }
-    with encrypted_store(path) as engine:
-        assert inspect_store(path, engine.phi, markers) == expected
+    with encrypted_store(db_target) as engine:
+        assert inspect_store(db_target, engine.phi, markers) == expected
         engine.purge(0, source="command")
         assert engine.verify(notes=True)["ok"]
-    with RegistryStore(str(path)) as registry:
-        assert inspect_store(path, PhiPolicy(), markers) == expected
+    with RegistryStore(db_target) as registry:
+        assert inspect_store(db_target, PhiPolicy(), markers) == expected
         assert registry.verify()["ok"]
 
 
 @pytest.mark.parametrize("operation", ["close", "purge"])
-def test_covered_grading(tmp_path: Path, operation: str) -> None:
-    path = tmp_path / "grading.sqlite"
+def test_covered_grading(db_target: str, operation: str) -> None:
     agent = load_agent(ROOT / "tests/fixtures/mini-agents/written-mini")
     rubric = "reply_quality"
     first, second = "synthetic-refill-68", "synthetic-appointment-52"
@@ -390,10 +385,10 @@ def test_covered_grading(tmp_path: Path, operation: str) -> None:
         "reply1": run.items[0].text,
         "reply2": run.items[1].text,
     }
-    with encrypted_store(path) as store:
+    with encrypted_store(db_target) as store:
         rounds = WrittenStore(store)
         made = rounds.create_round(ORG_A, agent, rubric, run, sample=2, created_by="operator")
-        assert inspect_store(path, store.phi, markers) == {
+        assert inspect_store(db_target, store.phi, markers) == {
             name: ["written_items.body"] for name in markers
         }
         if operation == "close":
@@ -428,9 +423,9 @@ def test_covered_grading(tmp_path: Path, operation: str) -> None:
             rows = db.all("SELECT body, erased_at FROM written_items")
             assert len(rows) == 2 and all(r["body"] is None and r["erased_at"] for r in rows)
         assert store.verify(notes=True)["ok"]
-        assert not inspect_store(path, store.phi, markers)
-    with encrypted_store(path) as reopened:
-        assert not inspect_store(path, reopened.phi, markers)
+        assert not inspect_store(db_target, store.phi, markers)
+    with encrypted_store(db_target) as reopened:
+        assert not inspect_store(db_target, reopened.phi, markers)
         reopened_rounds = WrittenStore(reopened)
         assert reopened_rounds.progress(made["round"], org=ORG_A)["erased"] == 2
         (listed,) = reopened_rounds.rounds(ORG_A)
@@ -442,9 +437,8 @@ def test_covered_grading(tmp_path: Path, operation: str) -> None:
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_covered_limiter(tmp_path: Path) -> None:
-    path = tmp_path / "shared.sqlite"
-    with AuditStore(path) as engine, RegistryStore(str(path)) as registry:
+def test_covered_limiter(db_target: str) -> None:
+    with AuditStore(db_target) as engine, RegistryStore(db_target) as registry:
         for index, caller in enumerate((engine, registry)):
             assert caller.rate_take(f"synthetic-{index}", 10, 10, 100 + index) is None
         engine.rate_purge(109, batch=5)
@@ -460,13 +454,12 @@ def test_covered_limiter(tmp_path: Path) -> None:
             assert not db.all("SELECT * FROM rate_limits")
 
 
-def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
+def test_retained_younger_note(db_target: str, triage_agent: Agent) -> None:
     """A real second copy of the input, created two days later than the decision."""
-    path = tmp_path / "younger.sqlite"
     now = datetime(2026, 7, 10, 12, tzinfo=UTC)
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
-        encrypted_store(path) as store,
+        encrypted_store(db_target) as store,
     ):
         case = Decision(triage_agent, store=store)(message(INPUT))
         now += timedelta(days=2)
@@ -474,49 +467,50 @@ def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
         store.resolve_review(
             case.id, reviewer="reviewer", final_label="nurse", note=f"[Echo] {INPUT}"
         )
-        assert inspect_store(path, store.phi, MARKERS) == {
+        assert inspect_store(db_target, store.phi, MARKERS) == {
             "input": ["decision_inputs.ciphertext", "notes.sealed"]
         }
         result = store.purge(1, source="schedule")
         assert (result["inputs"], result["notes"]) == (1, 0)
-        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        assert inspect_store(db_target, store.phi, MARKERS) == {"input": ["notes.sealed"]}
         # No encrypted input is left to fail first. The surviving note needs its own key.
         with pytest.raises(ValueError, match=r"unreadable.*notes\.sealed"):
-            inspect_store(path, PhiPolicy(), MARKERS)
+            inspect_store(db_target, PhiPolicy(), MARKERS)
         read = store.get(case.id, reader="reviewer")
         assert read and read["record"]["input"] is None
         assert any(INPUT in (event.get("note") or "") for event in read["events"])
         assert store.verify(notes=True)["ok"]
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
-        encrypted_store(path) as store,
+        encrypted_store(db_target) as store,
     ):
-        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        assert inspect_store(db_target, store.phi, MARKERS) == {"input": ["notes.sealed"]}
         now += timedelta(days=2)
         assert store.purge(1, source="schedule")["notes"] == 1
-        assert not inspect_store(path, store.phi, MARKERS)
-    with encrypted_store(path) as reopened:
-        assert not inspect_store(path, reopened.phi, MARKERS)
+        assert not inspect_store(db_target, store.phi, MARKERS)
+    with encrypted_store(db_target) as reopened:
+        assert not inspect_store(db_target, reopened.phi, MARKERS)
         assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
 @pytest.mark.parametrize("marker", [INPUT, "synthetic-sói-83"], ids=["ascii", "escaped"])
-def test_retained_action_note(tmp_path: Path, mode: str, marker: str) -> None:
-    path = tmp_path / "action.sqlite"
+def test_retained_action_note(db_target: str, mode: str, marker: str) -> None:
     now = datetime(2026, 7, 10, 12, tzinfo=UTC)
     encrypted = mode == "encrypt"
     source = "decision_inputs.ciphertext" if encrypted else "decisions.record"
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
-        encrypted_store(path) if encrypted else AuditStore(path, phi=PhiPolicy()) as store,
+        encrypted_store(db_target)
+        if encrypted
+        else AuditStore(db_target, phi=PhiPolicy()) as store,
     ):
         decide = Decision.from_path(ROOT / "tests/fixtures/mini-agents/actions-mini", store=store)
         case = decide(message(marker))
         now += timedelta(days=2)
         decide.authorize_action(case.id, "file_note", {"note": marker})
         markers = {"echo": marker}
-        before = inspect_store(path, store.phi, markers)
+        before = inspect_store(db_target, store.phi, markers)
         result = store.purge(1, source="schedule")
         assert (result["inputs"], result["notes"]) == (int(encrypted), 0)
         read = store.get(case.id, reader="reviewer")
@@ -530,20 +524,24 @@ def test_retained_action_note(tmp_path: Path, mode: str, marker: str) -> None:
         assert store.verify(notes=True)["ok"]
         # Plain full mode also keeps the original in the immutable decision.
         survivors = [] if encrypted else [source]
-        assert inspect_store(path, store.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
+        assert inspect_store(db_target, store.phi, markers) == {
+            "echo": [*survivors, "notes.sealed"]
+        }
         assert before == {"echo": [source, "notes.sealed"]}
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
-        AuditStore(path, phi=store.phi) as later,
+        AuditStore(db_target, phi=store.phi) as later,
     ):
-        assert inspect_store(path, later.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
+        assert inspect_store(db_target, later.phi, markers) == {
+            "echo": [*survivors, "notes.sealed"]
+        }
         now += timedelta(days=2)
         assert later.purge(1, source="schedule")["notes"] == 1
         remaining = {} if encrypted else {"echo": [source]}
-        assert inspect_store(path, later.phi, markers) == remaining
+        assert inspect_store(db_target, later.phi, markers) == remaining
         assert later.verify(notes=True)["ok"]
-    with AuditStore(path, phi=store.phi) as reopened:
-        assert inspect_store(path, reopened.phi, markers) == remaining
+    with AuditStore(db_target, phi=store.phi) as reopened:
+        assert inspect_store(db_target, reopened.phi, markers) == remaining
         assert reopened.verify(notes=True)["ok"]
 
 
@@ -574,6 +572,7 @@ def test_retained_action_note(tmp_path: Path, mode: str, marker: str) -> None:
 def test_malformed_action_evidence_cannot_pass_as_clear(
     tmp_path: Path, mode: str, text: str
 ) -> None:
+    # SQLite alone: what is damaged is a body, which either reader hands to one decoder.
     path = tmp_path / "malformed.sqlite"
     with encrypted_store(path) if mode == "encrypt" else AuditStore(path, phi=PhiPolicy()) as store:
         decide = Decision.from_path(ROOT / "tests/fixtures/mini-agents/actions-mini", store=store)
@@ -589,9 +588,8 @@ def test_malformed_action_evidence_cannot_pass_as_clear(
         assert text not in str(problem.value) and INPUT not in str(problem.value)
 
 
-def test_covered_staging(tmp_path: Path) -> None:
+def test_covered_staging(tmp_path: Path, db_target: str) -> None:
     """One file in three places. Completion and both orphan sweeps are independent."""
-    path = tmp_path / "staging.sqlite"
     root = triage_copy(tmp_path, f"{ORG_A}/sample")
     marker = "synthetic-violet-45"
     content = marker.encode()
@@ -599,35 +597,35 @@ def test_covered_staging(tmp_path: Path) -> None:
     body = archive.build(load_agent(root), Ed25519PrivateKey.generate())
     assert content not in body
     digest = hashlib.sha256(body).hexdigest()
-    with AuditStore(path) as store, RegistryStore(str(path)) as registry:
+    with AuditStore(db_target) as store, RegistryStore(db_target) as registry:
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         made = agents.begin_upload(ORG_A, by="author", size=len(body), sha256=digest)
         upload = made["upload"]
         half = len(body) // 2
         agents.add_part(ORG_A, upload, 0, body[:half])
         with pytest.raises(ValueError, match="incomplete upload"):
-            inspect_store(path, store.phi, {"member": marker})
+            inspect_store(db_target, store.phi, {"member": marker})
         agents.add_part(ORG_A, upload, 1, body[half:])
         assert agents.uploaded(ORG_A, upload) == body
         # Actual pre-admission writes. Neither store has a referencing version yet.
         registry._keep_archive(digest, body)
         agents._keep_files({hashlib.sha256(content).hexdigest(): content})
         expected = ["hub_archives.data", "store_files.data", "store_upload_parts.data"]
-        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected}
+        assert inspect_store(db_target, store.phi, {"member": marker}) == {"member": expected}
         agents.finish_upload(ORG_A, upload)
-        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected[:2]}
+        assert inspect_store(db_target, store.phi, {"member": marker}) == {"member": expected[:2]}
         assert registry.purge_archives()["removed"] == [digest]
-        assert inspect_store(path, store.phi, {"member": marker}) == {
+        assert inspect_store(db_target, store.phi, {"member": marker}) == {
             "member": ["store_files.data"]
         }
         assert agents.purge(orphans=True) == 1
-        assert not inspect_store(path, store.phi, {"member": marker})
+        assert not inspect_store(db_target, store.phi, {"member": marker})
         with store._db.snapshot() as db:
             for table in ("store_uploads", "store_upload_parts", "store_files", "hub_archives"):
                 assert not db.all(f"SELECT * FROM {table}")
         assert store.verify(notes=True)["ok"] and registry.verify()["ok"]
-    with AuditStore(path) as reopened, RegistryStore(str(path)) as registry:
-        assert not inspect_store(path, reopened.phi, {"member": marker})
+    with AuditStore(db_target) as reopened, RegistryStore(db_target) as registry:
+        assert not inspect_store(db_target, reopened.phi, {"member": marker})
         assert reopened.verify(notes=True)["ok"] and registry.verify()["ok"]
 
 
@@ -821,10 +819,9 @@ def test_the_inspector_finds_hidden_children_blobs_and_late_copies() -> None:
         locations({"store_jobs.lines": ["{bad json"]}, marks)
 
 
-def test_unreadable_seals_do_not_count_as_erasure(tmp_path: Path, triage_agent: Agent) -> None:
-    path = tmp_path / "sealed.sqlite"
-    with encrypted_store(path) as store:
+def test_unreadable_seals_do_not_count_as_erasure(db_target: str, triage_agent: Agent) -> None:
+    with encrypted_store(db_target) as store:
         Decision(triage_agent, store=store)(message(INPUT))
     with pytest.raises(ValueError, match=r"decision_inputs\.ciphertext") as problem:
-        inspect_store(path, PhiPolicy(), MARKERS)
+        inspect_store(db_target, PhiPolicy(), MARKERS)
     assert INPUT not in str(problem.value)

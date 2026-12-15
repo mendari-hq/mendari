@@ -20,7 +20,7 @@
     "postgres": {
       "custodian": "Database and replica operators",
       "expiry": "WAL recycling and replica retention follow the installation",
-      "unknowns": "No Postgres, replication or managed history observation"
+      "unknowns": "Current rows observed in one read-only snapshot. Dead tuples, WAL, replicas and managed history not observed"
     },
     "backup": {
       "custodian": "Backup and restore operator",
