@@ -152,6 +152,12 @@ class Examples:
             sql, params = insert(table, previous)
             self.reject(table, rule, sql.replace("INSERT", "INSERT OR REPLACE"), params)
 
+    def fixed(self, table: str, rule: str, row: Row, changes: Row, key: str = "id") -> None:
+        """Each column of `changes` alone, on a live row, so no other clause can refuse it."""
+        for field, value in changes.items():
+            sql = f"UPDATE e7_{table} SET {field} = ? WHERE {key} = ?"
+            self.reject(table, rule, sql, (value, row[key]))
+
     def example(
         self,
         table: str,
@@ -929,6 +935,13 @@ def test_holds_and_risk_approvals(cases: Examples) -> None:
             f"UPDATE e7_hold SET {fields} WHERE id = ?",
             (*change.values(), B),
         )
+    cases.fixed(
+        "hold",
+        "hold_step",
+        hold,
+        {"org": "clinic-b", "agent_id": "clinic-a/other", "agent_digest": OTHER},
+    )
+    cases.fixed("hold", "hold_step", hold, {"agent_digest": None})
     cases.retained("hold", "hold_identity", everyone)
     lift = "UPDATE e7_hold SET lifted_by = ?, lifted_at = ? WHERE id = ?"
     lifted = {"lifted_by": "ada", "lifted_at": NOW}
@@ -952,8 +965,8 @@ def test_holds_and_risk_approvals(cases: Examples) -> None:
         ("null org", {"org": None}),
     )
     cases.example("approval", approval | {"id": B, "risk_level": 3})
-    cases.reject("approval", "approval_step", "UPDATE e7_approval SET agent_digest = ?", (OTHER,))
-    cases.reject("approval", "approval_step", "UPDATE e7_approval SET org = 'clinic-b'")
+    terms: Row = dict(org="clinic-b", agent_id="clinic-a/other", agent_digest=OTHER, risk_level=3)
+    cases.fixed("approval", "approval_step", approval, terms)
     cases.retained("approval", "approval_identity", approval)
     revoke = "UPDATE e7_approval SET revoked_at = ?, revoked_by = ? WHERE id = ?"
     cases.write(revoke, (NOW, "ada", A), "approval", approval | {"revoked_by": "ada"})
@@ -981,11 +994,15 @@ def test_invitations_memberships_and_machines(cases: Examples) -> None:
     cases.example("invitation", invitation | {"id": B})
     accept = "UPDATE e7_invitation SET accepted_at = ?, accepted_by = ? WHERE id = ?"
     revoke = "UPDATE e7_invitation SET revoked_at = ?, revoked_by = ? WHERE id = ?"
+    sent: Row = {"org": "clinic-b", "email": "ben@example.org"}
+    cases.fixed("invitation", "invitation_step", invitation, sent)
     cases.write(accept, (NOW, first, A), "invitation", {"id": A, "accepted_by": first})
     cases.reject("invitation", "invitation_end", revoke, (NOW, "ada", A))
     cases.reject("invitation", "invitation_step", accept, (None, None, A))
     cases.write(revoke, (NOW, "ada", B), "invitation", {"id": B, "revoked_by": "ada"})
     cases.reject("invitation", "invitation_end", accept, (NOW, first, B))
+    cases.reject("invitation", "invitation_step", revoke, (None, None, B))
+    cases.reject("invitation", "invitation_step", revoke, (NOW, "bea", B))
     cases.retained("invitation", "invitation_identity", invitation)
 
     fields = ("id", "org", "user_id", "pending_email", "removed_at", "removed_by")
@@ -1073,7 +1090,9 @@ def test_one_promotion_is_in_force_for_an_agent(cases: Examples) -> None:
     sql, args = insert("promotion", following)
     cases.reject("promotion", "one_promotion", sql, args)
     retire = "UPDATE e7_promotion SET retired_at = ?, retired_by = ? WHERE id = ?"
-    cases.reject("promotion", "promotion_step", "UPDATE e7_promotion SET digest = ?", (OTHER,))
+    # The live row alone: a retired one is refused whatever changes.
+    names: Row = {"org": "clinic-c", "agent_id": "clinic-a/third", "digest": OTHER}
+    cases.fixed("promotion", "promotion_step", live, names)
     cases.db.execute("BEGIN")
     cases.db.execute(retire, (NOW, "ada", A))
     cases.db.execute(sql, args)
@@ -1130,6 +1149,7 @@ def test_a_claim_is_decided_once_and_a_publisher_key_stays_its_own(cases: Exampl
         *insert("claim", claim | dict(status="approved", decided_by="rev", decided_at=NOW)),
     )
     cases.example("claim", claim, key="namespace")
+    cases.fixed("claim", "claim_step", claim, {"org": "clinic-b"}, key="namespace")
 
     for row in keys:
         cases.example(
@@ -1225,7 +1245,20 @@ def test_tickets_reports_and_corrections_agree(cases: Examples) -> None:
         "UPDATE e7_ticket SET site = ?, key_id = ?",
         (elsewhere["site"], elsewhere["key_id"]),
     )
-    cases.reject("ticket", "ticket_terms", "UPDATE e7_ticket SET version = '1.0.1'")
+    cases.fixed(
+        "ticket",
+        "ticket_terms",
+        good,
+        dict(
+            key_id=elsewhere["key_id"],
+            site=elsewhere["site"],
+            namespace="nowhere",
+            name="other",
+            version="1.0.1",
+            digest=OTHER,
+            configuration="{}",
+        ),
+    )
 
     move = "UPDATE e7_ticket SET status = ? WHERE id = ?"
     cases.reject("ticket", "ticket_report", move, ("reported", first["ticket"]))
@@ -1242,6 +1275,8 @@ def test_tickets_reports_and_corrections_agree(cases: Examples) -> None:
         ("null ticket", {"ticket": None}),
         changed="report_final",
     )
+    # A ticket is reported by its own report, never by another's.
+    cases.reject("ticket", "ticket_report", move, ("reported", second["ticket"]))
     again = report(first) | {"id": "0" * 16}
     cases.reject("report", "one_report", *insert("report", again))
     reported = {"id": first["ticket"], "status": "reported"}
@@ -1337,6 +1372,13 @@ def test_upload_parts_and_the_reservation_that_consumes_them(cases: Examples) ->
         ("null claim", {"claim": None}),
         key="upload_id",
     )
+    cases.fixed(
+        "reservation",
+        "reservation_step",
+        reserved,
+        {"org": "clinic-b", "upload_id": B},
+        key="upload_id",
+    )
     step = "UPDATE e7_reservation SET state = ?, generation = ?, claim = ?, status = ?"
     cases.reject("reservation", "reservation_step", step, ("reserved", 0, "next", None))
     cases.write(step, ("released", 0, "first", None), "reservation", {"state": "released"})
@@ -1373,6 +1415,7 @@ def test_upload_parts_and_the_reservation_that_consumes_them(cases: Examples) ->
     db.execute("COMMIT")
     assert cases.rows("upload") == [(B, "clinic-b")] and cases.rows("upload_part") == []
     assert cases.rows("reservation") == [(ORG, A, *spent)]
+    cases.example("upload", upload | {"id": C})  # another of the same organization keeps nothing
     db.execute("DELETE FROM e7_reservation")  # its own lifetime over
     cases.reject("reservation", "reservation_upload", sql, args)
     cases.example("reservation", reserved | dict(org="clinic-b", upload_id=B), key="upload_id")
@@ -1486,11 +1529,14 @@ def test_chain_rows_and_public_statements(cases: Examples) -> None:
         next(row for row in statements if (row["subject"], row["event"]) == (recalled, name))
         for name in names
     )
-    # Before the public log, the same names were private records and could repeat.
+    # Before the public log, the same names were private records and could repeat. They are
+    # older than the rule on a new row's writer, as they would be in a migration.
+    cases.db.release("publication", "publication_writer", event="INSERT")
     for seq, writer in ((1, None), (2, 3)):
         cases.example(
             "publication", dict(seq=seq, subject=recalled, event=names[1], writer=writer), key="seq"
         )
+    trial.fence_publications(cases.db)
     cases.example("publication", published, key="seq")
     cases.example("publication", yanked, key="seq")
     review: Row = dict(
@@ -1503,6 +1549,17 @@ def test_chain_rows_and_public_statements(cases: Examples) -> None:
         ("publication_kind", {"event": "agent.withdrawn"}),
         key="seq",
     )
+    # A statement cannot leave its writer out, or name another, to escape the unique rule.
+    current = registry.REGISTRY_SCHEMA.version
+    for row in (
+        *(published | {"writer": wrong} for wrong in (None, current - 1)),
+        *(review | {"writer": wrong} for wrong in (None, current - 1, current + 1)),
+    ):
+        cases.reject(
+            "publication", "publication_writer", *insert("publication", row | {"seq": 101})
+        )
+    rewritten: Row = dict(subject="acme/other@1.0.0", event="agent.reviewed", writer=None)
+    cases.fixed("publication", "publication_final", published, rewritten, key="seq")
     cases.reject("publication", "publication_final", "DELETE FROM e7_publication WHERE seq = 1")
     cases.example("publication", review | {"seq": 101}, key="seq")  # reviews repeat
 
@@ -1566,6 +1623,7 @@ def test_log_leaves_and_tiles(cases: Examples) -> None:
         ("datatype", {"width": "wide"}),
         key="idx",
     )
+    cases.fixed("tile", "tile_step", tile, {"level": 1, "idx": 1}, key="idx")
     widen = "UPDATE e7_tile SET width = ?, hashes = ? WHERE idx = 0"
     cases.reject("tile", "tile_step", widen, (1, hashes[:size]))
     cases.reject("tile", "tile_step", widen, (3, hashes[size : 4 * size]))
@@ -1587,12 +1645,18 @@ def test_protected_values_and_their_write_epoch(cases: Examples) -> None:
         "epoch",
         epoch,
         ("epoch_state", {"state": "current"}),
-        ("epoch_purpose", {"purpose": "signing"}),
-        ("epoch_key", {"key_id": old_id[:-1]}),
-        ("epoch_org", {"org": " "}),
         ("null org", {"org": None}),
         key="key_id",
     )
+    wrong_epoch: Row = {"org": " ", "purpose": "signing", "key_id": old_id[:-1]}
+    for field, rule in (
+        ("org", "epoch_org"),
+        ("purpose", "epoch_purpose"),
+        ("key_id", "epoch_key"),
+    ):
+        fault = {"state": "provisioned", field: wrong_epoch[field]}
+        cases.reject("epoch", rule, *insert("epoch", epoch | fault))
+    cases.fixed("epoch", "epoch_identity", epoch, wrong_epoch, key="key_id")
     following = epoch | dict(key_id=new_id, state="provisioned")
     cases.example("epoch", following, ("one_active_epoch", {"state": "active"}), key="key_id")
     cases.example("epoch", epoch | dict(purpose="note", key_id=notes_id), key="key_id")
@@ -1657,9 +1721,13 @@ def test_protected_values_and_their_write_epoch(cases: Examples) -> None:
     cases.reject("value", "value_epoch", *insert("value", value | {"id": C}))
     seal = "UPDATE e7_value SET key_id = ?, sealed = ? WHERE id = ?"
     cases.reject("value", "value_epoch", seal, (old_id, old.seal("input", {}, A), A))
-    cases.reject("epoch", "fk_value_epoch", "DELETE FROM e7_epoch WHERE key_id = ?", (old_id,))
+    cases.reject("epoch", "epoch_identity", "DELETE FROM e7_epoch WHERE key_id = ?", (old_id,))
+    # A value erased under it may still be recorded: that seals nothing.
+    erased = {"sealed": None, "erased_at": NOW, "erased_by": "ada"}
+    cases.example("value", value | {"id": C} | erased)
     # What the old epoch sealed still opens, is resealed under the new one, or is erased.
     (held,) = cases.observer.execute("SELECT sealed FROM e7_value WHERE id = ?", (A,)).fetchone()
+    cases.write(seal, (old_id, held, A), "value", {"id": A, "key_id": old_id, "sealed": held})
     content, _ = old.open("input", held, A)
     resealed = new.seal("input", content, A)
     cases.write(seal, (new_id, resealed, A), "value", {"id": A, "sealed": resealed})
@@ -1670,3 +1738,77 @@ def test_protected_values_and_their_write_epoch(cases: Examples) -> None:
     cases.reject("value", "value_erased", erase, (resealed, None, None, A))
     cases.retained("value", "value_identity", value | {"key_id": new_id, "sealed": resealed})
     cases.write(erase, (None, NOW, "ada", B), "value", gone | {"id": B, "key_id": old_id})
+
+
+def test_a_retired_epoch_never_returns(cases: Examples) -> None:
+    """No value holds these epochs, so no foreign key helps the rule."""
+    retired_id, other_id = (phi.key_id(bytes([n]) * 32) for n in (1, 2))
+    epoch: Row = dict(org=ORG, purpose="input", key_id=retired_id, state="active")
+    cases.example("epoch", epoch, key="key_id")
+    retire = "UPDATE e7_epoch SET state = 'retired' WHERE key_id = ?"
+    cases.write(retire, (retired_id,), "epoch", epoch | {"state": "retired"})
+    cases.reject("epoch", "epoch_identity", "DELETE FROM e7_epoch")
+    moves: Row = {"org": "clinic-b", "purpose": "note", "key_id": other_id}
+    cases.fixed("epoch", "epoch_identity", epoch, moves, key="key_id")
+    if not cases.db.pg:
+        sql, params = insert("epoch", epoch)
+        cases.reject("epoch", "epoch_identity", sql.replace("INSERT", "INSERT OR REPLACE"), params)
+    cases.write(retire, (retired_id,), "epoch", epoch | {"state": "retired"})  # said twice
+    cases.example("epoch", epoch | {"key_id": other_id}, key="key_id")
+
+
+def test_an_epoch_is_one_owners_and_one_purposes(cases: Examples) -> None:
+    """One key id, retired for one owner and purpose and active for another of each."""
+    policy = phi.PhiPolicy("encrypt", bytes([1]) * 32)
+    epoch: Row = dict(org=ORG, purpose="input", key_id=phi.key_id(policy.key), state="retired")
+    cases.db.execute(*insert("epoch", epoch))
+    value: Row = dict(id=A, org=ORG, purpose="input", key_id=epoch["key_id"])
+    refused = value | {"sealed": policy.seal("input", {}, A)}
+    cases.reject("value", "value_epoch", *insert("value", refused))
+    for row_id, scope in ((B, {"purpose": "note"}), (C, {"org": "clinic-b"})):
+        cases.db.execute(*insert("epoch", epoch | scope | {"state": "active"}))
+        sealed, again = (policy.seal("input", {"n": n}, row_id) for n in range(2))
+        cases.example("value", value | scope | {"id": row_id, "sealed": sealed})
+        cases.write(
+            "UPDATE e7_value SET sealed = ? WHERE id = ?",
+            (again, row_id),
+            "value",
+            scope | {"id": row_id, "sealed": again},
+        )
+
+
+def test_each_settled_column_refuses_its_own_change(cases: Examples) -> None:
+    """The first families again, one column at a time, so no other clause can refuse it."""
+    fixed = decision(outcome="HUMAN_REVIEW", review_status="pending")
+    cases.example("decision", fixed)
+    cases.fixed("decision", "decision_result", fixed, {"recommendation": "billing"})
+    settled = dict(review_status="resolved", reviewer="bea", resolved_at=NOW)
+    corrected = fixed | settled | dict(id=B, run_id=B, seq=2, final_label="billing")
+    corrected["human_override"] = 1
+    cases.example("decision", corrected)
+    later = NOW.replace("2026", "2027")
+    final: Row = {"final_label": "clinical", "reviewer": "ada", "resolved_at": later}
+    cases.fixed("decision", "review_final", corrected, final)
+    # Nothing recommended, so reopening it changes no override.
+    abstained = corrected | dict(id=C, run_id=C, seq=3, outcome="ABSTAIN")
+    cases.example("decision", abstained | dict(recommendation=None, human_override=None))
+    cases.reject(
+        "decision",
+        "review_final",
+        "UPDATE e7_decision SET review_status = 'pending', final_label = NULL, reviewer = NULL, "
+        "resolved_at = NULL WHERE id = ?",
+        (C,),
+    )
+    version: Row = dict(
+        namespace="acme", name="triage", version="1.0.0", last_event="agent.submitted"
+    )
+    cases.example("version", version, key="version")
+    again = "UPDATE e7_version SET last_event = 'agent.submitted'"
+    cases.reject("version", "version_step", again)
+    # So a legal next event comes with each change of a name.
+    for field in ("namespace", "name", "version"):
+        cases.reject(
+            "version",
+            "version_step",
+            f"UPDATE e7_version SET {field} = 'other', last_event = 'agent.recalled'",
+        )

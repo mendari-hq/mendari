@@ -22,46 +22,58 @@ with a writer and an independent observer. Independent review then found
 that keeping only an update trigger let a replacement restore an erased
 item or reopen a job. The direct delete controls failed on both databases.
 At `85ea269f` 37 checks passed across the two trials. A separate run of
-the 20 row tests counted the completed examples and refusals in the first
-seven rows below. Their largest populated SQLite table held five rows.
+the 20 row tests counted their completed examples and refusals. Their
+largest populated SQLite table held five rows.
 
-The remaining families add 11 scenarios. On Python 3.12.12, SQLite 3.50.4
-and the pinned PostgreSQL 16 container, **all 42 tests passed**: the same 20,
-with the same counts, and 22 more.
+The remaining families add 13 scenarios, and one more changes each settled
+column of the first families alone. On Python 3.12.12, SQLite 3.50.4
+and the pinned PostgreSQL 16 container, **all 48 tests passed**: the same 20
+and 28 more.
 
 | Projection | Accepted inserts per backend | Bad examples per backend | SQLite probes | PostgreSQL probes |
 | --- | ---: | ---: | ---: | ---: |
-| Decisions and feedback | 24 | 58 | 125 | 124 |
+| Decisions and feedback | 27 | 58 | 130 | 129 |
 | Workflow links | 4 | 12 | 32 | 32 |
 | Grading rounds and items | 4 | 7 | 29 | 27 |
 | Evaluation jobs | 4 | 14 | 35 | 34 |
 | Daily usage | 2 | 10 | 21 | 21 |
 | Retry keys and parts | 5 | 14 | 32 | 32 |
-| Registry versions | 2 | 1 | 13 | 12 |
-| Holds and risk approvals | 5 | 30 | 73 | 71 |
-| Invitations, memberships and machines | 11 | 43 | 98 | 96 |
-| Promotions | 5 | 8 | 22 | 21 |
-| Claims and publisher keys | 21 | 48 | 113 | 111 |
-| Site tickets, reports and corrections | 12 | 19 | 64 | 63 |
-| Uploads, parts and reservations | 7 | 17 | 58 | 57 |
+| Registry versions | 3 | 1 | 17 | 16 |
+| Holds and risk approvals | 5 | 30 | 79 | 77 |
+| Invitations, memberships and machines | 11 | 43 | 102 | 100 |
+| Promotions | 5 | 8 | 24 | 23 |
+| Claims and publisher keys | 21 | 48 | 114 | 112 |
+| Site tickets, reports and corrections | 12 | 19 | 71 | 70 |
+| Uploads, parts and reservations | 8 | 17 | 60 | 59 |
 | Agent connections | 2 | 10 | 24 | 24 |
-| Chain events and public statements | 9 | 24 | 54 | 52 |
-| Log leaves and tiles | 6 | 27 | 60 | 60 |
-| Key epochs and protected values | 5 | 22 | 60 | 59 |
-| Total | 128 | 364 | 913 | 896 |
+| Chain events and public statements | 9 | 24 | 62 | 60 |
+| Log leaves and tiles | 6 | 27 | 62 | 62 |
+| Key epochs and protected values | 10 | 19 | 66 | 64 |
+| Total | 138 | 361 | 960 | 942 |
 
 Counts group calls to `Examples.example` and `Examples.reject` by target
 table. Accepted inserts include setup rows, except the few a test writes
 straight to the connection. Each bad row example runs as an insert and as an
-update of a good row staged in the same transaction. The remaining 185 SQLite
-and 168 Postgres probes cover transitions, relationships, conflicts and type
-conversions. SQLite ran 400 inserts, 469 updates, 26 deletes, 15 replacements
-and three conflict updates, and Postgres 399, 468, 26, none and three. Running
-each probe twice produced **1,826 checked SQLite refusals and rollbacks and
-1,792 on Postgres**. The observer compared rows after rollback and read back
+update of a good row staged in the same transaction. The remaining 238 SQLite
+and 220 Postgres probes cover transitions, relationships, conflicts and type
+conversions. SQLite ran 406 inserts, 508 updates, 27 deletes, 16 replacements
+and three conflict updates, and Postgres 405, 507, 27, none and three. Running
+each probe twice produced **1,920 checked SQLite refusals and rollbacks and
+1,884 on Postgres**. The observer compared rows after rollback and read back
 successful work on the same writer. The counts include repetitions across
-scenarios. They do not count distinct rules. The 34 tables declare 164 named
+scenarios. They do not count distinct rules. The 34 tables declare 166 named
 rules, and at least one probe on each database was refused by each of them.
+
+A name can stand for several triggers, and a trigger for several clauses. So
+each of the 75 triggers was also switched off, and each comparison in one
+made always true and always false: 337 changes, one at a time, each against
+the SQLite tests. Ten went unnoticed, and none of them accepts a bad row. Two
+change nothing: a `CHECK` already implies the override clause of `review_final`,
+and an upload's id alone already names the organization `reservation_kept`
+compares. The other eight refuse a legal update that no example makes. Seven
+of those leave a state as it is (a round, job, key, ticket, reservation or
+epoch), and one takes a committed key to a later generation. This was a run by
+hand, which no job repeats. It did not cover the `CHECK` constraints.
 
 ## What the examples establish
 
@@ -138,14 +150,19 @@ rules, and at least one probe on each database was refused by each of them.
 - **Chain and log.** A malformed digest, an unknown kind, a missing or other
   writer, a second successor and any later change of an event fail. The
   registry's public statements are unique from writer 4 on, while older private
-  records under the same names may repeat. A leaf is a bridge, an event or a
-  key. A tile is 1 to 256 hashes wide and only grows over the hashes it holds.
+  records under the same names may repeat. A new row must name the registry's own
+  writer, so it cannot leave it out to repeat a statement. The older rows are
+  loaded before that rule, as a migration would find them. A leaf is a bridge,
+  an event or a key. A tile is 1 to 256 hashes wide and only grows over the
+  hashes it holds.
 - **Protected values.** Real `PhiPolicy` seals under fixed synthetic keys pass
   the envelope rule, and `PhiPolicy.open` refuses every shape the table does.
   A row names a purpose, and its key must be an epoch of that owner and
-  purpose. A retired epoch seals nothing more and never returns. Its values
-  still open, are resealed under the new epoch or are erased. The epoch and its
-  states are the ADR's proposal. No product table holds them.
+  purpose. A retired epoch seals nothing more and never returns: no epoch is
+  deleted, replaced or given another owner, purpose or key, even once no value
+  refers to it. Its values still open, are resealed under the new epoch or are
+  erased. The same key under another owner or purpose has its own state. The
+  epoch and its states are the ADR's proposal. No product table holds them.
 
 ## Database differences and decision gates
 

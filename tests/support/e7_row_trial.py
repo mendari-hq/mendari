@@ -99,14 +99,15 @@ class Connection:
         strict = "" if self.pg else " STRICT"
         self.execute(f"CREATE TABLE e7_{name} ({columns}){strict}")
 
-    def retain_id(self, table: str, key: str = "id") -> None:
+    def retain_id(self, table: str, *key: str) -> None:
         """Keep a progress or erasure record while its payload changes or is cleared.
 
         These projections have no operation that drops a historical
         identity. SQLite REPLACE fires DELETE only with recursive triggers.
         """
         rule = f"{table}_identity"
-        self.forbid(table, rule, f"NEW.{key} <> OLD.{key}", when="BEFORE")
+        moved = " OR ".join(f"NEW.{column} <> OLD.{column}" for column in key or ("id",))
+        self.forbid(table, rule, moved, when="BEFORE")
         self.forbid(table, rule, "TRUE", event="DELETE", when="BEFORE")
 
     def forbid(
@@ -128,6 +129,13 @@ class Connection:
             self.execute(f"{trigger} EXECUTE FUNCTION {name}()")
         else:
             self.execute(f"{trigger} WHEN {condition} BEGIN SELECT RAISE(ABORT, '{rule}'); END")
+
+    def release(self, table: str, rule: str, *, event: str) -> None:
+        """Take back one `forbid`, for rows older than their rule."""
+        name = f"e7_{rule}_{event.lower()}"
+        self.execute(f"DROP TRIGGER {name} ON e7_{table}" if self.pg else f"DROP TRIGGER {name}")
+        if self.pg:
+            self.execute(f"DROP FUNCTION {name}()")
 
     def hexed(self, column: str, digits: int, prefix: str = "") -> str:
         """`prefix`, then exactly `digits` lower-case hex digits. SQLite's length of a text stops
@@ -433,11 +441,12 @@ def _stops(db: Connection) -> None:
         CONSTRAINT hold_lift CHECK ((lifted_by IS NULL) = (lifted_at IS NULL))
     """,
     )
+    # `hold_scope` ties the scope to the organization, so one cannot change without the other.
     db.forbid(
         "hold",
         "hold_step",
         """
-        OLD.lifted_at IS NOT NULL OR NEW.scope <> OLD.scope OR
+        OLD.lifted_at IS NOT NULL OR
         NEW.org IS DISTINCT FROM OLD.org OR NEW.agent_id IS DISTINCT FROM OLD.agent_id OR
         NEW.agent_digest IS DISTINCT FROM OLD.agent_digest
     """,
@@ -752,6 +761,7 @@ def _chain_and_log(db: Connection) -> None:
     for table in ("event", "publication"):
         for change in ("UPDATE", "DELETE"):
             db.forbid(table, f"{table}_final", "TRUE", event=change)
+    fence_publications(db)
     # Leaf 0 is the bridge. Every other leaf is an event's or a key's introduction.
     absent = "org IS NULL AND org_prev IS NULL AND org_n IS NULL AND nonce IS NULL"
     db.table(
@@ -781,15 +791,23 @@ def _chain_and_log(db: Connection) -> None:
         CONSTRAINT tile_hashes CHECK (length(hashes) = width * {log_format.HASH_BYTES})
     """,
     )
+    # Hashes that start with the old ones are no shorter, and `tile_hashes` ties the width to them.
     db.forbid(
         "tile",
         "tile_step",
         """
-        NEW.level <> OLD.level OR NEW.idx <> OLD.idx OR NEW.width < OLD.width OR
+        NEW.level <> OLD.level OR NEW.idx <> OLD.idx OR
         substr(NEW.hashes, 1, length(OLD.hashes)) <> OLD.hashes
     """,
     )
     db.forbid("tile", "tile_step", "TRUE", event="DELETE")
+
+
+def fence_publications(db: Connection) -> None:
+    """A new row names the registry's own writer, so it cannot leave it out and repeat a public
+    statement beside the first. The registry's fence says the same of its chain."""
+    wrong = f"NEW.writer IS DISTINCT FROM {registry.REGISTRY_SCHEMA.version}"
+    db.forbid("publication", "publication_writer", wrong, event="INSERT")
 
 
 def _protected(db: Connection) -> None:
@@ -813,6 +831,8 @@ def _protected(db: Connection) -> None:
         (OLD.state = 'active' AND NEW.state = 'provisioned')
     """,
     )
+    # Values may have left a retired epoch, so no foreign key keeps it from being made again.
+    db.retain_id("epoch", "org", "purpose", "key_id")
     db.table(
         "value",
         f"""
