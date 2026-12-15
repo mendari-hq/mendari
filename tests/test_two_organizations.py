@@ -419,6 +419,7 @@ EXPLICIT = (
     "administrative_events",
     "iter_administrative_events",
     "usage_ledger",  # the usage ledger (LP-21g): an organization's rows, or the operator's all
+    "replay_scan",  # `mendari audit replay --db`: one organization's, or `--all-orgs`; no route
 )
 DEPLOYMENT_READS = {
     "verify": ("claims", "the whole chain's verification: unchanged in claims mode"),
