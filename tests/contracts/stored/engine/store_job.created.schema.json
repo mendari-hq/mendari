@@ -1,0 +1,91 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:store_job.created:1",
+ "title": "Engine event store_job.created, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "store_job.created",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "store_job:{job}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "store_job.created"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^store_job:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "by",
+    "dataset_sha256",
+    "digest",
+    "job",
+    "org"
+   ],
+   "properties": {
+    "agent": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/agent_id"
+    },
+    "by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "dataset_sha256": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+    },
+    "digest": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+    },
+    "job": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    }
+   }
+  }
+ }
+}

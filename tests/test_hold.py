@@ -373,12 +373,12 @@ def test_the_break_glass_holds_an_organization_whatever_alone_names_it(
         )  # fmt: skip
         with tenancy.acting_for("by-governance"):
             store.approve_automation(
-                agent_id=INBOX, agent_digest="d" * 64, risk_level=2, approver="cmo",
+                agent_id=INBOX, agent_digest="sha256:" + "d" * 64, risk_level=2, approver="cmo",
                 reference="minutes", expires_at="2999-01-01T00:00:00+00:00",
             )  # fmt: skip
         with tenancy.acting_for("by-registry"):
             store.approve_registry_agent(
-                agent_id=INBOX, agent_digest="d" * 64, registry="https://registry.example.org",
+                agent_id=INBOX, agent_digest="sha256:" + "d" * 64, registry="https://registry.example.org",
                 approver="cmo", reference="minutes",
             )  # fmt: skip
         with tenancy.acting_for("by-report"):

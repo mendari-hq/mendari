@@ -1,0 +1,84 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:notice.acknowledged:1",
+ "title": "Engine event notice.acknowledged, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "notice.acknowledged",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "notice.acknowledged"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^notice:[^:]+:.+$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "actor",
+    "org",
+    "version"
+   ],
+   "properties": {
+    "actor": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "org": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "version": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    }
+   }
+  }
+ }
+}

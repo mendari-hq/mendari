@@ -1,0 +1,98 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:membership.roles_changed:1",
+ "title": "Engine event membership.roles_changed, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "membership.roles_changed",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "membership:{id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "membership.roles_changed"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^membership:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "changed_by",
+    "id",
+    "org",
+    "previous",
+    "roles"
+   ],
+   "properties": {
+    "changed_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "previous": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/role"
+     },
+     "minItems": 1,
+     "uniqueItems": true
+    },
+    "roles": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/role"
+     },
+     "minItems": 1,
+     "uniqueItems": true
+    }
+   }
+  }
+ }
+}

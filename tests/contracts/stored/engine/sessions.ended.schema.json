@@ -1,0 +1,95 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:sessions.ended:1",
+ "title": "Engine event sessions.ended, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "sessions.ended",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "sessions.ended"
+  },
+  "subject": {
+   "const": "sessions"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "ended",
+    "ended_at",
+    "ended_by",
+    "kinds",
+    "reason"
+   ],
+   "properties": {
+    "ended": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "ended_at": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "ended_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "kinds": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "member",
+       "oidc-pending",
+       "pending",
+       "session",
+       "user"
+      ]
+     },
+     "minItems": 1,
+     "uniqueItems": true
+    },
+    "reason": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    }
+   }
+  }
+ }
+}

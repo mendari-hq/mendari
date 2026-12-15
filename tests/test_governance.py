@@ -104,24 +104,24 @@ def test_an_approval_is_for_exactly_one_agent_and_expires(tmp_path: Path) -> Non
     store = AuditStore(tmp_path / "a.db")
     store.approve_automation(
         agent_id=CLINICAL,
-        agent_digest="sha256:old",
+        agent_digest="sha256:" + "0" * 64,
         risk_level=2,
         approver="a",
         reference="r",
         expires_at="2999-01-01T00:00:00+00:00",
     )
     # A changed agent needs a new approval.
-    assert store.active_approval(CLINICAL, "sha256:new") is None
-    assert store.active_approval(CLINICAL, "sha256:old") is not None
+    assert store.active_approval(CLINICAL, "sha256:" + "1" * 64) is None
+    assert store.active_approval(CLINICAL, "sha256:" + "0" * 64) is not None
     store.approve_automation(
         agent_id=CLINICAL,
-        agent_digest="sha256:e",
+        agent_digest="sha256:" + "e" * 64,
         risk_level=2,
         approver="a",
         reference="r",
         expires_at="2000-01-01T00:00:00+00:00",
     )
-    assert store.active_approval(CLINICAL, "sha256:e") is None  # expired
+    assert store.active_approval(CLINICAL, "sha256:" + "e" * 64) is None  # expired
 
 
 def test_approvals_and_revocations_are_in_the_hash_chain(app: TestClient, tmp_path: Path) -> None:

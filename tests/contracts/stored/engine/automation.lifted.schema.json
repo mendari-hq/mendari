@@ -1,0 +1,91 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:automation.lifted:1",
+ "title": "Engine event automation.lifted, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "automation.lifted",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "equal": {
+   "subject": "hold:{id}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "automation.lifted"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^hold:[0-9a-f]{16}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "lifted_at",
+    "lifted_by",
+    "org"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/short_id"
+    },
+    "lifted_at": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/time"
+    },
+    "lifted_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "org": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

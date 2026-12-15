@@ -73,7 +73,7 @@ def seed(store: AuditStore, org: str) -> dict[str, str]:
     store.lift_hold(hold["id"], lifted_by="ops", org=org)
     with tenancy.acting_for(org):
         approval = store.approve_automation(
-            agent_id=AGENT, agent_digest="d" * 64, risk_level=2, approver="cmo",
+            agent_id=AGENT, agent_digest="sha256:" + "d" * 64, risk_level=2, approver="cmo",
             reference=f"minutes {marker}", expires_at="2999-01-01T00:00:00+00:00",
         )  # fmt: skip
         store.revoke_approval(approval["id"], revoked_by="cmo")

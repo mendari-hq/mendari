@@ -1,0 +1,104 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:registry:namespace.refused:1",
+ "title": "Registry event namespace.refused, revision 1",
+ "x-mendari": {
+  "store": "registry",
+  "kind": "namespace.refused",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4
+  ],
+  "equal": {
+   "subject": "namespace:{namespace}",
+   "row.key": "{namespace}"
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "registry"
+  },
+  "event": {
+   "const": "namespace.refused"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^namespace:[a-z0-9][a-z0-9-]{0,62}$"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "by",
+    "namespace",
+    "note",
+    "org",
+    "row"
+   ],
+   "properties": {
+    "by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "namespace": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/namespace"
+    },
+    "note": {
+     "type": "string"
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "row": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "key",
+      "kind",
+      "sha256"
+     ],
+     "properties": {
+      "key": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "kind": {
+       "const": "claims"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      }
+     }
+    }
+   }
+  }
+ }
+}

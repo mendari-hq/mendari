@@ -64,6 +64,10 @@ cases (the agent's own content); a body a client signed and the registry keeps a
 report); one value a row (`settings`, `hub_meta`); and the values of the tables' own columns (a
 row's state, a namespace's publisher type), which the schema pins by name only.
 
+The same rows are kept for the stored contracts (`tests/support/stored_contracts.py`), which hold
+each event and record the product wrote to its schema at the end of the run: a value's type, a
+key that must be there, the subject an event is under, none of which a pin holds.
+
 `MENDARI_WRITE_PIN=1` on a whole run writes the pins of the marks no release has shipped yet
 from what was seen (the declared vocabularies from their declarations), and fails a run that
 would change a released one. `MENDARI_PIN_SEEN=<file>` writes what the run saw to the file, for a
@@ -81,6 +85,8 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
+
+from tests.support import stored_contracts
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = ROOT / "tests" / "pins"
@@ -218,7 +224,7 @@ def pin_path(mark: str) -> Path:
     return PINS / (mark.replace("/", "-") + ".json")
 
 
-def _keyed_by_data(key: str | None, value: Mapping[str, Any]) -> bool:
+def keyed_by_data(key: str | None, value: Mapping[str, Any]) -> bool:
     if key is not None and (DATA_KEYED.match(key) or TWO_LEVELS.match(key)):
         return True
     return not all(_WORD.match(str(inner)) and not _HEX.match(str(inner)) for inner in value)
@@ -241,7 +247,7 @@ def _held(value: Any, key: str | None, path: str, *, twice: bool = False) -> set
     """The keys of what `value`, held at `path` (under `key`, if it has one), holds. `twice`:
     it is a value of an object keyed by data twice, itself keyed by data."""
     if isinstance(value, Mapping):
-        if not twice and not _keyed_by_data(key, value):
+        if not twice and not keyed_by_data(key, value):
             return keys_of(value, f"{path}.")
         found = {f"{path}.*"}
         again = not twice and key is not None and TWO_LEVELS.match(key) is not None
@@ -478,7 +484,9 @@ def install() -> None:
                 self: Any, sql: str, params: Sequence[Any] = (), _original: Any = original
             ) -> list[dict[str, Any]]:
                 rows = _original(self, sql, params)
-                record(sql, tuple(params))
+                wrote = written(sql, tuple(params))
+                record_rows(wrote)
+                stored_contracts.observe(wrote, test=_test())
                 return list(rows)
 
             all_._pinned = True  # type: ignore[attr-defined]
@@ -496,10 +504,26 @@ def install() -> None:
                 for write, count in zip(planned.writes, counts, strict=True):
                     if count:
                         record_rows(write.pinned())
+                        stored_contracts.observe(write.pinned(), test=_test(), staged=True)
                 return list(rows)
 
             commit_with._pinned = True  # type: ignore[attr-defined]
             session.commit_with = commit_with  # type: ignore[method-assign,assignment]
+    staging = db.Session.stage
+    if not getattr(staging, "_pinned", False):
+
+        @functools.wraps(staging)
+        def stage(self: Any, table: Any, columns: Any, rows: Any, laid: Any) -> None:
+            stored_contracts.laid_out(columns, rows)
+            staging(self, table, columns, rows, laid)
+
+        stage._pinned = True  # type: ignore[attr-defined]
+        db.Session.stage = stage  # type: ignore[method-assign]
+
+
+def _test() -> str:
+    """The test running now, for a line that says where a row was written."""
+    return os.environ.get("PYTEST_CURRENT_TEST", "").rpartition(" ")[0]
 
 
 def seen_as_json() -> str:
@@ -659,6 +683,11 @@ def marks() -> dict[str, str]:
     from mendari.hub.registry import REGISTRY_SCHEMA
 
     return {"engine": ENGINE_SCHEMA.mark, "registry": REGISTRY_SCHEMA.mark}
+
+
+def mark_versions() -> dict[str, int]:
+    """The number of each mark, as a chained row names its writer."""
+    return {store: int(mark.rpartition("/")[2]) for store, mark in marks().items()}
 
 
 def released_text(mark: str) -> str | None:

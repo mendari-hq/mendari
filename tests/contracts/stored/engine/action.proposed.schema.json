@@ -1,0 +1,159 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:action.proposed:1",
+ "title": "Engine event action.proposed, revision 1",
+ "x-mendari": {
+  "store": "engine",
+  "kind": "action.proposed",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ]
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "created_at",
+  "event",
+  "hash",
+  "payload",
+  "prev_hash",
+  "store",
+  "subject",
+  "writer"
+ ],
+ "properties": {
+  "store": {
+   "const": "engine"
+  },
+  "event": {
+   "const": "action.proposed"
+  },
+  "subject": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "prev_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+  },
+  "writer": {
+   "enum": [
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "payload": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "action_id",
+    "arguments_hash",
+    "disposition",
+    "effect",
+    "name",
+    "note_ref",
+    "org",
+    "reason",
+    "slot",
+    "source"
+   ],
+   "properties": {
+    "action_id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+    },
+    "arguments_hash": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/keyed_digest"
+    },
+    "disposition": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/disposition"
+    },
+    "effect": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/effect"
+    },
+    "free_text": {
+     "type": "boolean"
+    },
+    "name": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "note_ref": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/note_ref"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "org": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/organization"
+    },
+    "reason": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/action_reason"
+    },
+    "requested_by": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "slot": {
+     "anyOf": [
+      {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "source": {
+     "enum": [
+      "answer",
+      "request"
+     ]
+    }
+   },
+   "if": {
+    "properties": {
+     "name": {
+      "type": "null"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "effect": {
+      "type": "null"
+     },
+     "free_text": false
+    }
+   },
+   "else": {
+    "required": [
+     "free_text"
+    ],
+    "properties": {
+     "effect": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+}
