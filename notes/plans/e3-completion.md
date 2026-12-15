@@ -1960,6 +1960,53 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     runs say. On this Mac thousands of refusals were late in every run, before and after, nearly
     all behind the event loop's other waits (28 threads of work and the machine's load), so no
     figure here says the 100 ms is met.
+  - *The first second of an overload* (2026-12-15): in a reproduction, the late refusals of the
+    first second come with the connections opened in it. No fix tried was shown to hold, so the
+    server is unchanged; whether that is CI's cause, its next reports say.
+    **What CI said.** The first run with the stall report (job 152326647002) failed on 33 late
+    refusals, the latest 125.8 ms, all put down to the server's loop. The five latest were sent
+    0.44 to 0.69 s after the overload began. The client's 288 callers each keep a connection and
+    take turns, the warm-up's hundred requests open a hundred, and so the other 188 are opened
+    in about the first 0.7 s: a property of the job a real burst of callers shares.
+    **How it was measured.** The job's overload part in a Linux container (Python 3.12, four
+    of the Mac's CPUs), Postgres the shared test container with
+    `synchronous_commit` off for these sessions, 5 s a run, the arms in turn. The Mac was at load
+    36 to 108 and the server decided 3 to 33 a second where CI's did 52: the arms can be compared,
+    no figure is CI's. Medians over the runs, in the first second:
+
+    | runs each | arm | refusal p50 | p99 | late | connections opened |
+    |---|---|---|---|---|---|
+    | 12 | as it is | 19.5 ms | 126.5 ms | 11.5 | 158.5 |
+    | 12 | each caller's connection opened before the load | 11 ms | 38 ms | 0 | 43.5 |
+    | 12 | 1.2 s at the full rate in the warm-up | 11 ms | 99 ms | 2 | 8 |
+    | 12 | switch interval 1 ms, not 5 | 29.5 ms | 161.5 ms | 27.5 | 152.5 |
+    | 10 | as it is (a second series) | 34.5 ms | 198.5 ms | 61.5 | 163 |
+    | 10 | the accepting task started eagerly | 45.5 ms | 219 ms | 68 | 160.5 |
+    | 10 | that and uvicorn's request task | 43.5 ms | 190 ms | 78 | 165.5 |
+    | 10 | as it is (a third series) | 174 ms | 343 ms | 138 | 165 |
+    | 10 | uvloop and httptools | 36 ms | 186.5 ms | 39 | 163 |
+
+    Run by run: as it is 1 of 12 runs had no late
+    refusal in its first second, with the connections opened
+    before it 9 of 12 (some had been closed again, idle past uvicorn's 5 s).
+    **What that separates.** (c), the burst of new connections: shown here. asyncio takes a new
+    connection up over several turns of its loop before its request is read, and under load each
+    turn waits for the others' work and for the interpreter's lock; the loop's CPU for a
+    refusal on one was also more (1.3 to 2.0 ms against 1.0 to 1.2 on an open connection, the
+    real application alone in the container). (b), work done once: not the cause here. Opening
+    the connections alone, with nothing else warmed, was enough; the full burst before it did no
+    better. (a), the switch interval: a shorter one did not help the server (nor with the
+    interval alternated every 2 s inside one run), though it did help a toy server
+    beside threads that only compute, at up to 17% of their work.
+    **What was not done.** uvloop with httptools is the one change that looked better: in the
+    seconds after the first, late refusals were fewer in 9 of 10 pairs (28.5 a second against
+    120.5 at the median), and the loop's CPU for a refusal fell by about a quarter to a third.
+    In the first second it was better in 6 of 10 only, and it is two compiled dependencies and
+    another HTTP parser in front of everything: a decision of its own, to be measured on CI's
+    runners first.
+    **The report** now counts the late refusals of each second and how many of them, and of all
+    refusals, opened their connection, and gives the loop's late ticks second by second with the
+    CPU and the wait for one. No bound, rate or schedule of the job moved.
   The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
   4.4 rising to 17.8 from other work): every test passed but
   `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's

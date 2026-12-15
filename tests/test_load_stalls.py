@@ -36,7 +36,7 @@ from tests.support.load_job import (
     stalls_found,
     summary_lines,
 )
-from tests.support.load_stalls import HEADER, Watch, attribute, decode, joined, overlap
+from tests.support.load_stalls import HEADER, Watch, attribute, by_second, decode, joined, overlap
 from tests.test_load_job import overload_found
 
 
@@ -132,6 +132,31 @@ def test_a_failed_run_says_whose_stall_it_was_and_the_summary_reports_every_run(
     assert any(line.startswith("stalls, runner:") for line in summary_lines(report))
     # The evidence explains a failure; it never makes one, nor excuses one.
     assert judge_overload(overload_found(stalls=stalls)) == []
+
+
+def test_the_report_counts_the_late_refusals_by_second_and_by_new_connection() -> None:
+    taken = [{"stalls": watched([(9.5, 9.6), (10.2, 10.35), (10.9, 11.1), (12.4, 12.5)])}]
+    late, opened = refusal(10.2, 0.16), refusal(10.4, 0.12)
+    opened.opened = True
+    quick, later = refusal(10.5, 0.01), refusal(12.4, 0.11)
+    quick.opened = True
+    served = Answer("default", 10.6, 10.6, 0.5, 200, opened=True)  # no refusal: not counted
+    answers = [late, opened, quick, later, served]
+    stalls = stalls_found(answers, taken, [watched()], watched(), 10.0, 13.0)
+    assert stalls["late_refusals"]["by_second"] == {"0": 2, "2": 1}
+    assert stalls["late_refusals"]["opened_a_connection"] == {"late": 1, "refused": 2}
+    assert stalls["server_loop_by_second"] == {
+        "late_ms": [350.0, 0.0, 100.0],  # the one due before the run began is not the run's
+        "cpu_ms": [2.0, 0.0, 1.0],
+        "runqueue_ms": [0.0, 0.0, 0.0],
+    }
+
+
+def test_the_stalls_of_a_second_say_what_the_thread_had_of_them() -> None:
+    one = watched([(10.0, 10.1), (10.3, 10.4)])
+    one["late"][0]["runqueue_ms"] = 30.0
+    told = by_second([one, watched([(10.6, 10.7)])], 10.0, 11.0)
+    assert told == {"late_ms": [300.0], "cpu_ms": [3.0], "runqueue_ms": [30.0]}
 
 
 def test_a_watch_keeps_a_loop_held_past_its_tick_and_a_collections_pause(
@@ -259,6 +284,8 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
     for each in answers:
         seen = decode(each.seen)
         assert seen is not None and each.sent <= seen[0] <= seen[1] <= each.sent + each.took
+    # Each of the two callers opens its connection once, and keeps it.
+    assert 1 <= sum(each.opened for each in answers) <= 2 < len(answers)
     (told,) = offer.stalls
     for stalled in (server, told):
         assert max(each["woke"] - each["due"] for each in stalled["late"]) >= 0.1
@@ -314,8 +341,10 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
     monkeypatch.setattr(job, "STARTING_S", 0.0)
     monkeypatch.setattr(job, "WARM_S", 0.0)
     monkeypatch.setattr(load_stalls, "LATE_S", 0.0)  # every tick of the driver's is kept
+    # Long enough that the collections `until` makes do not outlast it on a busy machine, which
+    # would leave the driver's watch no tick inside the run.
     args = argparse.Namespace(
-        tree=ROOT, shape="install", database_url="", seconds=0.2, factor=1.0, diagnostics=None
+        tree=ROOT, shape="install", database_url="", seconds=2.0, factor=1.0, diagnostics=None
     )
     found = job.overload(args, json.loads(job.BASELINE.read_text()), "direct", "", tmp_path)
     stalls = found["stalls"]

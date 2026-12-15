@@ -260,6 +260,22 @@ def summary(watched: Sequence[Watched], began: float, ends: float) -> dict[str, 
     }
 
 
+def by_second(watched: Sequence[Watched], began: float, ends: float) -> dict[str, list[float]]:
+    """In each second from `began` (by when each was due), how late the late ticks were in all,
+    and what the ticking thread had of it: its CPU and, on Linux, the wait for one. What is left
+    is the wait for the interpreter's lock, or for a system call. So the first second's stalls
+    can be read beside every other's."""
+    seconds = max(1, round(ends - began))
+    told = {name: [0.0] * seconds for name in ("late_ms", "cpu_ms", "runqueue_ms")}
+    for each in (each for one in watched for each in one["late"]):
+        second = int((each["due"] - began) // 1)
+        if 0 <= second < seconds:
+            told["late_ms"][second] += (each["woke"] - each["due"]) * 1000
+            told["cpu_ms"][second] += each["cpu_ms"]
+            told["runqueue_ms"][second] += each["runqueue_ms"] or 0.0
+    return {name: [round(value, 1) for value in values] for name, values in told.items()}
+
+
 def attribute(
     answers: Sequence[Any],
     servers: Sequence[Watched],
