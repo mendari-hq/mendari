@@ -30,8 +30,8 @@ def digest(value: Any) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def fingerprint(operation: Document, doc: Document) -> str:
-    """Commit the operation and its closed reference graph, including siblings.
+def closure(operation: Document, doc: Document) -> list[Document]:
+    """The operation and its closed reference graph, including siblings.
 
     Only the local component references used here are supported. Keep a graph,
     rather than recursively duplicating definitions or losing recursive edges.
@@ -40,7 +40,7 @@ def fingerprint(operation: Document, doc: Document) -> str:
     pending: list[Any] = [operation]
     for _ in range(20_000):
         if not pending:
-            return digest([operation, definitions])
+            return [operation, definitions]
         item = pending.pop()
         if isinstance(item, list):
             pending.extend(item)
@@ -67,6 +67,10 @@ def fingerprint(operation: Document, doc: Document) -> str:
     raise ValueError("OpenAPI operation exceeds observation limit")
 
 
+def fingerprint(operation: Document, doc: Document) -> str:
+    return digest(closure(operation, doc))
+
+
 def _walk(routes: Any, prefix: str = "") -> Iterator[tuple[str, str, str]]:
     for route in routes:
         if isinstance(route, Mount):
@@ -81,7 +85,7 @@ def _walk(routes: Any, prefix: str = "") -> Iterator[tuple[str, str, str]]:
                 yield method, prefix + route.path, prefix + route.path_format
 
 
-def _inventory(data: Document, mode: str, app: Any) -> None:
+def _inventory(data: Document, mode: str, app: Any, documents: Document) -> None:
     doc = app.openapi()
     paths = {
         (method.upper(), path): operation
@@ -91,10 +95,12 @@ def _inventory(data: Document, mode: str, app: Any) -> None:
     if not paths or len(paths) > 512:
         raise ValueError("invalid HTTP inventory size")
     # World-level security can change without altering an operation.
+    schemes = doc.get("components", {}).get("securitySchemes", {})
+    documents[digest(schemes)] = schemes
     data["worlds"][mode] = {
         "openapi": doc["openapi"],
         "security": doc.get("security"),
-        "schemes": digest(doc.get("components", {}).get("securitySchemes", {})),
+        "schemes": digest(schemes),
     }
     for method, path, shown in _walk(app.routes):
         key = f"{method} {path}"
@@ -102,7 +108,11 @@ def _inventory(data: Document, mode: str, app: Any) -> None:
         if mode in actual or len(data["operations"]) > 512:
             raise ValueError("duplicate or excessive HTTP routes")
         declared = paths.pop((method, shown), None)
-        actual[mode] = fingerprint(declared, doc) if declared is not None else "hidden"
+        actual[mode] = "hidden"
+        if declared is not None:
+            graph = closure(declared, doc)
+            actual[mode] = digest(graph)
+            documents[actual[mode]] = graph
         if mode != "standalone":
             permission = auth.permission_for(method, path, registry=mode == "registry")
             data["permissions"].setdefault(key, {}).setdefault(permission, []).append(mode)
@@ -156,7 +166,8 @@ def _probes(client: TestClient) -> Document:
     }
 
 
-def observe(folder: Path) -> Document:
+def observe(folder: Path, documents: Document) -> Document:
+    """The observation. Put what each operation's digest commits to in `documents`, by digest."""
     from tests.support.contract_world import MODES, World
 
     data: Document = {
@@ -180,7 +191,7 @@ def observe(folder: Path) -> Document:
                 patch.setenv("MENDARI_REGISTRY_URL", "https://registry.example.test")
             base = {"smart": "claims", "hub": "memberships"}.get(mode, mode)
             with World(base, path, patch) as world:
-                _inventory(data, mode, world.app)
+                _inventory(data, mode, world.app, documents)
                 if mode == "open":
                     data["probes"] = _probes(world.client)
                 elif mode == "smart":
@@ -196,7 +207,7 @@ def observe(folder: Path) -> Document:
                     }
     app = create_registry_app(folder / "standalone.db")
     with TestClient(app) as client:
-        _inventory(data, "standalone", app)
+        _inventory(data, "standalone", app, documents)
         health = client.get("/v1/health")
         data["probes"]["standalone"] = {
             "status": health.status_code,

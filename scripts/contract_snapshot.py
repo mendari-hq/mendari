@@ -26,7 +26,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 from scripts.check_release import version_problems  # noqa: E402
-from tests.support import older  # noqa: E402
+from tests.support import http_inclusion, older  # noqa: E402
 
 SUPPORT = ROOT / "tests" / "support"
 TAG = "v0.5.0"
@@ -46,6 +46,13 @@ Document = dict[str, Any]
 
 def encode(value: Any) -> bytes:
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+
+
+def compact(value: Any) -> bytes:
+    """Large generated evidence, on one line."""
+    return (
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode()
 
 
 def _sha(raw: bytes) -> str:
@@ -204,7 +211,9 @@ def tagged() -> Iterator[tuple[Path, older.Installed, Document]]:
         yield root, installed, meta
 
 
-def _run(python: Path, args: list[str], *, name: str) -> Document:
+def _run(
+    python: Path, args: list[str], *, name: str, documents: Document | None = None
+) -> Document:
     """Use a fresh home and database for each interpreter. Never echo a failed probe's output."""
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
@@ -220,10 +229,18 @@ def _run(python: Path, args: list[str], *, name: str) -> Document:
         if done.returncode or not path.is_file() or path.stat().st_size > 1 << 20:
             raise ValueError(f"{name} probe failed or returned no bounded observation")
         result: Document = json.loads(path.read_bytes())
+        if documents is not None:
+            openapi = folder / "openapi.json"
+            if not openapi.is_file() or openapi.stat().st_size > 8 << 20:
+                raise ValueError(f"{name} probe returned no bounded OpenAPI documents")
+            documents.update(json.loads(openapi.read_bytes()))
         return result
 
 
-def observe(root: Path, installed: older.Installed | None = None) -> Document:
+def observe(
+    root: Path, installed: older.Installed | None = None, documents: Document | None = None
+) -> Document:
+    """The observation. `documents` gets the OpenAPI operations its HTTP digests commit to."""
     source = root != ROOT
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     mode = "wheel" if installed else "tag" if source else "candidate"
@@ -232,16 +249,16 @@ def observe(root: Path, installed: older.Installed | None = None) -> Document:
     if installed:
         args.append(str(_site(root / ".venv")))
         python = installed.python
-    return _run(python, args, name=mode)
+    return _run(python, args, name=mode, documents=documents)
 
 
-def candidate() -> Document:
-    return observe(ROOT)
+def candidate(documents: Document | None = None) -> Document:
+    return observe(ROOT, documents=documents)
 
 
-def predecessor() -> Document:
+def predecessor(documents: Document | None = None) -> Document:
     with tagged() as (root, installed, meta):
-        first = observe(root, installed)
+        first = observe(root, installed, documents)
         if encode(first) != encode(observe(root, installed)):
             raise ValueError("two clean wheel observations disagree")
         if encode(first) != encode(observe(root)):
@@ -277,7 +294,7 @@ def predecessor() -> Document:
 def write(folder: Path, documents: Document) -> None:
     folder.mkdir(parents=True, exist_ok=False)
     for name, document in documents.items():
-        if name not in {*CONTRACTS, "index"}:
+        if name not in {*CONTRACTS, "index", "openapi"}:
             raise ValueError("unrecognized contract file")
         with (folder / f"{name}.json").open("xb") as handle:
             handle.write(encode(document))
@@ -287,11 +304,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("producer", choices=("candidate", "predecessor"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--documents",
+        type=Path,
+        metavar="FILE",
+        help="with predecessor: also write its OpenAPI operations to this new file",
+    )
     args = parser.parse_args()
-    if os.path.lexists(args.out):
-        parser.error("output directory already exists")
+    if args.documents and args.producer != "predecessor":
+        parser.error("the candidate's OpenAPI operations are in its output directory")
+    if any(path and os.path.lexists(path) for path in (args.out, args.documents)):
+        parser.error("output already exists")
+    documents: Document = {}
     try:
-        write(args.out, candidate() if args.producer == "candidate" else predecessor())
+        if args.producer == "candidate":
+            observed = candidate(documents)
+            write(args.out, {**observed, "openapi": http_inclusion.fold(documents)})
+        else:
+            write(args.out, predecessor(documents))
+            if args.documents:
+                with args.documents.open("xb") as handle:
+                    handle.write(compact(http_inclusion.fold(documents)))
     except (ValueError, OSError, subprocess.SubprocessError, AssertionError) as exc:
         parser.error(str(exc) if type(exc) is ValueError else "contract capture failed")
 

@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check E6 observations independently of their producer. No schema-inclusion claim.
+"""Check E6 observations independently of their producer, and the HTTP API's compatibility.
 
 Every allowed difference has a precise location, both values (or explicit absence)
 and a reason. Equality here is equality of JSON representations, including types,
 array order, null versus absent, and false versus zero. No payload is printed.
+
+After that, a separate gate decides conservatively, for each HTTP operation of the release,
+that its requests are still accepted and that its clients can read the new responses
+(`tests/support/http_inclusion.py`). What it cannot show is listed place by place, with a
+reason, in `tests/contracts/http-compatibility.json`.
 """
 
 from __future__ import annotations
@@ -21,6 +26,11 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from tests.support import http_inclusion  # noqa: E402  (standard library only)
+
 BASE = ROOT / "tests" / "contracts"
 RELEASE = BASE / "releases" / "0.5.0"
 # This first index postdates the tag. Bind it separately from the producer.
@@ -28,8 +38,10 @@ INDEX_SHA256 = "2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4
 TRANSITION_SHA256 = "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f"
 READINESS_SHA256 = "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed7688c1a"
 WRITES_SHA256 = "efeb12b9200dc864fc87407541aa8fabce70bf6148229c4e5ae3f24bb2a3e3cb"
+COMPATIBILITY_SHA256 = "beb9fda75e9a4f97446e047c673706f0c77f5361f2e601275231559f29e8e137"
 SURFACES = {"agent", "decisions", "events", "http"}
 LIMIT = 1 << 20
+OPENAPI_LIMIT = 4 * LIMIT
 Document = dict[str, Any]
 
 
@@ -42,25 +54,26 @@ def _unique(pairs: list[tuple[str, Any]]) -> Document:
     return data
 
 
-def read(path: Path, expected: str | None = None) -> Any:
+def read(path: Path, expected: str | None = None, limit: int = LIMIT) -> Any:
     """A bounded, regular JSON file. Reject duplicate names, nonfinite numbers and deep trees."""
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError
-            raw = handle.read(LIMIT + 1)
-        if len(raw) > LIMIT or (expected and hashlib.sha256(raw).hexdigest() != expected):
+            raw = handle.read(limit + 1)
+        if len(raw) > limit or (expected and hashlib.sha256(raw).hexdigest() != expected):
             raise ValueError
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
         pending = [(data, 0)]
-        for _ in range(50_000):
+        most = 50_000 * (limit // LIMIT)
+        for _ in range(most):
             if not pending:
                 return data
             obj, depth = pending.pop()
             if depth > 64 or (isinstance(obj, float) and not math.isfinite(obj)):
                 raise ValueError
             if isinstance(obj, list | dict):
-                if len(obj) + len(pending) > 50_000:
+                if len(obj) + len(pending) > most:
                     raise ValueError
                 children = obj.values() if isinstance(obj, dict) else obj
                 pending.extend((child, depth + 1) for child in children)
@@ -89,6 +102,24 @@ def release(folder: Path = RELEASE) -> Document:
         name: read(folder / f"{name}.json", index["contracts"][name]["sha256"])
         for name in sorted(SURFACES)
     }
+
+
+def documents() -> Document:
+    """The release's OpenAPI operations. Each is bound by its digest in the pinned `http.json`."""
+    return http_inclusion.unfold(read(BASE / "openapi-0.5.0.json", limit=OPENAPI_LIMIT))
+
+
+def compatible(
+    before: Document, after: Document, new: Document, *, reviewed: list[Document] | None = None
+) -> None:
+    """The release's clients against the candidate's HTTP API. `new`: the candidate's documents."""
+    if reviewed is None:
+        reviewed = read(BASE / "http-compatibility.json", COMPATIBILITY_SHA256)
+    try:
+        known = {**documents(), **new}
+        http_inclusion.check(before["http"], after["http"], known, reviewed)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("malformed HTTP contract") from exc
 
 
 def _canonical(value: Any) -> bytes:
@@ -232,27 +263,33 @@ def main() -> None:
         before = release()
         if args.compare is not None:
             source = "file comparison only"
-            _inventory(args.compare, SURFACES)
+            _inventory(args.compare, SURFACES | {"openapi"})
+            new = http_inclusion.unfold(read(args.compare / "openapi.json", limit=OPENAPI_LIMIT))
             after = {name: read(args.compare / f"{name}.json") for name in sorted(SURFACES)}
         else:
-            sys.path.insert(0, str(ROOT))
             from scripts import contract_snapshot
 
             source = "candidate against saved evidence only"
             if not args.candidate_only:
                 source = "tag, wheel twice, two SQLite tests and control"
-                collected = contract_snapshot.predecessor()
+                old: Document = {}
+                collected = contract_snapshot.predecessor(old)
                 index = read(RELEASE / "index.json", INDEX_SHA256)
-                if _canonical(collected) != _canonical({"index": index, **before}):
+                if _canonical(collected) != _canonical({"index": index, **before}) or _canonical(
+                    old
+                ) != _canonical(documents()):
                     raise ValueError(
                         "released observations differ from fresh tag and wheel evidence"
                     )
-            after = contract_snapshot.candidate()
+            new = {}
+            after = contract_snapshot.candidate(new)
         compare(before, after)
+        compatible(before, after, new)
     except (ValueError, OSError, subprocess.SubprocessError, AssertionError) as exc:
         parser.error(str(exc) if type(exc) is ValueError else "contract check failed")
     print(f"E6 observations matched ({source}). Engine /5, registry /3 to /4.")
-    print("No full predecessor layout suite, schema compatibility, image or replay claim.")
+    print("Documented HTTP requests and responses are compatible, or reviewed place by place.")
+    print("No full predecessor layout suite, agent, event or record schema, image or replay claim.")
 
 
 if __name__ == "__main__":
