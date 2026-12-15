@@ -134,6 +134,11 @@ the vectors in `stored/vectors`. At the end of a run, `tests/support/stored_cont
 every event and record the product wrote against its schema, and a row that breaks one fails the
 run.
 
+[`stored/rules.json`](stored/rules.json) lists what no pin holds: the equalities between an event
+and its payload, and each place a schema closes with the values it allows there. The inventory
+check holds the schemas to it, and nothing writes it: a rule that changes is changed in both by
+hand.
+
 A vector of the current mark was written by Mendari's code in a test, on synthetic data. One
 record's prefetch entry has lost its `resource`, as the code writes for a key with no template.
 For an earlier mark, `agent.published` and `agent.yanked` hold what the released 0.5.0 chained, in the

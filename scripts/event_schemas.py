@@ -14,6 +14,9 @@ event, and one for a decision's stored record. `--check` holds them to the write
   requires none that an older mark of its revision did not write. A key the code can write and
   no test has it write is in no pin: the schema lists it as `unpinned`, with why;
 - where a pin holds a closed vocabulary, the schema allows those values and no other;
+- the equalities a schema holds an event to, and every place it closes with the values it allows,
+  are those `rules.json` lists, so that no edit of a schema alone loosens one. Nothing writes that
+  file: a rule that changes is changed there by hand;
 - a schema is where its `$id` says, closed (an object names its keys, or the schema of every
   value), refers to nothing but the common definitions and its own, and uses only the keywords
   listed here, so that a rule a checker would skip is refused.
@@ -39,6 +42,7 @@ from tests.support import stored_contracts, writer_pin  # noqa: E402
 from tests.support.stored_contracts import NAMED, Contract  # noqa: E402
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
+RULES = "rules.json"
 KEYWORDS = frozenset(
     (
         *("$schema", "$id", "$defs", "$ref", "$comment", "title", "description", "type"),
@@ -154,6 +158,50 @@ def values_at(schema: Any, path: str) -> set[str] | None:
     return allowed
 
 
+def closed_places(schema: Any, at: str = "") -> Iterator[tuple[str, Any]]:
+    """Each place a schema closes to listed values (`enum`, `const`), at every depth, with each
+    value it allows there: `payload.roles[]`, `written.*.state`. A name of a key is at `<key>`."""
+    for branch in _branches(schema):
+        for value in branch.get("enum", [branch["const"]] if "const" in branch else []):
+            yield at, value
+        for key, inner in branch.get("properties", {}).items():
+            yield from closed_places(inner, f"{at}.{key}".lstrip("."))
+        yield from closed_places(branch.get("additionalProperties"), f"{at}.*".lstrip("."))
+        yield from closed_places(branch.get("propertyNames"), f"{at}.<key>".lstrip("."))
+        yield from closed_places(branch.get("items"), f"{at}[]")
+
+
+def rules(contract: Contract) -> dict[str, Any]:
+    """What a schema holds that no pin does: its equalities, and the places it closes with the
+    values it allows there, beside the event's own (`_placed`)."""
+    closed: dict[str, list[Any]] = {}
+    for place, value in closed_places(contract.schema):
+        if place not in ("store", "event", "writer") or contract.name == _RECORD:
+            closed.setdefault(place, []).append(value)
+    return {
+        "equal": dict(contract.equal),
+        "closed": {
+            place: sorted({json.dumps(value): value for value in values}.values(), key=json.dumps)
+            for place, values in sorted(closed.items())
+        },
+    }
+
+
+def _ruled(contracts: tuple[Contract, ...]) -> Iterator[str]:
+    """Whether each schema has the rules `rules.json` lists for it, and no other."""
+    listed = json.loads((stored_contracts.SCHEMAS / RULES).read_text())
+    found = {f"{c.store} {c.name}, revision {c.revision}": rules(c) for c in contracts}
+    yield from (f"{line}: {RULES} lists none of it" for line in sorted(set(found) - set(listed)))
+    yield from (f"{line}: {RULES} lists it: no schema" for line in sorted(set(listed) - set(found)))
+    for line in sorted(set(found) & set(listed)):
+        for rule, held in found[line].items():
+            kept = listed[line].get(rule, {})
+            for place in sorted({*held, *kept}):
+                # As text: `True` is not `1` here.
+                if json.dumps(held.get(place)) != json.dumps(kept.get(place)):
+                    yield f"{line}: its `{rule}` of {place} is not the one {RULES} lists"
+
+
 def pins() -> dict[str, dict[int, dict[str, Any]]]:
     """Every mark's pin, by store and number."""
     found: dict[str, dict[int, dict[str, Any]]] = {store: {} for store in writer_pin.STORES}
@@ -197,6 +245,8 @@ def _placed(contract: Contract, newest: int) -> Iterator[str]:
         held = contract.schema["properties"]
         if held["store"] != {"const": contract.store} or held["event"] != {"const": contract.name}:
             yield "its event is of another store or kind"
+        if held["writer"] != {"enum": list(contract.marks)}:
+            yield "its event's writer is not one of its marks"
 
 
 def _agrees(contract: Contract, held: Mapping[int, dict[str, Any]]) -> Iterator[str]:
@@ -253,6 +303,7 @@ def problems() -> list[str]:
             found.append(f"{line}: {problem}")
         for problem in _agrees(contract, held[contract.store]):
             found.append(f"{line}: {problem}")
+    found += _ruled(contracts)
     listed = writer_pin.listed_kinds()
     for store, marks in held.items():
         written = {(store, kind) for pin in marks.values() for kind in pin["kinds"]}

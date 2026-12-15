@@ -3,19 +3,22 @@
 2; `tests/contracts/stored/`, `tests/support/stored_contracts.py`).
 
 The inventory is exact: one schema for each kind each pinned mark writes, with the keys and the
-values its pin holds (`scripts/event_schemas.py`). The vectors (`vectors/<store>.jsonl`, one
-event or record a line) hold synthetic data: `tests/contracts/README.md` says where those of an
-earlier mark are from. Each fits the schema of the mark that wrote it and no other mark's; and
-each, changed in one place in every way that could pass for a stored row, is refused. What the
-whole suite writes is checked at the end of the run: here, that the check sees it, and tells the
-product's rows from a test's."""
+values its pin holds, and the rules `rules.json` lists (`scripts/event_schemas.py`). The vectors
+(`vectors/<store>.jsonl`, one event or record a line) hold synthetic data:
+`tests/contracts/README.md` says where those of an earlier mark are from. Each fits the schema of
+the mark that wrote it and no other mark's; and each, changed in one place in every way that could
+pass for a stored row, is refused. What the whole suite writes is checked at the end of the run:
+here, that the check sees it, and tells the product's rows from a test's."""
 
 from __future__ import annotations
 
 import copy
 import functools
 import json
+import os
 import shutil
+import subprocess
+import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -51,7 +54,7 @@ def of(contract: Contract) -> list[Any]:
     ]
 
 
-def first(store: str, name: str, mark: int | None = None, **having: Any) -> Any:
+def first(store: str, name: str, /, mark: int | None = None, **having: Any) -> Any:
     """A copy of the first vector of a kind (whose payload holds `having`), to change."""
     for at, named, wrote, document in vectors():
         held = document if named == RECORD else document["payload"]
@@ -129,6 +132,31 @@ def _payload(schema: Any) -> Any:
             "registry/key.revoked",
             lambda s: s.update({"$id": "urn:mendari:stored:engine:key.revoked:1"}),
             "its $id is urn:mendari:stored:engine:key.revoked:1",
+        ),
+        (
+            "registry/key.revoked",
+            lambda s: s["properties"].update(writer={"type": "integer"}),
+            "its event's writer is not one of its marks",
+        ),
+        (
+            "registry/key.revoked",
+            lambda s: s["x-mendari"]["equal"].pop("row.key"),
+            "its `equal` of row.key is not the one rules.json lists",
+        ),
+        (
+            "registry/agent.accepted",
+            lambda s: s["x-mendari"]["equal"].update(subject="{agent}"),
+            "its `equal` of subject is not the one rules.json lists",
+        ),
+        (
+            "engine/key.created",
+            lambda s: _payload(s)["properties"].update(role={"type": "string"}),
+            "its `closed` of payload.role is not the one rules.json lists",
+        ),
+        (
+            "engine/governance.approved",
+            lambda s: _payload(s)["properties"]["risk_level"]["enum"].append(4),
+            "its `closed` of payload.risk_level is not the one rules.json lists",
         ),
         (
             "engine/input.read",
@@ -294,10 +322,150 @@ def test_an_event_of_another_store_kind_or_subject_is_refused(contract: Contract
         assert contract.problems({**event, "subject": ""})
         assert contract.problems({**event, "subject": f"{event['subject']}\n"})
         assert contract.problems({**event, "subject": f"other:{event['subject']}"})
-        if "subject" in contract.equal:  # another of the same grammar, and not its payload's
-            moved = event["subject"][:-1] + ("2" if event["subject"].endswith("1") else "1")
-            assert any("subject" in problem for problem in contract.problems(
-                {**event, "subject": moved}))  # fmt: skip
+        assert contract.problems({**event, "writer": 99})
+
+
+def _at_place(value: Any, steps: list[str], path: tuple[Any, ...] = ()) -> Iterator[Any]:
+    """Where a document holds a place named as `event_schemas.closed_places` names it."""
+    if not steps:
+        yield path, value
+    elif steps[0] == "[]":
+        for at, item in enumerate(value if isinstance(value, list) else ()):
+            yield from _at_place(item, steps[1:], (*path, at))
+    elif isinstance(value, dict):
+        for key in value if steps[0] == "*" else {steps[0]} & set(value):
+            yield from _at_place(value[key], steps[1:], (*path, key))
+
+
+@pytest.mark.parametrize(
+    ("contract", "at"),
+    [
+        pytest.param(contract, at, id=f"{named(contract)}-{at}")
+        for contract in stored_contracts.contracts()
+        for at in contract.equal
+    ],
+)
+def test_a_value_that_is_not_the_payload_s_own_is_refused(contract: Contract, at: str) -> None:
+    """An event under the wrong subject, or that names the wrong row or grade, of the right
+    grammar: only the equality refuses it."""
+    place = at.split(".") if at == "subject" else ["payload", *at.split(".")]
+    for event in of(contract):
+        ((path, value),) = _at_place(event, place)
+        moved = value[:-1] + ("2" if value.endswith("1") else "1")
+        assert contract.problems(put(event, path, moved)) == [f"{at}: is not {contract.equal[at]}"]
+
+
+def test_a_value_no_vocabulary_lists_is_refused_wherever_one_is_closed() -> None:
+    """Each place `rules.json` lists as closed, in every vector that has it, with a value of the
+    same type that the list does not name."""
+    for contract in stored_contracts.contracts():
+        closed = event_schemas.rules(contract)["closed"]
+        for place, allowed in closed.items():
+            kinds = {type(value) for value in allowed} - {type(None)}
+            found = [
+                (document, path)
+                for document in of(contract)
+                for path, value in _at_place(document, place.replace("[]", ".[]").split("."))
+                if value is not None
+            ]
+            assert found, f"{named(contract)}: no vector has {place}"
+            for document, path in found:
+                unknown = [other for kind, other in ((str, "an unknown value"), (int, 99))
+                           if kind in kinds] or [99]  # fmt: skip
+                # An error is at the place, or at the choice (`anyOf`) the place is in.
+                where = [".".join(map(str, path[:at])) for at in range(1, len(path) + 1)]
+                for other in unknown:
+                    said = contract.problems(put(document, path, other))
+                    assert any(line.partition(": ")[0] in where for line in said), (place, other)
+
+
+# -- what one key of a payload says of another ---------------------------------------------------
+
+GONE = object()
+DIGEST = f"sha256:{'1' * 64}"
+PULLED = {"accepted": True, "archive_sha256": "1" * 64, "key_id": f"ed25519:{'1' * 16}",
+          "namespace": "acme", "registry": "https://registry.example"}  # fmt: skip
+OF_ANOTHER_KEY: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+    ("action.proposed", {"name": "file_note"}, {"free_text": GONE}),
+    ("action.proposed", {"name": "file_note"}, {"effect": None}),
+    ("action.proposed", {"name": None}, {"free_text": True}),
+    ("action.proposed", {"name": None}, {"effect": "write"}),
+    ("automation.held", {"agent_id": None}, {"agent_digest": DIGEST}),
+    ("card.feedback", {"outcome": "accepted"},
+     {"override_reason": {"code": "other", "system": "urn:synthetic"}}),
+    ("card.feedback", {"outcome": "overridden"},
+     {"accepted_suggestions": ["680fc6a1-425d-5581-92bc-65a5ac729073"]}),
+    ("membership.created", {"user": "user:cc06bde883e8b76f"}, {"user": GONE}),
+    ("membership.created", {"user": "user:cc06bde883e8b76f"}, {"email_digest": DIGEST}),
+    ("note.erased", {"reason": "request"}, {"erased_by": GONE}),
+    ("note.erased", {"reason": "request"}, {"retention_days": 1}),
+    ("note.erased", {"reason": "retention"}, {"retention_days": GONE}),
+    ("note.erased", {"reason": "retention"}, {"erased_by": "dpo"}),
+    ("store_version.created", {"source": "hub"}, {"pulled": GONE}),
+    ("store_version.created", {"source": "edit"}, {"pulled": PULLED}),
+]  # fmt: skip
+CONDITIONS = ("if", "then", "else", "oneOf", "allOf")
+
+
+def _changed(kind: str, having: dict[str, Any], change: dict[str, Any]) -> Any:
+    event = first("engine", kind, **having)
+    payload = {**event["payload"], **change}
+    return {**event, "payload": {k: v for k, v in payload.items() if v is not GONE}}
+
+
+def _taken(schema: Any, event: Any) -> bool:
+    return bool(stored_contracts.validator(schema).is_valid(event))
+
+
+def _looser(schema: Any) -> Iterator[tuple[str, Any]]:
+    """A schema without each thing its payload's conditions ask, one at a time."""
+    for word in ("then", "else"):
+        asked = _payload(schema).get(word, {})
+        assert set(asked) <= {"required", "properties"}, asked
+        for at, key in enumerate(asked.get("required", ())):
+            changed = copy.deepcopy(schema)
+            del _payload(changed)[word]["required"][at]
+            yield f"{word} requires {key}", changed
+        for key in asked.get("properties", {}):
+            changed = copy.deepcopy(schema)
+            del _payload(changed)[word]["properties"][key]
+            yield f"{word} holds {key}", changed
+    if "oneOf" in _payload(schema):
+        changed = copy.deepcopy(schema)
+        either = _payload(changed).pop("oneOf")
+        yield "oneOf", copy.deepcopy(changed)
+        _payload(changed)["anyOf"] = either
+        yield "oneOf, not both", changed
+
+
+@pytest.mark.parametrize(("kind", "having", "change"), OF_ANOTHER_KEY)
+def test_a_key_is_refused_for_what_another_says(
+    kind: str, having: dict[str, Any], change: dict[str, Any]
+) -> None:
+    """Such as a proposal that names an action and does not say whether it can hold free text:
+    each key is of its own type, and the schema's condition alone refuses the payload."""
+    event = _changed(kind, having, change)
+    assert broken("engine", kind, event)
+    held = stored_contracts.contract("engine", kind, CURRENT["engine"])
+    assert held is not None
+    without = copy.deepcopy(dict(held.schema))
+    for word in CONDITIONS:
+        _payload(without).pop(word, None)
+    assert _taken(without, event)
+
+
+def test_every_condition_of_an_event_s_payload_has_a_case() -> None:
+    """A condition taken out of a schema, whole or in part, lets one of the cases through."""
+    conditional = [
+        contract
+        for contract in stored_contracts.contracts()
+        if contract.name != RECORD and set(CONDITIONS) & set(_payload(contract.schema))
+    ]
+    assert {(c.store, c.name) for c in conditional} == {("engine", k) for k, _, _ in OF_ANOTHER_KEY}
+    for contract in conditional:
+        events = [_changed(*case) for case in OF_ANOTHER_KEY if case[0] == contract.name]
+        for what, schema in _looser(contract.schema):
+            assert any(_taken(schema, event) for event in events), f"{contract.name}: {what}"
 
 
 # -- what a schema must refuse, by name ---------------------------------------------------------
@@ -524,14 +692,14 @@ def test_a_row_that_breaks_its_schema_fails_the_run_and_shows_no_value(
     store_name, kind, row, test = seen[0]
     payload = {"actor": ["a secret name"], "org": None, "version": "1"}
     seen[0] = (store_name, kind, {**row, "payload": json.dumps(payload), "writer": 4}, test)
-    stored_contracts.merge(["engine x: from another worker"])
+    stored_contracts.merge([("engine x: from another worker", 2, "tests/a.py::b")])
     lines = stored_contracts.finish(CURRENT)
     assert lines[0].startswith("what a writer wrote breaks its schema")
     said = " ".join(lines)
     assert 'notice.acknowledged: payload.actor: type "string" (1 written, first in tests/' in said
     assert "notice.acknowledged: the whole: is not canonical JSON" in said
     assert "notice.acknowledged: writer: is not the mark's" in said
-    assert "engine x: from another worker" in said
+    assert "engine x: from another worker (2 written, first in tests/a.py::b)" in said
     assert "secret" not in said
     assert stored_contracts.finish(CURRENT) == []  # said once
 
@@ -547,3 +715,64 @@ def test_a_test_made_to_break_a_kind_is_excused_for_that_kind_alone(seen: list[A
             seen.append(("engine", kind, row, f"{name}[sqlite]"))
         lines = stored_contracts.finish(CURRENT)
         assert lines and all(" notice.acknowledged: " in line for line in lines[1:])
+
+
+def test_what_several_workers_found_is_said_once_with_every_row_counted(seen: list[Any]) -> None:
+    row = {"event": "notice.acknowledged", "payload": "{}", "writer": 5}
+    seen.append(("engine", "notice.acknowledged", row, "tests/c.py::d"))
+    here = stored_contracts.verdict(CURRENT)
+    line = next(line for line, _, _ in here if line.endswith("lacks actor, org, version"))
+    seen.append(("engine", "notice.acknowledged", row, "tests/c.py::d"))
+    stored_contracts.merge([(line, 18, "tests/a.py::b")])
+    stored_contracts.merge([(line, 3, "tests/e.py::f")])
+    said = [told for told in stored_contracts.finish(CURRENT) if line in told]
+    assert said == [f"  {line} (22 written, first in tests/a.py::b)"]
+
+
+@pytest.mark.parametrize("text", ["{", "", None])
+def test_a_row_that_is_not_json_is_said_and_hides_no_other(seen: list[Any], text: Any) -> None:
+    """It is a line like any other: the run still says the rest, and forgets the rows."""
+    test = "tests/a.py::b"
+    seen.append(("engine", "user.recorded", {"payload": text, "writer": 5}, test))
+    seen.append(("engine", RECORD, {"record": text}, test))
+    seen.append(
+        ("engine", "notice.acknowledged", {"event": "notice.acknowledged", "payload": "{}"}, test)
+    )
+    lines = stored_contracts.finish(CURRENT)
+    assert f"  engine user.recorded: the whole: is not JSON (1 written, first in {test})" in lines
+    assert f"  engine {RECORD}: the whole: is not JSON (1 written, first in {test})" in lines
+    assert any("engine notice.acknowledged: payload: lacks" in line for line in lines)
+    assert seen == []
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_run_that_writes_a_broken_row_fails(workers: str, tmp_path: Path) -> None:
+    """A run of its own, in one process and under pytest-xdist: its one test passes, the product
+    writes a row its schema (a copy, made wrong) refuses, and the run says so and fails."""
+    moved = tmp_path / "stored"
+    shutil.copytree(stored_contracts.SCHEMAS, moved)
+    _edit(
+        moved / "engine" / "notice.acknowledged.schema.json",
+        lambda schema: _payload(schema)["required"].append("made_up"),
+    )
+    (tmp_path / "wrong_schemas.py").write_text(
+        "from pathlib import Path\n\n"
+        "def pytest_sessionstart(session):\n"
+        "    from tests.support import stored_contracts\n"
+        f"    stored_contracts.SCHEMAS = Path({str(moved)!r})\n"
+    )
+    paths = [str(tmp_path), str(stored_contracts.ROOT)]
+    command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers]
+    command += ["-p", "wrong_schemas"]
+    command += ["tests/test_notice.py::test_a_new_notice_version_asks_again[sqlite]"]
+    ran = subprocess.run(
+        command,
+        cwd=stored_contracts.ROOT,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)},
+        capture_output=True,
+        text=True,
+    )
+    said = ran.stdout + ran.stderr
+    assert "1 passed" in said, said[-3000:]
+    assert "engine notice.acknowledged: payload: lacks made_up (1 written, first in" in said
+    assert ran.returncode == pytest.ExitCode.TESTS_FAILED, said[-3000:]

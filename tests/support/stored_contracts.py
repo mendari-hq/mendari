@@ -32,7 +32,7 @@ import functools
 import json
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -156,6 +156,11 @@ _VALIDATOR = jsonschema.validators.extend(
 )
 
 
+def validator(schema: Mapping[str, Any]) -> Validator:
+    """What checks a document against a schema with no reference left in it (`closed`)."""
+    return _VALIDATOR(schema)
+
+
 def schema_files() -> list[Path]:
     return sorted(path for path in SCHEMAS.rglob("*.schema.json") if path.name != COMMON)
 
@@ -193,7 +198,7 @@ def contracts() -> tuple[Contract, ...]:
                 unpinned=tuple(named.get("unpinned", {}).get("keys", ())),
                 path=path,
                 schema=whole,
-                validator=_VALIDATOR(whole),
+                validator=validator(whole),
             )
         )
     return tuple(found)
@@ -301,16 +306,31 @@ def text_problems(text: str) -> list[str]:
     return [] if canonical(json.loads(text)) == text else ["the whole: is not canonical JSON"]
 
 
-def verdict(marks: Mapping[str, int]) -> list[str]:
+def _is_json(text: Any) -> bool:
+    try:
+        json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+# What is wrong, how many rows have it, and the first test that wrote one: plain values, which a
+# pytest-xdist worker hands to the run.
+Problem = tuple[str, int, str]
+
+
+def verdict(marks: Mapping[str, int]) -> list[Problem]:
     """Each row the product wrote in this process, held to the schema of the mark it writes: what
-    is wrong, as lines. Forgets the rows."""
+    is wrong. Forgets the rows."""
     problems: dict[str, tuple[int, str]] = {}
     for store, name, row, test in _observed:
-        if name == RECORD:
+        if name != RECORD and str(row.get("hash")) in _by_tests:
+            continue
+        if not _is_json(row["record" if name == RECORD else "payload"]):
+            found = ["the whole: is not JSON"]
+        elif name == RECORD:
             found = record_problems(json.loads(row["record"]), mark=marks[store])
             found += text_problems(row["record"])
-        elif str(row.get("hash")) in _by_tests:
-            continue
         else:
             found = event_problems(event(store, row), store=store, mark=marks[store])
             found += text_problems(row["payload"])
@@ -324,30 +344,35 @@ def verdict(marks: Mapping[str, int]) -> list[str]:
             problems[line] = (count + 1, first)
     _observed.clear()
     _by_tests.clear()
-    return [
-        f"{line} ({count} written, first in {first or 'no test'})"
-        for line, (count, first) in sorted(problems.items())
-    ]
+    return [(line, count, first) for line, (count, first) in sorted(problems.items())]
 
 
-_found: list[str] = []  # what the run's other processes found wrong
+_found: list[Problem] = []  # what the run's other processes found wrong
 
 
-def merge(lines: Sequence[str]) -> None:
+def merge(problems: Iterable[Problem]) -> None:
     """What another process of the run (a pytest-xdist worker) found wrong."""
-    _found.extend(lines)
+    _found.extend(problems)
 
 
 def finish(marks: Mapping[str, int]) -> list[str]:
     """At the end of the run, in the process that heard from every worker: the lines to say, none
-    when everything the product wrote is as its schema says."""
-    problems = sorted({*_found, *verdict(marks)})
+    when everything the product wrote is as its schema says. What several processes found is one
+    line, with every row counted."""
+    problems: dict[str, tuple[int, str]] = {}
+    for line, count, test in [*_found, *verdict(marks)]:
+        before, first = problems.get(line, (0, test))
+        problems[line] = (before + count, first)
     _found.clear()
     if not problems:
         return []
+    said = [
+        f"  {line} ({count} written, first in {first or 'no test'})"
+        for line, (count, first) in sorted(problems.items())
+    ]
     return [
         "what a writer wrote breaks its schema (tests/contracts/stored, ADR-0040): the schema is "
         "wrong, or what is written is",
-        *(f"  {problem}" for problem in problems[:SHOWN]),
-        *([f"  and {len(problems) - SHOWN} more"] if len(problems) > SHOWN else []),
+        *said[:SHOWN],
+        *([f"  and {len(said) - SHOWN} more"] if len(said) > SHOWN else []),
     ]
