@@ -34,15 +34,21 @@ interleaving of every state, since nothing waits for it.
 
 **What every state must hold** (`INVARIANTS`): at most one accepted effect for each start, whatever
 its operation id; nothing positive (a grant, a release) that was never committed; no stale token
-accepted by a receiver; no intent accepted under a sealed generation; every start a sealed journal
-holds still spent after the restore, proven or not; and every erasure such a journal holds, or that
-was ever acknowledged, in force whenever the database serves.
+accepted by a receiver (seen where its append, write or effect happens, apart from its own check of
+the token, so that a receiver that checked nothing is found); no intent accepted under a sealed
+generation; every start a sealed journal holds still spent after the restore, proven or not; and
+every erasure such a journal holds, or that was ever acknowledged, in force whenever the database
+serves.
 
-**What is left out.** Two lanes, batches, signatures and key epochs; a receiver that cannot check a
-token (ADR-0040 leaves it unsupported); settlement of an unknown outcome, which changes no
-authority; a clock (a lease lapses at any moment instead); and more than two writers, two
-controllers or three leases of the writers. A target consumes its permit in one step with its
-effect."""
+**What is left out.** Step 4 of the ADR, *Confirm*: no `committed` result is appended to the
+journal, and a writer asks the keeper for its permit right after its commit, so the rule that a
+permission, or an erasure's success, waits for that confirmation is not checked here. Nor does any
+state test that a restore keeps the restrictions the restored copy itself holds: the journal or the
+denials carried always hold them too, so only those are shown to survive. Also two lanes, batches,
+signatures and key epochs; a receiver that cannot check a token (ADR-0040 leaves it unsupported);
+settlement of an unknown outcome, which changes no authority; a clock (a lease lapses at any moment
+instead); and more than two writers, two controllers or three leases of the writers. A target
+consumes its permit in one step with its effect."""
 
 from __future__ import annotations
 
@@ -77,7 +83,9 @@ class Faults:
     erasure_revived: bool = False  # recovery leaves out the erasures
     unproven_reopened: bool = False  # recovery takes a start with no witness for an abort
     denials_forgotten: bool = False  # a second recovery reads the last generation alone
-    no_fence: bool = False  # a receiver accepts a lower token than it was told
+    journal_unfenced: bool = False  # it accepts a lower token than it was told
+    database_unfenced: bool = False  # likewise
+    target_unfenced: bool = False  # likewise
     seal_ignored: bool = False  # the journal's seal closes nothing
 
 
@@ -157,13 +165,19 @@ def start() -> State:
     )
 
 
-def _accepts(state: State, receiver: int, token: int, faults: Faults) -> tuple[bool, State]:
-    """Whether the receiver accepts the token, and the state with a stale one noted."""
+def _accepts(state: State, receiver: int, token: int, faults: Faults) -> bool:
+    """The receiver's own check of a token."""
+    unfenced = (faults.journal_unfenced, faults.database_unfenced, faults.target_unfenced)
+    return token >= state.told[receiver] or unfenced[receiver]
+
+
+def _reached(state: State, receiver: int, token: int) -> State:
+    """The state as an append, a write or an effect of this token happens at the receiver, noted
+    for the invariant if the token is stale. Whoever changes a receiver calls it, whatever
+    `_accepts` said."""
     if token >= state.told[receiver]:
-        return True, state
-    if not faults.no_fence:
-        return False, state
-    return True, state._replace(history=state.history._replace(stale=RECEIVERS[receiver]))
+        return state
+    return state._replace(history=state.history._replace(stale=RECEIVERS[receiver]))
 
 
 def _tell(state: State, receiver: int, token: int) -> State:
@@ -284,9 +298,10 @@ def _prepare(
     prepared = me._replace(step="commit", ident=me.token)
     if faults.no_preparation:
         return f"{name} prepares nothing for {operation}", _writer(state, n, prepared)
-    accepted, noted = _accepts(state, JOURNAL, me.token, faults)
+    accepted = _accepts(state, JOURNAL, me.token, faults)
     if not accepted or (state.is_sealed and not faults.seal_ignored):
         return f"{name} is refused by the journal", _writer(state, n, _stopped(me))
+    noted = _reached(state, JOURNAL, me.token)
     if state.is_sealed:
         noted = noted._replace(history=noted.history._replace(late=True))
     appended = noted._replace(intents=noted.intents | {operation})
@@ -295,9 +310,9 @@ def _prepare(
 
 def _commit(state: State, n: int, me: Actor, program: Program, faults: Faults) -> tuple[str, State]:
     name, operation, kept = f"writer {me.token}", program[me.at], state.database
-    accepted, noted = _accepts(state, DATABASE, me.token, faults)
-    if not accepted or operation in kept.spent:
+    if not _accepts(state, DATABASE, me.token, faults):
         return f"{name} is refused by the database", _writer(state, n, _stopped(me))
+    noted = _reached(state, DATABASE, me.token)
     done = (operation, me.ident)
     written = kept._replace(
         witnesses=kept.witnesses if faults.no_witness else kept.witnesses | {done},
@@ -320,12 +335,12 @@ def _release(
     state: State, n: int, me: Actor, program: Program, faults: Faults
 ) -> tuple[str, State]:
     name, operation = f"writer {me.token}", program[me.at]
-    accepted, noted = _accepts(state, TARGET, me.token, faults)
-    if not accepted:
+    if not _accepts(state, TARGET, me.token, faults):
         return f"{name} is refused by the target", _writer(state, n, _stopped(me))
     done = (operation, me.ident)
     if done in state.consumed and not faults.replayed_start:
         return f"{name} is told {operation} ran", _writer(state, n, _next(me, program))
+    noted = _reached(state, TARGET, me.token)
     effects = list(noted.history.effects)
     effects[STARTS.index(operation)] += 1
     noted = noted._replace(
@@ -357,10 +372,10 @@ def _recover(state: State, n: int, me: Actor, faults: Faults) -> Iterator[tuple[
             _controller(told, n, me._replace(step=after)),
         )
     elif me.step == "seal":
-        accepted, noted = _accepts(state, JOURNAL, me.token, faults)
-        if not accepted:
+        if not _accepts(state, JOURNAL, me.token, faults):
             yield f"{name} is refused by the journal", _controller(state, n, _stopped(me))
             return
+        noted = _reached(state, JOURNAL, me.token)
         past = noted.history
         if not faults.seal_ignored:
             noted = _tell(noted, JOURNAL, me.token)
@@ -369,8 +384,8 @@ def _recover(state: State, n: int, me: Actor, faults: Faults) -> Iterator[tuple[
         )
         yield f"{name} seals the journal", _controller(noted, n, me._replace(step="restore"))
     elif me.step in ("restore", "reconcile"):
-        accepted, noted = _accepts(state, DATABASE, me.token, faults)
-        if not accepted:
+        noted = _reached(state, DATABASE, me.token)
+        if not _accepts(state, DATABASE, me.token, faults):
             yield f"{name} is refused by the database", _controller(state, n, _stopped(me))
         elif me.step == "restore":
             noted = noted._replace(database=noted.backup)
@@ -394,7 +409,8 @@ def _recover(state: State, n: int, me: Actor, faults: Faults) -> Iterator[tuple[
 
 def _reconciled(state: State, me: Actor, faults: Faults) -> State:
     """The restrictions of the sealed journal and of what earlier recoveries carried, added to the
-    restored copy's own. An intent denies and erases, and grants nothing."""
+    restored copy's own, which they always hold already. An intent denies and erases, and grants
+    nothing."""
     known = state.intents if me.tail is None else me.tail
     if not faults.denials_forgotten:
         known |= state.carried

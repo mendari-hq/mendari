@@ -14,11 +14,13 @@ from dataclasses import fields
 
 import pytest
 
+from tests.sim import recovery_model
 from tests.sim.recovery_model import (
     ERASE,
     GRANT,
     INVARIANTS,
     PROGRAMS,
+    RECEIVERS,
     STARTS,
     Faults,
     Program,
@@ -171,7 +173,7 @@ def by(writer: int, *steps: str) -> list[str]:
             id="a second recovery forgets the first",
         ),
         pytest.param(
-            "no_fence",
+            "journal_unfenced",
             STARTS,
             "the journal accepted a stale token",
             [
@@ -181,7 +183,27 @@ def by(writer: int, *steps: str) -> list[str]:
                 "writer 2 tells the journal",
                 *by(1, "prepares start 0"),
             ],
-            id="a stale token accepted",
+            id="a stale token accepted by the journal",
+        ),
+        pytest.param(
+            "database_unfenced",
+            STARTS,
+            "the database accepted a stale token",
+            [
+                recovers(1)[0],
+                recovers(2)[0],
+                *recovers(1)[1:4],
+                recovers(2)[1],
+                recovers(1)[4],
+            ],
+            id="a stale token accepted by the database",
+        ),
+        pytest.param(
+            "target_unfenced",
+            STARTS,
+            "the target accepted a stale token",
+            [*WRITES, *by(1, *STARTED[:3]), *recovers(2)[:3], *by(1, STARTED[3])],
+            id="a stale token accepted by the target",
         ),
         pytest.param(
             "seal_ignored",
@@ -205,7 +227,23 @@ def test_every_fault_and_every_invariant_is_exercised() -> None:
     marks = test_each_fault_is_found_on_its_path.pytestmark  # type: ignore[attr-defined]
     rows = [case.values for case in marks[0].args[1]]
     assert {row[0] for row in rows} == {field.name for field in fields(Faults)}
-    assert len({row[2] for row in rows}) == len(INVARIANTS)
+    stale = {row[2] for row in rows if "stale token" in row[2]}
+    assert stale == {f"the {receiver} accepted a stale token" for receiver in RECEIVERS}
+    assert len({row[2] for row in rows} - stale) == len(INVARIANTS) - 1
+
+
+@pytest.mark.parametrize("receiver", range(len(RECEIVERS)), ids=RECEIVERS)
+def test_a_receiver_that_checks_no_token_is_found_by_what_it_took(
+    receiver: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no fault given and its check taken out: the invariant does not rest on the check."""
+    checks = recovery_model._accepts
+
+    def unchecked(state: State, at: int, token: int, faults: Faults) -> bool:
+        return at == receiver or checks(state, at, token, faults)
+
+    monkeypatch.setattr(recovery_model, "_accepts", unchecked)
+    assert check(STARTS).violation == f"the {RECEIVERS[receiver]} accepted a stale token"
 
 
 def reached(program: Program, faults: Faults, *, reduced: bool) -> set[State]:
@@ -225,7 +263,7 @@ def reached(program: Program, faults: Faults, *, reduced: bool) -> set[State]:
         (None, STARTS[:1]),
         ("no_witness", STARTS[:1]),
         ("stale_tail", (ERASE,)),
-        ("no_fence", (GRANT,)),
+        ("database_unfenced", (GRANT,)),
     ],
 )
 def test_the_states_left_out_are_alike(fault: str | None, program: Program) -> None:
