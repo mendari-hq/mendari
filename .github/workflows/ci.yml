@@ -1344,8 +1344,11 @@ jobs:
     # tests/support/older.py pins, 0.5.1 now), installed from PyPI (its wheel checked by that
     # sha256, its dependencies as of its upload, wheels only), against this tree on one database,
     # SQLite and Postgres. It is at this tree's marks (engine /5, registry /4), so both write in
-    # turn, upgrade and come back with no migration, and neither is fenced. The tests of a release
-    # at an older mark are skipped until this tree raises one. A new release takes its place.
+    # turn, upgrade and come back with no migration, and neither is fenced. The fence scenarios
+    # alone (four in test_older_releases.py, one in test_older_registry.py) are skipped until this
+    # tree raises that store's mark, and then run in place of the sharing ones; the job's other
+    # tests are written for equal marks, and a raise rewrites those that fail. A new release takes
+    # this one's place.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

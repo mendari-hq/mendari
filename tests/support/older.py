@@ -55,7 +55,6 @@ import httpx
 
 from mendari import AuditStore
 from mendari.cli import build_parser
-from mendari.core.audit import ENGINE_SCHEMA
 from mendari.errors import MendariError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,17 +97,24 @@ LATEST = Release(
     uploaded="2026-12-14T08:51:44Z",
     mark="mendari-engine/5",
 )
+# The registry store's mark the same release writes, replaced with it, and checked against the
+# registry it makes (`tests/test_older_registry.py`). It is no field of the pin, whose bytes the
+# reviewed evidence holds (`scripts/contract_snapshot.py`).
+LATEST_REGISTRY_MARK = "mendari-registry/4"
 RELEASES: dict[str, Release] = {LATEST.version: LATEST}
 
 
-def is_fenced(release: Release, current: str = ENGINE_SCHEMA.mark) -> bool:
-    """Whether this tree's engine mark (`current`) is past the release's: it is then fenced once
-    the database is migrated, and shares the database with this tree otherwise. A release at a
+def is_fenced(released: str, current: str) -> bool:
+    """Whether this tree's mark of a store (`current`) is past the latest release's mark of the
+    same store (`released`): the release is then fenced there once the database is migrated, and
+    shares the store with this tree otherwise. Either store's mark may rise alone. A release at a
     newer mark than this tree's is neither: its pin, or the tree, is wrong."""
-    theirs, ours = (int(mark.removeprefix("mendari-engine/")) for mark in (release.mark, current))
-    if theirs > ours:
-        raise ValueError(f"{release.version} writes {release.mark}, newer than {current}")
-    return theirs < ours
+    (store, theirs), (same, ours) = released.split("/"), current.split("/")
+    if store != same:
+        raise ValueError(f"{released} and {current} are marks of two stores")
+    if int(theirs) > int(ours):
+        raise ValueError(f"the release writes {released}, newer than {current}")
+    return int(theirs) < int(ours)
 
 
 # -- the releases, installed --------------------------------------------------------------------
@@ -743,28 +749,6 @@ def snapshot(target: str) -> Snapshot:
         events=rows.get("audit_events", 0),
         head=head,
     )
-
-
-def chained_after(target: str, seq_after: int) -> list[dict[str, Any]]:
-    """The chain's events after `seq_after`, oldest first, each with its payload."""
-    with _read(target) as connection:
-        mark = "%s" if is_postgres(target) else "?"
-        found = _rows(
-            connection,
-            "SELECT seq, decision_id, event, payload FROM audit_events "
-            f"WHERE seq > {mark} ORDER BY seq",
-            (seq_after,),
-        )
-    return [
-        {"seq": seq, "decision_id": decision, "event": event, "payload": json.loads(payload)}
-        for seq, decision, event, payload in found
-    ]
-
-
-def last_seq(target: str) -> int:
-    with _read(target) as connection:
-        ((newest,),) = _rows(connection, "SELECT COALESCE(MAX(seq), 0) FROM audit_events")
-    return int(newest)
 
 
 def review_status(target: str, decision_id: str) -> str | None:

@@ -11,17 +11,18 @@ from __future__ import annotations
 import importlib.util
 import re
 import sys
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 import mendari
 from mendari.core.audit import ENGINE_SCHEMA
-from tests import test_older_releases
-from tests.support.older import LATEST, RELEASES, is_fenced
+from mendari.hub.registry import REGISTRY_SCHEMA
+from tests import test_older_registry, test_older_releases
+from tests.support.older import LATEST, LATEST_REGISTRY_MARK, RELEASES, is_fenced
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -139,23 +140,44 @@ def test_an_unreleased_change_is_read_from_the_changelog() -> None:
     assert not has_unreleased("# C\n\n## 0.2.0\n\n- `## Unreleased` is above.\n")
 
 
-def test_the_release_meets_either_the_fence_or_this_trees_own_mark() -> None:
-    """`tests/test_older_releases.py` runs its fence scenarios against a release at an older mark
-    and its sharing ones against a release at this tree's. One set always runs; which one is said
-    here, so that a raise of the mark is seen to turn the fence's on."""
-    for mark, fenced in (("mendari-engine/5", False), ("mendari-engine/6", True)):
-        assert is_fenced(replace(LATEST, mark="mendari-engine/5"), mark) is fenced
-    with pytest.raises(ValueError, match="newer than mendari-engine/5"):
-        is_fenced(replace(LATEST, mark="mendari-engine/10"), "mendari-engine/5")
-    assert is_fenced(LATEST) is (LATEST.mark != ENGINE_SCHEMA.mark)
-    skipped = {
-        name: [mark.args[0] for mark in getattr(test, "pytestmark", []) if mark.name == "skipif"]
-        for name, test in vars(test_older_releases).items()
+def skipped(module: ModuleType, word: str) -> list[bool]:
+    """Whether each test of `module` whose skip's reason says `word` is skipped."""
+    return [
+        mark.args[0]
+        for name, test in vars(module).items()
         if name.startswith("test_")
-    }
-    assert sorted(map(tuple, skipped.values())) == sorted(
-        [(not is_fenced(LATEST),)] * 4 + [(is_fenced(LATEST),)] * 2
-    )
+        for mark in getattr(test, "pytestmark", [])
+        if mark.name == "skipif" and word in mark.kwargs["reason"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("released", "current", "module", "fences", "shares", "always"),
+    [
+        (LATEST.mark, ENGINE_SCHEMA.mark, test_older_releases, 4, 2, 0),
+        (LATEST_REGISTRY_MARK, REGISTRY_SCHEMA.mark, test_older_registry, 1, 1, 1),
+    ],
+    ids=["engine", "registry"],
+)
+def test_the_release_meets_either_the_fence_or_this_trees_own_mark(
+    released: str, current: str, module: ModuleType, fences: int, shares: int, always: int
+) -> None:
+    """Each store's module runs its fence scenarios against a release at an older mark of that
+    store, and its sharing ones against a release at this tree's. One set always runs; which one
+    is said here, so that a raise of either mark, alone, is seen to turn its own fence's on."""
+    store = current.partition("/")[0]
+    assert not is_fenced(f"{store}/5", f"{store}/5")
+    assert is_fenced(f"{store}/5", f"{store}/6") and is_fenced(f"{store}/9", f"{store}/10")
+    with pytest.raises(ValueError, match=f"newer than {store}/5"):
+        is_fenced(f"{store}/10", f"{store}/5")
+    with pytest.raises(ValueError, match="two stores"):
+        is_fenced("mendari-other/5", f"{store}/6")
+    now = is_fenced(released, current)
+    assert skipped(module, "to fence yet") == [not now] * fences
+    assert skipped(module, "cannot share") == [now] * shares
+    # A scenario of neither kind is counted too: it must hold on both sides of a raise.
+    tests = [name for name in vars(module) if name.startswith("test_")]
+    assert len(tests) == fences + shares + always
 
 
 def test_each_release_the_job_runs_is_an_older_release_pinned_by_its_wheel() -> None:

@@ -171,7 +171,10 @@ as they were.
    refused there at present. Until a mark rises again, the fence is proven with stores made by
    hand and an older writer's inserts (`tests/test_writer_fence.py`, `tests/test_migrate.py`,
    `tests/test_registry_migration.py`), and upgrades from releases before 0.5.1 are no longer
-   tested. The fence itself and the migrations are unchanged.
+   tested. The fence itself and the migrations are unchanged. The scenarios that fence a release
+   are kept, skipped, for each store (`tests/test_older_releases.py`, `tests/test_older_registry.py`)
+   and run once its mark rises. The job's other tests are written for equal marks: a change that
+   raises one rewrites those that fail.
 
 6. **The mark moves with what a writer writes.** A test pins, for each mark (`tests/pins/`):
    the schema; the kinds of chained event and the keys of each kind's payload; the keys of the

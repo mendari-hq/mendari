@@ -15,8 +15,11 @@ uv run pytest -m slow                     # the structural R4 gate over HL7's 5,
 # The latest published release alone (tests/support/older.py: 0.5.1), from PyPI (cached in
 # var/older-releases), against this tree, as CI's older-releases job (ADR-0028): with
 # MENDARI_TEST_DATABASE_URL, on Postgres too. A new release replaces it there (the rule:
-# tests/test_older_releases_rule.py). It is at this tree's marks, so nothing is fenced now: the
-# tests of a release at an older mark are skipped until a mark rises.
+# tests/test_older_releases_rule.py). It is at this tree's marks, so nothing is fenced now: four
+# scenarios of test_older_releases.py (the engine) and one of test_older_registry.py (the registry)
+# are skipped until that store's mark rises, and then run in place of the sharing ones. No other
+# test switches: test_older_digest.py, test_layout_releases.py, test_retry_predecessor.py and the
+# site's rehearsals are written for equal marks, and whoever raises one rewrites those that fail.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)

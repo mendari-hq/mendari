@@ -28,7 +28,8 @@ Where it writes an older one, it is fenced:
   release made until the named migration has run, and writes once it has.
 
 `is_fenced` says which of the two a run meets, and the other's scenarios are skipped by name
-(`tests/test_older_releases_rule.py` holds that one set always runs). 0.5.1 writes this tree's
+(`tests/test_older_releases_rule.py` holds that one set always runs); the registry's mark is
+asked apart, in `tests/test_older_registry.py`. 0.5.1 writes this tree's
 mark, `mendari-engine/5`, so no released engine is fenced until the mark next rises: the fence is
 held meanwhile on stores made here as earlier releases made them (`tests/test_migrate.py`,
 `tests/test_writer_fence.py`).
@@ -76,11 +77,11 @@ from tests.support.older import (
 pytestmark = pytest.mark.older
 
 fenced = pytest.mark.skipif(
-    not is_fenced(LATEST),
+    not is_fenced(LATEST.mark, ENGINE_SCHEMA.mark),
     reason=f"{LATEST.version} writes this tree's engine mark: no released engine to fence yet",
 )
 sharing = pytest.mark.skipif(
-    is_fenced(LATEST),
+    is_fenced(LATEST.mark, ENGINE_SCHEMA.mark),
     reason=f"{LATEST.version} writes an older engine mark: it cannot share this tree's database",
 )
 # The release's bundled demo agent automates a refill, and holds a general question for the
