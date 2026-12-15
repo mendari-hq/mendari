@@ -595,6 +595,7 @@ jobs:
           tests/test_policy_replay.py tests/test_replay_arithmetic.py
           tests/test_replay_documents.py tests/test_replay_reasons.py
           tests/test_e6_replay_trial.py
+
   r4-structure:
     # The structural R4 gate's rules are derived from HL7's R4 JSON Schema, pinned by digest:
     # regenerating them must change nothing. The download is cached by that digest, so an

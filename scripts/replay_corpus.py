@@ -52,6 +52,8 @@ FORMAT = "mendari.replay-corpus/1"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
 PROFILES = (LEFT, COMPENSATED)
 SEEDS = (0, 2)
+# What every candidate member shares: the corpus is of one release.
+ONE_OF = ("format", "policy", "spec", "engine")
 RELEASED = "0.5.0"
 LEGACY_CASES = ("auto", "refused", "review", "shadow")
 REFUSAL = "legacy-with-member"
@@ -325,18 +327,27 @@ def _members(data: bytes) -> list[bytes]:
     return data[:-1].split(b"\n")
 
 
+def revisions_of(files: Mapping[str, bytes]) -> dict[str, list[str]]:
+    """The revisions the members of `files` declare. All are one release's: a corpus of two
+    engines, policies, specifications or formats is refused."""
+    found: dict[str, set[str]] = {key: set() for key in (*ONE_OF, "arithmetic")}
+    for name, data in files.items():
+        if name.endswith(".jsonl"):
+            for line in _members(data):
+                member = json.loads(line)
+                for key, seen in found.items():
+                    seen.add(member[key])
+    for key in ONE_OF:
+        if len(found[key]) > 1:
+            raise CorpusError(f"the members are of more than one {key}")
+    return {key: sorted(seen) for key, seen in found.items()}
+
+
 def index_of(files: Mapping[str, bytes], ids: Mapping[str, list[str]]) -> bytes:
     """The index: each set's files and digests, each file's case ids, the revisions declared
     and which branches and reasons the members cover."""
     from mendari.core.canonical import canonical
 
-    revisions: dict[str, set[str]] = {
-        "format": set(),
-        "policy": set(),
-        "spec": set(),
-        "engine": set(),
-        "arithmetic": set(),
-    }
     branches: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     caps: Counter[str] = Counter()
@@ -345,8 +356,6 @@ def index_of(files: Mapping[str, bytes], ids: Mapping[str, list[str]]) -> bytes:
             continue
         for line in _members(data):
             member = json.loads(line)
-            for key, seen in revisions.items():
-                seen.add(member[key])
             branches[member["branch"]] += 1
             reasons.update(step["code"] for step in member["observed"]["reasons"])
             evaluation = member["facts"]["evaluation"]
@@ -362,7 +371,7 @@ def index_of(files: Mapping[str, bytes], ids: Mapping[str, list[str]]) -> bytes:
         "format": FORMAT,
         "readme_sha256": sha256((FOLDER / README).read_bytes()),
         "sets": sets,
-        "revisions": {key: sorted(seen) for key, seen in revisions.items()},
+        "revisions": revisions_of(files),
         "record": "mendari.decision-record/2",
         "coverage": {
             "branches": dict(sorted(branches.items())),
@@ -429,21 +438,29 @@ def _trials_from(pythons: Sequence[str]) -> dict[tuple[str, int], list[tuple[str
 
 def write(pythons: Sequence[str]) -> str:
     """Write the corpus, the trial's sets from this interpreter and `pythons`, keeping any
-    trial set none of them makes. Returns the index's digest, to set in `INDEX_SHA256`."""
+    trial set none of them makes, where it is of the revisions being written. Returns the
+    index's digest, to set in `INDEX_SHA256`."""
     trials = _trials_from(pythons)
+    demo = demo_members()
     seed = os.environ.get("PYTHONHASHSEED", "")
     if seed.isdecimal() and int(seed) in SEEDS:
         made = trial_members()
         if trials.setdefault((target_profile(), int(seed)), made) != made:
             raise CorpusError("this interpreter and another of its profile disagree")
     for profile in PROFILES:
+        written = revisions_of({"demo.jsonl": _jsonl(demo[profile])})
         for n in SEEDS:
             kept = FOLDER / "candidate" / slug(profile) / f"seed-{n}.jsonl"
             if (profile, n) not in trials:
                 if not kept.is_file():
                     raise CorpusError(f"no interpreter made the trial for {profile}, seed {n}")
-                trials[(profile, n)] = list(zip(TRIAL, _members(kept.read_bytes()), strict=True))
-    demo = demo_members()
+                data = kept.read_bytes()
+                if revisions_of({kept.name: data}) != written:
+                    raise CorpusError(
+                        f"the trial kept for {profile}, seed {n} is another release's: make it "
+                        "again with --python, an interpreter of that profile"
+                    )
+                trials[(profile, n)] = list(zip(TRIAL, _members(data), strict=True))
     files = {**legacy_files(), **candidate_files(demo, trials)}
     ids = case_ids(files, [case for case, _ in demo[LEFT]])
     files["candidate/expected.json"] = expected_candidate(files, ids)
@@ -551,6 +568,8 @@ def verified(folder: Path, index_sha256: str) -> tuple[dict[str, Any], Files]:
                 member = json.loads(line)
                 if _canonical(member).encode() != line or member["arithmetic"] != profile:
                     raise CorpusError(f"{name}: a member is not canonical, or not its profile's")
+    if revisions_of(files) != index["revisions"]:
+        raise CorpusError("the members' revisions are not the ones the index declares")
     return index, files
 
 

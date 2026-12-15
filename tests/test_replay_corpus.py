@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from mendari import __version__
 from tests.conftest import ROOT
 
 
@@ -202,3 +203,30 @@ def test_the_candidate_set_is_unfrozen_and_says_so() -> None:
         in (corpus.FOLDER / corpus.README).read_text()
     )
     assert index["coverage"]["branches"] == {"policy": 1218, "refused": 2, "unreadable": 2}
+
+
+def _another_engine(folder: Path) -> None:
+    """The trial's kept files, as a release before this one left them."""
+    for path in folder.glob("candidate/*/seed-*.jsonl"):
+        path.write_bytes(
+            path.read_bytes().replace(b'"engine":"%s"' % __version__.encode(), b'"engine":"0.0.1"')
+        )
+
+
+def test_writing_never_keeps_a_trial_of_another_release(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(corpus, "FOLDER", folder)
+    monkeypatch.setenv("PYTHONHASHSEED", "1")  # no seed of the corpus: every trial set is kept
+    assert corpus.write([]) == corpus.INDEX_SHA256
+    _another_engine(folder)
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    with pytest.raises(corpus.CorpusError, match=r"left64/1, seed 0.*--python"):
+        corpus.write([])
+    assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
+
+
+def test_a_corpus_of_two_releases_fails(folder: Path) -> None:
+    _another_engine(folder)
+    pin = _reindex(folder)
+    _fails(folder, pin, "more than one engine")
