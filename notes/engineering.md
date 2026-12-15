@@ -299,7 +299,10 @@ merge. What it found and measured:
   service levels for whoever operates the deployment: `GET /api/system/slo`, `mendari system
   slo`.
 - *Not here:* the formal model does not gate (deferred to E4's record: ADR-0031, Alternatives);
-  `repeat` and `check` at once, and the breaker, wait for ADR-0032.
+  `repeat` and `check` at once, and the breaker, wait for ADR-0032. E4's record settled the
+  model (ADR-0037): an explicit-state model in Python, `tests/sim/protocol_model.py`, no TLA+,
+  bound to the code by checking the simulator's and the `retries` job's traces against its
+  transition relation (`tests/test_protocol_model.py`).
 - *CI's minutes:* the job `test` took 15.6 to 24.8 minutes on the wave's last three runs, against
   16.2 to 19.3 on main's; the draft's target of 2 minutes added is not shown met (ADR-0031, Cost
   and yield).
@@ -404,7 +407,9 @@ before the wave is designed:
   with no busy wait.
 - **E2, model against code:** the Python reference model first, then 1,000 of the
   simulator's traces checked against the formal model. If binding them costs more than a few
-  days, the formal model does not gate.
+  days, the formal model does not gate. Settled by ADR-0037: the model is
+  `tests/sim/protocol_model.py`, checked against every trace of the permanent scenario and of
+  the `retries` job rather than a fixed 1,000.
 - **E3, one round trip through the hosted pooler with the same hashes,** and one statement
   against a sequencer (above).
 - **E4, a key reserved across a long decision and a crash:** the permanent scenario, written
