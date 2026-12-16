@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests import lock_ratchet
 from tests.support import load_job
 from tests.support.load_job import (
     NOT_YET_HELD,
@@ -112,6 +113,7 @@ def overload_found(**changed: Any) -> dict[str, Any]:
         "offered_per_s": 391.1,
         "sent_per_s": 391.1,
         "client_lag_p99_ms": 2.5,
+        "counter": {"sessions_by_process": [500], "holds_by_process": [100]},
         "connections": {
             "budget": BUDGET,
             "most_by_process": [8],
@@ -121,6 +123,95 @@ def overload_found(**changed: Any) -> dict[str, Any]:
     }
     found.update(changed)
     return found
+
+
+def test_every_overload_server_must_supply_the_requested_counter_and_real_lock_timings() -> None:
+    for light in (False, True):
+        evidence = {
+            "cursor_analysis": not light,
+            "sessions": {"queued": [0.0, 0.001], "held": [(1.0, 1.002, "commit")]},
+        }
+        assert load_job.counter_evidence([evidence, evidence], 2, light) == {
+            "cursor_analysis": not light,
+            "sessions_by_process": [2, 2],
+            "holds_by_process": [1, 1],
+        }
+        for bad in (
+            [evidence],
+            [evidence, {"sessions": evidence["sessions"]}],
+            [evidence, {**evidence, "cursor_analysis": light}],
+        ):
+            with pytest.raises(RuntimeError, match="overload counter"):
+                load_job.counter_evidence(bad, 2, light)
+        # A server that timed nothing fails the run by name, and its report is kept.
+        nothing: dict[str, Any] = {"queued": [], "held": []}
+        for empty, timed in ((nothing, (0, 0)), ({**nothing, "queued": [0.1]}, (1, 0))):
+            counter = load_job.counter_evidence(
+                [evidence, {**evidence, "sessions": empty}], 2, light
+            )
+            assert judge_overload(overload_found(counter=counter)) == [
+                f"server 1 timed {timed[0]} session(s) and {timed[1]} hold(s) of the chain's "
+                "lock: the lock's share was not measured"
+            ]
+
+
+def test_what_the_timed_overload_run_does_not_read_is_held_by_the_lock_ratchet() -> None:
+    """The overload run reads no statement. The decision it offers, the hold its probe sets and
+    its lift are each a site of the ratchet's baselines, and one statement, parameter or row more,
+    or bytes past the room, fails there (CI's `test (3.12)` and `coverage-run`, whose setting
+    `tests/test_coverage_floors.py` holds)."""
+    baselines = lock_ratchet.read_baselines(lock_ratchet.BASELINE)
+    for name in (
+        "mendari.core.audit._decisions:_Decisions.record",
+        "mendari.core.audit._governance:_Governance.hold_automation",
+        "mendari.core.audit._governance:_Governance.lift_hold",
+    ):
+        most = {
+            "statements": baselines.statements[name],
+            "bytes": lock_ratchet.bytes_allowed(baselines.bytes[name]),
+            "parameters": baselines.parameters[name],
+            "rows": baselines.rows[name],
+        }
+
+        for more in (None, *most):
+            seen = lock_ratchet.Site()
+            for figure, value in most.items():
+                setattr(seen, figure, (value + (figure == more), "t"))
+            assert lock_ratchet.judge({name: seen}, baselines).failed is (more is not None), more
+
+
+def test_timed_overload_uses_the_same_server_and_preserves_the_full_diagnostic_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.support import load_server
+
+    # `--tree` named: an arm of a comparison, observed as the other checkout's is.
+    compared = []
+
+    def measured(args: Any, *_: Any) -> dict[str, Any]:
+        compared.append((args.tree, load_job.time_sessions_only(args.compared, args.diagnostics)))
+        return {"failures": []}
+
+    monkeypatch.setattr(load_job, "overload", measured)
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "unused")
+    for more in ([], ["--diagnostics"], ["--tree", str(ROOT)], ["--tree", str(tmp_path)]):
+        assert load_job.main(["--part", "overload", *more]) == 0
+    assert compared == [
+        (ROOT, True),
+        (ROOT, False),
+        (ROOT, False),
+        (tmp_path.resolve(), False),
+    ]
+    observed = []
+
+    def serve(*args: str, lightweight: bool = False) -> None:
+        observed.append((args, lightweight))
+
+    monkeypatch.setattr(load_server, "_tree", lambda _: None)
+    monkeypatch.setattr(load_server, "serve", serve)
+    for command in ("serve", "serve-sessions"):
+        load_server.main([str(ROOT), command, "port", "database"])
+    assert observed == [(("port", "database"), False), (("port", "database"), True)]
 
 
 def test_an_overload_run_that_keeps_every_statement_passes() -> None:

@@ -218,6 +218,7 @@ def serve(
 
     # Older --tree counters expose only the original no-argument install.
     counter = round_trips.install(lightweight=True) if lightweight else round_trips.install()
+    cursor_analysis = not getattr(counter, "lightweight", False)
     sessions = Sessions(counter)
     trial = {"limits": _observe(observe)} if observe else {}
     watch = None if observe else _watch()  # a trial times its own requests
@@ -231,7 +232,13 @@ def serve(
                 return
             stalls = {} if watch is None else {"stalls": watch.take()}
             control.send(
-                {"sessions": sessions.take(), "connections": tally.take(), **trial, **stalls}
+                {
+                    "sessions": sessions.take(),
+                    "connections": tally.take(),
+                    "cursor_analysis": cursor_analysis,
+                    **trial,
+                    **stalls,
+                }
             )
 
     threading.Thread(target=answer, daemon=True).start()
@@ -312,6 +319,8 @@ def main(argv: list[str]) -> None:
     _tree(tree)
     if command == "serve":
         serve(*rest)
+    elif command == "serve-sessions":
+        serve(*rest, lightweight=True)
     elif command == "setup":
         setup(*rest)
     elif command == "check":

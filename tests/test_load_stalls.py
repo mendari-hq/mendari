@@ -418,7 +418,8 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
         ended_count = {"most_total": 99, "most": {}, "pools": {}}  # after the run: not its figure
         return [
             {
-                "sessions": {"queued": [], "held": []},
+                "cursor_analysis": False,
+                "sessions": {"queued": [0.0], "held": [(ends - 0.02, ends - 0.01, "unit")]},
                 "connections": ended_count if ended.is_set() else counted,
                 "stalls": stalls,
             }
@@ -474,6 +475,11 @@ def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answ
         tree=ROOT, shape="install", database_url="", seconds=1.0, factor=1.0, diagnostics=None
     )
     found = job.overload(args, json.loads(job.BASELINE.read_text()), "direct", "", tmp_path)
+    assert run.lightweight and found["counter"] == {
+        "cursor_analysis": False,
+        "sessions_by_process": [1],
+        "holds_by_process": [1],
+    }
     stalls = found["stalls"]
     assert stalls["late_refusals"]["latest"][0]["server_loop_ms"] >= 150
     assert Idle.asked == ["collector", "on_thread", "stop"]
