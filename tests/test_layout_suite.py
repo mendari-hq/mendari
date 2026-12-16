@@ -171,6 +171,9 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
         "src/mendari/__init__.py",
         "tests/support/layout_hook.py",
         "tests/support/layout_cohorts.json",
+        "scripts/check_previous_layout.py",
+        "tests/test_previous_layout.py",
+        "tests/test_layout_releases.py",
     ):
         assert path in script
 

@@ -39,12 +39,13 @@ set -eu
 : "${PREVIOUS:?set PREVIOUS to the local v0.5.2 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
+workers=2
 printf 'Evidence directory %s\n' "$evidence"
 unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV PYTHONPATH PYTHONHOME PYTEST_ADDOPTS PYTEST_PLUGINS
 (cd "$PREVIOUS" && uv sync --offline --frozen --python 3.12)
 uv run --offline --frozen python scripts/previous_suite.py \
-  --checkout "$PREVIOUS" --workers 6 --out "$evidence/sqlite"
-cat "$evidence/sqlite/summary.json"
+  --checkout "$PREVIOUS" --workers "$workers" --out "$evidence/sqlite-ordinary"
+cat "$evidence/sqlite-ordinary/summary.json"
 ```
 
 The default strips database settings. To repeat with SQLite and Postgres together,
@@ -58,8 +59,8 @@ never written to the evidence. No pooler setting is forwarded.
 ```sh
 : "${MENDARI_TEST_DATABASE_URL:?set only for the isolated project test server}"
 uv run --offline --frozen python scripts/previous_suite.py \
-  --checkout "$PREVIOUS" --workers 6 --postgres --out "$evidence/paired"
-cat "$evidence/paired/summary.json"
+  --checkout "$PREVIOUS" --workers "$workers" --postgres --out "$evidence/paired-ordinary"
+cat "$evidence/paired-ordinary/summary.json"
 ```
 
 Use `--workers 0` for serial execution. One invocation runs a serial
@@ -69,6 +70,49 @@ timeout. Only the observer is copied to scratch. The tag supplies pytest, its
 plugins and configuration, the application, conftest, tests and fixtures. The
 environment disables dependency downloads and strips inherited selectors,
 credentials and pin-writing controls. The operator provides network isolation.
+
+### Repeat on the proposed queue layout
+
+Keep the same release checkout, lock, interpreter and worker count. Generate the
+two templates using the candidate. Their checked digests name the exact DDL
+and objects supplied to the tag. Nothing is applied to a deployment. The
+SQLite-only template must be made without the Postgres setting.
+
+```sh
+sqlite=$(unset MENDARI_TEST_DATABASE_URL
+  uv run --offline --frozen python -m tests.support.layout_hook \
+    --revision 1 --out "$evidence/sqlite-queue.json")
+paired=$(uv run --offline --frozen python -m tests.support.layout_hook \
+  --revision 1 --out "$evidence/paired-queue.json")
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers "$workers" --out "$evidence/sqlite-expanded" \
+  --layout "$sqlite" --ordinary "$evidence/sqlite-ordinary/summary.json"
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers "$workers" --postgres --out "$evidence/paired-expanded" \
+  --layout "$paired" --ordinary "$evidence/paired-ordinary/summary.json"
+uv run --offline --frozen python scripts/check_previous_layout.py \
+  --checkout "$PREVIOUS" --workers "$workers" --reports "$evidence" \
+  --out "$evidence/verified.json"
+```
+
+The independent check rebuilds each summary from the raw phases and process
+returns. It reads the published exception list in the tagged interpreter,
+checks the installed layout manifests, matches the interpreter and installed
+dependencies across all four cells and checks selected file, memory and
+Postgres writes by their exact test ids. Both repetitions need complete
+coverage. Keep all four inventories and all eight session reports.
+
+The report distinguishes a process launch from a report of the child's
+own reads. It counts a shared fixture once, and names each affected test
+when a child did not report. A named subprocess exception does not prove
+what the child opened. Review those cases separately before claiming full
+coverage. These local checks do not authenticate the origins of copied files.
+
+The independent wheel tests in [test_layout_releases.py](../../tests/test_layout_releases.py)
+verify an interrupted and a complete return from layout 1 using a populated
+database. They compare all rows across each layout change, compare the original
+catalog after removing the two test indexes and marker, and check that a fresh
+released process can extend both chains. No writer mark changes in this trial.
 
 ## Reading the evidence
 
@@ -183,6 +227,49 @@ symbols as test IDs. The published files and raw digests are unchanged.
 This verifies collection and template recognition. A future expansion must
 still run the tagged tests twice on their own stores and twice under the
 proposed template for each backend, then compare the observed results.
+
+### Signed image and two-store return
+
+On 16 December 2026 the [signed release](https://github.com/mendari-hq/mendari/actions/runs/49776946310)
+ran twice on Linux ARM64 in a network namespace with only loopback. The
+[observations](e6-trials/released-0.5.2/signed-layout.json) include both dump
+digests and the digests of the business rows. Each run used a new PostgreSQL
+16.16 server. Cosign 3.1.6 verified the index, release workflow identity,
+tag and build provenance. Every open used a fresh process in that image.
+
+| Point of observation | Engine layout | Engine events | Registry events |
+| --- | ---: | ---: | ---: |
+| Before expansion | 0 | 3 | 1 |
+| After new work on both stores | 1 | 6 | 2 |
+| After removal and new work | 0 | 9 | 3 |
+
+Both stopped dumps, one from each layout, restored into separate empty
+databases. Both reopened with the original rows and chains. Disconnecting
+after dropping the first index left the entire expansion in place. The
+complete reversal changed only the two indexes and the layout marker. Both
+histories retained their exact prefixes through all three writes.
+
+The [rehearsal](../../tests/test_upgrade_rehearsal.py) uses no host port or
+mount. To reproduce it with Docker, Cosign and the locked dependencies, run
+
+```sh
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_REPORT="$evidence/signed.jsonl" \
+  uv run --frozen pytest -n0 -p no:cacheprovider tests/test_upgrade_rehearsal.py \
+  -k signed_reader_extends_and_restores
+```
+
+The wheel also wrote and verified both histories across expansion and return
+on SQLite, PostgreSQL 16.16 and PostgreSQL 18.7. The latest-release job ran
+locally on both Postgres versions with transaction pooling. Each had 72
+passes and ten skips for a writer-mark crossing. The first 18.7 attempt
+used a 16.x dump client and failed its two Postgres backup cases. Both those
+cases and the full rerun passed with 18.7 dump and restore clients.
+
+The signed image kept engine `/5` and registry `/4`. This is a layout change
+within one writer generation. A signed migration across writer marks is
+still required when a new generation is proposed. The synthetic registry
+had no external signing history. This exercise cannot establish off-machine
+recovery time, loss limits or permission to restore a live registry.
 
 ## Focused checks
 

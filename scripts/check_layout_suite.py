@@ -91,7 +91,14 @@ def _git(*args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
-def check_coverage(evidence: Document, template: Document, mode: str, *, postgres: bool) -> None:
+def check_coverage(
+    evidence: Document,
+    template: Document,
+    mode: str,
+    *,
+    postgres: bool,
+    declarations_sha256: str | None = None,
+) -> None:
     """Check both stores on every requested backend after reconciling the raw observations.
 
     An unreached connection did not read a catalog. The SQLite suite deliberately tries
@@ -103,7 +110,9 @@ def check_coverage(evidence: Document, template: Document, mode: str, *, postgre
     catalogs = {key.split()[0] for key in evidence["catalogs"]}
     if (reached | catalogs) - expected:
         raise ValueError("unexpected backend in layout observations")
-    if digest(evidence["declared"]) != digest(layout_hook.declared()):
+    if declarations_sha256 is None:
+        declarations_sha256 = digest(layout_hook.declared())
+    if digest(evidence["declared"]) != declarations_sha256:
         raise ValueError("incomplete layout exception inventory")
     for kind in sorted(expected):
         for store in layout_hook.HELD:
