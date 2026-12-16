@@ -258,7 +258,7 @@ jobs:
     needs: layout-scope
     if: needs.layout-scope.outputs.required == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
@@ -294,7 +294,9 @@ jobs:
           MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
           MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
         run: |
-          timeout --signal=ABRT --kill-after=1m 90m uv run --frozen python scripts/check_layout_suite.py run \
+          # Ends a hang, and judges no speed: the Postgres suite takes about 70 minutes, and a
+          # runner a third slower was cut at 90, minutes from its end.
+          timeout --signal=ABRT --kill-after=1m 130m uv run --frozen python scripts/check_layout_suite.py run \
             --backend "$BACKEND" --mode "$MODE" --out "$RUNNER_TEMP/$BACKEND-$MODE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
