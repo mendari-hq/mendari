@@ -18,6 +18,7 @@ import pytest
 
 from mendari import __version__
 from tests.conftest import ROOT
+from tests.support.older import LATEST
 
 
 def _script() -> ModuleType:
@@ -87,11 +88,11 @@ def test_the_reducers_are_the_adrs() -> None:
 
 
 def test_a_mutated_old_case_fails(folder: Path) -> None:
-    path = folder / "0.5.1" / "auto.json"
+    path = folder / LATEST.version / "auto.json"
     path.write_bytes(path.read_bytes().replace(b'"AUTO"', b'"BLOCK"', 1))
     _fails(folder, corpus.INDEX_SHA256, "auto.json: not the file the index lists")
     pin = _reindex(folder)
-    _fails(folder, pin, "auto.json: not what the observation gives", derive=("0.5.1",))
+    _fails(folder, pin, "auto.json: not what the observation gives", derive=(LATEST.version,))
 
 
 def test_candidate_version_cannot_rewrite_the_frozen_refusal(
@@ -159,7 +160,7 @@ def test_a_gate_constant_changed_in_the_candidate_fails(monkeypatch: pytest.Monk
 
 def test_an_edited_index_digest_fails(folder: Path) -> None:
     index = json.loads((folder / corpus.INDEX).read_bytes())
-    item = index["sets"]["0.5.1"]["files"]["0.5.1/review.json"]
+    item = index["sets"][LATEST.version]["files"][f"{LATEST.version}/review.json"]
     item["sha256"] = "0" * 64
     data = corpus._pretty(index)
     (folder / corpus.INDEX).write_bytes(data)
@@ -182,7 +183,7 @@ def test_an_unlisted_file_fails(folder: Path) -> None:
     ],
 )
 def test_no_file_holds_input_notes_salts_or_tokens(folder: Path, planted: bytes, said: str) -> None:
-    path = folder / "0.5.1" / "expected.json"
+    path = folder / LATEST.version / "expected.json"
     data = path.read_bytes()
     path.write_bytes(data.replace(b'"cases": {', b'"cases": {"x": {"y": 0' + planted + b"},", 1))
     pin = _reindex(folder)
@@ -206,7 +207,11 @@ def test_no_file_holds_a_demo_message(folder: Path) -> None:
 
 def test_the_candidate_set_is_unfrozen_and_says_so() -> None:
     index = json.loads((corpus.FOLDER / corpus.INDEX).read_bytes())
-    assert index["sets"]["0.5.1"]["frozen"] is True
+    assert LATEST.version == corpus.RELEASED
+    observation = ROOT / "tests" / "contracts" / "releases" / LATEST.version / "decisions.json"
+    assert observation == corpus.OBSERVATION
+    assert set(index["sets"]) == {LATEST.version, "candidate"}
+    assert index["sets"][LATEST.version]["frozen"] is True
     assert index["sets"]["candidate"]["frozen"] is False
     assert (
         "**The candidate set is unreleased and not frozen.**"

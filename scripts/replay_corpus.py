@@ -45,7 +45,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests.support: the demo projection and trial
 
 FOLDER = ROOT / "tests" / "vectors" / "replay"
-OBSERVATION = ROOT / "tests" / "contracts" / "releases" / "0.5.1" / "decisions.json"
+RELEASED = "0.5.1"
+OBSERVATION = ROOT / "tests" / "contracts" / "releases" / RELEASED / "decisions.json"
 # The index's own digest. Writing the corpus again prints the new one to set here.
 INDEX_SHA256 = "4185e605cfac8fae164b204402279b3b41fef3a63cb73eb22058825b6f5ea916"
 FORMAT = "mendari.replay-corpus/1"
@@ -54,7 +55,6 @@ PROFILES = (LEFT, COMPENSATED)
 SEEDS = (0, 2)
 # What every candidate member shares: the corpus is of one release.
 ONE_OF = ("format", "policy", "spec", "engine")
-RELEASED = "0.5.1"
 LEGACY_CASES = ("auto", "refused", "review", "shadow")
 REFUSAL = "legacy-with-member"
 TRIAL = ("filled", "below", "stacked", "shadow")
