@@ -465,7 +465,7 @@ migration starts finishes first; every later one is refused (`WriterFenced`).
 
 Before a retry-protocol cutover, once the writers are drained, and after a rollback's
 restore, list what is left to reconcile with the newer of the two releases. The command
-first appears in the release after 0.5.1.
+first appears in 0.5.2.
 
 ```bash
 mendari system outstanding --db "$DATABASE_URL"

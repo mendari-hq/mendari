@@ -47,7 +47,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests.support: the demo project
 FOLDER = ROOT / "tests" / "vectors" / "replay"
 OBSERVATION = ROOT / "tests" / "contracts" / "releases" / "0.5.1" / "decisions.json"
 # The index's own digest. Writing the corpus again prints the new one to set here.
-INDEX_SHA256 = "f9b631ba39eb1e6ca35240cc5f8a725a1e9b89919e7b8b1ae1c5f8a296eb807b"
+INDEX_SHA256 = "4185e605cfac8fae164b204402279b3b41fef3a63cb73eb22058825b6f5ea916"
 FORMAT = "mendari.replay-corpus/1"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
 PROFILES = (LEFT, COMPENSATED)
@@ -218,7 +218,8 @@ def legacy_files() -> Files:
         files[f"{RELEASED}/{case}.json"] = data + b"\n"
         expected[case] = {"status": "legacy", "exit": 2, "record_sha256": digest}
     # A legacy record may never carry a member: refused, never read as replayable.
-    refusal = {**observed["auto"]["record"], "policy_replay": member()}
+    # The synthetic refusal belongs to the frozen set even when the candidate version moves.
+    refusal = {**observed["auto"]["record"], "policy_replay": {**member(), "engine": RELEASED}}
     files[f"{RELEASED}/{REFUSAL}.json"] = _canonical(refusal).encode() + b"\n"
     expected[REFUSAL] = {"status": "invalid", "exit": 2}
     files[f"{RELEASED}/expected.json"] = _pretty({"cases": expected})

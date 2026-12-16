@@ -8,6 +8,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+## 0.5.2
+
+- **Upgrading from 0.5.1.** Both releases use engine mark `/5`, registry mark
+  `/4` and the same retry protocol. The upgrade needs no database migration.
+  The release adds a whole-suite layout check to the tagged test source for
+  the next upgrade. Mendari remains in research preview.
+- **Offline replay.** The evaluator accepts development vectors from 0.5.1
+  and 0.5.2 with the same policy rules. Stored decisions still have no
+  replay inputs. See [offline policy replay](docs/spec/replay.md).
 - **Shorter stalls under load.** `mendari serve` sets aside what its start made
   before it listens, so a full garbage collection walks only what is made
   after that. Each used to hold up every answer, refusals and liveness

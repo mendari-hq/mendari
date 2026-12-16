@@ -27,7 +27,7 @@
       "left64/1"
     ],
     "engine": [
-      "0.5.1"
+      "0.5.2"
     ],
     "format": [
       "mendari.policy-replay/1"
@@ -684,7 +684,7 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "f169756f683f2d7e8c07f4ee7197c143be346b2d020e1981ad858f86a4c84eac"
+          "sha256": "5f6961c28841fe2bb0d68e78289025325ecebd94ea18c509e8953d631df125f4"
         },
         "candidate/compensated64-1/fixtures.jsonl": {
           "cases": [
@@ -692,7 +692,7 @@
             "pre-policy-refused",
             "pre-policy-unreadable"
           ],
-          "sha256": "e3e5d33dd92858d59a0f2ae72a1ba800597591670d65a577e3824c1edc512a23"
+          "sha256": "c9330a039c023dfe1ebebd207135a1bc55fef5fe62f613af5aa9570dda0d5061"
         },
         "candidate/compensated64-1/seed-0.jsonl": {
           "cases": [
@@ -701,7 +701,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "ef97dcbd5376406c8af01d13ec09a5db151251ce5a1b0aca5ee890fa976f49ac"
+          "sha256": "fae35d55ab1a7606fcdb4c01249f0ff9f952417323e96e657c63bc963d3fae17"
         },
         "candidate/compensated64-1/seed-2.jsonl": {
           "cases": [
@@ -710,7 +710,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "cd02025c7f3689388b4d55f4e7a4280dfba2281493b39506ee2c1a71db2677d2"
+          "sha256": "9eced94f52e29a8e6f55437c279a790103bfdc6d92725a27254933b2fa9ce60e"
         },
         "candidate/expected.json": {
           "cases": [],
@@ -1319,7 +1319,7 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "8ca629bb199cda0725a49d0bc56993d0f3a2c8d2a45b2e82e9936ea6757c0942"
+          "sha256": "1dd3be2d8f2670a6b6892caeb392c4bc0b33d86a641b9ff76fda60e49d29542c"
         },
         "candidate/left64-1/fixtures.jsonl": {
           "cases": [
@@ -1327,7 +1327,7 @@
             "pre-policy-refused",
             "pre-policy-unreadable"
           ],
-          "sha256": "e6ac771ee7d478291e0f4b8caf225d2ce51875b190dc6139a99e7983da8f975d"
+          "sha256": "1492a3a1f3d67064a5b16bcbf15050d8d246d162846cba7cfaa93a8316d5983a"
         },
         "candidate/left64-1/seed-0.jsonl": {
           "cases": [
@@ -1336,7 +1336,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "e4490d22594f604c8c8d1893a3d9a89fed6de68094c11d8638f16d97c46f3ada"
+          "sha256": "dc789dc1348b71d703dd761d2dbc428ba6793981983073d24ae50052f00c7106"
         },
         "candidate/left64-1/seed-2.jsonl": {
           "cases": [
@@ -1345,7 +1345,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "39c9d55fb6310ea31bf64301f51351122c367c0a579ed996a5397257a3efb600"
+          "sha256": "2aa024e7d7e1864d010f1c3d7081fd7532a4b4f152f462dce5fb15bf6755b9e4"
         }
       },
       "frozen": false

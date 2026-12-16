@@ -94,6 +94,16 @@ def test_a_mutated_old_case_fails(folder: Path) -> None:
     _fails(folder, pin, "auto.json: not what the observation gives", derive=("0.5.1",))
 
 
+def test_candidate_version_cannot_rewrite_the_frozen_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import test_policy_replay
+
+    monkeypatch.setattr(test_policy_replay, "__version__", "9.9.9")
+    name = f"{corpus.RELEASED}/{corpus.REFUSAL}.json"
+    assert corpus.legacy_files()[name] == (corpus.FOLDER / name).read_bytes()
+
+
 def test_a_mutated_candidate_fails_its_historical_replay(folder: Path) -> None:
     path = folder / "candidate" / "left64-1" / "fixtures.jsonl"
     path.write_bytes(path.read_bytes().replace(b'"outcome":"HUMAN_REVIEW"', b'"outcome":"AUTO"', 1))

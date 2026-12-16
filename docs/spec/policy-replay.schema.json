@@ -703,7 +703,8 @@
         },
         "engine": {
           "enum": [
-            "0.5.1"
+            "0.5.1",
+            "0.5.2"
           ],
           "title": "Engine",
           "type": "string"
