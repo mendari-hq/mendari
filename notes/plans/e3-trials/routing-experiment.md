@@ -130,6 +130,16 @@ also fails the job. Ordinary and harness failures always fail it.
   with `other` for an unknown error and `unknown` for an absent band. A lost
   reply fails delivery, stays in the offer and status counts, and supplies
   no evidence of worker, key or priming mismatch. No offer is resubmitted.
+- With `--routing`, the client checks an idle socket for readability before
+  sending the next request. Once the previous reply was fully read, the
+  non-pipelined client expects no data. A readable socket, including one
+  with a pending end-of-stream, is closed. The client opens a fresh connection
+  to the planned worker for that offer. Both operations count toward its
+  latency. A close after the check still counts as a failed offer.
+  `transport.retired_by_idle` counts the discarded sockets by their previous
+  idle time. Their replacements count as `new` in `idle_bands`. The pair
+  and placement comparisons require the same `check_idle_socket` setting.
+  Reports without the field use the original behavior.
 - `phases.PHASE.ROLE.by_worker.W.by_key.KEY` uses the answering worker and
   observed key. `planned_due` counts scheduled offers and `due` counts returned
   offers due there. `carry_in` counts sends due earlier. `sent_after` counts

@@ -100,7 +100,19 @@ def test_a_bad_block_is_preserved_and_never_replaced_by_four_successes(why: str)
 
 
 @pytest.mark.parametrize(
-    "why", ["mirror", "order", "different", "missing", "extra", "repeat", "meter", "short", "score"]
+    "why",
+    [
+        "mirror",
+        "order",
+        "different",
+        "missing",
+        "extra",
+        "repeat",
+        "meter",
+        "short",
+        "score",
+        "idle",
+    ],
 )
 def test_cannot_mix_trials_or_drop_a_run(why: str) -> None:
     reports = sample()
@@ -114,6 +126,8 @@ def test_cannot_mix_trials_or_drop_a_run(why: str) -> None:
         reports[-1]["commit"] = "other"
     elif why == "meter":
         d["observed"] = False
+    elif why == "idle":
+        d["check_idle_socket"] = True
     elif why == "score":
         d["scored"] = False
     elif why == "short":
