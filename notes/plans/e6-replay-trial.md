@@ -141,3 +141,34 @@ The combined replay and prepared-fixture selection passed 65 tests.
 The matrix covers four policy cases on one checkout. It excludes released
 wheels, historical producers, pre-policy branches, authenticated scans,
 provider transport, Postgres, deployments and resource measurements.
+
+## Detached capture of the final attempt
+
+On 2026-12-16 UTC the [capture adapter](../../src/mendari/core/replay_capture.py)
+was exercised alongside the unchanged engine `/5` writer. The
+[synthetic observer](../../tests/support/replay_capture.py) takes each attempt's
+checked proposals, separate stop inputs and rejection count before the real write.
+It keeps its own bytes in memory. A callback's identifier alone never counts as
+proof of a stored approval. After a replacement the observer uses the override
+returned by the scoped lookup. Only the source category and effective flag enter
+the detached member.
+
+The [input inventory](../../tests/test_replay_inputs.py) checks the 26 fields
+missing from current records on separate, in-memory copies. The cases include an
+exhausted quota, a failed provider, a linked decision, a refused input and an
+unreadable input. The [attempt tests](../../tests/test_replay_capture.py) run on
+SQLite and Postgres. They compare both original commitments and the event hash
+with the actual stored decision, match the initial review and ordered action events,
+and compare an in-flight hold or registry revocation with a decision made under
+the final stops from the start. Replacements preserve action ids and answer salt.
+A third change leaves no decision. A lost commit response followed by a new hold
+keeps the first committed outcome. Tests exercise expiry at the chained time,
+callback provenance, missing facts and marker exclusion.
+
+The standalone reader compares each proposed member without authenticating it.
+The real stored bytes still report `legacy`. No one can reconstruct missing inputs
+from those rows. This trial checks the policy trace by reapplying the in-memory
+operands and comparing the entire rendered policy result. Enabling storage still
+requires the live capture boundary, source classification at the original reads,
+bounds and privacy checks on the complete write path, activation fencing and the
+upgrade and rollback evidence in [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).

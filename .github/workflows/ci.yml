@@ -698,7 +698,7 @@ jobs:
           uv run pytest -n0 tests/test_replay_corpus.py
           tests/test_policy_replay.py tests/test_replay_arithmetic.py
           tests/test_replay_documents.py tests/test_replay_reasons.py
-          tests/test_e6_replay_trial.py
+          tests/test_e6_replay_trial.py tests/test_replay_inputs.py tests/test_replay_capture.py
 
   r4-structure:
     # The structural R4 gate's rules are derived from HL7's R4 JSON Schema, pinned by digest:
