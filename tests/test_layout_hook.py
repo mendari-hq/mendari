@@ -307,23 +307,39 @@ def test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one(on: hook.Hoo
 
 
 def test_the_product_open_is_still_measured_apart_from_fixture_preparation(tmp_path: Path) -> None:
+    from mendari.core import failpoints
     from tests.support import round_trips
+    from tests.test_record_write import at_the_lock
 
     with conftest.postgres_target() as target:
         layout = template(tmp_path, revision=1, postgres=conftest.POSTGRES_URL)
         observer = hook.Hook(layout, {})
         counter = round_trips.install()
         try:
-            with observer.installed(), counter.measure() as measured:
-                AuditStore(target).close()
+            with observer.installed(), counter.measure() as measured, AuditStore(target) as store:
+                # A second store opens before a writer has taken the lock. Its fixture
+                # uses a third connection while the outer session is still opening.
+                other = at_the_lock(lambda: AuditStore(target).close())
+                with (
+                    failpoints.install({"db.session.open": other}),
+                    counter.measure() as nested,
+                    store._db.session(exclusive=True, reads="SELECT 1 AS one") as session,
+                ):
+                    assert session.opened and session.opened["one"] == 1
+                    assert len(session.all("SELECT 2 AS two")) == 1
         finally:
             round_trips.uninstall()
-    (opened,) = [s for s in measured.sessions if s.kind == round_trips.OPEN]
-    assert opened.key == "mendari.core.audit._base:_Base.__init__ [open]"
-    assert opened.exclusive and opened.entered and opened.statements == 0
+    opened, reopened = [s for s in measured.sessions if s.kind == round_trips.OPEN]
     objects = len(layout.expected("postgres", ["engine"]))
-    assert objects <= opened.rows_under_lock < objects * 2
-    assert measured.outside > 0
+    for actual in (opened, reopened):
+        assert actual.key == "mendari.core.audit._base:_Base.__init__ [open]"
+        assert actual.exclusive and actual.entered and actual.statements == 0
+        assert objects <= actual.rows_under_lock < objects * 2
+    (outer,) = [s for s in nested.sessions if s.kind == round_trips.EXCLUSIVE]
+    assert (outer.opening_rows, outer.rows, outer.statements) == (1, 1, 1)
+    assert nested.outside > 0
+    assert nested.round_trips == nested.outside + sum(s.round_trips for s in nested.sessions)
+    assert measured.outside > nested.outside
 
 
 def test_every_module_that_holds_the_stores_check_by_name_is_wrapped() -> None:

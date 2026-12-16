@@ -150,8 +150,12 @@ imported.
   fixture to its exact catalog digests, marks, triggers and read counts. The
   engine and registry share the rate-limit table and its indexes. The combined
   catalog counts each shared object once.
-- Template preparation precedes the measured product open. The lock check still
-  attributes the open to the store and measures every row it reads under the lock.
+- Template preparation precedes the measured product open. The Postgres fixture
+  uses a separate connection. Its round trips count as outside traffic even if
+  another session on that thread is waiting for a lock. The lock check still
+  counts the waiting writer's own reads and the nested store's catalog reads
+  separately. [The nested-open test](../../tests/test_layout_hook.py) checks
+  both at the same fail point used to change the database's protection mode.
 - What a fixture wider than a test did, in its setup or its teardown, on any worker, counts in
   each test that used it. What nobody collected accounts for fails the run.
 - Each collected node is in one cohort. Those that need an older, damaged, absent or exact

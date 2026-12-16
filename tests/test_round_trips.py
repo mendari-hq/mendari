@@ -311,6 +311,36 @@ def test_a_pipeline_is_one_round_trip(schema_url: str, trips: RoundTrips) -> Non
     assert session.held_s > 0 and session.released >= session.lock_answered > 0
 
 
+def test_layout_connection_is_specific_and_released_after_an_error(
+    schema_url: str, trips: RoundTrips
+) -> None:
+    """One fixture connection, an unrelated opening read and a failed fixture on one thread."""
+    with (
+        psycopg.connect(schema_url, autocommit=True) as fixture,
+        psycopg.connect(schema_url, autocommit=True) as other,
+        trips.measure() as measured,
+    ):
+        waiting = trips._ask(EXCLUSIVE, exclusive=True)
+        try:
+            with (
+                pytest.raises(RuntimeError, match="requires its own connection"),
+                round_trips.layout_connection(fixture),
+            ):
+                assert fixture.execute("SELECT 1").fetchone() == (1,)
+                with fixture.pipeline():
+                    queued = fixture.execute("SELECT 2")
+                assert queued.fetchone() == (2,)
+                assert other.execute("SELECT 3").fetchone() == (3,)
+                assert waiting.opening_rows == 1
+                with round_trips.layout_connection(fixture):
+                    pytest.fail("a second owner cannot claim the same fixture connection")
+            assert fixture.execute("SELECT 4").fetchone() == (4,)
+        finally:
+            trips._done(waiting)
+    assert (waiting.opening, waiting.opening_rows) == (2, 2)
+    assert (measured.round_trips, measured.outside) == (4, 2)
+
+
 def test_a_connection_handed_on_is_counted_for_the_thread_that_took_it() -> None:
     """The pool hands a connection back out the moment it is returned, before the session that
     returned it has ended: another thread's check of it belongs to that thread's session.

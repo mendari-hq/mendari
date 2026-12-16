@@ -262,10 +262,14 @@ def _in_postgres(
     from psycopg.rows import dict_row
 
     from mendari.core.db import PostgresSession
+    from tests.support.round_trips import layout_connection
 
-    with psycopg.connect(
-        url, autocommit=True, row_factory=dict_row, prepare_threshold=None, connect_timeout=10
-    ) as connection:
+    with (
+        psycopg.connect(
+            url, autocommit=True, row_factory=dict_row, prepare_threshold=None, connect_timeout=10
+        ) as connection,
+        layout_connection(connection),
+    ):
         connection.execute("BEGIN")
         made = False
         try:
