@@ -91,6 +91,29 @@ def _git(*args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
+def check_coverage(evidence: Document, template: Document, mode: str, *, postgres: bool) -> None:
+    """Check both stores on every requested backend after reconciling the raw observations.
+
+    An unreached connection did not read a catalog. The SQLite suite deliberately tries
+    an unreachable Postgres registry in test_outstanding. Keep that failed attempt in
+    the totals, but never let it prove a backend ran or hide an unexpected catalog read.
+    """
+    expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
+    reached = {key.split()[0] for key in evidence["opens"] if not key.endswith(" unreached")}
+    catalogs = {key.split()[0] for key in evidence["catalogs"]}
+    if (reached | catalogs) - expected:
+        raise ValueError("unexpected backend in layout observations")
+    if digest(evidence["declared"]) != digest(layout_hook.declared()):
+        raise ValueError("incomplete layout exception inventory")
+    for kind in sorted(expected):
+        for store in layout_hook.HELD:
+            if not evidence["opens"].get(f"{kind} {store} template"):
+                raise ValueError(f"missing template open for {kind} {store}")
+            wanted = "1" if mode == "1" and store == "engine" else None
+            if template["stores"][f"{store}-{kind}"]["layout"] != wanted:
+                raise ValueError(f"wrong layout for {kind} {store}")
+
+
 def capture(backend: str, mode: str, workers: int) -> Document:
     """Only the current checkout and the two predefined, inert catalog revisions."""
     from mendari import __version__
@@ -126,17 +149,7 @@ def capture(backend: str, mode: str, workers: int) -> Document:
         )
         summary = summarize(reference, run, workers, template)
         if template is not None:
-            evidence = run["layout"]
-            expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
-            if (
-                {key.split()[0] for key in evidence["opens"]} != expected
-                or digest(evidence["declared"]) != digest(layout_hook.declared())
-                or any(
-                    template["stores"][f"engine-{kind}"]["layout"] != ("1" if mode == "1" else None)
-                    for kind in expected
-                )
-            ):
-                raise ValueError("incomplete backend, exception inventory or layout")
+            check_coverage(run["layout"], template, mode, postgres=postgres)
     if _git("rev-parse", "HEAD") != commit or _git("status", "--porcelain"):
         raise ValueError("candidate checkout changed during verification")
     return {"commit": commit, "backend": backend, "mode": mode, **summary}

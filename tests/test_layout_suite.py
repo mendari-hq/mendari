@@ -173,3 +173,57 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
         "tests/support/layout_cohorts.json",
     ):
         assert path in script
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+@pytest.mark.parametrize("postgres", [False, True])
+def test_only_a_real_template_open_proves_backend_coverage(
+    mode: str, postgres: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SQLite suite deliberately tries an unreachable registry in test_outstanding."""
+    expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
+    stores = {
+        f"{store}-{kind}": {"layout": "1" if store == "engine" and mode == "1" else None}
+        for kind in expected
+        for store in ("engine", "registry")
+    }
+    declared = {"example": ("no-database", "A test without a database.")}
+    monkeypatch.setattr(matrix.layout_hook, "declared", lambda: declared)
+    evidence: dict[str, Any] = {
+        "opens": {
+            **{
+                f"{kind} {store} template": 2
+                for kind in expected
+                for store in ("engine", "registry")
+            },
+            "postgres registry unreached": 1,
+        },
+        "catalogs": {f"{kind} engine+registry template": {} for kind in expected},
+        "declared": json.loads(json.dumps(declared)),
+    }
+    matrix.check_coverage(evidence, {"stores": stores}, mode, postgres=postgres)
+    for kind in expected:
+        for store in ("engine", "registry"):
+            missing = deepcopy(evidence)
+            del missing["opens"][f"{kind} {store} template"]
+            missing["opens"][f"{kind} {store} absent"] = 2
+            with pytest.raises(ValueError, match="missing template"):
+                matrix.check_coverage(missing, {"stores": stores}, mode, postgres=postgres)
+            wrong = deepcopy(stores)
+            wrong[f"{store}-{kind}"]["layout"] = "2"
+            with pytest.raises(ValueError, match="wrong layout"):
+                matrix.check_coverage(evidence, {"stores": wrong}, mode, postgres=postgres)
+    with pytest.raises(ValueError, match="exception inventory"):
+        matrix.check_coverage(
+            {**evidence, "declared": {}}, {"stores": stores}, mode, postgres=postgres
+        )
+    if not postgres:
+        for section, extra in [
+            ("opens", "postgres registry template"),
+            ("opens", "postgres registry unreadable"),
+            ("catalogs", "postgres registry other"),
+        ]:
+            unexpected = deepcopy(evidence)
+            unexpected[section][extra] = 1
+            with pytest.raises(ValueError, match="unexpected backend"):
+                matrix.check_coverage(unexpected, {"stores": stores}, mode, postgres=postgres)
