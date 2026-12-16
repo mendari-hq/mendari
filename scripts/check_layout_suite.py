@@ -35,6 +35,13 @@ POOLER_CASE = (
     "test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
 )
 Document = dict[str, Any]
+MOUNTED_COMMANDS = {
+    # Seed and rebuild in each opening order, then verify two independent copies.
+    "tests/test_bench_mounted.py::"
+    "test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned": 6,
+    # A change in registry input must be detected at the first rebuild.
+    "tests/test_bench_mounted.py::test_changing_just_the_registry_stream_stops_before_handoff": 2,
+}
 SHARED_COMMANDS = (
     "tests/test_mcp.py::test_mendari_mcp_answers_every_message_whatever_one_holds",
     "tests/test_bounded_re2.py::test_a_deployment_without_bounded_agents_never_imports_re2",
@@ -131,6 +138,23 @@ def check_coverage(
                 raise ValueError(f"wrong layout for {kind} {store}")
 
 
+def check_mounted_workers(evidence: Document) -> None:
+    """The hook accepts a worker's ticket only with both stores on the same template."""
+    for node, count in MOUNTED_COMMANDS.items():
+        row = evidence["nodes"].get(node, {})
+        if (
+            row.get("outcome") != "passed"
+            or row.get("children") != count
+            or row.get("observed_children") != count
+            or not row.get("prepared")
+            or any(
+                row["opens"].get(f"sqlite {store} template", 0) < count
+                for store in layout_hook.HELD
+            )
+        ):
+            raise ValueError(f"missing mounted worker evidence: {node}")
+
+
 def check_command_stores(evidence: Document) -> None:
     """The candidate prepares the file, starts the real command and reopens the same store.
     A recorded launch alone says nothing about the database the child used.
@@ -183,6 +207,7 @@ def capture(backend: str, mode: str, workers: int) -> Document:
         if template is not None:
             check_coverage(run["layout"], template, mode, postgres=postgres)
             check_command_stores(run["layout"])
+            check_mounted_workers(run["layout"])
     if _git("rev-parse", "HEAD") != commit or _git("status", "--porcelain"):
         raise ValueError("candidate checkout changed during verification")
     return {"commit": commit, "backend": backend, "mode": mode, **summary}

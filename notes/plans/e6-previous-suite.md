@@ -103,10 +103,13 @@ Postgres writes by their exact test ids. Both repetitions need complete
 coverage. Keep all four inventories and all eight session reports.
 
 The report distinguishes a process launch from a report of the child's
-own reads. It counts a shared fixture once, and names each affected test
-when a child did not report. A named subprocess exception does not prove
-what the child opened. Review those cases separately before claiming full
-coverage. These local checks do not authenticate the origins of copied files.
+own reads. It counts a shared fixture once and names each affected test.
+`unreported_launches` groups missing reports by the reasons declared in
+the tagged tests. The count for a shared fixture belongs to one group
+even if several tests depend on it through different paths. A test may
+use several fixtures. Sum the launch counts and use the separate unique
+node list to count affected tests. A declared reason alone cannot establish
+what the child opened. These checks do not authenticate the origin of copied files.
 
 The independent wheel tests in [test_layout_releases.py](../../tests/test_layout_releases.py)
 verify an interrupted and a complete return from layout 1 using a populated

@@ -1,11 +1,10 @@
 # E6 fixture accounting in a private SQLite trial
 
-**Statement 8 remains open.** The predecessor is the latest release, `v0.5.1`, with
-engine `/5` and registry `/4`. It ships the two-node template trial
-(`tests/support/next_layout.py`) and no hook for a whole suite. This experiment, made on
-`8c539d92` (by 2026-12-13), uses the development tree's own catalogs. The predecessor then was
-`v0.5.0`, with registry `/3` and no layout hook, and its ordinary-suite evidence and the
-two-node trial keep their original meanings. Nothing here runs a tag or supplies it a fixture.
+The latest release, `v0.5.2`, ships the [whole-suite hook](#the-whole-suite-hook)
+for engine `/5` and registry `/4`. See the [published suite results](e6-previous-suite.md#version-052)
+for its own runs. The original experiment below used the development catalogs
+at `8c539d92` in December 2026. The original two-node trial and the earlier
+ordinary runs provide historical context only.
 
 ## What the observer can count
 
@@ -201,6 +200,17 @@ run observed four preparations and eight opens. The MCP and telemetry checks
 also verify the recorded decisions. The candidate matrix fails if a command
 loses either end of that check. These changes do not retrofit the 0.5.2 tag
 or count a parent read as a report from a child.
+
+Two tests of the mounted fixture had eight launches and no catalog reports.
+The candidate now checks the eight reports individually. Four workers
+build both stores in two opening orders and two more verify separate
+disposable copies. The last pair deliberately changes the registry seed
+at the rebuild. Both workers must report before the parent refuses the
+different registry. A worker must return the ticket for that call and
+catalog evidence for both stores. A skipped test, missing worker or
+single-store result fails [the matrix](../../scripts/check_layout_suite.py).
+With both layout revisions the checks saw 12 preparations and 34 opens
+across the eight workers. The bench command has no layout option.
 
 **Limits.** Step 2 of [the previous release's own suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite)
 still requires an inventory of what other children read. Only the mounted fixture
