@@ -42,7 +42,7 @@ IDENTITY = {
 
 def test_stable_is_chosen_in_version_order_even_on_an_unbumped_development_tree() -> None:
     assert snapshot.stable(["0.5.0", "0.11.0rc1", "0.10.0", "0.9.1"]) == "0.10.0"
-    assert snapshot.stable(RELEASES) == "0.5.1"
+    assert snapshot.stable(RELEASES) == VERSION
     with pytest.raises(ValueError):
         snapshot.stable(["1.0.0a1"])
 
@@ -55,11 +55,12 @@ def test_the_release_tested_against_is_the_one_reviewed_and_no_other_is_kept(
     assert {p.name for p in (HERE / "releases").iterdir()} == set(IDENTITY)
     assert set(IDENTITY) == set(RELEASES)
     snapshot.reviewed(check.BASELINES)
-    for other in (set(), {"0.5.2"}, {VERSION, "0.5.2"}):
+    prefix, _, patch = VERSION.rpartition(".")
+    later = replace(RELEASES[VERSION], version=f"{prefix}.{int(patch) + 1}")
+    for other in (set(), {later.version}, {VERSION, later.version}):
         with pytest.raises(ValueError, match="review the predecessor"):
             snapshot.reviewed(other)
-    later = replace(RELEASES[VERSION], version="0.5.2")
-    monkeypatch.setitem(RELEASES, "0.5.2", later)
+    monkeypatch.setitem(RELEASES, later.version, later)
     for refused in (lambda: snapshot.reviewed(check.BASELINES), snapshot.identity):
         with pytest.raises(ValueError, match="review the predecessor"):
             refused()
@@ -211,8 +212,10 @@ def test_the_publication_transition_is_only_the_registry_version(
     """Recreate both row digests by changing only the version in the registry metadata."""
     observed = []
     metadata = []
-    for version in (VERSION, __version__):
-        target = tmp_path / f"{version}.db"
+    # Immediately after publication the two versions coincide. Give each
+    # observation a fresh store even then, so neither can reuse the other's rows.
+    for label, version in (("released", VERSION), ("candidate", __version__)):
+        target = tmp_path / f"{label}.db"
         with (
             monkeypatch.context() as patch,
             ids.seeded(700),
@@ -234,6 +237,10 @@ def test_the_publication_transition_is_only_the_registry_version(
     assert before == check.release(VERSION)["events"]["publication"]
     assert metadata[0]["engine_release"] == VERSION
     assert metadata[1] == {**metadata[0], "engine_release": __version__}
+    if __version__ == VERSION:
+        assert after == before
+        assert check.transitions(VERSION) == []
+        return
     expected = deepcopy(before)
     digest = after[0]["payload"]["row"]["sha256"]
     assert digest != before[0]["payload"]["row"]["sha256"]

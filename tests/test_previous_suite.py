@@ -17,12 +17,14 @@ import pytest
 from scripts import contract_snapshot
 from scripts import previous_suite as suite
 
+from tests.support import layout_hook
 from tests.support import previous_suite as observe
+from tests.support.older import LATEST
 
 MODULE = "tests/test_example.py"
 FIRST, SECOND, OTHER = [f"{MODULE}::test_{name}" for name in ("one", "two", "browser")]
 SOURCE = {
-    "version": "0.5.1",
+    "version": LATEST.version,
     "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
     "module": "src/mendari/__init__.py",
     "python": "3.12.12",
@@ -74,7 +76,8 @@ def test_serial_and_rebalanced_workers_check_every_phase_and_keep_skips_separate
     report = compare(session(), session())
     assert (report["passed"], report["skipped"], report["warnings"]) == (1, 1, 1)
     assert report["deselected"] == 1
-    assert report["layout_hook"] is False
+    assert report["layout_hook"] is suite.release()["layout_hook"]
+    assert "layout" not in report
     assert report["fixtures"] == "ordinary"
     before, after = session(distributed=True), session(distributed=True)
     after["reports"] = {"gw1": {FIRST: PASSED}, "gw0": {SECOND: SKIPPED}}
@@ -383,8 +386,9 @@ def test_no_candidate_or_missing_checkout_can_start_a_suite(tmp_path: Path) -> N
             suite.checkout(root)
 
 
+@pytest.mark.parametrize("with_hook", [False, True])
 def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_hook: bool
 ) -> None:
     from tests.support.git_repo import git_in
 
@@ -394,29 +398,37 @@ def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
     test = tmp_path / MODULE
     test.parent.mkdir()
     test.write_text("def test_example(): pass\n")
+    if with_hook:
+        hook = tmp_path / contract_snapshot.LAYOUT_HOOK
+        hook.parent.mkdir()
+        hook.write_text("# Synthetic checkout with a layout hook.\n")
     (tmp_path / "uv.lock").write_text("")
     (tmp_path / ".gitignore").write_text(".venv/\n")
     git("add", ".")
     git("commit", "-qs", "-m", "synthetic release")
-    git("tag", "-a", "v0.5.1", "-m", "synthetic")
+    pinned = suite.release()
+    git("tag", "-a", pinned["tag"], "-m", "synthetic")
     python = tmp_path / ".venv/bin/python"
     python.parent.mkdir(parents=True)
     python.touch()
-    pinned = suite.release()
     made = {
         key: git("rev-parse", rev)
         for key, rev in (
             ("commit", "HEAD"),
             ("tree", "HEAD^{tree}"),
-            ("tag_object", "refs/tags/v0.5.1"),
+            ("tag_object", f"refs/tags/{pinned['tag']}"),
         )
     }
     pinned.update(made)
-    known = contract_snapshot.PREDECESSORS["0.5.1"]
-    monkeypatch.setitem(contract_snapshot.PREDECESSORS, "0.5.1", replace(known, **made))
+    known = contract_snapshot.PREDECESSORS[LATEST.version]
+    monkeypatch.setitem(contract_snapshot.PREDECESSORS, LATEST.version, replace(known, **made))
     pinned["lock_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     monkeypatch.setattr(suite, "release", lambda: pinned)
     monkeypatch.setattr(suite, "version_problems", lambda tag, root: [])
+    pinned["layout_hook"] = not with_hook
+    with pytest.raises(ValueError, match="layout hook"):
+        suite.checkout(tmp_path)
+    pinned["layout_hook"] = with_hook
     assert suite.checkout(tmp_path) == [MODULE]
     test.write_text("")
     with pytest.raises(ValueError, match="dirty"):
@@ -804,19 +816,26 @@ def on_the_template() -> Document:
     return run
 
 
-def test_no_released_predecessor_can_be_given_a_template(tmp_path: Path) -> None:
-    """0.5.0 and 0.5.1 ship no hook for a whole suite. Nothing supplies them one."""
-    assert suite.release()["layout_hook"] is False
-    for version in contract_snapshot.PREDECESSORS:
-        assert suite.check_contracts.index(version)["release"]["layout_hook"] is False
+def test_a_template_requires_the_releases_own_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid template is usable only if the tagged suite shipped the hook."""
+    pinned = suite.release()
+    monkeypatch.setattr(suite, "release", lambda: pinned)
+    path = tmp_path / "template.json"
+    named = layout_hook.write(path, layout_hook.build(tmp_path, revision=1))
+    pinned["layout_hook"] = False
     out = tmp_path / "evidence"
     with pytest.raises(ValueError, match="ships no layout hook"):
-        suite.capture(
-            tmp_path / "tag", out, 0, layout="template#" + "0" * 64, ordinary=tmp_path / "s.json"
-        )
+        suite.capture(tmp_path / "tag", out, 0, layout=named, ordinary=tmp_path / "s.json")
+    pinned["layout_hook"] = True
     with pytest.raises(ValueError, match="go together"):
-        suite.capture(tmp_path / "tag", out, 0, layout="template#" + "0" * 64)
+        suite.capture(tmp_path / "tag", out, 0, layout=named)
     assert not out.exists()
+    assert suite.template(named) == layout_hook.Template.read(named).summary()
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="digest"):
+        suite.template(named)
 
 
 def test_a_run_on_a_template_is_whole_classified_and_the_same_as_the_ordinary_one() -> None:
