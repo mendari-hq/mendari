@@ -12,6 +12,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   assignments leave the queue and count as withdrawn. A grader who already
   opened the draft can no longer submit a new grade. Previously submitted
   grades still count.
+- **Decision replay.** Each attempt captures its original checks and stop sources
+  in memory, including changes during a retry. A scan of a replayable record now
+  checks the initial actions, held outputs and note ownership against the audit
+  trail. Current records remain `legacy` and cannot supply missing replay inputs.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay

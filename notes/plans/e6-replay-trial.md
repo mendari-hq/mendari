@@ -190,3 +190,18 @@ The projection runs on demand. There is no extra policy evaluation, database tri
 change to the stored record on the serving path. Enabling persistence requires the
 writer transition, privacy checks and rollback evidence in
 [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).
+
+### Checking source evidence
+
+The [scan](../../src/mendari/core/audit/_replay_scan.py) independently checks
+immutable decision columns, the initial outcome and ordered held outputs
+and proposals against the chain, keeping the selected end and owner throughout.
+It can check note associations after erasure without opening the note. It cannot
+recover deleted content, validate proposal arguments or prove an external effect.
+
+The [fixtures](../../tests/test_replay_scan.py) add a member to synthetic records
+and recompute their test chain. They exercise a complete scan and a resumed scan
+against inconsistent source fields, a prefix cut before the proposal, a later
+request and review, erasure, hash-only storage and a refusal before policy.
+The current writer still produces legacy records. No fixture upgrades one in place
+outside the isolated test.
