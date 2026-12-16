@@ -2263,6 +2263,8 @@ def _outstanding_lines(report: dict[str, Any]) -> list[str]:
     stores = [("engine", engine)]
     if report["registry"] is not None:
         stores.append(("registry", report["registry"]))
+    if report.get("effect_window") == "all":
+        lines.append("cutover inventory includes recent actions")
     for name, found in stores:
         for key in found["keys"]:
             lines.append(
@@ -2270,8 +2272,12 @@ def _outstanding_lines(report: dict[str, Any]) -> list[str]:
                 f"{key['live']} with a live lease, {key['lapsed']} lapsed"
             )
     for org in engine["effects"]:
-        for kind, said in (("started", "started, no receipt"), ("unstarted", "released, no start")):
-            for item in org[kind]:
+        for kind, said in (
+            ("started", "started, no receipt"),
+            ("unstarted", "released, no start"),
+            ("unknown", "outcome unknown"),
+        ):
+            for item in org.get(kind, []):
                 lines.append(
                     f"effect: org {org['org']} decision {item['decision_id']} "
                     f"action {item['action']}: {said}"
@@ -2325,12 +2331,12 @@ def cmd_system_outstanding(args: argparse.Namespace) -> int:
             )
         if registry is not None:
             opened.callback(registry.close)
-        report = outstanding.inventory(store, registry, now=clock.utc_now())
+        report = outstanding.inventory(store, registry, now=clock.utc_now(), cutover=args.cutover)
     if args.json:
         _print_json(report)
     else:
         print("\n".join(_outstanding_lines(report)))
-    return OUTSTANDING_EXIT if args.strict and report["outstanding"] else 0
+    return OUTSTANDING_EXIT if (args.strict or args.cutover) and report["outstanding"] else 0
 
 
 MAX_EXPORTED = 100_000  # the most decisions one `feedback export` reads
@@ -5278,6 +5284,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--registry-db", help="the registry's database, where it is not the server's"
     )
     outstanding_cmd.add_argument("--json", action="store_true", help="print the report as JSON")
+    outstanding_cmd.add_argument(
+        "--cutover",
+        action="store_true",
+        help="after draining writers, include recent actions and unknown outcomes, imply --strict",
+    )
     outstanding_cmd.add_argument(
         "--strict",
         action="store_true",

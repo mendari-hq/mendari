@@ -205,6 +205,65 @@ def test_late_tick_reports_process_cpu_even_when_the_loop_itself_is_idle(
     assert prior["process_cpu_ms"] is None
 
 
+@pytest.mark.parametrize("worker", ["loop", "thread"])
+@pytest.mark.parametrize("stall_at", [0, 1])
+def test_pauses_while_sampling_the_scheduler_do_not_fall_between_ticks(
+    worker: str, stall_at: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop during the first or second scheduler read, never during a sleep."""
+    watch = Watch()
+    now = 10.0
+    sleeps = 0
+    paused = False
+
+    def scheduler() -> int:
+        nonlocal now, paused
+        if sleeps == stall_at and not paused:
+            now += 0.25
+            paused = True
+        return 0
+
+    def advance(seconds: float) -> None:
+        nonlocal now, sleeps
+        now += seconds
+        sleeps += 1
+        if sleeps == 3:
+            watch._stop.set()
+
+    async def tick(seconds: float) -> None:
+        if watch._stop.is_set():
+            raise asyncio.CancelledError
+        advance(seconds)
+
+    async def run() -> None:
+        watch.on_loop()
+        assert watch._task is not None
+        with pytest.raises(asyncio.CancelledError):
+            await watch._task
+
+    fake = SimpleNamespace(**{**vars(time), "sleep": advance, "perf_counter": lambda: now})
+    monkeypatch.setattr(load_stalls, "time", fake)
+    monkeypatch.setattr(load_stalls, "_runqueue_ns", scheduler)
+    if worker == "loop":
+        monkeypatch.setattr(
+            load_stalls,
+            "asyncio",
+            SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=tick),
+        )
+        asyncio.run(run())
+    else:
+        watch.on_thread()
+        assert watch._thread is not None
+        watch._thread.join(10)
+        assert not watch._thread.is_alive()
+    watch.stop()
+    assert sleeps == 3 and paused
+    (late,) = watch.take()["late"]
+    assert late["due"] == pytest.approx(10.0 + (1 + stall_at) * load_stalls.TICK_S)
+    # The interval is 250 ms long. Its tick was due 10 ms into it.
+    assert late["woke"] - late["due"] == pytest.approx(0.25 - load_stalls.TICK_S)
+
+
 def test_a_watch_keeps_a_loop_held_past_its_tick_and_a_collections_pause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

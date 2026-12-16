@@ -8,6 +8,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Retry cutover.** `mendari system outstanding` now scans the full action history.
+  The previous 500-event window could hide an older start with no receipt. After
+  draining writers, use `--cutover` to include fresh actions and unknown outcomes.
+  It exits 3 when work remains and 1 when the scan fails.
+
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already
   opened the draft can no longer submit a new grade. Previously submitted

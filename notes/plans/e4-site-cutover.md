@@ -34,6 +34,23 @@ SQLite. Real image and Compose behavior, PostgreSQL connections and prepared
 transactions, dump recovery, process or host failure, external queue isolation
 and independent signed-history verification remain live gates.
 
+## Inventory after the drain
+
+The command in 0.5.2 used the dashboard's recent-event window. A start
+without a receipt followed by more than 500 proposals fell out of that
+window. The command returned success even with `--strict`. In the working
+tree the operator scan walks all action events in decision and sequence
+order in one snapshot per store. Only the dashboard keeps the event limit.
+
+Use [cutover mode](../../docs/operations/upgrades.md#listing-what-is-outstanding)
+with a reader that supports it. It includes fresh actions and reports
+unknown outcomes separately until the runner records a definite result.
+An unmatched start or receipt is an inventory error. The tests force
+single-event pages and commit a receipt during the scan on SQLite, direct
+Postgres and PgBouncer. The first scan still reports the start and the
+next sees the receipt. An empty scan cannot establish writer exclusion,
+reconcile external effects or attest to any deployed database.
+
 ## Rehearsal with the exact images
 
 For the published upgrade, check out the new release tag while it still names
