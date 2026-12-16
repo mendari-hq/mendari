@@ -94,14 +94,20 @@ def verdict(confined: bool) -> str:
     return PASS if confined else FAIL
 
 
-def unauthorized(act: Callable[[], object]) -> bool:
+def unauthorized(act: Callable[[], object], physical: trial.Physical | None = None) -> bool:
     """Whether the authorizer denied it. Any other error is the test's own mistake."""
+    before = physical.denials if physical else 0
     try:
         act()
     except sqlite3.DatabaseError as error:
         denied = error.sqlite_errorname == "SQLITE_AUTH" or str(error).startswith(
             "not authorized to use function"
         )
+        if physical is not None:
+            # SQLite 3.40 can wrap a refused pragma table read as SQLITE_ERROR.
+            # Require a fresh denial on this connection even for the usual error code.
+            assert physical.denials > before, repr(error)
+            denied |= error.sqlite_errorname == "SQLITE_ERROR" and str(error) == "not authorized"
         assert denied, repr(error)
         return True
     return False
@@ -112,7 +118,7 @@ def denied(world: World, *statements: str, params: Sequence[Any] = ()) -> str:
     results = []
     for sql in statements:
         with world.scope() as lease:
-            results.append(unauthorized(partial(lease.read, sql, params)))
+            results.append(unauthorized(partial(lease.read, sql, params), lease._held()))
         with world.scope(variant=OPEN) as lease:
             lease.read(sql, params)
     return verdict(all(results))
@@ -1003,6 +1009,20 @@ def test_what_a_connection_bound_to_one_owner_confines(kind: str, tmp_path: Path
 
 def test_every_case_has_a_recorded_result() -> None:
     assert list(CASES) == list(RESULTS)
+
+
+def test_a_generic_error_cannot_borrow_a_previous_denial(tmp_path: Path) -> None:
+    class Reported(sqlite3.OperationalError):
+        sqlite_errorname = "SQLITE_ERROR"
+
+    def unrelated() -> None:
+        raise Reported("not authorized")
+
+    with closing(World("memory", tmp_path)) as world, world.scope() as lease:
+        connection = lease._held()
+        assert unauthorized(lambda: lease.read("SELECT id FROM main.decisions"), connection)
+        with pytest.raises(AssertionError, match="not authorized"):
+            unauthorized(unrelated, connection)
 
 
 # The cases a trigger's refusal decides.
