@@ -76,6 +76,7 @@ benchmark's server (`scripts/bench_chain.py`) share the one installed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -410,6 +411,9 @@ class RoundTrips:
         self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement | None]] = (
             weakref.WeakKeyDictionary()
         )
+        # Only the two pure classifications. Never retain SQL text, parameters, a cursor
+        # or the per-execution counters here.
+        self._forms: dict[bytes, tuple[str, tuple[str, ...]]] = {}
 
     @contextmanager
     def measure(self) -> Iterator[Measured]:
@@ -576,6 +580,25 @@ class RoundTrips:
         key = (threading.get_ident(), id(connection))
         return self._by_connection.get(key, getattr(self._local, "opening", None))
 
+    def _form(self, sql: str) -> tuple[str, tuple[str, ...]]:
+        """Avoid repeatedly parsing a fixed statement while timing the transaction.
+
+        Bound both the number of entries and the size of each input. Parse misses
+        outside the guard so a large statement cannot stop every server thread.
+        """
+        if len(sql) > 16_384:
+            return shape(sql), written(sql)
+        key = hashlib.sha256(sql.encode("utf-8", "surrogatepass")).digest()
+        with self._guard:
+            found = self._forms.get(key)
+        if found is None:
+            found = shape(sql), written(sql)
+            with self._guard:
+                if len(self._forms) >= 256 and key not in self._forms:
+                    del self._forms[next(iter(self._forms))]
+                self._forms[key] = found
+        return found
+
     def _executed(self, connection: Any, cursor: Any, sql: str, params: Any) -> None:
         """A statement given to psycopg on `connection` through `cursor`: what it is, recorded
         for its session if it ran between the opening and the commit, and kept by its cursor so
@@ -594,7 +617,8 @@ class RoundTrips:
                 self._cursors[cursor] = (session, None)
             return
         count, size = parameters_of(params)
-        statement = Statement(shape(sql), count, size, under_lock, writes=written(sql))
+        form, writes = self._form(sql)
+        statement = Statement(form, count, size, under_lock, writes=writes)
         session.ran(statement)
         if _migrating():  # a migration's read changes nothing, and is still the migration's
             session.schema = True
