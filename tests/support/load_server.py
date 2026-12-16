@@ -144,11 +144,27 @@ def install_tally(patch: Callable[[Any, str, Any], None] = setattr) -> Tally:
 # -- a server ----------------------------------------------------------------------------------
 
 
+def time_openings(counter: Any) -> bool:
+    """Have `counter` time a pipelined opening (a session's reads, sent with the statement that
+    waits for the chain's lock), whichever its mode: without it such a session's hold begins at
+    the round trip before, the pool's check of the connection, and the whole wait for the lock is
+    in it. False for an older `--tree`'s counter, which has no such timing."""
+    if not hasattr(counter, "time_pipelines"):
+        return False
+    counter.time_pipelines = True
+    return True
+
+
 class Sessions:
     """The chain's lock as this server's sessions held it: each exclusive session's grant and
-    release, and how long each waited for a connection of its pool, since the last `take`."""
+    release, and how long each waited for a connection of its pool, since the last `take`.
+
+    A pipelined opening takes the lock and then reads under it, and is answered after both: its
+    hold begins that read's time before the answer, as the server stamped it (`granted`, `read`),
+    where the counter times that round trip (`time_openings`)."""
 
     def __init__(self, counter: Any) -> None:
+        self.counter = counter
         self.guard = threading.Lock()
         self.held: list[tuple[float, float, str]] = []
         self.queued: list[float] = []
@@ -158,7 +174,10 @@ class Sessions:
         with self.guard:
             self.queued.append(session.queued_s)
             if session.exclusive and session.entered and session.released:
-                self.held.append((session.lock_answered, session.released, session.site))
+                read_s = 0.0
+                if getattr(self.counter, "time_pipelines", False) and "read" in session.stamps:
+                    read_s = max(0.0, session.stamps["read"] - session.stamps["granted"])
+                self.held.append((session.lock_answered - read_s, session.released, session.site))
 
     def take(self) -> dict[str, Any]:
         with self.guard:
@@ -219,6 +238,7 @@ def serve(
     # Older --tree counters expose only the original no-argument install.
     counter = round_trips.install(lightweight=True) if lightweight else round_trips.install()
     cursor_analysis = not getattr(counter, "lightweight", False)
+    lock_waits_apart = time_openings(counter)
     sessions = Sessions(counter)
     trial = {"limits": _observe(observe)} if observe else {}
     watch = None if observe else _watch()  # a trial times its own requests
@@ -236,6 +256,7 @@ def serve(
                     "sessions": sessions.take(),
                     "connections": tally.take(),
                     "cursor_analysis": cursor_analysis,
+                    "lock_waits_apart": lock_waits_apart,
                     **trial,
                     **stalls,
                 }

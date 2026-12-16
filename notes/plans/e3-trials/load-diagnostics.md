@@ -231,10 +231,27 @@ Five pairs, 60 s each, order alternating, in a Linux container under a 0.75 CPU 
 
 Throughput was higher without the analysis in each of the five pairs. The totals of late
 refusals (80 and 25) do not show that it cures them: they come in bursts, one stall each, and
-two bursts (47 and 22) make most of both totals. The median share of each second the lock was
-held fell from 0.728 to 0.659, so a report's `lock_share` cannot be compared with one from
-before this change. The `orgs` part keeps the full counter, so its share is not comparable with
-the overload's either. CI has not yet run the new observer.
+two bursts (47 and 22) make most of both totals. CI has not yet run the new observer.
+
+**The lock's share gives no size for this cost.** Its median fell from 0.728 to 0.659 in these
+pairs, but the two observers did not measure the same interval. A session that sends its reads in
+one pipeline with the lock was timed by the sessions-only observer from that pipeline's answer.
+The full one did not time pipelines: such a hold began before the wait for the lock, counted the
+wait as held and overlapped the hold it waited for. In this part those are the hold probe's two
+sessions, up to four times a second each. A decision's own record opens with one statement, and
+both observers timed it alike. With another writer holding the lock for 0.4 s, the full observer
+reported a probe's hold as 0.409 s with no wait, and the other as 0.003 s after a wait of 0.405 s;
+the server's own stamps said 0.402 s of waiting in both. How much of the fall is the definition
+and how much is less work under the lock was not measured.
+
+Both observers now use one definition, in both parts of the job: a hold leaves out the wait for
+the lock and keeps the reads a pipeline ran under it, which the sessions-only runs above left out.
+So no `lock_share` in this section, CI's 0.69 to 0.80 included, is to be compared with a later
+report's, which says `lock_waits_apart`. The limit on the longest hold in `orgs` while a writer
+is stopped stays 1 s. It now judges a hold alone, where a wait could have failed a run; that
+part's load is decisions, so its earlier figures should hardly differ. The trials' own servers
+already left the wait out, and their later holds will include those reads. No load run was made
+with this definition.
 
 A later trial under a tighter quota was not finished, and its reports were not kept. Its log has
 seven runs of four variants, each of which missed at least once while the machine slowed from

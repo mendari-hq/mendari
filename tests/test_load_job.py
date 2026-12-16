@@ -1,24 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """The load job's own judgement (`tests/support/load_job.py`, CI's job `load`): each statement it
 holds fails a run that breaks it, by the figure it names, and none fails one that keeps it. Fast:
-no server and no database, only what the job reads from them."""
+no server and no database, only what the job reads from them, but for one test on Postgres that
+starts the job's real server in each of its modes."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 import yaml
 
+from mendari.core.audit._schema import _CHAIN_LOCK
 from tests import lock_ratchet
-from tests.support import load_job
+from tests.support import load_job, load_server, round_trips
 from tests.support.load_job import (
     NOT_YET_HELD,
     SHAPES,
@@ -40,6 +45,7 @@ from tests.support.load_job import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+POSTGRES = os.environ.get("MENDARI_TEST_DATABASE_URL", "")
 
 
 @pytest.fixture(autouse=True)
@@ -183,8 +189,6 @@ def test_what_the_timed_overload_run_does_not_read_is_held_by_the_lock_ratchet()
 def test_timed_overload_uses_the_same_server_and_preserves_the_full_diagnostic_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tests.support import load_server
-
     # `--tree` named: an arm of a comparison, observed as the other checkout's is.
     compared = []
 
@@ -212,6 +216,103 @@ def test_timed_overload_uses_the_same_server_and_preserves_the_full_diagnostic_m
     for command in ("serve", "serve-sessions"):
         load_server.main([str(ROOT), command, "port", "database"])
     assert observed == [(("port", "database"), False), (("port", "database"), True)]
+
+
+def test_a_hold_begins_at_the_server_s_grant_and_keeps_the_opening_s_reads() -> None:
+    """A converted session's opening waits for the lock and then reads, in one round trip. The
+    wait is no hold and the reads are part of one. A counter that cannot time that round trip
+    (an older `--tree`'s) is read as it was, and says so."""
+    counter = round_trips.RoundTrips()
+    sessions = load_server.Sessions(counter)
+    session = round_trips.SessionTrips("exclusive", "unit", True, entered=True)
+    session.lock_sent, session.lock_answered, session.released = 10.0, 12.0, 13.0
+    session.stamps = {"arrived": 100.0, "granted": 101.25, "read": 101.75}
+    assert load_server.time_openings(counter) is True
+    sessions.session(session)
+    session.stamps = {"arrived": 100.0, "granted": 101.25}  # an opening that stamps no read
+    sessions.session(session)
+    assert sessions.take()["held"] == [(11.5, 13.0, "unit"), (12.0, 13.0, "unit")]
+
+    class Older:
+        """A counter from before openings were timed."""
+
+        def listen(self, _: Any) -> None: ...
+
+    older = Older()
+    assert load_server.time_openings(older) is False and not vars(older)
+    sessions = load_server.Sessions(older)
+    session.stamps = {"arrived": 100.0, "granted": 101.25, "read": 101.75}
+    sessions.session(session)
+    assert sessions.take()["held"] == [(12.0, 13.0, "unit")]
+
+
+def test_a_report_says_whether_every_server_kept_lock_waits_out_of_its_holds() -> None:
+    assert load_job.waits_apart([{"lock_waits_apart": True}, {"lock_waits_apart": True}])
+    for other in ({"lock_waits_apart": False}, {}):
+        assert not load_job.waits_apart([{"lock_waits_apart": True}, other])
+
+
+@pytest.mark.skipif(not POSTGRES, reason="set MENDARI_TEST_DATABASE_URL for Postgres")
+@pytest.mark.parametrize("light", [True, False], ids=["sessions", "full"])
+def test_the_real_server_has_the_counter_asked_for_and_books_no_lock_wait_as_a_hold(
+    tmp_path: Path, light: bool
+) -> None:
+    """The driver's own server process, in each mode, while another writer holds the chain's
+    lock. A decision of the load and a probe's hold both wait for it, the first in one statement
+    and the second in a pipeline: neither hold begins before that writer let go."""
+    orgs = json.dumps({"orgs": [load_job.LOAD_ORG], "people": load_job.PROBES_ORG})
+    with load_job.world(ROOT, POSTGRES, POSTGRES, 0, tmp_path, "counter") as run:
+        run.lightweight = light
+        made = load_job.run_in_tree(run, "setup", run.admin, orgs)
+
+        def decide() -> bool:
+            caller = http.client.HTTPConnection("127.0.0.1", run.ports[0], timeout=60)
+            key = made["keys"][load_job.LOAD_ORG]
+            headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+            body = load_job.bench._routine_message()
+            with closing(caller):
+                caller.request("POST", load_job.DECIDE, body=body, headers=headers)
+                return caller.getresponse().status == 200
+
+        def hold() -> bool:
+            caller = http.client.HTTPConnection("127.0.0.1", run.ports[0], timeout=60)
+            with closing(caller):
+                return load_job._ask(caller, made["people"], "hold", {})[0]
+
+        with load_job.servers(run, 1), psycopg.connect(run.admin) as writer:
+            assert decide() and hold()  # each has been answered once
+            writer.execute("SELECT pg_advisory_xact_lock(%s)", (_CHAIN_LOCK,))
+            run.take()
+            with ThreadPoolExecutor(2) as callers:
+                asked = [callers.submit(decide), callers.submit(hold)]
+                try:
+                    deadline = time.monotonic() + 30
+                    while _waiting_for_a_lock(writer) < 2:
+                        assert time.monotonic() < deadline, "they never waited for the lock"
+                        assert not any(each.done() for each in asked)
+                        time.sleep(0.01)
+                finally:
+                    let_go = time.perf_counter()
+                    writer.rollback()
+                assert all(each.result(60) for each in asked)
+            (server,) = run.take()
+    assert server["cursor_analysis"] is not light and server["lock_waits_apart"] is True
+    assert load_job.counter_evidence([server], 1, light)["holds_by_process"][0] >= 2
+    granted = {
+        site.rpartition(".")[2]: granted
+        for granted, released, site in server["sessions"]["held"]
+        if released > let_go
+    }
+    assert {"record", "hold_automation"} <= set(granted) and min(granted.values()) >= let_go
+
+
+def _waiting_for_a_lock(connection: psycopg.Connection[Any]) -> int:
+    found = connection.execute(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = "
+        "(SELECT oid FROM pg_database WHERE datname = current_database())"
+    ).fetchone()
+    assert found is not None
+    return int(found[0])
 
 
 def test_an_overload_run_that_keeps_every_statement_passes() -> None:
