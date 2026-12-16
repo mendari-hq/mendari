@@ -3,7 +3,8 @@
 2026-12-12 · Original observations at `03f8027e`, extended from the integrated
 local snapshot `fd1c3ea2`. Extended 2026-12-15 from `0c7ab91f`: the same reads on
 Postgres, identity and session fields, database files and backups, and every value
-a store sends. Test-only work on layout 0.
+a store sends. The original census used layout 0. The 2026-12-16 check
+also covers the engine's proposed queue indexes on layout 1.
 This is the current-catalog slice of [ADR-0041](../../docs/decisions/ADR-0041-organization-data-and-scale.md)
 and [E7 sections 4 and 5](e7-organization-data-and-scale.md#4-inventory-by-content-and-lifetime).
 
@@ -43,6 +44,14 @@ SQLite catalogs after the writers close.
 | Engine /5 | 52 | 411 | 65 | 97 | 190 | 59 |
 | Registry /4 | 28 | 184 | 26 | 30 | 102 | 26 |
 | Shared, either order | 79 | 592 | 91 | 126 | 292 | 83 |
+
+The layout 1 check uses the same read-only snapshot for the marker, the
+complete catalog and the contents. Both original and shared catalogs must
+match the installed definitions. The engine may add only the two reviewed
+queue indexes. A missing index, an altered predicate or a future revision
+fails the check. The grading race runs on ordinary layouts and both test
+templates. The full set of content observations remains scoped to its
+original catalog.
 
 The Postgres catalog of a new store holds the same columns and is compared with the
 same inventory by the same [catalog tests](../../tests/test_data_lifetime.py).

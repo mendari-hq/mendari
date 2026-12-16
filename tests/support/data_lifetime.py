@@ -216,6 +216,35 @@ WHERE t.type IN ('table', 'view') AND t.name NOT GLOB 'sqlite_*'
 """
 
 
+def _reviewed_queue(reader: Reader, *, registry: bool) -> bool:
+    """Only the exact pair of additive indexes may reuse the original content rules.
+
+    Compare the complete catalog in the same snapshot that supplies the columns and
+    bodies to the inspector. A marker, two matching names or a previous open cannot
+    establish that the definitions still agree.
+    """
+    from mendari.core import layout, layout_catalog
+    from tests.support import queue_layout
+
+    known = layout.manifests()
+    original = known[reader.kind, LAYOUTS["engine"], 0].objects
+    queue = known[reader.kind, LAYOUTS["engine"], 1].objects
+    if not original.items() <= queue.items() or queue.keys() - original.keys() != {
+        f"index decisions.{queue_layout.OWNER}",
+        f"index decisions.{queue_layout.AGENT}",
+    }:
+        return False
+    expected = dict(queue)
+    if registry:
+        expected.update(known[reader.kind, LAYOUTS["registry"], 0].objects)
+    query = (
+        layout_catalog.SQLITE_CATALOG
+        if reader.kind == "sqlite"
+        else layout_catalog.POSTGRES_CATALOG
+    )
+    return layout_catalog.census(reader.kind, reader.rows(query)) == expected
+
+
 def fields(reader: Reader) -> Catalog:
     """Every physical column, as the inventory names its type, generated and hidden included."""
     found: Catalog = {}
@@ -239,7 +268,15 @@ def fields(reader: Reader) -> Catalog:
                     f"SELECT {key} AS name, value FROM {table} WHERE {key} IN ('schema', 'layout')"
                 )
             }
-            if metadata.get("schema") != LAYOUTS[store] or metadata.get("layout", "0") != "0":
+            revision = metadata.get("layout", "0")
+            if metadata.get("schema") != LAYOUTS[store] or not (
+                revision == "0"
+                or (
+                    store == "engine"
+                    and revision == "1"
+                    and _reviewed_queue(reader, registry=("hub_meta", "key") in found)
+                )
+            ):
                 raise ValueError(f"unreviewed layout in {table}")
     return found
 
