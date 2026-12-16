@@ -23,16 +23,23 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari import Decision
 from mendari.cli import main
 from mendari.core import clock, failpoints, outstanding, upload_lease
 from mendari.core.agent_store import AgentStore
-from mendari.core.audit import AuditStore
-from mendari.core.audit._review import UNRESOLVED_AFTER
+from mendari.core.audit import UNRESOLVED_AFTER, UNRESOLVED_READ, AuditStore
 from mendari.core.idempotency import IdempotencyKeys, KeyScope
-from mendari.errors import StoreBusy
+from mendari.errors import MendariError, StoreBusy
 from mendari.hub.registry import RegistryStore
 from mendari.server.app import create_app
-from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL, ROOT, encrypt_mode, encrypted_store
+from tests.conftest import (
+    _WORKER_DB_LOCK,
+    POSTGRES_URL,
+    ROOT,
+    encrypt_mode,
+    encrypted_store,
+    message,
+)
 from tests.support.released import catalog, contents, downgrade, mark_of
 from tests.test_idempotency import POOLER_URL, pooled_database
 from tests.test_store_jobs import CASES, _copy, _dataset, _job
@@ -157,6 +164,219 @@ def started(client: TestClient, decided: dict[str, Any]) -> str:
     begun = client.post(f"/api/actions/{action}/start", json={"decision_id": decided["id"]})
     assert begun.status_code == 200, begun.text
     return str(begun.json()["start_id"])
+
+
+def test_operator_scan_cannot_lose_a_start_beyond_the_dashboard_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], clock_override: Callable[..., None]
+) -> None:
+    from tests import test_effect_receipts as effects
+
+    target = str(tmp_path / "older-effect.db")
+    with AuditStore(target) as store:
+        engine = Decision.from_path(MINI, store=store)
+        old = engine.decide(message(REFILL))
+        effects.started(engine, old)
+        # Later proposals need no online start. Only the first decision is unsettled.
+        count = 0
+        while count <= UNRESOLVED_READ:
+            later = engine.decide(message(effects.VISIT))
+            assert later.actions
+            count += len(later.actions)
+        ahead = clock.utc_now() + LATER
+        assert not store.unresolved_effects(now=ahead)["started"]
+        assert store.verify()["ok"]
+    clock_override(utc=lambda: ahead)
+    before = head(target)
+    code, data = report(target, capsys, "--strict")
+    assert code == OUTSTANDING
+    (org,) = data["engine"]["effects"]
+    assert org["started"] == [{"decision_id": old.id, "action": "send_template"}]
+    assert org["unstarted"] == []
+    assert head(target) == before
+
+
+def test_cutover_counts_fresh_work_and_waits_for_the_real_receipt(
+    target: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encrypt_mode(monkeypatch)
+    # The proposal, start, uncertain receipt and definitive receipt are on different pages.
+    monkeypatch.setattr(outstanding, "_PAGE", 1)
+    base = tmp_path / "agents"
+    shutil.copytree(MINI, base / "actions-mini")
+    with TestClient(create_app(db_path=target, agents_paths=[base])) as client:
+        first = decide(client)
+        assert report(target, capsys, "--strict")[0] == 0  # the routine one-hour grace
+        code, data = report(target, capsys, "--cutover")
+        assert code == OUTSTANDING and data["outstanding"]
+        assert data["effect_window"] == "all"
+        entry = {"decision_id": first["id"], "action": "send_template"}
+        assert data["engine"]["effects"] == [
+            {"org": "default", "started": [], "unstarted": [entry]}
+        ]
+        start_id = started(client, first)
+        before = head(target)
+        code, data = report(target, capsys, "--cutover")
+        assert code == OUTSTANDING and data["engine"]["effects"] == [
+            {"org": "default", "started": [entry], "unstarted": []}
+        ]
+        assert head(target) == before and SENTINEL not in json.dumps(data)
+        receipt = {"decision_id": first["id"], "start_id": start_id, "outcome": "unknown"}
+        url = f"/api/actions/{contact(first)}/receipt"
+        assert client.post(url, json=receipt).status_code == 200
+        code, data = report(target, capsys, "--cutover")
+        assert code == OUTSTANDING and data["engine"]["effects"] == [
+            {"org": "default", "started": [], "unstarted": [], "unknown": [entry]}
+        ]
+        code, text = cli(["--db", target, "--cutover"], capsys)
+        assert code == OUTSTANDING and "outcome unknown" in text
+        assert SENTINEL not in text and start_id not in text
+        receipt["outcome"] = "done"
+        assert (
+            client.post(f"/api/actions/{contact(first)}/receipt", json=receipt).status_code == 200
+        )
+        code, data = report(target, capsys, "--cutover")
+        assert code == 0 and data["outstanding"] is False
+
+
+def test_cutover_counts_only_the_action_released_by_review(
+    target: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import test_effect_receipts as effects
+    from tests.conftest import releasing
+
+    monkeypatch.setattr(outstanding, "_PAGE", 1)
+    with TestClient(create_app(db_path=target, agents_paths=effects.agents(tmp_path))) as client:
+        first = effects.decide(client, effects.VISIT)
+        assert report(target, capsys, "--cutover")[0] == 0
+        action = effects.named(first, "send_reply")
+        resolved = client.post(
+            f"/api/review/{first['id']}",
+            json={
+                "final_label": "appointment",
+                "reviewer": "rn-1",
+                "release_actions": [action["id"]],
+                "texts": releasing(client.get(f"/api/audit/{first['id']}").json()),
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        code, data = report(target, capsys, "--cutover")
+        assert code == OUTSTANDING
+        (org,) = data["engine"]["effects"]
+        assert org["unstarted"] == [{"decision_id": first["id"], "action": "send_reply"}]
+        assert org["started"] == []
+
+
+def test_a_receipt_between_pages_waits_for_the_next_snapshot(
+    target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encrypt_mode(monkeypatch)
+    monkeypatch.setattr(outstanding, "_PAGE", 1)
+    base = tmp_path / "agents"
+    shutil.copytree(MINI, base / "actions-mini")
+    with TestClient(create_app(db_path=target, agents_paths=[base])) as client:
+        first = decide(client)
+        receipt = {
+            "decision_id": first["id"],
+            "start_id": started(client, first),
+            "outcome": "failed",
+        }
+        original = outstanding._action_events
+
+        def interleave(db: Any) -> Iterator[dict[str, Any]]:
+            rows = original(db)
+            yield next(rows)
+            answer = client.post(f"/api/actions/{contact(first)}/receipt", json=receipt)
+            assert answer.status_code == 200, answer.text
+            yield from rows
+
+        with AuditStore(target, read_only=True) as store:
+            with monkeypatch.context() as patch:
+                patch.setattr(outstanding, "_action_events", interleave)
+                during = outstanding.inventory(store, now=clock.utc_now(), cutover=True)
+            assert during["outstanding"]
+            (effect,) = during["engine"]["effects"]
+            assert effect["started"] == [{"decision_id": first["id"], "action": "send_template"}]
+            assert not outstanding.inventory(store, now=clock.utc_now(), cutover=True)[
+                "outstanding"
+            ]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "orphan",
+        "wrong_org",
+        "missing_id",
+        "json",
+        "no_proposal",
+        "receipt",
+        "bad_outcome",
+        "second_start",
+        "second_proposal",
+        "second_final",
+        "missing_start_id",
+    ],
+)
+def test_an_incomplete_action_history_cannot_clear_a_cutover(problem: str) -> None:
+    from types import SimpleNamespace
+
+    row: dict[str, Any] = {
+        "seq": 1,
+        "decision_id": "decision",
+        "org": "a",
+        "event": "action.proposed",
+        "payload": json.dumps(
+            {
+                "org": "a",
+                "action_id": "one",
+                "name": "action",
+                "disposition": "released",
+                "effect": "contact",
+            }
+        ),
+        "writer": 5,
+        "created_at": clock.utc_now().isoformat(),
+    }
+    start = {
+        **row,
+        "seq": 2,
+        "event": "action.started",
+        "payload": json.dumps({"org": "a", "action_id": "one", "start_id": "start"}),
+    }
+    rows = [row, start]
+    if problem == "orphan":
+        row["org"] = None
+    elif problem == "wrong_org":
+        row["org"] = "b"
+        start["org"] = "b"
+    elif problem == "json":
+        row["payload"] = SENTINEL
+    elif problem == "missing_id":
+        row["payload"] = json.dumps({"details": SENTINEL})
+    elif problem == "no_proposal":
+        rows.pop(0)
+    elif problem == "second_start":
+        rows.append({**start, "seq": 3})
+    elif problem == "second_proposal":
+        rows.append({**row, "seq": 3})
+    elif problem == "missing_start_id":
+        start["payload"] = json.dumps({"org": "a", "action_id": "one"})
+    else:
+        receipt = {
+            "org": "a",
+            "action_id": "one",
+            "start_id": SENTINEL if problem == "receipt" else "start",
+            "outcome": SENTINEL if problem == "bad_outcome" else "done",
+        }
+        rows.append({**row, "seq": 3, "event": "action.effected", "payload": json.dumps(receipt)})
+        if problem == "second_final":
+            rows.append(
+                {**rows[-1], "seq": 4, "payload": json.dumps({**receipt, "outcome": "failed"})}
+            )
+    db = SimpleNamespace(all=lambda *args: rows)
+    with pytest.raises(MendariError) as caught:
+        outstanding._effects(db, clock.utc_now(), cutover=True)
+    assert SENTINEL not in str(caught.value)
 
 
 def test_keys_and_effects_are_listed_by_id_and_settled_ones_are_not(

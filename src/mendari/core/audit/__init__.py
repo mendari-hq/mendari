@@ -98,11 +98,14 @@ from mendari.core.audit._reports import _Reports
 from mendari.core.audit._retention import _Retention
 from mendari.core.audit._review import (
     _REVEALED_AT_ONCE,
+    UNRESOLVED_AFTER,
+    UNRESOLVED_READ,
     _asked,
     _check_label,
     _resolution,
     _Review,
     _verdicts,
+    unresolved_actions,
 )
 from mendari.core.audit._rotation import _Rotation
 from mendari.core.audit._schema import (

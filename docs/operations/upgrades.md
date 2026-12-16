@@ -474,34 +474,47 @@ migration starts finishes first; every later one is refused (`WriterFenced`).
 
 ### Listing what is outstanding
 
-Before a retry-protocol cutover, once the writers are drained, and after a rollback's
-restore, list what is left to reconcile with the newer of the two releases. The command
-first appears in 0.5.2.
+Drain the writers and keep admission and retries paused. Before switching retry protocols
+and again after restoring a backup, use the newer reader on each database you must
+reconcile. With a reader that lists `--cutover` in its help, run
 
 ```bash
-mendari system outstanding --db "$DATABASE_URL"
+mendari system outstanding --db "$DATABASE_URL" --cutover
 ```
 
-It opens the database read-only: nothing is created, migrated or marked, so a store an
-older or newer release made is read as it is. It prints ids and counts only, never a key,
-an input or an argument:
+**Version 0.5.2** introduced the command without `--cutover`. Its action report samples
+the last 500 events of each kind per organization and omits fresh actions and unknown
+outcomes. If this is your only reader, omit the flag and check the complete audit history
+and runner records separately, even when the report is empty.
+
+The command opens each store read-only and takes a separate snapshot for each. Nothing is
+created, migrated or marked. The report contains ids and counts, and omits keys, inputs
+and arguments. It lists
 
 - idempotency keys not committed and not expired, by organization, route and state, with
-  how many still hold a live lease;
-- online actions started with no receipt, or released with no start, for over an hour:
-  decision ids and action names;
-- evaluation jobs holding a claim, with their progress and whether the claim expired;
+  how many still hold a live lease.
+- online actions started without a receipt or released without a start, by decision id
+  and action name. With `--cutover` this includes every age and also lists starts whose
+  outcome remains `unknown`. Check the original runner's records before settling them.
+  A later definitive receipt for that start resolves the uncertainty.
+- evaluation jobs holding a claim, with their progress and whether the claim expired.
 - temporary uploads, this release's apart from an earlier release's, with part counts and
   whether each is still within its lifetime. One consumed or past its lifetime is listed but
-  not counted as outstanding: the retention sweep removes it;
+  excluded from the outstanding count. The retention sweep removes it.
 - on Postgres, how many other Mendari connections the database has, the command's own not
   counted. This is an observation, not proof that every writer stopped.
 
-`--json` prints the report as JSON. `--strict` exits 3 when anything is outstanding, and 1
-on an error, such as a database it could not read. A
-registry in the same database is read too. Name one elsewhere with `--registry-db`. The
-list says what to look at. It authorizes nothing: an action listed still needs a fresh
-authorization after you check what happened.
+The routine report scans the action history with a one-hour grace period and excludes
+actions with receipts. `--cutover` includes unresolved work immediately and implies
+`--strict`. In either strict mode, exit 3 means there is work to reconcile, 1 means the
+inventory failed, and 0 means none was found in the selected window. A receipt arriving
+mid-scan may only appear on the next run. Repeat the scan after reconciliation.
+
+Use `--json` for a machine-readable report. In cutover mode `effect_window` is `all`
+and an organization with uncertain receipts includes an `unknown` list. A registry
+in the same database is read too. Name a separate one with `--registry-db`. Check the
+audit trail and runner records independently. Never infer that writers have stopped
+from this report, or treat an entry as authorization to repeat an action.
 
 ## Going back
 
