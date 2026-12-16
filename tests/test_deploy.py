@@ -964,14 +964,24 @@ def test_a_retention_whose_store_files_failed_says_which_part_failed(tmp_path: P
 
 @posix
 @pytest.mark.parametrize("files", ["0", '"failed"'])
-def test_the_daily_jobs_name_an_upload_cleanup_failure(tmp_path: Path, files: str) -> None:
+@pytest.mark.parametrize(
+    ("part", "said"),
+    [
+        ("store_uploads", "temporary upload cleanup failed"),
+        ("expired_access", "expired sign-in and token cleanup failed"),
+    ],
+)
+def test_the_daily_jobs_name_a_cleanup_failure(
+    tmp_path: Path, files: str, part: str, said: str
+) -> None:
     jobs = Jobs(tmp_path)
     (jobs.answers / "_api_internal_retention").write_text(
-        '{"inputs":1,"notes":0,"store_uploads":"failed","store_files":' + files + "}"
+        f'{{"inputs":1,"notes":0,"{part}":"failed","store_files":{files}}}'
     )
     ran = jobs.run("once")
     assert ran.returncode == 1 and jobs.status() == "failed"
-    assert "temporary upload cleanup failed" in ran.stderr
+    assert said in ran.stderr
+    assert ran.stderr.count("cleanup failed") == 1
     assert ("unnamed files were not deleted" in ran.stderr) is (files != "0")
     assert "kept inputs and notes past their retention were deleted" in ran.stdout
     assert jobs.asked() == EVERY_JOB

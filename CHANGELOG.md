@@ -20,6 +20,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Idle sites.** The same retention run now removes expired sign-in,
   launch and one-time claim rows and expired machine tokens, even when
   nobody signs in or requests another token. Each keeps its own expiry.
+  A failed cleanup is named and never hides the completed purge.
 
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already

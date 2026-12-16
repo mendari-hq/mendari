@@ -475,8 +475,8 @@ _add(
     SIGN_INS,
     """
     core.audit._machines:_Machines.issue_token oauth_tokens
-    core.audit._retention:_Retention._purge_expired_access oauth_tokens
-    core.audit._retention:_Retention._purge_expired_access smart_sessions
+    core.audit._retention:_Retention.purge_access oauth_tokens
+    core.audit._retention:_Retention.purge_access smart_sessions
     core.audit._sessions:_Sessions.smart_delete smart_sessions
     core.audit._sessions:_Sessions.smart_put smart_sessions
     core.audit._sessions:_Sessions.smart_read smart_sessions

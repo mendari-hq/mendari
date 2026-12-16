@@ -502,6 +502,7 @@ def test_a_command_that_is_outside_writes_no_store_and_sends_no_alert(
     ]
     assert outside("planted", "cmd_phi_purge", modules, writing, sending) == [
         "planted: it names purge",
+        "planted: it names purge_access",
         "planted: it names purge_uploads",
     ]
 

@@ -219,7 +219,6 @@ class _Retention(_Replays):
         notes = self.purge_notes(older_than_days, _at=at)
         written = self.purge_written(older_than_days, _at=at)
         keys = self.purge_keys()
-        self._purge_expired_access(int(at.timestamp()))
         summary = {
             "retention_days": older_than_days,
             "inputs": inputs,
@@ -234,36 +233,47 @@ class _Retention(_Replays):
             self._append(db, RETENTION_CHAIN, "retention.purged", summary)
         return summary
 
-    def _purge_expired_access(self, now: int) -> None:
-        """Sweep even if nobody signs in or issues another token.
+    def purge_access(self) -> int:
+        """Delete expired sign-in, launch and claim rows and expired machine tokens, even if
+        nobody signs in or issues another token: how many went.
 
-        Both tables use epoch seconds and their own expiry index. Keep one cutoff for
-        the run. Recheck it on the row being deleted in case its expiry was extended
-        after the batch was selected. Each statement commits outside the audit lock.
-        Only a constant comes back, with no session or token data in the audit event.
-        """
-        # Keep both writes explicit so the recovery inventory can follow each table.
-        bounds = (now, now, SESSION_PURGE_BATCH)
+        Housekeeping apart from `purge`, run after its summary is chained, so a failure here
+        never hides a completed purge. Both tables use epoch seconds and their own expiry
+        index, with one cutoff for the run. Each page's rows are locked before they are
+        deleted by key, so none is renewed in between. One another transaction holds (a
+        sign-in deletes the oldest ones itself) is passed over, never waited for: a short page
+        therefore means that nothing else is free to remove. A page of each table commits at a
+        time, outside the chain's lock."""
+        now, removed = int(clock.epoch_s()), 0
+        reads = [
+            Read(
+                "SELECT key_sha256 FROM smart_sessions WHERE expires_at <= ? "
+                "ORDER BY expires_at LIMIT ?",
+                (now, SESSION_PURGE_BATCH),
+                lock=True,
+                skip=True,
+            ),
+            Read(
+                "SELECT token_sha256 FROM oauth_tokens WHERE expires_at <= ? "
+                "ORDER BY expires_at LIMIT ?",
+                (now, SESSION_PURGE_BATCH),
+                lock=True,
+                skip=True,
+            ),
+        ]
         while True:
-            with self._db.session(exclusive=False) as db:
-                removed = db.all(
-                    "DELETE FROM smart_sessions WHERE expires_at <= ? AND key_sha256 IN "
-                    "(SELECT key_sha256 FROM smart_sessions WHERE expires_at <= ? "
-                    "ORDER BY expires_at LIMIT ?) RETURNING 1 AS removed",
-                    bounds,
-                )
-            if len(removed) < SESSION_PURGE_BATCH:
-                break
-        while True:
-            with self._db.session(exclusive=False) as db:
-                removed = db.all(
-                    "DELETE FROM oauth_tokens WHERE expires_at <= ? AND token_sha256 IN "
-                    "(SELECT token_sha256 FROM oauth_tokens WHERE expires_at <= ? "
-                    "ORDER BY expires_at LIMIT ?) RETURNING 1 AS removed",
-                    bounds,
-                )
-            if len(removed) < SESSION_PURGE_BATCH:
-                break
+            with self._db.unchained(reads) as db:
+                sessions, tokens = (tuple(tuple(row.values()) for row in page) for page in db.found)
+                gone: list[Write] = []
+                if sessions:
+                    gone.append(Delete("smart_sessions", ("key_sha256",), sessions))
+                if tokens:
+                    gone.append(Delete("oauth_tokens", ("token_sha256",), tokens))
+                if gone:
+                    db.commit_with(gone, "")
+            removed += len(sessions) + len(tokens)
+            if max(len(sessions), len(tokens)) < SESSION_PURGE_BATCH:
+                return removed
 
     def purge_keys(self) -> int:
         """Delete the idempotency keys past their day (ADR-0037, section 2, point 8), in batches

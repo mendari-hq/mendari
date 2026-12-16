@@ -4166,17 +4166,24 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
             f"{summary['inputs']} stored input(s) deleted and {summary['notes']} note(s) erased, "
             f"older than {days} days (decisions and chain kept)"
         )
+        # The main retention work has already committed. A busy sweep must not stop the other,
+        # say that the command changed nothing or reveal any part of what it failed on.
+        failed: dict[str, Exception] = {}
         try:
-            uploads = AgentStore(store).purge_uploads()
+            if uploads := AgentStore(store).purge_uploads():
+                print(f"{uploads} temporary upload(s) removed after consumption or expiry")
         except Exception as error:
-            # The main retention work has already committed. A busy sweep must not say
-            # that the command changed nothing or reveal any part of the failed upload.
+            failed["temporary upload cleanup failed"] = error
+        try:
+            if expired := store.purge_access():
+                print(f"{expired} expired sign-in or token row(s) removed")
+        except Exception as error:
+            failed["expired sign-in and token cleanup failed"] = error
+        if failed:
             raise MendariError(
-                "retention completed, but temporary upload cleanup failed. "
+                f"retention completed, but {' and '.join(failed)}. "
                 "Retry the purge with the same retention period"
-            ) from error
-        if uploads:
-            print(f"{uploads} temporary upload(s) removed after consumption or expiry")
+            ) from next(iter(failed.values()))
     return 0
 
 

@@ -270,9 +270,9 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | removed_membership | retained | Removal ended access. The bound row kept the person's id. The pending one kept the address it was made for, with nobody ever having signed in. |
 | api_keys | retained | A revoked and an expired key kept their label, digest and scope, and each label is in an event for good. The secret was on no row. |
 | access_tokens | covered | Revoking a client deleted its tokens. The next issuance deleted the expired ones, equality included. |
-| expired_token | covered | With no later issuance the scheduled purge removed the expired token at equality and after 30 days. A later token remained usable after reopening. |
+| expired_token | covered | With no later issuance the sweep retention runs removed the expired token at equality and after 30 days. A later token remained usable after reopening. |
 | sessions | covered | Logout, a one-time take and ending every session deleted the five kinds that hold data. The two kinds of used claim kept a digest alone, outlived every logout and went at the first sweep at or after expiry. |
-| idle_sessions | covered | All seven kinds survived a purge one second before expiry and disappeared at equality or after 400 days without another sign-in or claim. A current user and claim survived reopening. |
+| idle_sessions | covered | All seven kinds survived a sweep one second before expiry and disappeared at equality or after 400 days without another sign-in or claim. A current user and claim survived reopening. |
 | alerts | retained | A delivered and a failed alert kept the whole body sent, 400 days on. Success cleared the last failure's code. The recipient's answer and the address were never stored. |
 | rotation_settings | retained | Two rotations left a setting for each retired key, named by its id, and the current target. The text's first seal was on no row. |
 
@@ -423,6 +423,7 @@ bringing an erased item back: nothing replays the erasure. Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
 evidence. The fields retained above still need a retention decision. A logical upload
-sweep establishes nothing about earlier backups or physical media. No scale,
-release or deployment claim follows.
+sweep establishes nothing about earlier backups or physical media. Beyond one
+[pooled run](../../tests/test_data_lifetime_identity.py) of the upload and expired
+access sweeps, no pooler claim follows, and no scale, release or deployment claim does.
 Rows 10, 11 and 14 of the engineering standard remain open.

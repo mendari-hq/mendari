@@ -95,7 +95,7 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "b",
         "4",
         "`issue_token` deletes expired tokens and inserts one outside the lock. Retention "
-        "also deletes expired tokens in batches outside the lock. "
+        "also deletes expired tokens outside the lock, a page at a time, locked past held rows. "
         "`replace_client_keys` and `revoke_client` lock the client's tokens `FOR UPDATE NOWAIT` "
         "in their opening and delete them by key in their one write: a token an issue holds "
         "(its purge of expired ones) ends them at once (`StoreBusy`), never waited for",

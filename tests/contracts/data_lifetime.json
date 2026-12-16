@@ -385,7 +385,7 @@
     "expired_token": {
       "status": "covered",
       "fields": ["oauth_tokens.token_sha256", "oauth_tokens.client_id", "oauth_tokens.scope", "oauth_tokens.expires_at", "oauth_tokens.keys_version"],
-      "scope": "Without another issuance, scheduled retention removed a machine grant at expiry and after 30 days. A second grant remained usable. Both rows survived a purge before expiry"
+      "scope": "Without another issuance, the sweep retention runs removed a machine grant at expiry and after 30 days. A second grant remained usable. Both rows survived a sweep before expiry"
     },
     "sessions": {
       "status": "covered",
@@ -395,7 +395,7 @@
     "idle_sessions": {
       "status": "covered",
       "fields": ["smart_sessions.data", "smart_sessions.key_sha256", "smart_sessions.kind", "smart_sessions.expires_at"],
-      "scope": "With no later sign-in or claim, scheduled retention removed all seven kinds at the expiry second and after 400 days. A live user and a live claim remained. No marker survived reopening"
+      "scope": "With no later sign-in or claim, the sweep retention runs removed all seven kinds at the expiry second and after 400 days. A live user and a live claim remained. No marker survived reopening"
     },
     "alerts": {
       "status": "retained",
