@@ -1,0 +1,4110 @@
+{
+ "baseline_sha256": "6e1f6d1a55e404e7460a7c3149de0a54e93ce57a676e03d729643a9fb3fbabff",
+ "date_utc": "2026-12-16",
+ "driver": "49e19b1b4a32932c1b3ac48a9d92a56027cddd5e",
+ "original_pair": [
+  {
+   "confirmed": 15007,
+   "errors": {
+    "broken_pipe": 8,
+    "remote_disconnected": 266,
+    "reset": 53
+   },
+   "errors_by_idle": {
+    "ge_5s": 327
+   },
+   "file": "1-1-same-skew",
+   "planned": 15334,
+   "retired_by_idle": {},
+   "sha256": "b72bbad37c298a4ce22ff8e5160c674260839f505268a2e06391d46cc9d1deb9",
+   "unrecorded": 0,
+   "verified": true
+  },
+  {
+   "confirmed": 15005,
+   "errors": {
+    "broken_pipe": 6,
+    "remote_disconnected": 275,
+    "reset": 48
+   },
+   "errors_by_idle": {
+    "ge_5s": 329
+   },
+   "file": "1-2-skewed",
+   "planned": 15334,
+   "retired_by_idle": {},
+   "sha256": "920e002a93d76bcbde6d8b87e62b5acbcd8772a05cf88b891ad2acc33aafc096",
+   "unrecorded": 0,
+   "verified": true
+  }
+ ],
+ "product": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+ "screens": [
+  {
+   "capacity": 218.54,
+   "delay_ms": 1.0,
+   "delivery": [
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-1-same-skew",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 317
+     },
+     "sha256": "161f66c9f7de435521200369fdf0a2df756f98409c790465bb94472467740b87",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-2-skewed",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 317
+     },
+     "sha256": "8c592aee72a57933b2c49f7d48f7f6bf27403e077cec394d5a16e52c58cac7b0",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-3-balanced",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 116
+     },
+     "sha256": "ba6d81969d583488b19be1ee117343647a5e6a0cb79a6f218ab9d10934b53c25",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-4-segregated",
+     "planned": 15334,
+     "retired_by_idle": {},
+     "sha256": "5b03306a6911b6247763486a0a757c6bb3404f35eb38a50660719ed39d7f3745",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-1-skewed",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 335
+     },
+     "sha256": "35529e106b484a58afaf13d1c63f394904be520b04295ae61519d2d6275de711",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-2-same-skew",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 312
+     },
+     "sha256": "7015a26fc40e2fb9dcf47d499c423b447ca1d0055b50581e649daa7c6cdc3323",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-3-segregated",
+     "planned": 15334,
+     "retired_by_idle": {},
+     "sha256": "a20eaf496c91be9e4992f363a48d3b9c958dfee55e2cec177b969b4d202a2686",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-4-balanced",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 109
+     },
+     "sha256": "16e155f5634add03de429e5bc9995c91770392e83f58f20a3ceba44f27792eae",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-1-balanced",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 124
+     },
+     "sha256": "82b66ade0de7bedd61e1d82cd09b0e29660f0b80b31971d9c873c45cf561fa43",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-2-segregated",
+     "planned": 15334,
+     "retired_by_idle": {},
+     "sha256": "f771eca95ff82af67a57ec2eaf4532dd16d691eb7ca8196b9cdfeeba218f108c",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-3-same-skew",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 316
+     },
+     "sha256": "c2e34f825825afd932b7d07e76bc3df5dd53247d698f870128785624b0c6aaab",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-4-skewed",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 316
+     },
+     "sha256": "381caa3c2e3ce7a4d99e00dd1b9f310af8e8db0c050a489e2a05e5e9b9913e6d",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-1-segregated",
+     "planned": 15334,
+     "retired_by_idle": {},
+     "sha256": "e15943f5e2e55873ae52ac422a1887aa6e659b6c1b76d2b1620d70bb7e0017ed",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-2-balanced",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 97
+     },
+     "sha256": "64509d5413d6ab399c95e4dc98d9d99344b980a5f2ff63eb04489e7be2ff8815",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-3-skewed",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 331
+     },
+     "sha256": "4215a38ec77d3c80561ae7c76c73820e1517215cabf3ae518ca1bd8feefb61f2",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-4-same-skew",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 320
+     },
+     "sha256": "8f9f37a98396baabc462e8a6a972668226860337028b8280a8215b75276e6b53",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-1-balanced",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 124
+     },
+     "sha256": "2148dc54e5f034a8cdaaf5e0ec71cfe44384ae73194d349c06bde22269d41d33",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-2-same-skew",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 334
+     },
+     "sha256": "25b0a7fb687217b840cc2679c1c21332d66c5199aa706390840ed1fd847fbb09",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-3-skewed",
+     "planned": 15334,
+     "retired_by_idle": {
+      "ge_5s": 324
+     },
+     "sha256": "fd69d1a6902fcfeb2980c128d244079b1fdfc37d1cbb71b7d305a756639d52fd",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 15334,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-4-segregated",
+     "planned": 15334,
+     "retired_by_idle": {},
+     "sha256": "11f42332c1a39f64254ce8243a51233898b1bc39e0ab9a1d4f380df935ea0046",
+     "unrecorded": 0,
+     "verified": true
+    }
+   ],
+   "summary": {
+    "baseline": "tests/baselines/bench_chain.json",
+    "blocks": [
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 7.06236,
+        "same_skew_per_s": 88.73333333333333,
+        "skewed_per_s": 95.0,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 7.26817,
+        "same_skew_per_s": 79.8,
+        "skewed_per_s": 85.6,
+        "within_5pct": false
+       }
+      },
+      "block": 1,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1331,
+         "unkeyed": 1197
+        },
+        "alone_p99_ns": 67875417,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 143.943333,
+        "combined_wait_p99_ns": 143943333,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 150195000,
+        "isolation_pass": false,
+        "load": [
+         2.6,
+         7.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 225.694875,
+        "p99_ns": 225694875,
+        "routing": "same-skew",
+        "sent": 327,
+        "sha256": "58f87f6be275cef480d2bebf0c2098cacc57eb9df002c898d0195de79fb495e8",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1425,
+         "unkeyed": 1284
+        },
+        "alone_p99_ns": 69483917,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 120.799751,
+        "combined_wait_p99_ns": 120799751,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 51166708,
+        "isolation_pass": false,
+        "load": [
+         7.1,
+         5.9
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 184.905042,
+        "p99_ns": 184905042,
+        "routing": "skewed",
+        "sent": 327,
+        "sha256": "6c86f57a29211a054db5b7ff635e511259494924d55c5a4f9754062a2b497cfa",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1789,
+         "unkeyed": 1143
+        },
+        "alone_p99_ns": 66040542,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 126.457376,
+        "combined_wait_p99_ns": 126457376,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 77119500,
+        "isolation_pass": false,
+        "load": [
+         5.5,
+         7.0
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 218.884291,
+        "p99_ns": 218884291,
+        "routing": "balanced",
+        "sent": 327,
+        "sha256": "6545daacb54bac9726cb4a4aa017a4c1725e48480e5aec67cba6b7674aaf7880",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 980,
+         "unkeyed": 1008
+        },
+        "alone_p99_ns": 63137292,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 0.602044,
+        "combined_wait_p99_ns": 602044,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 39951625,
+        "isolation_pass": true,
+        "load": [
+         7.0,
+         6.5
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 44.188042,
+        "p99_ns": 44188042,
+        "routing": "segregated",
+        "sent": 327,
+        "sha256": "a000e33e10f38ceebd4fa08ae13db0c12dbfd6397c1407190a33109314cb76a7",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 5.20362,
+        "same_skew_per_s": 88.4,
+        "skewed_per_s": 93.0,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 3.68852,
+        "same_skew_per_s": 81.33333333333333,
+        "skewed_per_s": 84.33333333333333,
+        "within_5pct": true
+       }
+      },
+      "block": 2,
+      "both_lower": null,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1395,
+         "unkeyed": 1265
+        },
+        "alone_p99_ns": 67992667,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 116.653875,
+        "combined_wait_p99_ns": 116653875,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 41567833,
+        "isolation_pass": false,
+        "load": [
+         6.2,
+         6.0
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 189.003292,
+        "p99_ns": 189003292,
+        "routing": "skewed",
+        "sent": 327,
+        "sha256": "41012bcb911c7dc4369a0f45592090ea1f5f05864ce4a98d4516687ea7bdfafb",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1326,
+         "unkeyed": 1220
+        },
+        "alone_p99_ns": 66446416,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 134.668002,
+        "combined_wait_p99_ns": 134668002,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 157356625,
+        "isolation_pass": false,
+        "load": [
+         6.0,
+         6.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 212.59225,
+        "p99_ns": 212592250,
+        "routing": "same-skew",
+        "sent": 327,
+        "sha256": "7347f2836d9599b8eb0318716c6765bb4b86c110abf850558d36c7aa14d321c4",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 975,
+         "unkeyed": 1006
+        },
+        "alone_p99_ns": 62688333,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 0.543002,
+        "combined_wait_p99_ns": 543002,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 45721292,
+        "isolation_pass": true,
+        "load": [
+         6.1,
+         5.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 45.721292,
+        "p99_ns": 45721292,
+        "routing": "segregated",
+        "sent": 327,
+        "sha256": "3ff42100aa67845b511da3802fb06a9b340bbc942e0692531801ac7cfe0a0fec",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1811,
+         "unkeyed": 1174
+        },
+        "alone_p99_ns": 67168625,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 111.144209,
+        "combined_wait_p99_ns": 111144209,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 86272375,
+        "isolation_pass": false,
+        "load": [
+         5.9,
+         6.7
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 177.255792,
+        "p99_ns": 177255792,
+        "routing": "balanced",
+        "sent": 327,
+        "sha256": "0bc06e0ee7e005408164709343ef055ae5691233d1a740afc034eaa40fe17577",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 8.32708,
+        "same_skew_per_s": 88.86666666666666,
+        "skewed_per_s": 96.26666666666667,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 5.15807,
+        "same_skew_per_s": 80.13333333333334,
+        "skewed_per_s": 84.26666666666667,
+        "within_5pct": false
+       }
+      },
+      "block": 3,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1645,
+         "unkeyed": 868
+        },
+        "alone_p99_ns": 66583625,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 253.534459,
+        "combined_wait_p99_ns": 253534459,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 81364625,
+        "isolation_pass": false,
+        "load": [
+         6.7,
+         7.6
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 388.145708,
+        "p99_ns": 388145708,
+        "routing": "balanced",
+        "sent": 327,
+        "sha256": "4ad84e8804deef85309075d8ae8b1391231a68884f46f73656af364f1a1e531c",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 983,
+         "unkeyed": 964
+        },
+        "alone_p99_ns": 62889500,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 0.602665,
+        "combined_wait_p99_ns": 602665,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 38186541,
+        "isolation_pass": true,
+        "load": [
+         7.6,
+         7.0
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 46.279208,
+        "p99_ns": 46279208,
+        "routing": "segregated",
+        "sent": 327,
+        "sha256": "85633905573ff0913b338af7e8325eac28d2760e1e7d0a86aa26eca976c57f7b",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1333,
+         "unkeyed": 1202
+        },
+        "alone_p99_ns": 63491333,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 140.182958,
+        "combined_wait_p99_ns": 140182958,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 150215458,
+        "isolation_pass": false,
+        "load": [
+         6.6,
+         6.8
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 212.745667,
+        "p99_ns": 212745667,
+        "routing": "same-skew",
+        "sent": 327,
+        "sha256": "464b1c8e807f57e8cb494a4a187055ea6d66d49b9b6ed130c2e9ca933c98e10f",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1444,
+         "unkeyed": 1264
+        },
+        "alone_p99_ns": 64644209,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 115.197461,
+        "combined_wait_p99_ns": 115197461,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 47962542,
+        "isolation_pass": false,
+        "load": [
+         6.8,
+         5.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 188.075666,
+        "p99_ns": 188075666,
+        "routing": "skewed",
+        "sent": 327,
+        "sha256": "98d31e12849d1ee052ca400a2d3b48c3dc2b648743ca0b06fe128a50f1811f00",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 5.0,
+        "same_skew_per_s": 88.0,
+        "skewed_per_s": 92.4,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 2.51828,
+        "same_skew_per_s": 82.06666666666666,
+        "skewed_per_s": 84.13333333333334,
+        "within_5pct": true
+       }
+      },
+      "block": 4,
+      "both_lower": true,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 972,
+         "unkeyed": 1015
+        },
+        "alone_p99_ns": 54955334,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 0.599835,
+        "combined_wait_p99_ns": 599835,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 49049000,
+        "isolation_pass": true,
+        "load": [
+         5.5,
+         4.3
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 49.049,
+        "p99_ns": 49049000,
+        "routing": "segregated",
+        "sent": 327,
+        "sha256": "bdd5ee7b8b04f59fd980c8e7de9859709cda3cc02fdcd83db57069ff47b8fbc9",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1809,
+         "unkeyed": 1133
+        },
+        "alone_p99_ns": 64928750,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 116.775959,
+        "combined_wait_p99_ns": 116775959,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 79912541,
+        "isolation_pass": false,
+        "load": [
+         4.3,
+         6.0
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 191.738125,
+        "p99_ns": 191738125,
+        "routing": "balanced",
+        "sent": 327,
+        "sha256": "738cfd591a50a01cefe6f3bad46a23003abc9e257ff5d4a1a2166c96bb7125e5",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1386,
+         "unkeyed": 1262
+        },
+        "alone_p99_ns": 63944542,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 119.777915,
+        "combined_wait_p99_ns": 119777915,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 37467916,
+        "isolation_pass": false,
+        "load": [
+         6.0,
+         6.3
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 198.977458,
+        "p99_ns": 198977458,
+        "routing": "skewed",
+        "sent": 327,
+        "sha256": "008933eb9a4e44de5c4a10e4a5e82940eec454b098dbb2b16b3c5260a3588fa5",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1320,
+         "unkeyed": 1231
+        },
+        "alone_p99_ns": 62291250,
+        "b_statuses": {
+         "200": 328
+        },
+        "combined_wait_p99_ms": 136.247707,
+        "combined_wait_p99_ns": 136247707,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 32617959,
+        "isolation_pass": false,
+        "load": [
+         6.3,
+         7.0
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 201.242709,
+        "p99_ns": 201242709,
+        "routing": "same-skew",
+        "sent": 328,
+        "sha256": "e767704f226b22a9f7caa90e16df1842a4716d51554741db3dcf81d44c351159",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": []
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 7.66894,
+        "same_skew_per_s": 87.8,
+        "skewed_per_s": 94.53333333333333,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 5.86777,
+        "same_skew_per_s": 80.66666666666667,
+        "skewed_per_s": 85.4,
+        "within_5pct": false
+       }
+      },
+      "block": 5,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1777,
+         "unkeyed": 1092
+        },
+        "alone_p99_ns": 62478834,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 114.634374,
+        "combined_wait_p99_ns": 114634374,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 93145334,
+        "isolation_pass": false,
+        "load": [
+         6.4,
+         6.9
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 181.705125,
+        "p99_ns": 181705125,
+        "routing": "balanced",
+        "sent": 327,
+        "sha256": "696d1cde96a717cdad58f49d37842bc24494475b8d8252b15d18a2e36d54613b",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1317,
+         "unkeyed": 1210
+        },
+        "alone_p99_ns": 70668875,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 144.132249,
+        "combined_wait_p99_ns": 144132249,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone",
+         "diagnostics: beside B first must succeed within 1.20 times B alone p99"
+        ],
+        "first_held": false,
+        "first_ns": 160142292,
+        "isolation_pass": false,
+        "load": [
+         6.9,
+         6.6
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 223.944625,
+        "p99_ns": 223944625,
+        "routing": "same-skew",
+        "sent": 327,
+        "sha256": "6afdeeb716315f729f06d1b1ffaa9c0e40ff82c1afb8ccb2da6967f7f6c23ffe",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1418,
+         "unkeyed": 1281
+        },
+        "alone_p99_ns": 66721083,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 115.1965,
+        "combined_wait_p99_ns": 115196500,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 37476750,
+        "isolation_pass": false,
+        "load": [
+         6.6,
+         7.2
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 190.593542,
+        "p99_ns": 190593542,
+        "routing": "skewed",
+        "sent": 327,
+        "sha256": "8f0eac76bfe8e4d5d8fe1bea222245f81e330fc7919232f2bd5f33d3746ecbf5",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 975,
+         "unkeyed": 1001
+        },
+        "alone_p99_ns": 64712084,
+        "b_statuses": {
+         "200": 327
+        },
+        "combined_wait_p99_ms": 0.625955,
+        "combined_wait_p99_ns": 625955,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 41590125,
+        "isolation_pass": true,
+        "load": [
+         7.2,
+         5.4
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 43.962417,
+        "p99_ns": 43962417,
+        "routing": "segregated",
+        "sent": 327,
+        "sha256": "0bac2001f7082908e35303cecb2ff0956f4736e6c18e3fc183d28a05f26c4ab7",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     }
+    ],
+    "both_lower": 1,
+    "check_idle_socket": true,
+    "commit": "78deca90",
+    "format": "mendari.e3-placement/1",
+    "further_study": false,
+    "isolation_passes": 5,
+    "matched": 1,
+    "placements": 20,
+    "qualifying": false,
+    "shape": "two",
+    "target": "direct"
+   }
+  },
+  {
+   "capacity": 210.0,
+   "delay_ms": 1.0,
+   "delivery": [
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-1-same-skew",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 306
+     },
+     "sha256": "ebb71972b2ac0578af6168ae874d48669b9a7adb7ec51db9f20c73f6d8b6cda2",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-2-skewed",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 314
+     },
+     "sha256": "c2397edf1f2be8ddaede93e87d3790b68fa837b50a78c8b8822f8239f864f70c",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-3-balanced",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 98
+     },
+     "sha256": "2ea3bb0dcbb1cadf6595e7b6d1ca6914f387f8cd9fc293b58b3f68d3adfa8f09",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-4-segregated",
+     "planned": 14733,
+     "retired_by_idle": {},
+     "sha256": "a251e496c371e870116945ba81f8b056cecc8fb07aef90c85a5b0cfbe6e86936",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-1-skewed",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 328
+     },
+     "sha256": "e439138eef398988471c8a86ec1a49cc4c48f31f5306d6f36eb0055854a3008b",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-2-same-skew",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 307
+     },
+     "sha256": "62b51907057260f46064dad476c76803c9f13e4623b8726eb7e537698e8fb25d",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-3-segregated",
+     "planned": 14733,
+     "retired_by_idle": {},
+     "sha256": "f858b7c0272d582884c60b7fa7e33ba2c18b8c5feaf5163b4a717c980c94c093",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-4-balanced",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 96
+     },
+     "sha256": "ac9df8f19f3fe6d256d5e31ff256e11628d2a699ce7b3ae747ce5595e6a4b271",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-1-balanced",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 99
+     },
+     "sha256": "dbb526f4b9303c85fef5afcda1cdf28457a52709e1a3ad9c30aad262469125c8",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-2-segregated",
+     "planned": 14733,
+     "retired_by_idle": {},
+     "sha256": "43de68b0b1681402f8427730252439dede618651fed0f9dd670cdd2a143c1aff",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-3-same-skew",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 303
+     },
+     "sha256": "cc46220fcafc4a2afa652e7fee8b8f3065838a4f5e27c4d4d19707194cb94e79",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-4-skewed",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 321
+     },
+     "sha256": "eb2c0dbf92c2c59fcad14fb25fd02efc3d069e9eb3309cbbc9ca5e7d40b2df93",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-1-segregated",
+     "planned": 14733,
+     "retired_by_idle": {},
+     "sha256": "7f0c50e6e91798b20c93b434ce69b37d314fd13e6d04e50c0c1d22be14853757",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-2-balanced",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 89
+     },
+     "sha256": "4599193d4513df8cf5ce1b768f02b06f0f6b8f96c55372bff69afdfd3b051309",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-3-skewed",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 328
+     },
+     "sha256": "322d4501b3d6f3cb7228e4547d19c32f194e0f7aead6dabf6103b466e328553e",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-4-same-skew",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 301
+     },
+     "sha256": "1a719abe7103624e6a7231a601adf5929b28dc1c318e05593125fd0b71a7f87b",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-1-balanced",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 108
+     },
+     "sha256": "293d30e464398c1f8e8b2fa98f3026f7b3a1fe3d07984ff46146cf12c0087f1d",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-2-same-skew",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 278
+     },
+     "sha256": "78676777a0d98d7a1ddfa9755d2714f2daf6af2d7f81341029098ec7d6fe2944",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-3-skewed",
+     "planned": 14733,
+     "retired_by_idle": {
+      "ge_5s": 352
+     },
+     "sha256": "e18e8c858fe8848eb4f2b03c681abaf22af876739e1c2d6bac4148d5c5cfae6d",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 14733,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-4-segregated",
+     "planned": 14733,
+     "retired_by_idle": {},
+     "sha256": "b2ace6ec7b2db463279c705fdbef734cbafe3b45a34ceca0d069967c63243eb8",
+     "unrecorded": 0,
+     "verified": true
+    }
+   ],
+   "summary": {
+    "baseline": "tests/baselines/bench_chain.json",
+    "blocks": [
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 5.00379,
+        "same_skew_per_s": 87.93333333333334,
+        "skewed_per_s": 92.33333333333333,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 4.54921,
+        "same_skew_per_s": 80.6,
+        "skewed_per_s": 84.26666666666667,
+        "within_5pct": true
+       }
+      },
+      "block": 1,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1319,
+         "unkeyed": 1209
+        },
+        "alone_p99_ns": 70803416,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 139.032831,
+        "combined_wait_p99_ns": 139032831,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 34187500,
+        "isolation_pass": false,
+        "load": [
+         5.2,
+         6.7
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 218.74075,
+        "p99_ns": 218740750,
+        "routing": "same-skew",
+        "sent": 315,
+        "sha256": "342253f5f454b81da774c9d367519b3fc727a120b60ac1562e40ecdb403c3397",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1385,
+         "unkeyed": 1264
+        },
+        "alone_p99_ns": 69613958,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 114.009373,
+        "combined_wait_p99_ns": 114009373,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 33659250,
+        "isolation_pass": false,
+        "load": [
+         6.7,
+         6.9
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 187.028041,
+        "p99_ns": 187028041,
+        "routing": "skewed",
+        "sent": 315,
+        "sha256": "a405d5510e82281632e67fd1b76fd8b76542942aa16e40ada87684ce8cb3c6cd",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1739,
+         "unkeyed": 1202
+        },
+        "alone_p99_ns": 68491417,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 137.794044,
+        "combined_wait_p99_ns": 137794044,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 37289833,
+        "isolation_pass": false,
+        "load": [
+         6.9,
+         7.5
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 217.969375,
+        "p99_ns": 217969375,
+        "routing": "balanced",
+        "sent": 315,
+        "sha256": "9e0d7cdb66e5dea585352cff7cd7205742bd43eabddb2c0fd3ccc7862ae30d61",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 983,
+         "unkeyed": 996
+        },
+        "alone_p99_ns": 68870542,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 0.648251,
+        "combined_wait_p99_ns": 648251,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 29317791,
+        "isolation_pass": true,
+        "load": [
+         7.5,
+         7.1
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 47.008625,
+        "p99_ns": 47008625,
+        "routing": "segregated",
+        "sent": 315,
+        "sha256": "779b167c333f91d20341090ab49aa2204b4d5f6321f14fde8f5ced97fdf238a1",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 3.59013,
+        "same_skew_per_s": 89.13333333333334,
+        "skewed_per_s": 92.33333333333333,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 4.19111,
+        "same_skew_per_s": 79.53333333333333,
+        "skewed_per_s": 82.86666666666666,
+        "within_5pct": true
+       }
+      },
+      "block": 2,
+      "both_lower": true,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1385,
+         "unkeyed": 1243
+        },
+        "alone_p99_ns": 71722084,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 124.384413,
+        "combined_wait_p99_ns": 124384413,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 34729667,
+        "isolation_pass": false,
+        "load": [
+         7.1,
+         7.9
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 194.013584,
+        "p99_ns": 194013584,
+        "routing": "skewed",
+        "sent": 315,
+        "sha256": "d8b05e7263558afbd6781e1039ecfa4d8b3d2c4aa6b1e5cb811e2eb587769468",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1337,
+         "unkeyed": 1193
+        },
+        "alone_p99_ns": 72802958,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 132.910834,
+        "combined_wait_p99_ns": 132910834,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 34374792,
+        "isolation_pass": false,
+        "load": [
+         7.9,
+         6.7
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 202.394875,
+        "p99_ns": 202394875,
+        "routing": "same-skew",
+        "sent": 315,
+        "sha256": "8dc81b78dd27277e00fbf2137c65ee67e658d91f9af7ad3a2d5e13cdc168aed3",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 972,
+         "unkeyed": 1003
+        },
+        "alone_p99_ns": 67757625,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 0.59175,
+        "combined_wait_p99_ns": 591750,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 34124959,
+        "isolation_pass": true,
+        "load": [
+         6.7,
+         5.1
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 48.124583,
+        "p99_ns": 48124583,
+        "routing": "segregated",
+        "sent": 315,
+        "sha256": "39e8bfac6c1172f9eb02dd85a7fb19fe568d265c0f41d49eb7220f1a26d620a5",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1746,
+         "unkeyed": 1188
+        },
+        "alone_p99_ns": 71427167,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 111.860458,
+        "combined_wait_p99_ns": 111860458,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 38563791,
+        "isolation_pass": false,
+        "load": [
+         5.1,
+         8.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 173.810417,
+        "p99_ns": 173810417,
+        "routing": "balanced",
+        "sent": 315,
+        "sha256": "9643ba5261c4362d1dd8fdd1621f263e889e3f89c15a8b379e102a62a729be01",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": []
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 5.81132,
+        "same_skew_per_s": 88.33333333333333,
+        "skewed_per_s": 93.46666666666667,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 3.27869,
+        "same_skew_per_s": 81.33333333333333,
+        "skewed_per_s": 84.0,
+        "within_5pct": true
+       }
+      },
+      "block": 3,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1742,
+         "unkeyed": 1191
+        },
+        "alone_p99_ns": 67261875,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 119.609042,
+        "combined_wait_p99_ns": 119609042,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 41822375,
+        "isolation_pass": false,
+        "load": [
+         8.1,
+         7.9
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 180.280083,
+        "p99_ns": 180280083,
+        "routing": "balanced",
+        "sent": 315,
+        "sha256": "1f3b4dd1be019bb0a7fe38f876f8ee41754188ee3a71f71e2ca4381408d03d1c",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 991,
+         "unkeyed": 992
+        },
+        "alone_p99_ns": 64424500,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 0.587332,
+        "combined_wait_p99_ns": 587332,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 31963667,
+        "isolation_pass": true,
+        "load": [
+         7.9,
+         7.4
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 52.444667,
+        "p99_ns": 52444667,
+        "routing": "segregated",
+        "sent": 315,
+        "sha256": "0a72d1b8fdbb618cd8c03bd3ea7113433c35c093a352b0b5a51d342f0168f348",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1325,
+         "unkeyed": 1220
+        },
+        "alone_p99_ns": 69623000,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 130.373167,
+        "combined_wait_p99_ns": 130373167,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 39231959,
+        "isolation_pass": false,
+        "load": [
+         7.4,
+         7.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 208.698834,
+        "p99_ns": 208698834,
+        "routing": "same-skew",
+        "sent": 315,
+        "sha256": "6d1e789e6d291519d51efc6cc8b8821599d3858a22dc19f330a1b62c5c3ff95d",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1402,
+         "unkeyed": 1260
+        },
+        "alone_p99_ns": 70203375,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 114.545666,
+        "combined_wait_p99_ns": 114545666,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 29605250,
+        "isolation_pass": false,
+        "load": [
+         7.5,
+         7.4
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 187.239625,
+        "p99_ns": 187239625,
+        "routing": "skewed",
+        "sent": 315,
+        "sha256": "385b93d2629ec131bbac41009fe68419626b3ca7e2095a49d04d18973888114f",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 6.79908,
+        "same_skew_per_s": 87.26666666666667,
+        "skewed_per_s": 93.2,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 6.13961,
+        "same_skew_per_s": 79.26666666666667,
+        "skewed_per_s": 84.13333333333334,
+        "within_5pct": false
+       }
+      },
+      "block": 4,
+      "both_lower": null,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 977,
+         "unkeyed": 1007
+        },
+        "alone_p99_ns": 66782833,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 0.612585,
+        "combined_wait_p99_ns": 612585,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 35598458,
+        "isolation_pass": true,
+        "load": [
+         7.4,
+         5.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 47.931292,
+        "p99_ns": 47931292,
+        "routing": "segregated",
+        "sent": 315,
+        "sha256": "cad88703462d3eb3464edb7384c63cc829ed2ca52ff522330a1fafb6d091b476",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1740,
+         "unkeyed": 1206
+        },
+        "alone_p99_ns": 68281750,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 127.57354,
+        "combined_wait_p99_ns": 127573540,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 37301833,
+        "isolation_pass": false,
+        "load": [
+         5.9,
+         7.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 191.629333,
+        "p99_ns": 191629333,
+        "routing": "balanced",
+        "sent": 315,
+        "sha256": "dd4c66d20444434b73faabc6ceb4ec5c91c44ef4673d1a595b0e659564ed3a1b",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1398,
+         "unkeyed": 1262
+        },
+        "alone_p99_ns": 72282292,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 114.197669,
+        "combined_wait_p99_ns": 114197669,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 33680708,
+        "isolation_pass": false,
+        "load": [
+         7.1,
+         6.2
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 183.777583,
+        "p99_ns": 183777583,
+        "routing": "skewed",
+        "sent": 315,
+        "sha256": "a3509eacbe032d1936e92dd7326bd26891e241b0ca4e65d20df33ae989d4f24c",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1309,
+         "unkeyed": 1189
+        },
+        "alone_p99_ns": 72361416,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 138.057832,
+        "combined_wait_p99_ns": 138057832,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 37778083,
+        "isolation_pass": false,
+        "load": [
+         6.2,
+         5.6
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 214.0855,
+        "p99_ns": 214085500,
+        "routing": "same-skew",
+        "sent": 315,
+        "sha256": "51fde096b8f936e27d19ba552ba70aa4293e14ac67de0f12e0a47482946263af",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 5.73705,
+        "same_skew_per_s": 83.66666666666667,
+        "skewed_per_s": 88.46666666666667,
+        "within_5pct": false
+       },
+       "unkeyed": {
+        "change_pct": 4.97817,
+        "same_skew_per_s": 76.33333333333333,
+        "skewed_per_s": 80.13333333333334,
+        "within_5pct": true
+       }
+      },
+      "block": 5,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 1754,
+         "unkeyed": 1155
+        },
+        "alone_p99_ns": 70972000,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 116.308251,
+        "combined_wait_p99_ns": 116308251,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 51804333,
+        "isolation_pass": false,
+        "load": [
+         5.6,
+         6.9
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 185.520917,
+        "p99_ns": 185520917,
+        "routing": "balanced",
+        "sent": 315,
+        "sha256": "6f3f8168dfaf0c8c0a287d3b57c2fbf4e24afeadee8359ae82337e56a301a1b0",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1255,
+         "unkeyed": 1145
+        },
+        "alone_p99_ns": 67966167,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 151.970913,
+        "combined_wait_p99_ns": 151970913,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 33021375,
+        "isolation_pass": false,
+        "load": [
+         6.9,
+         8.9
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 238.230834,
+        "p99_ns": 238230834,
+        "routing": "same-skew",
+        "sent": 315,
+        "sha256": "5c23c4abf6e8f3dffd2c079c406497c4633eb35393613a237fda884bdf373491",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 1327,
+         "unkeyed": 1202
+        },
+        "alone_p99_ns": 50895500,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 124.041081,
+        "combined_wait_p99_ns": 124041081,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 28814791,
+        "isolation_pass": false,
+        "load": [
+         8.7,
+         8.0
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 204.354375,
+        "p99_ns": 204354375,
+        "routing": "skewed",
+        "sent": 315,
+        "sha256": "0f44f70c70738a8d429d1c1dc4b70d2bbaece123a7108bb105eea44775be5756",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 973,
+         "unkeyed": 963
+        },
+        "alone_p99_ns": 63620125,
+        "b_statuses": {
+         "200": 315
+        },
+        "combined_wait_p99_ms": 0.611038,
+        "combined_wait_p99_ns": 611038,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 33580834,
+        "isolation_pass": true,
+        "load": [
+         8.0,
+         7.1
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 48.145667,
+        "p99_ns": 48145667,
+        "routing": "segregated",
+        "sent": 315,
+        "sha256": "907cc52413b4d976338d25df623e28db9a1172816e54f2b0e2cb7dc17a0fdf85",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     }
+    ],
+    "both_lower": 1,
+    "check_idle_socket": true,
+    "commit": "78deca90",
+    "format": "mendari.e3-placement/1",
+    "further_study": false,
+    "isolation_passes": 5,
+    "matched": 1,
+    "placements": 20,
+    "qualifying": false,
+    "shape": "two",
+    "target": "pooler"
+   }
+  },
+  {
+   "capacity": 70.01,
+   "delay_ms": 5.0,
+   "delivery": [
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-1-same-skew",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 198
+     },
+     "sha256": "3047647b0b73b84bb7c8658f0ef0cf200d25ff64d332afc41be4862e356f9f92",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-2-skewed",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 202
+     },
+     "sha256": "92a4f9da5a7249d8c01cce2ffc7c94628e8772368215637da037ee73728413c5",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-3-balanced",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 113
+     },
+     "sha256": "7506ef624c4bf0d304624562725eace89cd7b5de881a0c54de8f1b787d878d69",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-4-segregated",
+     "planned": 4914,
+     "retired_by_idle": {},
+     "sha256": "b847533a7d6b6dc942ba3063a4be0bd815d3a44515c03664a50bb6abe625a82c",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-1-skewed",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 209
+     },
+     "sha256": "58ed07d99ae7883ab31fd4209b789bd4497ba9c81d68533339e990d35bd825fc",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-2-same-skew",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 208
+     },
+     "sha256": "aeff1a26008e953674b75d94b73aaaf2a3e6b6aeb0b4f0ca7f2d3503f1ad5167",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-3-segregated",
+     "planned": 4914,
+     "retired_by_idle": {},
+     "sha256": "2125c9a7bb0103fb685f7f9aec6bcd7e07ba0ff217af72901f2a20a2befeeb4b",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-4-balanced",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 148
+     },
+     "sha256": "fff1e1f4599ed36432c828ef5a327fe02f904241873abcd03b168be59ef38f8d",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-1-balanced",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 161
+     },
+     "sha256": "57568819981d8ca94725fbc0b18cb3cd553e85feea64d37ab178663f96df396a",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-2-segregated",
+     "planned": 4914,
+     "retired_by_idle": {},
+     "sha256": "724167576f7e34e3c7239684aaa0963f8f1ceaf20aa5c8125e3084548d6f23cd",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-3-same-skew",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 221
+     },
+     "sha256": "c2e2892bc016a133dc91bfe82a553a7ff917ff9fdaa4bc0736bb75b054aeeccd",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-4-skewed",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 229
+     },
+     "sha256": "fac87f27fa58f0fd315cda55bcd6992e9a7e475d1054aae271de75fe4289bcbe",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-1-segregated",
+     "planned": 4914,
+     "retired_by_idle": {},
+     "sha256": "d5cf33c7ff2f2207563d89df83b9111005e0db9fa4ca955a075681d446573178",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-2-balanced",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 138
+     },
+     "sha256": "3c71721c3bb745bf3d41ef8a3ab76d5a3530ee76102298deb9464220e0ed54b5",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-3-skewed",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 218
+     },
+     "sha256": "1443c65736a6187df9ca2a37bb748229552f8a17d8ea8bd3fd71b7c2b363945f",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-4-same-skew",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 236
+     },
+     "sha256": "628620a664ea2acd20db9f4fc97cf3503aac0344e2daa24316a0956063c45855",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-1-balanced",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 148
+     },
+     "sha256": "2198fd100331ddf6fb22f8bc451084303c916378d4f89c1429642d6464bcceed",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-2-same-skew",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 217
+     },
+     "sha256": "d02b193e729d705074b4d10fee8806beb70bdc05184aac5381f3310fa0f10c29",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-3-skewed",
+     "planned": 4914,
+     "retired_by_idle": {
+      "ge_5s": 206
+     },
+     "sha256": "7e53a6094d24059cfa1e343a3e707719756e0f5cda53df44c2eae7e81a41e77f",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4914,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-4-segregated",
+     "planned": 4914,
+     "retired_by_idle": {},
+     "sha256": "a23d66e2ef05c9b2036ae0d45bc6d929a59e6430a8be063114046ff8a71c946d",
+     "unrecorded": 0,
+     "verified": true
+    }
+   ],
+   "summary": {
+    "baseline": "tests/baselines/bench_chain.json",
+    "blocks": [
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 3.30435,
+        "same_skew_per_s": 38.333333333333336,
+        "skewed_per_s": 39.6,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 5.85106,
+        "same_skew_per_s": 37.6,
+        "skewed_per_s": 39.8,
+        "within_5pct": false
+       }
+      },
+      "block": 1,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 575,
+         "unkeyed": 564
+        },
+        "alone_p99_ns": 188991916,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 268.875126,
+        "combined_wait_p99_ns": 268875126,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 165370375,
+        "isolation_pass": false,
+        "load": [
+         2.7,
+         2.6
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 406.140375,
+        "p99_ns": 406140375,
+        "routing": "same-skew",
+        "sent": 105,
+        "sha256": "9a656e4cfdecad5bbedb0b658a70adebff7c5b51b497b760756b89d5ae65d8e1",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 594,
+         "unkeyed": 597
+        },
+        "alone_p99_ns": 187862500,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 202.7895,
+        "combined_wait_p99_ns": 202789500,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 83841208,
+        "isolation_pass": false,
+        "load": [
+         2.6,
+         4.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 345.246291,
+        "p99_ns": 345246291,
+        "routing": "skewed",
+        "sent": 106,
+        "sha256": "8ecfd4ab84a685bd29583e23501c1af9e35310f2c2ebd67780fbd4711673fcef",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 601,
+         "unkeyed": 600
+        },
+        "alone_p99_ns": 184069959,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 23.114416,
+        "combined_wait_p99_ns": 23114416,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 82792667,
+        "isolation_pass": true,
+        "load": [
+         4.1,
+         3.2
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 173.276583,
+        "p99_ns": 173276583,
+        "routing": "balanced",
+        "sent": 106,
+        "sha256": "508778073dc4ae006c5f3ef9c15dcbcc4a27387e8c37beec34bfcb788e9dd789",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 458,
+         "unkeyed": 479
+        },
+        "alone_p99_ns": 182402584,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 0.532749,
+        "combined_wait_p99_ns": 532749,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 110941209,
+        "isolation_pass": true,
+        "load": [
+         3.2,
+         3.8
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 154.4045,
+        "p99_ns": 154404500,
+        "routing": "segregated",
+        "sent": 105,
+        "sha256": "7d0b64b89e46f10e94548d03c7077f0d275bb733131a7ad94335741fe1477030",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.92599,
+        "same_skew_per_s": 38.733333333333334,
+        "skewed_per_s": 39.86666666666667,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 4.80427,
+        "same_skew_per_s": 37.46666666666667,
+        "skewed_per_s": 39.266666666666666,
+        "within_5pct": true
+       }
+      },
+      "block": 2,
+      "both_lower": true,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 598,
+         "unkeyed": 589
+        },
+        "alone_p99_ns": 198423125,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 210.838875,
+        "combined_wait_p99_ns": 210838875,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 132002917,
+        "isolation_pass": false,
+        "load": [
+         3.8,
+         3.4
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 342.893375,
+        "p99_ns": 342893375,
+        "routing": "skewed",
+        "sent": 105,
+        "sha256": "7f2bbb6aaac77a1f6192b01f583412cd139e14826738939ef7c8fd700b6b93f1",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 581,
+         "unkeyed": 562
+        },
+        "alone_p99_ns": 184485500,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 270.876168,
+        "combined_wait_p99_ns": 270876168,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 87425416,
+        "isolation_pass": false,
+        "load": [
+         3.4,
+         3.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 392.041,
+        "p99_ns": 392041000,
+        "routing": "same-skew",
+        "sent": 106,
+        "sha256": "dd1d2214faeb2df0668bbe085ac1fcea71440127b19286c26879a2d5d1cc99e3",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 469,
+         "unkeyed": 460
+        },
+        "alone_p99_ns": 193146708,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.494875,
+        "combined_wait_p99_ns": 494875,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 114153834,
+        "isolation_pass": true,
+        "load": [
+         3.3,
+         3.5
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 155.131917,
+        "p99_ns": 155131917,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "a8ee56155b55d40b85c91b394465d16ea0b19bb1e23748836391d043ca424b7d",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 601,
+         "unkeyed": 600
+        },
+        "alone_p99_ns": 204348208,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 22.288582,
+        "combined_wait_p99_ns": 22288582,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 84639833,
+        "isolation_pass": true,
+        "load": [
+         3.5,
+         3.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 172.061209,
+        "p99_ns": 172061209,
+        "routing": "balanced",
+        "sent": 106,
+        "sha256": "e7f08cd91b3bac53476da76514a79323ce578b40410cdea13bb2b39b7d4c3b10",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": []
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.9361,
+        "same_skew_per_s": 38.6,
+        "skewed_per_s": 39.733333333333334,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 6.23886,
+        "same_skew_per_s": 37.4,
+        "skewed_per_s": 39.733333333333334,
+        "within_5pct": false
+       }
+      },
+      "block": 3,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 600,
+         "unkeyed": 600
+        },
+        "alone_p99_ns": 190073958,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 21.410168,
+        "combined_wait_p99_ns": 21410168,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 128837625,
+        "isolation_pass": true,
+        "load": [
+         3.9,
+         3.1
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 175.081333,
+        "p99_ns": 175081333,
+        "routing": "balanced",
+        "sent": 105,
+        "sha256": "528b962779301edb60b7c8f5d67b9637bfb91a22f7c7fd18f5573ec48977a158",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 464,
+         "unkeyed": 473
+        },
+        "alone_p99_ns": 193252583,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 0.500044,
+        "combined_wait_p99_ns": 500044,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 110019958,
+        "isolation_pass": true,
+        "load": [
+         3.1,
+         3.2
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 156.192542,
+        "p99_ns": 156192542,
+        "routing": "segregated",
+        "sent": 105,
+        "sha256": "d7a5f353474e45d53622c23b4abef9dc73223d259a33c179d581db64e80f6cea",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 579,
+         "unkeyed": 561
+        },
+        "alone_p99_ns": 193544291,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 291.795959,
+        "combined_wait_p99_ns": 291795959,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 167696750,
+        "isolation_pass": false,
+        "load": [
+         3.2,
+         3.7
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 437.278041,
+        "p99_ns": 437278041,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "7649b8064c3b9e3e6e3a11a419a1551fde67557addceda676d2566b9d39afa9e",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 596,
+         "unkeyed": 596
+        },
+        "alone_p99_ns": 220341917,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 213.489582,
+        "combined_wait_p99_ns": 213489582,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 89028791,
+        "isolation_pass": false,
+        "load": [
+         3.7,
+         3.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 332.101667,
+        "p99_ns": 332101667,
+        "routing": "skewed",
+        "sent": 106,
+        "sha256": "a1a927adf8f22346796b5641552a4491c1f54d06bef3baa42f6f1431f8ba3629",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.39726,
+        "same_skew_per_s": 38.93333333333333,
+        "skewed_per_s": 39.86666666666667,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 7.03971,
+        "same_skew_per_s": 36.93333333333333,
+        "skewed_per_s": 39.53333333333333,
+        "within_5pct": false
+       }
+      },
+      "block": 4,
+      "both_lower": null,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 475,
+         "unkeyed": 453
+        },
+        "alone_p99_ns": 191810625,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 0.510248,
+        "combined_wait_p99_ns": 510248,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 110087375,
+        "isolation_pass": true,
+        "load": [
+         3.5,
+         3.8
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 153.190958,
+        "p99_ns": 153190958,
+        "routing": "segregated",
+        "sent": 105,
+        "sha256": "ad96161064bca03dc0d9b9f204969d9d0763a5263973ab9603401bb4e4893b1f",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 601,
+         "unkeyed": 600
+        },
+        "alone_p99_ns": 195921041,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 24.54175,
+        "combined_wait_p99_ns": 24541750,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 85169791,
+        "isolation_pass": true,
+        "load": [
+         3.8,
+         3.5
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 168.898125,
+        "p99_ns": 168898125,
+        "routing": "balanced",
+        "sent": 106,
+        "sha256": "408ec28ea623e5eff390c781df2ebac57f32f4b1de199d141f9f50d405886859",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 598,
+         "unkeyed": 593
+        },
+        "alone_p99_ns": 200722334,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 219.865584,
+        "combined_wait_p99_ns": 219865584,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 88297292,
+        "isolation_pass": false,
+        "load": [
+         3.5,
+         3.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 362.67175,
+        "p99_ns": 362671750,
+        "routing": "skewed",
+        "sent": 106,
+        "sha256": "3ef6ad9e4ce668f1af089fab0081fd1c62a3f6d94284aff79c9001ffc97d6968",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 584,
+         "unkeyed": 554
+        },
+        "alone_p99_ns": 195949542,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 314.251752,
+        "combined_wait_p99_ns": 314251752,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 85431875,
+        "isolation_pass": false,
+        "load": [
+         3.4,
+         4.6
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 446.2665,
+        "p99_ns": 446266500,
+        "routing": "same-skew",
+        "sent": 105,
+        "sha256": "1768adeb86579ea1773ec057982af89bff5310cb975fd578a258fe79462b1794",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.9361,
+        "same_skew_per_s": 38.6,
+        "skewed_per_s": 39.733333333333334,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 6.07143,
+        "same_skew_per_s": 37.333333333333336,
+        "skewed_per_s": 39.6,
+        "within_5pct": false
+       }
+      },
+      "block": 5,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 601,
+         "unkeyed": 600
+        },
+        "alone_p99_ns": 191898000,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 31.07675,
+        "combined_wait_p99_ns": 31076750,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 159029958,
+        "isolation_pass": true,
+        "load": [
+         4.6,
+         3.4
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 176.378417,
+        "p99_ns": 176378417,
+        "routing": "balanced",
+        "sent": 105,
+        "sha256": "4e634f19e43ef58ea0bafaaed3038e0b63b4390c23f8c8a0b6e982cebce6d0db",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 579,
+         "unkeyed": 560
+        },
+        "alone_p99_ns": 188836166,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 267.555835,
+        "combined_wait_p99_ns": 267555835,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 85505541,
+        "isolation_pass": false,
+        "load": [
+         3.4,
+         6.5
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 414.225041,
+        "p99_ns": 414225041,
+        "routing": "same-skew",
+        "sent": 106,
+        "sha256": "a13f76ba61459574c53550a92f78048bcba9957dbb35b3cea55eea1cad30a432",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 596,
+         "unkeyed": 594
+        },
+        "alone_p99_ns": 195632292,
+        "b_statuses": {
+         "200": 105
+        },
+        "combined_wait_p99_ms": 214.968543,
+        "combined_wait_p99_ns": 214968543,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 114064542,
+        "isolation_pass": false,
+        "load": [
+         6.5,
+         4.3
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 344.400417,
+        "p99_ns": 344400417,
+        "routing": "skewed",
+        "sent": 105,
+        "sha256": "cc10555b734484587683f094eba0034aa3324ec4b7041d7397a00ee7775e4333",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 482,
+         "unkeyed": 439
+        },
+        "alone_p99_ns": 185852625,
+        "b_statuses": {
+         "200": 106
+        },
+        "combined_wait_p99_ms": 0.493209,
+        "combined_wait_p99_ns": 493209,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 82576417,
+        "isolation_pass": true,
+        "load": [
+         4.3,
+         3.7
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 153.8625,
+        "p99_ns": 153862500,
+        "routing": "segregated",
+        "sent": 106,
+        "sha256": "f4a1f67d02239a8368d37145270db902d27b8e949bb8733ffc07a888015b7a23",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     }
+    ],
+    "both_lower": 1,
+    "check_idle_socket": true,
+    "commit": "78deca90",
+    "format": "mendari.e3-placement/1",
+    "further_study": false,
+    "isolation_passes": 10,
+    "matched": 1,
+    "placements": 20,
+    "qualifying": false,
+    "shape": "two-5ms",
+    "target": "direct"
+   }
+  },
+  {
+   "capacity": 69.37,
+   "delay_ms": 5.0,
+   "delivery": [
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-1-same-skew",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 195
+     },
+     "sha256": "a782bbda939e8a8bcd742c8034e5b89d9f2ccded90e72fcf25623ddeca7dfcf2",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-2-skewed",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 217
+     },
+     "sha256": "40ad44f6282b8ccb4ba18cf9f333c34ca247d05df5b5dcca69d73ae067362a66",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-3-balanced",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 138
+     },
+     "sha256": "025e1c8707343d5924d05e36d0aa440d1c248bea5a25d8be7553ed7dfde6f75e",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "1-4-segregated",
+     "planned": 4869,
+     "retired_by_idle": {},
+     "sha256": "890fa701d8e26db61b1dcf19ad0b428fc44cb4b86507e290b7530266b69b4220",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-1-skewed",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 209
+     },
+     "sha256": "951bf0f4ae37e4a01b1fb73b8f23bb6ad2b7a1e243f4859079441005357d93cb",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-2-same-skew",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 195
+     },
+     "sha256": "0a86436549471c7699661af86d362ce66be9bb1afdc13fe29f37473ecfe4d2d9",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-3-segregated",
+     "planned": 4869,
+     "retired_by_idle": {},
+     "sha256": "4da1d3eb4633e0c9ea9f55c0134be734090abe33c92752882446dd2abbf7fc22",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "2-4-balanced",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 136
+     },
+     "sha256": "72340aae22379b3bd8700e3eac72afdd7060c70e2b3a604f1c17e2ad3dd8b9cd",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-1-balanced",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 132
+     },
+     "sha256": "7b4ac387c6135b29bf821c7ce8cdbef00c522f722b47ecfb727ca1b888b91f8a",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-2-segregated",
+     "planned": 4869,
+     "retired_by_idle": {},
+     "sha256": "3c1e7915b552d98ba96141ac61b4aab7cbd39cfb31096f34516e3d75d499fec7",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-3-same-skew",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 207
+     },
+     "sha256": "0dc1ca092ef1f0b588a45763443cac513bdbdc98d63999a18ee46b748f07d21a",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "3-4-skewed",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 213
+     },
+     "sha256": "6191bcdaf71c8700d3eb48c1868eb3c72c2a2219ad25b28a94aa4aa7faf483ff",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-1-segregated",
+     "planned": 4869,
+     "retired_by_idle": {},
+     "sha256": "6711567496ee8a515e78b2e0edf49621b42b78a48f81ec62c274e38f3b76810e",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-2-balanced",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 121
+     },
+     "sha256": "7282557ef35e1b9455587d9c1990e05adff5a74bac10312af82d79638c86b6e9",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-3-skewed",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 218
+     },
+     "sha256": "4feba83bbe543d5b43028ab988d70d2c0707915034fa5bd3390d492c12ddf8ee",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "4-4-same-skew",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 212
+     },
+     "sha256": "e3d454445658a9ab7c88ce1e324ebd79dbea5a48a4c0e770b165a06a8bb81a97",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-1-balanced",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 116
+     },
+     "sha256": "bbcde91cb5dede4284c448d4c1761bb3a685649a4a8779e6b6b1a360cced3a80",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-2-same-skew",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 216
+     },
+     "sha256": "b1505c8baed4b4f103f344282d7405c5c16f001300ed68314965e564af474e47",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-3-skewed",
+     "planned": 4869,
+     "retired_by_idle": {
+      "ge_5s": 215
+     },
+     "sha256": "79fd9236bd770d2c487d98fc9fc076f8029cdcbfec2fa30637bceea12c25d6c6",
+     "unrecorded": 0,
+     "verified": true
+    },
+    {
+     "confirmed": 4869,
+     "errors": {},
+     "errors_by_idle": {},
+     "file": "5-4-segregated",
+     "planned": 4869,
+     "retired_by_idle": {},
+     "sha256": "bd20528ce69ea618319132e1908154c4a233dbcd3c520b00739579f58448be6d",
+     "unrecorded": 0,
+     "verified": true
+    }
+   ],
+   "summary": {
+    "baseline": "tests/baselines/bench_chain.json",
+    "blocks": [
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 3.86643,
+        "same_skew_per_s": 37.93333333333333,
+        "skewed_per_s": 39.4,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 3.69069,
+        "same_skew_per_s": 37.93333333333333,
+        "skewed_per_s": 39.333333333333336,
+        "within_5pct": true
+       }
+      },
+      "block": 1,
+      "both_lower": true,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 569,
+         "unkeyed": 569
+        },
+        "alone_p99_ns": 195527667,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 275.467915,
+        "combined_wait_p99_ns": 275467915,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 115360875,
+        "isolation_pass": false,
+        "load": [
+         6.6,
+         4.4
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 411.483125,
+        "p99_ns": 411483125,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "cdb28b3fc69995f7af1ba61789d70667a1fd15782c0c9e3dce2fa6a654cda479",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 591,
+         "unkeyed": 590
+        },
+        "alone_p99_ns": 198597166,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 223.959709,
+        "combined_wait_p99_ns": 223959709,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 81785917,
+        "isolation_pass": false,
+        "load": [
+         4.4,
+         3.8
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 339.281667,
+        "p99_ns": 339281667,
+        "routing": "skewed",
+        "sent": 104,
+        "sha256": "a7f14ed94e9628c65780d431aecec04f8729c3c9eba91b53bfba6fe8c2f113d6",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 595,
+         "unkeyed": 595
+        },
+        "alone_p99_ns": 199411750,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 21.489001,
+        "combined_wait_p99_ns": 21489001,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 115706375,
+        "isolation_pass": true,
+        "load": [
+         3.8,
+         3.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 177.632083,
+        "p99_ns": 177632083,
+        "routing": "balanced",
+        "sent": 104,
+        "sha256": "b6468632c88be11ac51d6ce527024a3e0d9fd8035e94e167bd2b5152f670d965",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 462,
+         "unkeyed": 467
+        },
+        "alone_p99_ns": 186034833,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.541793,
+        "combined_wait_p99_ns": 541793,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 86914875,
+        "isolation_pass": true,
+        "load": [
+         3.9,
+         3.7
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 153.856292,
+        "p99_ns": 153856292,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "0661809bb2806e71d9f3c6b9250bfd462938735ac5450b959e38d4047bc1e9a1",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": []
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.79232,
+        "same_skew_per_s": 38.2,
+        "skewed_per_s": 39.266666666666666,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 5.54562,
+        "same_skew_per_s": 37.266666666666666,
+        "skewed_per_s": 39.333333333333336,
+        "within_5pct": false
+       }
+      },
+      "block": 2,
+      "both_lower": null,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 589,
+         "unkeyed": 590
+        },
+        "alone_p99_ns": 198370958,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 251.881079,
+        "combined_wait_p99_ns": 251881079,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 87789833,
+        "isolation_pass": false,
+        "load": [
+         3.7,
+         3.4
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 412.293875,
+        "p99_ns": 412293875,
+        "routing": "skewed",
+        "sent": 104,
+        "sha256": "a4da21ba915861bfeace7efecd10c0617d8721dee7877701c9c1454e976e90b6",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 573,
+         "unkeyed": 559
+        },
+        "alone_p99_ns": 197322250,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 260.920125,
+        "combined_wait_p99_ns": 260920125,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 89380375,
+        "isolation_pass": false,
+        "load": [
+         3.3,
+         4.1
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 394.766375,
+        "p99_ns": 394766375,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "0be6c3a9f7930b44b8f6bc53d5bbcc119c8c65754bc0e4b85c3491977665e752",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 473,
+         "unkeyed": 446
+        },
+        "alone_p99_ns": 200010167,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.458414,
+        "combined_wait_p99_ns": 458414,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 95314167,
+        "isolation_pass": true,
+        "load": [
+         4.1,
+         2.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 131.571875,
+        "p99_ns": 131571875,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "8e3f43148297c54cadc8feac6135b201b625be23fe6a0f598f8ff8b092a6f73f",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 595,
+         "unkeyed": 595
+        },
+        "alone_p99_ns": 200390458,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 24.000957,
+        "combined_wait_p99_ns": 24000957,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 114859041,
+        "isolation_pass": true,
+        "load": [
+         2.9,
+         3.3
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 180.78975,
+        "p99_ns": 180789750,
+        "routing": "balanced",
+        "sent": 104,
+        "sha256": "09b3455ef84778ddab60aef4aa7f998bd19f13dbb73689571941b7ef2b674589",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.96684,
+        "same_skew_per_s": 38.2,
+        "skewed_per_s": 39.333333333333336,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 6.10413,
+        "same_skew_per_s": 37.13333333333333,
+        "skewed_per_s": 39.4,
+        "within_5pct": false
+       }
+      },
+      "block": 3,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 595,
+         "unkeyed": 595
+        },
+        "alone_p99_ns": 195983291,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 23.162541,
+        "combined_wait_p99_ns": 23162541,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 114949208,
+        "isolation_pass": true,
+        "load": [
+         3.3,
+         2.8
+        ],
+        "minutes": 1.39,
+        "p99_held": true,
+        "p99_ms": 171.777042,
+        "p99_ns": 171777042,
+        "routing": "balanced",
+        "sent": 104,
+        "sha256": "d125c758e66f961c5e1a0f9e24bd7d892d5486b4931d1639bd015139dea6f3aa",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 468,
+         "unkeyed": 456
+        },
+        "alone_p99_ns": 196344000,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.489252,
+        "combined_wait_p99_ns": 489252,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 94280542,
+        "isolation_pass": true,
+        "load": [
+         2.8,
+         3.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 152.886083,
+        "p99_ns": 152886083,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "a8fab098457d8f16aac31b264079c2124978c6ea064d14d02cd4954e7425e7c1",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 573,
+         "unkeyed": 557
+        },
+        "alone_p99_ns": 187805583,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 270.241792,
+        "combined_wait_p99_ns": 270241792,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 87372042,
+        "isolation_pass": false,
+        "load": [
+         3.9,
+         3.9
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 394.844333,
+        "p99_ns": 394844333,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "628436029e789420f0e864d3f11094522fd24e751cb2cefa5462774bc8d7d438",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 590,
+         "unkeyed": 591
+        },
+        "alone_p99_ns": 200898708,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 226.728916,
+        "combined_wait_p99_ns": 226728916,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 85308875,
+        "isolation_pass": false,
+        "load": [
+         3.9,
+         3.4
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 364.805084,
+        "p99_ns": 364805084,
+        "routing": "skewed",
+        "sent": 104,
+        "sha256": "2373a3cdf80e6544232060121d84594ed8524f24961110b83639e764df9c31f4",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 3.4904,
+        "same_skew_per_s": 38.2,
+        "skewed_per_s": 39.53333333333333,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 3.91459,
+        "same_skew_per_s": 37.46666666666667,
+        "skewed_per_s": 38.93333333333333,
+        "within_5pct": true
+       }
+      },
+      "block": 4,
+      "both_lower": true,
+      "mirrored": true,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 467,
+         "unkeyed": 457
+        },
+        "alone_p99_ns": 195741375,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.504709,
+        "combined_wait_p99_ns": 504709,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 89721417,
+        "isolation_pass": true,
+        "load": [
+         3.4,
+         3.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 153.231459,
+        "p99_ns": 153231459,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "6ac2e184e6207cfcb5f3fd804797286390aeb7eb11a1791bb1058933dd09f932",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 595,
+         "unkeyed": 595
+        },
+        "alone_p99_ns": 201460000,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 23.255252,
+        "combined_wait_p99_ns": 23255252,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 120395000,
+        "isolation_pass": true,
+        "load": [
+         3.9,
+         3.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 170.931834,
+        "p99_ns": 170931834,
+        "routing": "balanced",
+        "sent": 104,
+        "sha256": "8538286c608ee2224fea75330ce4283563d4c04305bdaad91c104b5b176710fb",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 593,
+         "unkeyed": 584
+        },
+        "alone_p99_ns": 199105084,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 217.903833,
+        "combined_wait_p99_ns": 217903833,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 107571708,
+        "isolation_pass": false,
+        "load": [
+         3.9,
+         4.5
+        ],
+        "minutes": 1.38,
+        "p99_held": false,
+        "p99_ms": 372.50075,
+        "p99_ns": 372500750,
+        "routing": "skewed",
+        "sent": 104,
+        "sha256": "d5e29145c28ebd97a2b64c009b6c1a303374acab3bd24612ed05661ab7749052",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 573,
+         "unkeyed": 562
+        },
+        "alone_p99_ns": 189426458,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 272.904874,
+        "combined_wait_p99_ns": 272904874,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 87154084,
+        "isolation_pass": false,
+        "load": [
+         4.5,
+         4.4
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 394.81175,
+        "p99_ns": 394811750,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "edf10bca1094b11d5b6939e2be3d37365c9865b7c7e3c40d3ec7893a4c6a0440",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": []
+     },
+     {
+      "a": {
+       "keyed": {
+        "change_pct": 2.78746,
+        "same_skew_per_s": 38.266666666666666,
+        "skewed_per_s": 39.333333333333336,
+        "within_5pct": true
+       },
+       "unkeyed": {
+        "change_pct": 5.18784,
+        "same_skew_per_s": 37.266666666666666,
+        "skewed_per_s": 39.2,
+        "within_5pct": false
+       }
+      },
+      "block": 5,
+      "both_lower": null,
+      "mirrored": false,
+      "runs": [
+       {
+        "a_successes": {
+         "keyed": 595,
+         "unkeyed": 595
+        },
+        "alone_p99_ns": 196286708,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 33.606125,
+        "combined_wait_p99_ns": 33606125,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 121130916,
+        "isolation_pass": true,
+        "load": [
+         4.4,
+         3.7
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 174.061291,
+        "p99_ns": 174061291,
+        "routing": "balanced",
+        "sent": 104,
+        "sha256": "668b849f6f1548a05e17e0bd6226d6bdc8ea619cb5923d292f299c885a836e6e",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 574,
+         "unkeyed": 559
+        },
+        "alone_p99_ns": 197649167,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 271.096375,
+        "combined_wait_p99_ns": 271096375,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 88028667,
+        "isolation_pass": false,
+        "load": [
+         3.7,
+         4.1
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 391.797417,
+        "p99_ns": 391797417,
+        "routing": "same-skew",
+        "sent": 104,
+        "sha256": "b9e56cc5e0945dba1c4fd86953605e1a3648272de8401347c0ed828e0672b329",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 590,
+         "unkeyed": 588
+        },
+        "alone_p99_ns": 195221333,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 200.294581,
+        "combined_wait_p99_ns": 200294581,
+        "failures": [
+         "diagnostics: beside B p99 must be within 1.20 times B alone"
+        ],
+        "first_held": true,
+        "first_ns": 102664625,
+        "isolation_pass": false,
+        "load": [
+         3.8,
+         3.9
+        ],
+        "minutes": 1.39,
+        "p99_held": false,
+        "p99_ms": 358.209125,
+        "p99_ns": 358209125,
+        "routing": "skewed",
+        "sent": 104,
+        "sha256": "a662afbc62288c740b995c1a27fd13ff9a4d75d8673030ae6af39c3492f9107c",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       },
+       {
+        "a_successes": {
+         "keyed": 456,
+         "unkeyed": 473
+        },
+        "alone_p99_ns": 188029333,
+        "b_statuses": {
+         "200": 104
+        },
+        "combined_wait_p99_ms": 0.495501,
+        "combined_wait_p99_ns": 495501,
+        "failures": [],
+        "first_held": true,
+        "first_ns": 90131709,
+        "isolation_pass": true,
+        "load": [
+         3.9,
+         2.9
+        ],
+        "minutes": 1.38,
+        "p99_held": true,
+        "p99_ms": 153.106292,
+        "p99_ns": 153106292,
+        "routing": "segregated",
+        "sent": 104,
+        "sha256": "6ec0b11bfbe7d7c1e7ef715e7e04c64e214f96c5a945979c5f061c57b19bdd65",
+        "stopped_held": true,
+        "valid": true,
+        "zero_refusals": true
+       }
+      ],
+      "withheld": [
+       "A useful rates must be positive and within 5% in each key class"
+      ]
+     }
+    ],
+    "both_lower": 2,
+    "check_idle_socket": true,
+    "commit": "78deca90",
+    "format": "mendari.e3-placement/1",
+    "further_study": false,
+    "isolation_passes": 10,
+    "matched": 2,
+    "placements": 20,
+    "qualifying": false,
+    "shape": "two-5ms",
+    "target": "pooler"
+   }
+  }
+ ]
+}

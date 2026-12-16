@@ -174,6 +174,7 @@ def test_the_entire_sparse_population_must_reconcile_before_attribution(where: s
         ("observed", False),
         ("wire", True),
         ("lightweight", True),
+        ("check_idle_socket", True),
         ("routing", "balanced"),
         ("limits_by_worker", []),
         ("failures", ["org-b harness: late"]),

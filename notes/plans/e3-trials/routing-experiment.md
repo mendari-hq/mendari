@@ -130,6 +130,16 @@ also fails the job. Ordinary and harness failures always fail it.
   with `other` for an unknown error and `unknown` for an absent band. A lost
   reply fails delivery, stays in the offer and status counts, and supplies
   no evidence of worker, key or priming mismatch. No offer is resubmitted.
+- With `--routing`, the client checks an idle socket for readability before
+  sending the next request. Once the previous reply was fully read, the
+  non-pipelined client expects no data. A readable socket, including one
+  with a pending end-of-stream, is closed. The client opens a fresh connection
+  to the planned worker for that offer. Both operations count toward its
+  latency. A close after the check still counts as a failed offer.
+  `transport.retired_by_idle` counts the discarded sockets by their previous
+  idle time. Their replacements count as `new` in `idle_bands`. The pair
+  and placement comparisons require the same `check_idle_socket` setting.
+  Reports without the field use the original behavior.
 - `phases.PHASE.ROLE.by_worker.W.by_key.KEY` uses the answering worker and
   observed key. `planned_due` counts scheduled offers and `due` counts returned
   offers due there. `carry_in` counts sends due earlier. `sent_after` counts
@@ -243,3 +253,47 @@ three outside the scored phases in each arm. A's keyed and unkeyed useful
 rates decreased by 6.82% and 13.94%. Both exceeded the 5% matching tolerance.
 The comparison therefore withholds attribution. This is one failed pair on
 a shared machine. It supplies no basis for changing the serving defaults.
+
+## Four routing comparisons on the 0.5.2 tag
+
+The [observations from 16 December 2026](results/placement-2026-12-16.json)
+cover the original direct pair and all 80 subsequent trials. The application
+was `78deca90` throughout. The original pair lost 656 responses, all on
+connections that had been idle for at least five seconds, the server's
+keep-alive timeout. Neither run qualified for comparison. Both verified the
+chain and recorded every successful decision.
+
+Driver `49e19b1b` checked the idle socket before sending. In 80 runs it
+retired 13,012 sockets and confirmed all 797,000 scheduled requests,
+including warm-up, gap, drain and the stranger stream. Priming is accounted
+for separately. Every run confirmed the writer stop, verified the chain and
+reported zero unrecorded successes. All 80 passed the delivery checks.
+
+We ran the five blocks above for each path on a shared 10-core Apple
+silicon Mac with 16 GiB of memory. The clients and two servers used
+Python 3.12.12. PostgreSQL 16.16 and transaction-mode PgBouncer 1.26.1
+ran in disposable local containers. The driver used the local benchmark
+capacity, four 15-second phases, `--observe --score` and `--tree` pointing
+to the unmodified tag. The offered rate changes with the path. Comparing
+the two delay settings cannot isolate the effect of delay.
+
+Each latency cell below gives B's solo and beside p99 in milliseconds.
+The last two columns give A's recorded successes per second beside B,
+keyed and unkeyed combined. Each number is a median of five per-run
+values. The matched comparison still checks the two classes separately.
+
+| Database and delay | Balanced B | Separate workers B | Balanced A | Separate workers A |
+| --- | ---: | ---: | ---: | ---: |
+| Direct 1 ms | 66.0 → 191.7 | 62.9 → 45.7 | 195.5 | 132.1 |
+| Pooled 1 ms | 68.5 → 185.5 | 66.8 → 48.1 | 195.6 | 131.9 |
+| Direct 5 ms | 191.9 → 173.3 | 191.8 → 154.4 | 80.1 | 61.9 |
+| Pooled 5 ms | 199.4 → 174.1 | 195.7 → 153.1 | 79.3 | 61.6 |
+
+Only 30 of 80 runs met both latency limits. Separate workers passed all
+20 times, with less useful work for A on every path. Balanced routing
+passed all ten 5 ms runs and neither set of 1 ms runs. Neither skewed
+placement met both latency limits in any run. Only five of 20 block
+pairs matched A's keyed and unkeyed throughput within 5%. All five had
+lower B p99 and combined wait with opposite skew. No path met the
+five-pair comparison rule. Keep the defaults and the isolation target
+unchanged. The next comparison needs equal useful rates in both classes.

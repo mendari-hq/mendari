@@ -2119,6 +2119,31 @@ decisions. In the organization trials the smaller caller's p99 rose from
 22.6 to 69.2 ms directly and from 24.8 to 77.0 ms through PgBouncer.
 Both missed the separate, report-only isolation target.
 
+### Cold connections and idle connections (2026-12-16 UTC)
+
+The [Wave 7 job](https://github.com/mendari-hq/mendari/actions/runs/49747331351/job/153250236376)
+and [its merge](https://github.com/mendari-hq/mendari/actions/runs/49760350014/job/153293439615)
+recorded zero late refusals among 9,536 and 11,389 respectively.
+Changing only the coverage minimums produced this pair of results on
+the same GitHub test merge, `4bbad55`. Both used CPUs 0 and 1 for the site
+and 2 and 3 for the driver, at 268.2 requests per second for 60 seconds.
+
+| Install job | Decisions/s | Refusals | Over 100 ms | Queue p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| [Original](https://github.com/mendari-hq/mendari/actions/runs/49774439220/job/153341218637) | 68.5 | 11,981 | 42 | 373.2 |
+| [Single repeat](https://github.com/mendari-hq/mendari/actions/runs/49774439220/job/153389290246) | 99.0 | 10,155 | 0 | 134.7 |
+
+The first run allowed 11 late refusals. All 42 occurred on new connections
+within the first second and overlapped event-loop stalls. The slowest took
+137.8 ms, of which 135.6 ms elapsed before the application saw the request.
+All four chains verified with every successful decision recorded. The
+repeat shows variability. The first-second miss remains unexplained.
+
+The [separate routing experiment](e3-trials/routing-experiment.md#four-routing-comparisons-on-the-052-tag)
+concerns reuse **after** a complete response. Checking for closed sockets
+before reuse in that experiment cannot resolve a delay on a first connection.
+The ordinary install job retains its cold connections and all its limits.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch
