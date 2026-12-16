@@ -33,9 +33,9 @@ HERE = Path(__file__).parent / "contracts"
 (VERSION,) = check.BASELINES
 RELEASE = HERE / "releases" / VERSION
 IDENTITY = {
-    "0.5.1": (
-        "f5a3b8fce90e82dbf152132caff9f716568ad886",
-        "fb84322d3164a44c14a728dfbe5458493589b79d",
+    "0.5.2": (
+        "78deca9089889ac4dfa856f52879fe4f69db2b14",
+        "5045bac90bf902a204143736e832910832ecd60a",
     ),
 }
 
@@ -94,7 +94,7 @@ def test_the_release_contains_observations_with_an_immutable_identity() -> None:
     assert (meta["commit"], meta["tree"]) == IDENTITY[VERSION]
     assert meta["sha256"] == RELEASES[VERSION].sha256
     assert meta["uploaded"] == RELEASES[VERSION].uploaded
-    assert not meta["layout_hook"]
+    assert meta["layout_hook"] is True
     assert meta["image_verification"] == "not checked"
     assert set(saved) == {"agent", "decisions", "events", "http"}
     for surface in saved:

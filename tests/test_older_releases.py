@@ -29,7 +29,7 @@ Where it writes an older one, it is fenced:
 
 `is_fenced` says which of the two a run meets, and the other's scenarios are skipped by name
 (`tests/test_older_releases_rule.py` holds that one set always runs); the registry's mark is
-asked apart, in `tests/test_older_registry.py`. 0.5.1 writes this tree's
+asked apart, in `tests/test_older_registry.py`. 0.5.2 writes this tree's
 mark, `mendari-engine/5`, so no released engine is fenced until the mark next rises: the fence is
 held meanwhile on stores made here as earlier releases made them (`tests/test_migrate.py`,
 `tests/test_writer_fence.py`).

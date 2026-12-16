@@ -14,9 +14,9 @@ release run while on its tag. Both images must then verify, with no local build 
   the signature and the provenance on it are `release.yml`'s at that tag
   (`scripts/verify_release.py`, the identity it holds every release to). Without cosign that
   second check is skipped, and says so.
-- **0.5.1, there and back.** The same marks and retry protocol: the release writes, the candidate
+- **0.5.2, there and back.** The same marks and retry protocol: the release writes, the candidate
   writes, the release resumes. Both sets of work persist, with no restore.
-- **0.5.1, cut.** The command is killed before and after each durable step, and run again.
+- **0.5.2, cut.** The command is killed before and after each durable step, and run again.
 
 It starts from that release alone (`tests/support/older.py`), and a new release takes its place.
 Nothing between the two migrates now, so no run here stops the engine, migrates with the images

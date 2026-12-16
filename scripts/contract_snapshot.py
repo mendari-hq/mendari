@@ -45,15 +45,14 @@ class Reviewed:
 # The release this tree is held to, the latest one published. A newer pin is refused until it is
 # reviewed here, where it replaces the one before it.
 PREDECESSORS = {
-    "0.5.1": Reviewed(
-        tag_object="58491e22186d7f29d71bcf443511256227e28540",
-        commit="f5a3b8fce90e82dbf152132caff9f716568ad886",
-        tree="fb84322d3164a44c14a728dfbe5458493589b79d",
-        pin_sha256="136d28f245569b184aa8a61319b614650a901f84aeb46f8dd7e470b935d5dc35",
+    "0.5.2": Reviewed(
+        tag_object="e19864f1911423d20cd0bdadbf6e167759bb60d0",
+        commit="78deca9089889ac4dfa856f52879fe4f69db2b14",
+        tree="5045bac90bf902a204143736e832910832ecd60a",
+        pin_sha256="a78173fc0a60681294aa9a26fd32083ab9a2a5fedc6a7aecf19c30eec4a5fb40",
     ),
 }
-# The hook that starts a release's whole suite from a template (`tests/conftest.py`). The
-# two-node trial 0.5.1 ships, `tests/support/next_layout.py`, is not one.
+# The tag must supply its own whole-suite hook. The two-case SQLite adapter is separate.
 LAYOUT_HOOK = "tests/support/layout_hook.py"
 CONTRACTS = {
     "agent": ("engine and agent kit", "agent kit and engine", "both ways"),

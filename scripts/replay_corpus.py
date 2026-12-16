@@ -4,8 +4,8 @@
     uv run python scripts/replay_corpus.py --check                   # verify and replay it
     uv run python scripts/replay_corpus.py --write [--python PY ...] # write it again
 
-Two sets. `0.5.1/` holds the released 0.5.1 records exactly as stored, taken from the committed
-observation (`tests/contracts/releases/0.5.1/decisions.json`), each bound to the digest its
+Two sets. `0.5.2/` holds the released 0.5.2 records exactly as stored, taken from the committed
+observation (`tests/contracts/releases/0.5.2/decisions.json`), each bound to the digest its
 creation event chained, and one refusal: a legacy record carrying a replay member it may not
 have. `candidate/` holds the unreleased, unfrozen projected members of the demo's 600 cases, the
 phase-1 trial's edge cases and three synthetic fixtures, for each arithmetic profile. The trial's
@@ -19,7 +19,7 @@ installed `mendari audit replay` and compares it with that.
 
 `--check` verifies the index against `INDEX_SHA256`, every file against the index, the folder's
 inventory, that no file holds input text, a note, a salt or a token, and re-derives every set
-this interpreter can (both profiles of the demo and fixtures, the 0.5.1 records, and the trial's
+this interpreter can (both profiles of the demo and fixtures, the 0.5.2 records, and the trial's
 set for this interpreter's profile and `PYTHONHASHSEED`) byte for byte. `--write --python PY`
 runs the trial in other interpreters (each with the locked dependencies) for their profiles.
 """
@@ -45,10 +45,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests.support: the demo projection and trial
 
 FOLDER = ROOT / "tests" / "vectors" / "replay"
-RELEASED = "0.5.1"
+RELEASED = "0.5.2"
 OBSERVATION = ROOT / "tests" / "contracts" / "releases" / RELEASED / "decisions.json"
 # The index's own digest. Writing the corpus again prints the new one to set here.
-INDEX_SHA256 = "4185e605cfac8fae164b204402279b3b41fef3a63cb73eb22058825b6f5ea916"
+INDEX_SHA256 = "0da2e152c8c2cdc9148216b20cd0367520f5edf8af5c92ef3920485b705cbfa4"
 FORMAT = "mendari.replay-corpus/1"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
 PROFILES = (LEFT, COMPENSATED)
