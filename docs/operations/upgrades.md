@@ -6,12 +6,10 @@ the rest of its audit trail). An upgrade across a mark is forward only: going ba
 of a backup made before it
 ([ADR-0028](../decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
 
-**What is tested.** Each change to Mendari is tested against the latest published release
-only, 0.5.1 now: upgrading from it, and going back to it. Upgrades from releases before 0.5.1
-are no longer tested with those releases. Their migrations are still in Mendari, and are tested
-on databases made by hand in each older layout. From an older release, try the upgrade on a
-restored copy of your database first, and keep the backup. The sections below for releases
-before 0.5.1 describe what was tested when each was released.
+**What is tested.** The compatibility suite uses only the latest published release,
+currently 0.5.2. Earlier migrations are tested on databases built in each historical
+layout. From an older release, try the upgrade on a restored copy of your database
+first and keep the backup. The sections below record what was checked at release time.
 
 ## The mark
 
@@ -261,6 +259,19 @@ gave up waiting for the chain's table (above) fails that request, and the next s
 again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
+
+### From 0.5.1 to 0.5.2
+
+Both releases use engine `mendari-engine/5`, registry `mendari-registry/4` and
+the same retry protocol. No database migration is needed for this step.
+Use the published image by digest. The normal upgrade takes a backup.
+Rolling back this step can reopen the same database and keep subsequent work.
+
+On a disposable engine site, both signed images preserved decisions, pending
+reviews, a hold and keyed replies across upgrade and rollback. The site also
+recovered after six interruptions to the commands. That rehearsal covered
+an engine site without a registry. If you are starting on 0.5.0 or earlier,
+follow the writer drain and registry migration instructions below.
 
 ### From 0.5.0 to 0.5.1
 

@@ -181,6 +181,30 @@ def test_a_ticks_cpu_is_never_more_than_the_span_it_is_counted_over() -> None:
     assert (told["late_ms"], told["span_ms"], told["cpu_ms"]) == ([20.0], [30.0], [30.0])
 
 
+def test_late_tick_reports_process_cpu_even_when_the_loop_itself_is_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Process time includes parallel workers and can exceed the elapsed interval."""
+    thread = iter((0.0, 0.005))
+    process = iter((0.0, 0.180))
+    clock = SimpleNamespace(
+        thread_time=lambda: next(thread),
+        process_time=lambda: next(process),
+        perf_counter=lambda: 10.15,
+    )
+    monkeypatch.setattr(load_stalls, "time", clock)
+    monkeypatch.setattr(load_stalls, "_runqueue_ns", lambda: None)
+    watch = Watch()
+    watch._woke(10.01, watch._had())
+    report = load_stalls.summary([watch.take()], 10, 11)
+    (tick,) = report["latest_ticks"]
+    assert tick["ms"] == 140 and tick["cpu_ms"] == 5
+    assert tick["process_cpu_ms"] == 180 and tick["runqueue_ms"] is None
+    # Reports from before the new observation still say what they measured.
+    (prior,) = load_stalls.summary([watched(STALL)], 10, 11)["latest_ticks"]
+    assert prior["process_cpu_ms"] is None
+
+
 def test_a_watch_keeps_a_loop_held_past_its_tick_and_a_collections_pause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

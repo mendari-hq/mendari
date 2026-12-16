@@ -97,6 +97,7 @@ def summarize(reports: Sequence[Report]) -> Report:
                 run["shape"],
                 run["target"],
                 run["delay_ms"],
+                d.get("check_idle_socket", False),
             )
             if identity is None:
                 identity = current
@@ -104,6 +105,7 @@ def summarize(reports: Sequence[Report]) -> Report:
                 current == identity
                 and report["commit"]
                 and report["baseline"]
+                and type(d.get("check_idle_socket", False)) is bool
                 and run["shape"] in ("two", "two-5ms")
                 and run["target"] in ("direct", "pooler")
                 and run["delay_ms"] == (1 if run["shape"] == "two" else 5)
@@ -173,6 +175,7 @@ def summarize(reports: Sequence[Report]) -> Report:
         "baseline": identity[1],
         "shape": identity[2],
         "target": identity[3],
+        "check_idle_socket": identity[5],
         "placements": len(seen),
         "isolation_passes": sum(row["isolation_pass"] for block in blocks for row in block["runs"]),
         "matched": matched,

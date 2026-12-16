@@ -83,8 +83,8 @@ def test_the_committed_provenance_proves_who_published_the_pinned_wheel(
         RELEASE["wheel"],
         RELEASE["sha256"],
     )
-    assert check.IDENTITY.format(version="0.5.1") == (
-        "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.5.1"
+    assert check.IDENTITY.format(version=LATEST.version) == (
+        f"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v{LATEST.version}"
     )
     assert check.ISSUER == "https://token.actions.githubusercontent.com"
 
@@ -96,7 +96,7 @@ def test_another_signer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         identity.replace("refs/tags/v{version}", "refs/heads/main"),
         identity.replace("refs/tags/v{version}", "refs/tags/v0.5.9"),
         identity.replace("mendari-hq/mendari", "mendari-hq/mendari-fork"),
-        identity.format(version="0.5.1") + "\n",
+        identity.format(version=LATEST.version) + "\n",
     ):
         monkeypatch.setattr(check, "IDENTITY", other)
         refused(SIGNER)
@@ -109,7 +109,7 @@ def test_another_release_is_refused() -> None:
     refused(SIGNER, version="0.5.9")
     refused(SIGNER, commit="0" * 40)
     refused("the wheel's provenance is of another file", sha256="0" * 64)
-    refused("the wheel's provenance is of another file", wheel="mendari-0.5.1.tar.gz")
+    refused("the wheel's provenance is of another file", wheel=f"mendari-{LATEST.version}.tar.gz")
 
 
 def test_a_changed_attestation_is_refused() -> None:
@@ -244,12 +244,12 @@ def verifier(
 
     def fetch(url: str, headers: object) -> verify_release.Answer:
         asked.append(url)
-        assert url == (
-            "https://pypi.org/integrity/mendari/0.5.1/mendari-0.5.1-py3-none-any.whl/provenance"
+        assert (
+            url == f"https://pypi.org/integrity/mendari/{LATEST.version}/{LATEST.wheel}/provenance"
         )
         return answer
 
-    made = verify_release.Verifier(version="0.5.1", work=tmp_path, fetch=fetch)
+    made = verify_release.Verifier(version=LATEST.version, work=tmp_path, fetch=fetch)
     made.manifest = lambda image, reference: (digest, {})  # type: ignore[method-assign]
     made.index = lambda image, reference: "index"  # type: ignore[method-assign]
     return made

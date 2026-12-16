@@ -8,8 +8,8 @@ installed command. The data is synthetic.
 
 ## Sets
 
-- `0.5.1/` holds four records exactly as 0.5.1 stored them. They come from
-  the committed observation in `tests/contracts/releases/0.5.1/decisions.json`,
+- `0.5.2/` holds four records exactly as 0.5.2 stored them. They come from
+  the committed observation in `tests/contracts/releases/0.5.2/decisions.json`,
   and each matches the digest its creation event chained. They predate the
   replay member, so each must read as `legacy` and exit 2. A fifth record adds
   a member to a legacy record and must be refused as `invalid`. This set is

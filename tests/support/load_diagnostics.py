@@ -43,16 +43,24 @@ class _Row:
 def _transport(answers: Sequence[job.Answer]) -> dict[str, Any]:
     """Aggregate only closed labels, including failed sends with no routing header."""
     ages: Counter[str] = Counter()
+    retired: Counter[str] = Counter()
     errors: Counter[str] = Counter()
     by_idle: dict[str, Counter[str]] = {}
     for a in answers:
         band = a.idle_band if a.idle_band == "new" or a.idle_band in job.IDLE_BANDS else "unknown"
         ages[band] += 1
+        if a.retired_idle is not None:
+            retired[a.retired_idle if a.retired_idle in job.IDLE_BANDS else "unknown"] += 1
         if not a.status:
             code = a.error if a.error and a.error in job.TRANSPORT_ERRORS.values() else "other"
             errors[code] += 1
             by_idle.setdefault(band, Counter())[code] += 1
-    return {"idle_bands": dict(ages), "errors": dict(errors), "errors_by_idle": by_idle}
+    return {
+        "idle_bands": dict(ages),
+        "retired_by_idle": dict(retired),
+        "errors": dict(errors),
+        "errors_by_idle": by_idle,
+    }
 
 
 def _unanswered(

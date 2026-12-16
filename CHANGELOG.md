@@ -8,6 +8,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Compatibility testing.** The sole published baseline is now 0.5.2.
+  Its signed images passed an upgrade from 0.5.1, a rollback and six
+  interrupted transitions on a disposable site. The database marks stay
+  at engine `/5` and registry `/4`.
+
 ## 0.5.2
 
 - **Upgrading from 0.5.1.** Both releases use engine mark `/5`, registry mark

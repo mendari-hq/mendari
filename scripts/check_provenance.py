@@ -48,11 +48,11 @@ from scripts.verify_release import Wrong  # noqa: E402
 (VERSION,) = check_contracts.BASELINES  # the latest published release, alone
 PROVENANCE = check_contracts.BASE / "releases" / VERSION / check_contracts.PROVENANCE
 # Pinned apart from the files, as the contract index's digest is.
-WHEEL_SHA256 = "594ee9a5c32e2a036d78e57bfcd0d840f7ab00d84d51267e5138289550be309a"
+WHEEL_SHA256 = "fadfd30475d7018a5db956b5dcb115ede57d9e2177823e265c23ae3ddbdad0c5"
 # Sigstore's public-good root, as its TUF repository publishes it (sigstore/root-signing,
 # targets/trusted_root.json).
 TRUSTED_ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
-IMAGE_DIGEST = "sha256:3e33b983f935531764ea5adf800a4f71a4d71e96b7272d851e9c45c6ab3709f0"
+IMAGE_DIGEST = "sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5"
 IDENTITY = (
     "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v{version}"
 )

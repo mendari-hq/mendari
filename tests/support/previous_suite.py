@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import warnings
 from collections.abc import Mapping
@@ -113,6 +114,8 @@ class Observer:
         self.reports: Document = {}
         self.workers: Document = {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
+        self.channels: dict[str, Any] = {}
+        self.channel_errors: list[str] = []
         self.warnings: list[list[str]] = []
         self.local = "local"
         self.exitstatus: int | None = None
@@ -202,6 +205,24 @@ class Observer:
         if error is not None or not result or name in self.workers:
             raise ValueError("missing, repeated or failed predecessor worker")
         self.workers[name] = result
+        self.channels[name] = node.channel
+
+    @pytest.hookimpl(specname="pytest_sessionfinish", tryfirst=True)
+    def pytest_wait_for_worker_commands(self) -> None:
+        """Let the completed workers return from pytest before xdist stops their gateways.
+
+        xdist emits workerfinished inside pytest_sessionfinish. A worker can still be
+        unwinding pytest_cmdline_main. On gateway termination execnet interrupts such a
+        command after five seconds, independently of the process exit timeout.
+        """
+        until = time.monotonic() + WORKER_EXIT_GRACE_S
+        for name, channel in self.channels.items():
+            try:
+                channel.waitclose(timeout=max(0.0, until - time.monotonic()))
+            except Exception:
+                # Allow normal xdist teardown to reap every process. The driver rejects
+                # the run even if the late command and OS statuses happen to be zero.
+                self.channel_errors.append(name)
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
@@ -223,6 +244,7 @@ class Observer:
             "collection": self.collection,
             "reports": self.reports,
             "workers": self.workers,
+            "worker_channel_errors": self.channel_errors,
             "worker_process_returncodes": {
                 name: process.wait(timeout=30) for name, process in self.processes.items()
             },

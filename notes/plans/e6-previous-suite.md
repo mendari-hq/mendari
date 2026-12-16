@@ -1,31 +1,32 @@
-# E6 previous-suite evidence on ordinary fixtures
+# E6 previous-suite evidence
 
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
-It records what the predecessor's own default tests did twice. **Expanded-layout
+The collector runs the predecessor's own default tests twice. **Expanded-layout
 compatibility and engineering statement 8 remain open.** The results so far are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
 | --- | --- | --- | --- |
+| Published `v0.5.2`, commit `78deca9089889ac4dfa856f52879fe4f69db2b14` | `/5` | `/4` | The first release with its own whole-suite hook. See the [tag inventory](#version-052). |
 | Published `v0.5.0`, commit `99732607858e146aa3134bd4bef9c67493974b1b` | `/5` | `/3` | No `tests/support/next_layout.py` in the tag. Ordinary predecessor fixtures only. |
 | Published `v0.5.1`, commit `f5a3b8fce90e82dbf152132caff9f716568ad886` | `/5` | `/4` | It has `tests/support/next_layout.py` and checks its own layout, and no whole-suite hook. Ordinary predecessor fixtures only. |
 | Local bridge dependency `4e61ad1d` | `/5` | `/4` | The bridge's layout reader and separate two-node SQLite trial do not change the tag's fixtures. |
 
 The collector observes the newest release whose [contract evidence](../../tests/contracts/README.md)
-was reviewed, which is 0.5.1 since that evidence was added. The
+was reviewed, currently 0.5.2. The
 [existing trial](../../tests/contracts/README.md#comparison-and-layout-boundaries)
 checks a baseline template and a deliberately broken insert separately. This
 command accepts no test paths, marker override or fixture list. It accepts a template
 (`--layout FILE#SHA256`, with `--ordinary SUMMARY`) only where the predecessor's own tag ships
-[the whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook). 0.5.0 and 0.5.1 ship none
-and none is added to them, so the option takes effect with the first release that has it.
+[the whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook). Earlier tags
+without that hook can only supply ordinary observations.
 
 ## Parent run
 
 Use only synthetic data and an offline host with the project's dependencies cached.
 Start at the bridge root. Set `PREVIOUS` to a dedicated, clean, full-history Git
-checkout already at `v0.5.1` with the annotated tag and a merge base with
+checkout already at `v0.5.2` with the annotated tag and a merge base with
 `origin/main` or `main`. No part of its path may hold the word `private`
 (so not macOS's `/private/tmp`): one of the tag's tests reads a report that names the
 checkout, and refuses that word in it. The installation step prepares the tag's own editable
@@ -35,7 +36,7 @@ inside the collector.
 
 ```sh
 set -eu
-: "${PREVIOUS:?set PREVIOUS to the local v0.5.1 checkout}"
+: "${PREVIOUS:?set PREVIOUS to the local v0.5.2 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
 printf 'Evidence directory %s\n' "$evidence"
@@ -73,7 +74,7 @@ credentials and pin-writing controls. The operator provides network isolation.
 
 - `collection.json` records the controller's imports, module inventory, default
   node IDs in order, excluded IDs with their markers and pytest warnings. Every
-  tagged test module must contribute a node. The 0.5.1 tree lists 584 test
+  tagged test module must contribute a node. The 0.5.2 tree lists 621 test
   modules by filename, including 43 browser modules. This is a static inventory.
   The observer checks the tag's
   `writer_pin.whole_run` and accepts exactly the tag's browser, slow and older
@@ -90,8 +91,18 @@ credentials and pin-writing controls. The operator provides network isolation.
   Separately, the controller retains the local execnet process handle and
   reads its exit code after pytest finishes. The driver records the controller
   process exit. Every command and process must report a successful exit.
-  The collector gives its local xdist workers 60 seconds to shut down once the
-  tests have ended. In a controlled run with 12 seconds of interpreter cleanup,
+  The controller waits for the workers' command channels to close before xdist
+  terminates the gateways. All workers share one 60-second deadline for this
+  phase. In a seven-second cleanup trial, starting gateway shutdown as soon
+  as xdist announced the final test result interrupted the command after
+  five seconds. The worker's OS exit was zero but its command return was
+  missing. Waiting for command completion first produced all three zero
+  statuses. A timeout or channel error still fails validation. The candidate
+  CI log names each expected worker and its session, command, process and
+  initial status without printing test data or exception messages.
+
+  The collector separately gives its local processes 60 seconds to exit
+  after gateway shutdown. In a controlled run with 12 seconds of interpreter cleanup,
   xdist's default 10 seconds caused execnet to kill the worker after pytest
   returned zero. The longer grace let that worker exit normally. This does not
   change test deadlines, the outer four-hour limit or the required exit status.
@@ -155,6 +166,23 @@ The counts exclude incomplete attempts and runs rejected under load. These runs
 establish repeatability on the release's own databases. Only a tag that includes
 the [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook) can supply
 the corresponding run on an expanded catalog.
+
+### Version 0.5.2
+
+The annotated tag at `78deca90` passed the checkout and inventory checks on
+16 December 2026. Its own hook accepted both template definitions. Collection
+on Linux and macOS selected 26,798 tests from 621 modules and deselected 668
+without warnings. The Linux collection digest matched the
+[six candidate reports](e6-fixture-observer.md#candidate-results-for-052).
+Nine parameter names in `tests/test_failure_sides.py` differed on macOS
+because the same operating system errors have different numeric values.
+Both inventories named the same cases in the same order once those native
+numbers were mapped to their symbols. The development tree now uses the
+symbols as test IDs. The published files and raw digests are unchanged.
+
+This verifies collection and template recognition. A future expansion must
+still run the tagged tests twice on their own stores and twice under the
+proposed template for each backend, then compare the observed results.
 
 ## Focused checks
 

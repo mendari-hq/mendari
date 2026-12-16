@@ -70,7 +70,9 @@ import multiprocessing
 import os
 import queue
 import secrets
+import select
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -215,6 +217,60 @@ SHAPES = {
 }
 
 
+# The documented single-machine install has two CPUs. Only its Linux CI run asks
+# for placement. Keep the normal local command and the multi-process shapes unbound.
+SITE_CPUS = "MENDARI_TEST_LOAD_CPUS"
+
+
+def _cpu_ids(pid: int) -> list[int]:
+    read = getattr(os, "sched_getaffinity", None)
+    if read is None:
+        raise RuntimeError("the install load profile needs Linux CPU affinity")
+    return sorted(read(pid))
+
+
+def install_cpus() -> str:
+    """The same two allowed CPU ids for the engine, Postgres and PgBouncer."""
+    allowed = _cpu_ids(0)
+    if len(allowed) < 2:
+        raise RuntimeError("the install load profile needs two CPUs")
+    return ",".join(map(str, allowed[:2]))
+
+
+def checked_cpus(pid: int = 0) -> list[int] | None:
+    """Read the actual server mask. A subset or a superset changes the profile."""
+    expected = os.environ.get(SITE_CPUS)
+    if expected is None:
+        return None
+    actual = _cpu_ids(pid)
+    if len(actual) != 2 or ",".join(map(str, actual)) != expected:
+        raise RuntimeError("load server CPU affinity differs from the install profile")
+    return actual
+
+
+@contextmanager
+def placement(shape: str) -> Iterator[dict[str, list[int]] | None]:
+    """Keep the synthetic clients and agent off the site's CPUs where the runner permits."""
+    expected = os.environ.get(SITE_CPUS)
+    if expected is None:
+        yield None
+        return
+    if shape != "install" or expected != install_cpus():
+        raise RuntimeError("invalid CPU affinity for the install profile")
+    original = _cpu_ids(0)
+    clients = original[2:] or original
+    bind = getattr(os, "sched_setaffinity", None)
+    if bind is None:
+        raise RuntimeError("the install load profile needs Linux CPU affinity")
+    try:
+        bind(0, clients)
+        if _cpu_ids(0) != clients:
+            raise RuntimeError("load driver CPU affinity differs from the requested CPUs")
+        yield {"site": original[:2], "driver": clients}
+    finally:
+        bind(0, original)
+
+
 def capacity(baseline: dict[str, Any], shape: ShapeRow, target: str) -> float:
     """Decisions a second the bench measured at `shape` on `target` (`direct`, `pooler`)."""
     for row in baseline["rows"]:
@@ -262,6 +318,7 @@ class Answer:
     idle_band: str = "unknown"
     seen: str | None = None  # when the server's application had the request, and answered it
     opened: bool = False  # the first request on its connection, which it opened
+    retired_idle: str | None = None  # idle band of a socket discarded before the only send
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -514,6 +571,9 @@ class Run:
     lightweight: bool = False
 
     def take(self) -> list[dict[str, Any]]:
+        if SITE_CPUS in os.environ:
+            for process in self.processes:
+                checked_cpus(process.pid)
         taken = []
         for control in self.controls:
             control.send("take")
@@ -573,6 +633,9 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     DECIDE,
                     *(("--lightweight",) if run.lightweight else ()),
                 ]
+            if SITE_CPUS in os.environ:
+                # Pin before starting the server so its worker threads inherit the mask.
+                command = ["taskset", "--cpu-list", os.environ[SITE_CPUS], *command]
             process = subprocess.Popen(
                 [
                     *command,
@@ -645,6 +708,22 @@ def due_times(schedule: Schedule, ends: float) -> Iterator[float]:
             count += 1
 
 
+def _idle_readable(connection: http.client.HTTPConnection) -> bool:
+    """A fully read, non-pipelined HTTP connection should have nothing left to read.
+
+    Readability while idle includes EOF after the server's keep-alive timeout.
+    Poll without blocking. A close after this check still fails the original offer.
+    """
+    sock = connection.sock
+    if not isinstance(sock, socket.socket):
+        return False
+    if hasattr(select, "poll"):
+        poll = select.poll()
+        poll.register(sock, select.POLLIN)
+        return bool(poll.poll(0))
+    return bool(select.select([sock], [], [], 0)[0])
+
+
 class _Stream:
     """Decisions offered on a schedule for one organization, open loop: each meant to leave at
     its time whatever the answers before it, taken by the first of `workers` callers free;
@@ -671,9 +750,19 @@ class _Stream:
         self._due: queue.Queue[tuple[float, int] | None] = queue.Queue()
         self._guard = threading.Lock()
 
-    def run(self, schedule: Schedule, ends: float, workers: int) -> list[Answer]:
+    def run(
+        self,
+        schedule: Schedule,
+        ends: float,
+        workers: int,
+        drained: threading.Barrier | None = None,
+    ) -> list[Answer]:
+        # Do not send a burst of connection closes to the server while another caller
+        # is timing its last response. Keep each idle socket until this entire stream,
+        # including its other client processes, has finished reading its replies.
+        idle: list[http.client.HTTPConnection] = []
         callers = [
-            threading.Thread(target=self._caller, args=(index,), daemon=True)
+            threading.Thread(target=self._caller, args=(index, idle), daemon=True)
             for index in range(workers)
         ]
         for caller in callers:
@@ -685,11 +774,19 @@ class _Stream:
             self._due.put((due, index))
         for _ in callers:
             self._due.put(None)
-        for caller in callers:
-            caller.join(90)
-        return self.answers
+        try:
+            for caller in callers:
+                caller.join(90)
+                if caller.is_alive():
+                    raise RuntimeError("a load caller did not finish")
+            if drained is not None:
+                drained.wait()
+            return self.answers
+        finally:
+            for connection in idle:
+                connection.close()
 
-    def _caller(self, index: int) -> None:
+    def _caller(self, index: int, idle: list[http.client.HTTPConnection] | None = None) -> None:
         metered = self.diagnostics is not None or (self.trial is not None and self.trial.observe)
         routing = self.trial.routing if self.trial else self.diagnostics
         if routing:
@@ -738,6 +835,13 @@ class _Stream:
                 opened=getattr(connection, "sock", None) is None,
             )
             try:
+                if previous is not None and _idle_readable(connection):
+                    # The timer already started. Charge closing and reconnecting to
+                    # this offer, on its scheduled port, before sending any bytes.
+                    connection.close()
+                    answer.retired_idle = IDLE_BANDS[bisect_right(_IDLE_NS, sent_ns - previous)]
+                    answer.opened = True
+                    previous = None
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
                 read = got.read()
@@ -782,8 +886,12 @@ class _Stream:
                 )
             with self._guard:
                 self.answers.append(answer)
-        for connection in connections.values():
-            connection.close()
+        if idle is None:
+            for connection in connections.values():
+                connection.close()
+        else:
+            with self._guard:
+                idle.extend(connections.values())
 
 
 def _offer(
@@ -799,13 +907,14 @@ def _offer(
     diagnostics: str | None = None,
     trial: Trial | None = None,
     client: int = 0,
+    drained: threading.Barrier | None = None,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
     stream = _Stream(ports, key, org, body, strangers, diagnostics, trial, client)
     watch = Watch()
     if diagnostics is None and trial is None:  # a trial times its own requests
         watch.collector().on_thread()
-    answers = stream.run(schedule, ends, workers)
+    answers = stream.run(schedule, ends, workers, drained)
     watch.stop()
     out.send(([astuple(answer) for answer in answers], watch.take()))
     out.close()
@@ -846,6 +955,8 @@ class Offer:
         self._running: list[tuple[multiprocessing.process.BaseProcess, Connection]] = []
         body = bench._routine_message()
         share = [(starts, rate / processes) for starts, rate in schedule]
+        # The parent must keep the shared barrier alive while spawned clients attach.
+        self._drained = context.Barrier(processes, timeout=90) if processes > 1 else None
         for index in range(processes):
             shifted = interleaved(share, index, processes)
             ours, theirs = context.Pipe(duplex=False)
@@ -864,6 +975,7 @@ class Offer:
                     diagnostics,
                     trial,
                     index,
+                    self._drained,
                 ),
                 daemon=True,
             )
@@ -1308,6 +1420,7 @@ def _diagnose(
     trial["limits_by_worker"] = [server["limits"] for server in taken]
     if experiment:
         trial["lightweight"] = lightweight
+        trial["check_idle_socket"] = True
         trial["stop_confirmed"] = stop_confirmed
         trial["priming"] = {
             "successes": len(ids),
@@ -1743,6 +1856,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         f"tree `{report['tree']}`, capacity from `{report['baseline']}`",
         "",
     ]
+    if cpus := report.get("cpu_affinity"):
+        lines += [f"CPU affinity for the site {cpus['site']} and driver {cpus['driver']}", ""]
     for name, found in report["parts"].items():
         verdict = "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
@@ -1856,7 +1971,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "parts": {},
     }
-    with tempfile.TemporaryDirectory(prefix="mendari-load-") as folder:
+    with (
+        placement(args.shape) as cpus,
+        tempfile.TemporaryDirectory(prefix="mendari-load-") as folder,
+    ):
+        if cpus is not None:
+            report["cpu_affinity"] = cpus
         logs = Path(folder)
         for part in args.part or ["overload", "orgs"]:
             measure: Callable[..., dict[str, Any]] = overload if part == "overload" else orgs
@@ -1877,6 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
                         "observed": args.trial.observe,
                         "wire": args.trial.wire,
                         "lightweight": args.lightweight,
+                        "check_idle_socket": True,
                         "scored": args.trial.score,
                     },
                 }

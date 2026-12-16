@@ -684,7 +684,7 @@
         "row": {
           "key": "mendari-test/triage@1.0.0",
           "kind": "versions",
-          "sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1"
+          "sha256": "fb55208e227e3b3189ac4311014a7ae32b9aa6a54f43eccc5d90d8ad1bd1afb8"
         },
         "version": "1.0.0"
       },
@@ -696,7 +696,7 @@
         "agent": "mendari-test/triage",
         "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
         "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
-        "source_sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1",
+        "source_sha256": "fb55208e227e3b3189ac4311014a7ae32b9aa6a54f43eccc5d90d8ad1bd1afb8",
         "version": "1.0.0"
       },
       "subject": "mendari-test/triage@1.0.0"

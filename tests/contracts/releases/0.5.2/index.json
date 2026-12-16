@@ -19,7 +19,7 @@
       "direction": "read earlier events",
       "evidence": "observations",
       "producer": "engine and registry",
-      "sha256": "a96121db50999129f05df7bab0ed0b9d2bae826c3ac35df898cdd068b3668e64"
+      "sha256": "6369744e9ae5fa06899e92b0baebc03fd47602e7ecaeb5e94ed50be06f305a00"
     },
     "http": {
       "consumer": "servers and clients",
@@ -98,19 +98,19 @@
     }
   },
   "release": {
-    "commit": "f5a3b8fce90e82dbf152132caff9f716568ad886",
+    "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
     "image_verification": "not checked",
-    "layout_hook": false,
-    "lock_sha256": "415fcced9df84f95ebbf1bbf3cf1e8df242e3543efbb6d5a05330c499e546dde",
+    "layout_hook": true,
+    "lock_sha256": "6490875701f223729e5971e5e8b7f1e7ab157ae5cd831323cee08a5edaf9e97f",
     "mark": "mendari-engine/5",
-    "sha256": "04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
-    "tag": "v0.5.1",
-    "tag_object": "58491e22186d7f29d71bcf443511256227e28540",
-    "tree": "fb84322d3164a44c14a728dfbe5458493589b79d",
-    "uploaded": "2026-12-14T08:51:44Z",
-    "url": "https://files.pythonhosted.org/packages/d3/66/0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/mendari-0.5.1-py3-none-any.whl",
-    "version": "0.5.1",
-    "wheel": "mendari-0.5.1-py3-none-any.whl",
+    "sha256": "7605e75b6edeca2400d132834142253286adaf1797a0a6c86e7244a92896f809",
+    "tag": "v0.5.2",
+    "tag_object": "e19864f1911423d20cd0bdadbf6e167759bb60d0",
+    "tree": "5045bac90bf902a204143736e832910832ecd60a",
+    "uploaded": "2026-12-16T12:17:37.729832Z",
+    "url": "https://files.pythonhosted.org/packages/ae/dc/f82d23fcfff3ccf5fef41012ef76db6d2781701b2355d541baea56326df9/mendari-0.5.2-py3-none-any.whl",
+    "version": "0.5.2",
+    "wheel": "mendari-0.5.2-py3-none-any.whl",
     "writers": {
       "engine": "mendari-engine/5",
       "registry": "mendari-registry/4"
