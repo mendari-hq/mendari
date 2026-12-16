@@ -1033,7 +1033,7 @@
  },
  {
   "cohort": "subprocess",
-  "reason": "The MCP server runs as a command, on a database only it opens.",
+  "reason": "The MCP command receives invalid messages, then writes a decision to the prepared file. The test reopens its trail.",
   "nodes": [
    "tests/test_mcp.py::test_mendari_mcp_answers_every_message_whatever_one_holds"
   ]
@@ -1154,7 +1154,7 @@
  },
  {
   "cohort": "subprocess",
-  "reason": "The Vercel entrypoint is imported in a fresh interpreter, on a database only it opens or is refused.",
+  "reason": "A fresh interpreter imports the Vercel entrypoint on a prepared store, or refuses its settings before serving.",
   "nodes": [
    "tests/test_bounded_re2.py::test_a_deployment_without_bounded_agents_never_imports_re2",
    "tests/test_hosted_data.py::test_vercels_entrypoint_is_hosted_even_without_its_system_variables"
@@ -1384,7 +1384,7 @@
  },
  {
   "cohort": "subprocess",
-  "reason": "The load job's own server and client run as processes, on a store only the server opens.",
+  "reason": "The load server and client run as processes. The parent prepares the server's file and checks it after shutdown.",
   "nodes": [
    "tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
   ]
@@ -1406,7 +1406,7 @@
  },
  {
   "cohort": "subprocess",
-  "reason": "A server with its own telemetry set up runs in a process of its own, on a store only it opens.",
+  "reason": "The server installs telemetry in a separate interpreter and writes a decision to the file the parent prepares and verifies.",
   "nodes": [
    "tests/test_telemetry_canary.py::test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others"
   ]

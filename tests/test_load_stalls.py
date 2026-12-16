@@ -14,7 +14,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +24,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from mendari import AuditStore
 from mendari.server import security_log
 from tests.support import load_job as job
 from tests.support import load_stalls
@@ -364,6 +365,7 @@ def _stopped(pid: int) -> Iterator[None]:
 
 def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen(
     tmp_path: Path,
+    prepare_child_store: Callable[[str | Path], None],
 ) -> None:
     """The job's own server and client processes, each stopped for a while by a signal. The client
     is stopped while the server is, once it has connected: waiting for an answer nobody can give
@@ -376,6 +378,7 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
         env={},
         logs=tmp_path,
     )
+    prepare_child_store(run.database)
     with servers(run, 1), proxy(("127.0.0.1", run.ports[0])) as between:
         run.take()
         began = time.perf_counter()
@@ -391,6 +394,8 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
                 pass
         answers = offer.collect()
         (server,) = [each["stalls"] for each in run.take()]
+    with AuditStore(run.database, read_only=True) as store:
+        assert store.verify()["ok"]
     assert answers and {each.error for each in answers} == {None}  # whatever each was told
     for each in answers:
         seen = decode(each.seen)

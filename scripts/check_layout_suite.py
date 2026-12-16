@@ -35,6 +35,14 @@ POOLER_CASE = (
     "test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
 )
 Document = dict[str, Any]
+SHARED_COMMANDS = (
+    "tests/test_mcp.py::test_mendari_mcp_answers_every_message_whatever_one_holds",
+    "tests/test_bounded_re2.py::test_a_deployment_without_bounded_agents_never_imports_re2",
+    "tests/test_load_stalls.py::"
+    "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen",
+    "tests/test_telemetry_canary.py::"
+    "test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others",
+)
 
 
 def environment(home: Path, *, postgres: bool) -> dict[str, str]:
@@ -123,6 +131,21 @@ def check_coverage(
                 raise ValueError(f"wrong layout for {kind} {store}")
 
 
+def check_command_stores(evidence: Document) -> None:
+    """The candidate prepares the file, starts the real command and reopens the same store.
+    A recorded launch alone says nothing about the database the child used.
+    """
+    for node in SHARED_COMMANDS:
+        record = evidence["nodes"].get(node, {})
+        if (
+            record.get("outcome") != "passed"
+            or not record["children"]
+            or not record["prepared"]
+            or record["opens"].get("sqlite engine template", 0) < 2
+        ):
+            raise ValueError(f"missing command setup or verification: {node}")
+
+
 def capture(backend: str, mode: str, workers: int) -> Document:
     """Only the current checkout and the two predefined, inert catalog revisions."""
     from mendari import __version__
@@ -159,6 +182,7 @@ def capture(backend: str, mode: str, workers: int) -> Document:
         summary = summarize(reference, run, workers, template)
         if template is not None:
             check_coverage(run["layout"], template, mode, postgres=postgres)
+            check_command_stores(run["layout"])
     if _git("rev-parse", "HEAD") != commit or _git("status", "--porcelain"):
         raise ValueError("candidate checkout changed during verification")
     return {"commit": commit, "backend": backend, "mode": mode, **summary}

@@ -191,6 +191,17 @@ repeated or mismatched launch ticket fails the test. The command-line, MCP and
 worker-exit tests share a prepared database with their child and reopen it to
 check what survived. This preserves each command's own interpreter and environment.
 
+Four further commands exposed the difference between seeing a launch and
+seeing a store. Before changing the candidate fixtures, all four tests passed
+with zero prepared stores and zero observed opens. They exercise the MCP
+reader after an invalid message, the Vercel import, the load monitor and the
+process-wide telemetry provider. The candidate now prepares the actual file
+each command uses and reopens it read-only afterwards. A focused layout-1
+run observed four preparations and eight opens. The MCP and telemetry checks
+also verify the recorded decisions. The candidate matrix fails if a command
+loses either end of that check. These changes do not retrofit the 0.5.2 tag
+or count a parent read as a report from a child.
+
 **Limits.** Step 2 of [the previous release's own suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite)
 still requires an inventory of what other children read. Only the mounted fixture
 workers report their internal reads. The hook sees launches through Python's

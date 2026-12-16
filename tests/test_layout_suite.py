@@ -18,6 +18,32 @@ from tests import test_previous_suite as sample
 SHA = "1" * 40
 
 
+def test_a_child_launch_without_the_prepared_file_and_reopen_is_not_layout_coverage() -> None:
+    names = matrix.SHARED_COMMANDS
+    assert len(names) == 4 and set(names) <= set(matrix.layout_hook.declared())
+    good = {
+        "children": 1,
+        "prepared": 1,
+        "outcome": "passed",
+        "opens": {"sqlite engine template": 2},
+    }
+    evidence = {"nodes": {name: dict(good) for name in names}}
+    matrix.check_command_stores(evidence)
+    changes: list[dict[str, Any]] = [
+        {"children": 0},
+        {"prepared": 0},
+        {"outcome": "skipped"},
+        {"opens": {"sqlite engine template": 1}},
+        {"opens": {"sqlite registry template": 2}},
+    ]
+    for name in names:
+        for change in changes:
+            broken = deepcopy(evidence)
+            broken["nodes"][name].update(change)
+            with pytest.raises(ValueError, match="command"):
+                matrix.check_command_stores(broken)
+
+
 def test_the_summary_reconciles_real_phases_and_rejects_failed_exits() -> None:
     reference = sample.session(collect=True)
     run = sample.on_the_template()
