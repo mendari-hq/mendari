@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Detached facts for the synthetic demo only. No production replay writer."""
+"""Use the actual decision attempt for the synthetic demo and arithmetic fixtures."""
 
 from __future__ import annotations
 
 import json
 
 from mendari import Agent
-from mendari.core import actions
 from mendari.core import replay_wire as wire
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
-from mendari.core.replay_capture import Basis, capture
+from mendari.core.replay_capture import from_attempt
 
 
 def projection(agent: Agent, result: DecisionResult, arithmetic: str | None = None) -> bytes:
@@ -35,15 +34,7 @@ def projection(agent: Agent, result: DecisionResult, arithmetic: str | None = No
     shadow = result.held_from is not None
     assert bool(inputs.hold) == shadow
     assert all(a.declared and not a.problems for a in result.actions or ())
-    checked = [
-        actions.Checked(
-            actions.Proposed(act.name, act.arguments, slot=act.slot),
-            m.actions[act.name],
-            act.reason if act.reason in actions.REFUSALS else None,
-        )
-        for act in result.actions or ()
-    ]
-    data = capture(agent, result, basis=Basis(shadow), checked=checked)
+    data = from_attempt(agent, result)
     if arithmetic is None:
         return data
     doc = json.loads(data)

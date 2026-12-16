@@ -167,8 +167,26 @@ callback provenance, missing facts and marker exclusion.
 
 The standalone reader compares each proposed member without authenticating it.
 The real stored bytes still report `legacy`. No one can reconstruct missing inputs
-from those rows. This trial checks the policy trace by reapplying the in-memory
-operands and comparing the entire rendered policy result. Enabling storage still
-requires the live capture boundary, source classification at the original reads,
-bounds and privacy checks on the complete write path, activation fencing and the
-upgrade and rollback evidence in [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).
+from those rows.
+
+### Source facts at the decision boundary
+
+The decision now carries a private, frozen [attempt](../../src/mendari/core/replay_basis.py)
+alongside the original policy operands. It records refusal counts, typed stop causes,
+quota, approval provenance, and each proposal's position, declared gate inputs, dispute
+flag and initial refusal. It retains no proposal names, arguments, identifiers, references
+or free-form reasons. Operator text identical to the database-busy fallback is still an
+operator hold. A callback reporting a recall in the words of a registry remains an unknown
+source. A callback's approval id alone cannot prove a stored override.
+
+A rebuild replaces the stop facts without changing earlier attempts. The test observer
+now intercepts only the call to `store.record`. The independent input inventory continues
+to observe the policy calls and compares their projected bytes with the decision's own.
+The demo and trial vectors use the real attempt. Python 3.11, 3.12 and 3.13, each at hash
+seeds 0 and 2, reproduced the committed corpus with no historical mismatch or policy
+change. Each reported two expected arithmetic differences and five legacy records.
+
+The projection runs on demand. There is no extra policy evaluation, database trip or
+change to the stored record on the serving path. Enabling persistence requires the
+writer transition, privacy checks and rollback evidence in
+[ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).

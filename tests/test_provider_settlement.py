@@ -356,7 +356,7 @@ def test_a_paid_call_is_recorded_once_under_the_final_stops(
             org=None, agent_id=None, agent_digest=None, reason="synthetic hold", set_by="t"
         )
 
-    def busy() -> None:
+    def busy(_sources: object) -> None:
         raise StoreBusy("connection")
 
     if stop == "approval":
