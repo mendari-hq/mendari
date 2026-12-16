@@ -325,7 +325,7 @@
     "open_assignment": {
       "status": "retained",
       "fields": ["written_assignments.id", "written_assignments.user_id"],
-      "scope": "A zero-day scheduled purge hid an encrypted draft and left both previously read assignments open. After reopening, the first grader could submit by assignment id. Subsequent close counted it and refused the other grader"
+      "scope": "A scheduled purge removed the encrypted draft. Both assignment ids and their grader links survived. The queue and round counts showed no open work. Reopening and closing refused new grades by either id"
     },
     "rejected_upload": {
       "status": "covered",
@@ -3155,7 +3155,7 @@
       "readers": "Assigned grader and grading coordinator",
       "lifetime": "history",
       "copies": ["audit_events.payload", "written_rounds.report", "@api", "@export"],
-      "unknowns": "Closing ends open assignments. A prior reader submitted a grade after body purge in the open round. Concurrent submissions are unmeasured",
+      "unknowns": "Purging a draft blocks new grades but retains assignment ids and grader links. Closing ends the historical rows. Expiry of these identifiers remains unmeasured",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history", "open_assignment"]},
         "org": {"sql": "TEXT", "check": "identity"},

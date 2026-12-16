@@ -221,6 +221,12 @@ A round keeps at most 2,000 texts, each with a context of at most 64 KiB (as JSO
 16 MiB of texts, contexts and ledger in all, as stored (sealed under `encrypt`): a larger round
 is refused when it is made, and a smaller `--sample` fits.
 
+If retention erases a draft while its round is open, its ungraded assignments
+leave the queue and count as withdrawn. An already open grading screen can
+no longer submit that draft. Grades recorded before erasure still count.
+Retrying a completed submission with the same idempotency key returns the
+original remaining count while the key and membership are valid.
+
 Graders hold the `labeller` role, and whoever administers the organization is never assigned.
 Each sampled text goes to one grader, and one in four also to a second (`--double`). The
 round's seed (`round create --seed`, 0 unless given) fixes the sample, the assignments and the

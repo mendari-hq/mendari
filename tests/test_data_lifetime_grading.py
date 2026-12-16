@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -167,7 +169,8 @@ def test_retained_open_assignment(db_target: str) -> None:
         rounds = WrittenStore(current)
         progress = rounds.progress(round_id, org=ORG_A)
         assert progress["erased"] == 1 and progress["state"] == "open"
-        assert progress["assignments"] == {"graded": 0, "open": 2, "withdrawn": 0}
+        assert progress["assignments"] == {"graded": 0, "open": 0, "withdrawn": 2}
+        assert rounds.rounds(ORG_A)[0]["open"] == 0
         for user in assigned:
             assert rounds.next_item(user, org=ORG_A) is None
         with current._db.snapshot() as db:
@@ -189,14 +192,18 @@ def test_retained_open_assignment(db_target: str) -> None:
         purged(store)
     with encrypted_store(db_target) as reopened:
         purged(reopened)
-        # A real submission from the previously shown assignment is still accepted.
-        first, other = assigned
-        _grade(reopened, assigned[first], first)
+        # Both ids and grader links remain as history. Even an old client with a displayed
+        # draft cannot submit after the body was removed, including before round close.
+        for user, assignment in assigned.items():
+            with pytest.raises(NoAssignment):
+                _grade(reopened, assignment, user)
+        purged(reopened)
         result = WrittenStore(reopened).close(round_id, by="operator", org=ORG_A)
-        assert (result["graded"], result["erased"]) == (1, 0)
-        assert result["report"]["graders"] == {first: 1}
-        with pytest.raises(NoAssignment):
-            _grade(reopened, assigned[other], other)
+        assert (result["graded"], result["erased"]) == (0, 0)
+        assert result["report"]["graders"] == {}
+        for user, assignment in assigned.items():
+            with pytest.raises(NoAssignment):
+                _grade(reopened, assignment, user)
         assert not inspect_store(db_target, reopened.phi, markers)
         assert reopened.verify(notes=True)["ok"]
 
@@ -236,3 +243,43 @@ def test_unreadable_grade_history_cannot_pass_after_close(db_target: str, change
         with pytest.raises(ValueError, match=rf"unreadable.*{field}") as problem:
             inspect_store(db_target, store.phi, {"draft": DRAFT})
         assert DRAFT not in str(problem.value)
+
+
+def test_only_a_grade_that_wins_the_race_with_purge_is_committed(db_target: str) -> None:
+    """Independent connections start together. The committed event order decides the result."""
+    with encrypted_store(db_target) as store, encrypted_store(db_target) as other:
+        round_id, _, assigned = _assign(store)
+        first, second = assigned
+        ready = Barrier(2, timeout=10)
+
+        def submitting() -> bool:
+            ready.wait()
+            try:
+                _grade(store, assigned[first], first)
+            except NoAssignment:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            submitted = executor.submit(submitting)
+            ready.wait()
+            assert other.purge_written(0) == 1
+            committed = submitted.result(timeout=10)
+
+        with store._db.snapshot() as db:
+            events = db.all(
+                "SELECT event FROM audit_events WHERE decision_id = ? AND "
+                "event IN ('written.erased', 'written.graded') ORDER BY seq",
+                (f"written:{round_id}",),
+            )
+        expected = ["written.graded", "written.erased"] if committed else ["written.erased"]
+        assert [e["event"] for e in events] == expected
+        with pytest.raises(NoAssignment):
+            _grade(other, assigned[second], second)
+        assert WrittenStore(store).progress(round_id, org=ORG_A)["assignments"] == {
+            "graded": int(committed),
+            "open": 0,
+            "withdrawn": 2 - int(committed),
+        }
+        assert not inspect_store(db_target, store.phi, {"draft": DRAFT})
+        assert store.verify(notes=True)["ok"]

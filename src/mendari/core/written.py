@@ -890,11 +890,15 @@ class WrittenStore:
 
     def progress(self, round_id: str, *, org: str | None = None) -> dict[str, Any]:
         """A round's labelling so far: its state, its items (and how many texts are erased), its
-        assignments by state, and each grader's by user id. Counts only: no grade, and never
-        which items have two graders."""
-        with self.store._db.session(exclusive=False) as db:
+        assignments by state, and each grader's by user id. An ungraded assignment whose
+        draft was erased is withdrawn from grading even if the round is still open. Counts
+        only: no grade, and never which items have two graders."""
+        with self.store._db.snapshot() as db:
             found = self._round(db, round_id, org)
-            items = db.all("SELECT id, body FROM written_items WHERE round_id = ?", (round_id,))
+            items = db.all(
+                "SELECT id, body IS NOT NULL AS kept FROM written_items WHERE round_id = ?",
+                (round_id,),
+            )
             rows = db.all(
                 "SELECT item_id, user_id, ended_at, grades FROM written_assignments "
                 "WHERE round_id = ?",
@@ -902,12 +906,13 @@ class WrittenStore:
             )
         graders: dict[str, dict[str, int]] = {}
         graded_items: Counter[str] = Counter()
+        kept = {item["id"] for item in items if item["kept"]}
         for row in rows:
             own = graders.setdefault(str(row["user_id"]), {"graded": 0, "open": 0, "withdrawn": 0})
             if row["grades"] is not None:
                 own["graded"] += 1
                 graded_items[str(row["item_id"])] += 1
-            elif row["ended_at"] is None:
+            elif row["ended_at"] is None and row["item_id"] in kept:
                 own["open"] += 1
             else:
                 own["withdrawn"] += 1
@@ -916,7 +921,7 @@ class WrittenStore:
             "state": str(found["state"]),
             "note": CLOSING_NOTE if found["state"] == CLOSING else None,
             "items": len(items),
-            "erased": sum(1 for item in items if item["body"] is None),
+            "erased": len(items) - len(kept),
             "items_graded": len(graded_items),
             "assignments": {
                 state: sum(own[state] for own in graders.values())
@@ -949,8 +954,9 @@ class WrittenStore:
                 "(SELECT count(*) FROM written_items i WHERE i.round_id = r.id) AS items, "
                 "(SELECT count(*) FROM written_assignments a WHERE a.round_id = r.id "
                 "AND a.grades IS NOT NULL) AS graded, "
-                "(SELECT count(*) FROM written_assignments a WHERE a.round_id = r.id "
-                "AND a.grades IS NULL AND a.ended_at IS NULL) AS waiting "
+                "(SELECT count(*) FROM written_assignments a JOIN written_items i "
+                "ON i.id = a.item_id AND i.round_id = a.round_id WHERE a.round_id = r.id "
+                "AND a.grades IS NULL AND a.ended_at IS NULL AND i.body IS NOT NULL) AS waiting "
                 "FROM written_rounds r"
                 + (f" WHERE {' AND '.join(where)}" if where else "")
                 + " ORDER BY r.created_at, r.id",
@@ -1062,12 +1068,12 @@ class WrittenStore:
     ) -> dict[str, Any]:
         """A grader's grades of one assignment, for `org`, the organization they act for. Refused
         with one message (`NoAssignment`) whether the assignment is unknown, another grader's,
-        another organization's, closed (graded, or withdrawn), in a round no longer open, or on
-        a membership no longer in force as a labeller's; then every criterion must be graded
-        with one of its levels (a `LabelError` names the criterion, never the value). One
-        submission per assignment, never changed: the levels are kept with a 32-byte salt, and
-        `written.graded` is chained with their commitment. The answer is how many of the
-        grader's items still wait, never how the grade compares."""
+        another organization's, closed (graded or withdrawn), missing its draft, in a round
+        no longer open, or on a membership no longer in force as a labeller's. Every criterion
+        must be graded with one of its levels. A `LabelError` names the criterion, never the
+        value. The one submission per assignment is kept with a 32-byte salt and its commitment
+        is chained in `written.graded`. The answer gives the count of items still waiting for
+        the grader."""
         if not (
             _is_uuid(assignment_id)
             and isinstance(user_id, str)
@@ -1110,6 +1116,9 @@ class WrittenStore:
                 or row["org"] != org
                 or row["ended_at"] is not None
                 or row["grades"] is not None
+                # A previously displayed draft may have been purged while this round stayed
+                # open. Check its presence inside the same exclusive session as the grade.
+                or not row["kept"]
                 or row["state"] != OPEN
             ):
                 raise NoAssignment(NO_ASSIGNMENT)
@@ -1140,7 +1149,7 @@ class WrittenStore:
             (event,) = self.store._append_many(
                 db, "written.graded", [(f"written:{round_id}", chained)]
             )
-            remaining = int(waiting[0]["n"]) - int(bool(row["kept"]))
+            remaining = int(waiting[0]["n"]) - 1
             if claim is not None:
                 # The sole response field is a count at this instant. It cannot be
                 # inferred from a later assignment queue. Its lifetime is the key's.
