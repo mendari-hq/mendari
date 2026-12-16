@@ -41,7 +41,7 @@ from operator import itemgetter
 from typing import Any, Protocol
 
 from mendari.core import upload_lease
-from mendari.core.audit import AuditStore
+from mendari.core.audit import UNRESOLVED_AFTER, AuditStore, unresolved_actions
 from mendari.core.db import APPLICATION_NAME, Backend, db_now
 from mendari.core.idempotency import IdempotencyKeys
 from mendari.errors import MendariError
@@ -170,8 +170,6 @@ def _history(group: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _effects(db: Any, now: datetime, *, cutover: bool) -> list[dict[str, Any]]:
-    from mendari.core.audit._review import UNRESOLVED_AFTER, unresolved_actions
-
     before = None if cutover else (now - UNRESOLVED_AFTER).isoformat()
     listed: dict[str, dict[str, Any]] = {}
     for (org, decision), group in groupby(_action_events(db), itemgetter("org", "decision_id")):

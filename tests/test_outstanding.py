@@ -27,8 +27,7 @@ from mendari import Decision
 from mendari.cli import main
 from mendari.core import clock, failpoints, outstanding, upload_lease
 from mendari.core.agent_store import AgentStore
-from mendari.core.audit import AuditStore
-from mendari.core.audit._review import UNRESOLVED_AFTER
+from mendari.core.audit import UNRESOLVED_AFTER, UNRESOLVED_READ, AuditStore
 from mendari.core.idempotency import IdempotencyKeys, KeyScope
 from mendari.errors import MendariError, StoreBusy
 from mendari.hub.registry import RegistryStore
@@ -170,7 +169,6 @@ def started(client: TestClient, decided: dict[str, Any]) -> str:
 def test_operator_scan_cannot_lose_a_start_beyond_the_dashboard_window(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], clock_override: Callable[..., None]
 ) -> None:
-    from mendari.core.audit._review import UNRESOLVED_READ
     from tests import test_effect_receipts as effects
 
     target = str(tmp_path / "older-effect.db")
