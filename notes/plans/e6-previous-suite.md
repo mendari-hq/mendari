@@ -90,8 +90,18 @@ credentials and pin-writing controls. The operator provides network isolation.
   Separately, the controller retains the local execnet process handle and
   reads its exit code after pytest finishes. The driver records the controller
   process exit. Every command and process must report a successful exit.
-  The collector gives its local xdist workers 60 seconds to shut down once the
-  tests have ended. In a controlled run with 12 seconds of interpreter cleanup,
+  The controller waits for the workers' command channels to close before xdist
+  terminates the gateways. All workers share one 60-second deadline for this
+  phase. In a seven-second cleanup trial, starting gateway shutdown as soon
+  as xdist announced the final test result interrupted the command after
+  five seconds. The worker's OS exit was zero but its command return was
+  missing. Waiting for command completion first produced all three zero
+  statuses. A timeout or channel error still fails validation. The candidate
+  CI log names each expected worker and its session, command, process and
+  initial status without printing test data or exception messages.
+
+  The collector separately gives its local processes 60 seconds to exit
+  after gateway shutdown. In a controlled run with 12 seconds of interpreter cleanup,
   xdist's default 10 seconds caused execnet to kill the worker after pytest
   returned zero. The longer grace let that worker exit normally. This does not
   change test deadlines, the outer four-hour limit or the required exit status.

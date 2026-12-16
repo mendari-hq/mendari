@@ -327,7 +327,36 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
     return env
 
 
+def worker_status(session: Document, workers: int) -> str:
+    """Expose only expected worker labels and numeric statuses in ephemeral CI logs."""
+
+    def status(section: str, name: str) -> str:
+        records = session.get(section)
+        if not isinstance(records, dict) or name not in records:
+            return "missing"
+        code = records[name]
+        if section == "workers":
+            code = code.get("exitstatus") if isinstance(code, dict) else None
+        return str(code) if type(code) is int else "invalid"
+
+    errors = session.get("worker_channel_errors", [])
+    lines = []
+    for index in range(workers):
+        name = f"gw{index}"
+        channel_error = str(name in errors) if isinstance(errors, list) else "invalid"
+        lines.append(
+            f"{name} session={status('final_sessions', name)} "
+            f"command={status('worker_returncodes', name)} "
+            f"process={status('worker_process_returncodes', name)} "
+            f"witness={status('workers', name)} "
+            f"channel_error={channel_error}"
+        )
+    return "\n".join(lines)
+
+
 def _check_session(session: Document) -> None:
+    if session.get("worker_channel_errors", []) != []:
+        raise ValueError("predecessor worker channel did not finish cleanly")
     if any(
         type(session.get(key)) is not int or session[key] != 0
         for key in ("exitstatus", "controller_returncode", "controller_command")
@@ -570,6 +599,8 @@ def observe_session(
         data["controller_command"] = returns.pop("controller", None)
         data["worker_returncodes"] = returns
         _write(out, data)
+        if show_output and workers:
+            print(worker_status(data, workers), flush=True)
         _check_session(data)
         if set(returns) != {f"gw{i}" for i in range(workers)}:
             raise ValueError("unexpected final predecessor worker set")

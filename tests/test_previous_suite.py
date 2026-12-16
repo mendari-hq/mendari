@@ -508,6 +508,57 @@ def test_postgres_is_explicit_local_test_only_and_never_in_the_evidence(
     assert suite.environment(tmp_path, tmp_path, postgres=True)[name] == local
 
 
+def test_worker_commands_share_a_deadline_before_xdist_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = observe.Observer()
+    controller.source = SOURCE
+    seen: list[float] = []
+    ticks = iter([100.0, 100.0, 123.0, 163.0])
+    monkeypatch.setattr(observe, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+
+    def wait(*, timeout: float) -> None:
+        seen.append(timeout)
+        if len(seen) == 2:
+            raise TimeoutError("private data")
+
+    controller.channels = {f"gw{i}": SimpleNamespace(waitclose=wait) for i in range(3)}
+    controller.pytest_wait_for_worker_commands()
+    assert seen == [60.0, 37.0, 0.0]
+    observed = session(distributed=True)
+    observed["worker_channel_errors"] = controller.report()["worker_channel_errors"]
+    assert observed["worker_channel_errors"] == ["gw1"]
+    diagnostics = suite.worker_status(observed, 2).splitlines()
+    assert diagnostics[0].endswith("channel_error=False")
+    assert diagnostics[1].endswith("channel_error=True")
+    with pytest.raises(ValueError, match="channel") as error:
+        suite._check_session(observed)
+    assert "private" not in str(error.value)
+
+
+def test_worker_exit_diagnostics_show_missing_and_killed_workers_without_raw_values() -> None:
+    run = session(distributed=True)
+    run["worker_process_returncodes"]["gw1"] = -9
+    run["worker_returncodes"]["gw0"] = "private result"
+    del run["final_sessions"]["gw1"]
+    run["workers"]["private name"] = {"exitstatus": 0}
+    message = suite.worker_status(run, 2)
+    assert "gw0 session=0 command=invalid process=0" in message
+    assert "gw1 session=missing command=0 process=-9" in message
+    assert "private" not in message
+    with pytest.raises(ValueError):
+        suite._check_session(run)
+
+
+def test_malformed_worker_status_cannot_mask_the_validation_failure() -> None:
+    run = session(distributed=True)
+    run["worker_channel_errors"] = None
+    run["workers"]["gw0"] = 0
+    assert "witness=invalid channel_error=invalid" in suite.worker_status(run, 2)
+    with pytest.raises(ValueError, match="channel"):
+        suite._check_session(run)
+
+
 def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
 ) -> None:
@@ -515,7 +566,12 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     monkeypatch.setattr(observe, "source", lambda config: SOURCE)
     worker, controller = observe.Observer(), observe.Observer()
     remote: Any = SimpleNamespace(
-        config=SimpleNamespace(workerinput={"workerid": "gw0"}, workeroutput={}), exitstatus=0
+        config=SimpleNamespace(
+            workerinput={"workerid": "gw0"},
+            workeroutput={},
+            channel=SimpleNamespace(waitclose=lambda **kwargs: None),
+        ),
+        exitstatus=0,
     )
     local: Any = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
     worker.pytest_sessionstart(remote)
@@ -590,6 +646,12 @@ def test_final_command_status_includes_late_session_finish_failures(
         "def pytest_configure_node(node):\n"
         "    from pathlib import Path\n"
         "    Path('exit-grace').write_text(str(node.nodemanager.EXIT_TIMEOUT))\n"
+        "    close = node.gateway.exit\n"
+        "    def exit_gateway():\n"
+        "        marker = Path(observer.__file__).with_name('return-gw0.json')\n"
+        "        Path('command-before-exit').write_text(str(marker.is_file()))\n"
+        "        return close()\n"
+        "    node.gateway.exit = exit_gateway\n"
         "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
         "def pytest_sessionfinish(session):\n"
         "    yield\n"
@@ -626,6 +688,7 @@ def test_final_command_status_includes_late_session_finish_failures(
     if late == "neither":
         suite._run(root, output, 1, postgres=False)
         assert (root / "exit-grace").read_text() == "60"
+        assert (root / "command-before-exit").read_text() == "True"
     else:
         with pytest.raises(ValueError):
             suite._run(root, output, 1, postgres=False)
