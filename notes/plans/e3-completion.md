@@ -2024,6 +2024,40 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   untracked `.claude/worktrees/`); the ratchet held. The bench's baseline is not rewritten:
   the machine was never under 2 for a run (3.2 to 19 through the afternoon).
 
+### End of the offered load (2026-12-16 UTC)
+
+The [failed install run](https://github.com/mendari-hq/mendari/actions/runs/49727452454/job/153185471493)
+on `75309b44` sent 268.2 decisions/s for 60 seconds. All 4,588 successes
+were recorded. Of 11,504 refusals with retry advice, 12 took over 100 ms.
+The limit allowed 11. Eleven late replies clustered around a 154.1 ms loop
+stall at 16.98 s. The slowest took 130.2 ms, including 129.4 ms before the
+application saw the request. The loop had 23.6 ms of CPU and 2 ms waiting
+for CPU across that tick, with no measured collector pause. Its cause is
+still open. The report now includes the whole process's CPU for the worst
+ticks. Other threads can use CPU concurrently. The figure alone cannot
+establish what blocked the event loop.
+
+One late refusal was in the last second. The final loop tick was late by
+78.9, 102.3 and 60.9 ms in three successive CI runs of the same service code.
+Each idle caller closed its socket as soon as it saw the end of the schedule
+while others still timed responses. The [regression tests](../../tests/test_load_job.py)
+reproduce this ordering. Client processes now keep idle sockets until all
+callers in that stream have read their final responses. Transport failures
+still close their own connections immediately. A failed drain fails the run.
+No arrival, latency, retry, connection or isolation threshold changed.
+
+A local comparison on a shared Mac at the same offer, using disposable
+Postgres 16.16, showed a 76.3 ms late tick at the end. Delaying the report
+request by 750 ms left a 53.8 ms late tick at the original boundary.
+Delaying only client teardown by 750 ms in a separate trial removed that
+late tick. The implementation waits on completion and adds no fixed delay.
+Two runs with that change each answered all 16,092 calls in the measured
+window. They returned 9,649 and 9,680 refusals respectively, with none late.
+Both verified the chain and all successful decisions. In each run the separate
+tenant p99 check still exceeded its 20% margin. These trials show a source of
+interference at the boundary. They cannot explain the mid-run stall or
+establish a service latency guarantee.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch

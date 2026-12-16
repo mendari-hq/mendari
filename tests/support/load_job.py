@@ -671,9 +671,19 @@ class _Stream:
         self._due: queue.Queue[tuple[float, int] | None] = queue.Queue()
         self._guard = threading.Lock()
 
-    def run(self, schedule: Schedule, ends: float, workers: int) -> list[Answer]:
+    def run(
+        self,
+        schedule: Schedule,
+        ends: float,
+        workers: int,
+        drained: threading.Barrier | None = None,
+    ) -> list[Answer]:
+        # Do not send a burst of connection closes to the server while another caller
+        # is timing its last response. Keep each idle socket until this entire stream,
+        # including its other client processes, has finished reading its replies.
+        idle: list[http.client.HTTPConnection] = []
         callers = [
-            threading.Thread(target=self._caller, args=(index,), daemon=True)
+            threading.Thread(target=self._caller, args=(index, idle), daemon=True)
             for index in range(workers)
         ]
         for caller in callers:
@@ -685,11 +695,19 @@ class _Stream:
             self._due.put((due, index))
         for _ in callers:
             self._due.put(None)
-        for caller in callers:
-            caller.join(90)
-        return self.answers
+        try:
+            for caller in callers:
+                caller.join(90)
+                if caller.is_alive():
+                    raise RuntimeError("a load caller did not finish")
+            if drained is not None:
+                drained.wait()
+            return self.answers
+        finally:
+            for connection in idle:
+                connection.close()
 
-    def _caller(self, index: int) -> None:
+    def _caller(self, index: int, idle: list[http.client.HTTPConnection] | None = None) -> None:
         metered = self.diagnostics is not None or (self.trial is not None and self.trial.observe)
         routing = self.trial.routing if self.trial else self.diagnostics
         if routing:
@@ -782,8 +800,12 @@ class _Stream:
                 )
             with self._guard:
                 self.answers.append(answer)
-        for connection in connections.values():
-            connection.close()
+        if idle is None:
+            for connection in connections.values():
+                connection.close()
+        else:
+            with self._guard:
+                idle.extend(connections.values())
 
 
 def _offer(
@@ -799,13 +821,14 @@ def _offer(
     diagnostics: str | None = None,
     trial: Trial | None = None,
     client: int = 0,
+    drained: threading.Barrier | None = None,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
     stream = _Stream(ports, key, org, body, strangers, diagnostics, trial, client)
     watch = Watch()
     if diagnostics is None and trial is None:  # a trial times its own requests
         watch.collector().on_thread()
-    answers = stream.run(schedule, ends, workers)
+    answers = stream.run(schedule, ends, workers, drained)
     watch.stop()
     out.send(([astuple(answer) for answer in answers], watch.take()))
     out.close()
@@ -846,6 +869,8 @@ class Offer:
         self._running: list[tuple[multiprocessing.process.BaseProcess, Connection]] = []
         body = bench._routine_message()
         share = [(starts, rate / processes) for starts, rate in schedule]
+        # The parent must keep the shared barrier alive while spawned clients attach.
+        self._drained = context.Barrier(processes, timeout=90) if processes > 1 else None
         for index in range(processes):
             shifted = interleaved(share, index, processes)
             ours, theirs = context.Pipe(duplex=False)
@@ -864,6 +889,7 @@ class Offer:
                     diagnostics,
                     trial,
                     index,
+                    self._drained,
                 ),
                 daemon=True,
             )

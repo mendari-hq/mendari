@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -441,6 +442,74 @@ def test_a_stream_keys_every_other_decision_and_strangers_sign_in_as_nobody() ->
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("mode", ["callers", "clients", "broken"])
+def test_idle_callers_keep_their_connections_until_the_last_full_read(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Both requests start. The quick caller retires before the slow one's body arrives."""
+    ready = threading.Barrier(2, timeout=10)
+    callers: dict[int, threading.Thread] = {}
+    order: list[tuple[str, int]] = []
+
+    class Connection:
+        status = 200
+
+        def __init__(self, host: str, port: int, timeout: int):
+            self.port = port
+            callers[port] = threading.current_thread()
+
+        def request(self, *args: Any, **kwargs: Any) -> None:
+            ready.wait()
+
+        def getresponse(self) -> Connection:
+            return self
+
+        def read(self) -> bytes:
+            if self.port == 11:
+                callers[10].join(10)
+                assert not callers[10].is_alive()
+            order.append(("read", self.port))
+            return b'{"id":"done"}'
+
+        def getheader(self, name: str) -> None:
+            return None
+
+        def close(self) -> None:
+            order.append(("close", self.port))
+
+    monkeypatch.setattr(load_job.http.client, "HTTPConnection", Connection)
+    schedule = [(0.0, 1.0)]
+    drained = threading.Barrier(2, action=lambda: order.append(("drain", 0)), timeout=10)
+    if mode == "clients":
+        # One caller in each client. Both clients must reach the shared barrier before
+        # either may close its connections.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [
+                pool.submit(
+                    load_job._Stream([port], "synthetic", "org", b"{}").run,
+                    schedule,
+                    1.0,
+                    1,
+                    drained,
+                )
+                for port in (10, 11)
+            ]
+            answers = [a for task in tasks for a in task.result()]
+        assert order.pop(2) == ("drain", 0)
+    else:
+        stream = load_job._Stream([10, 11], "synthetic", "org", b"{}")
+        if mode == "broken":
+            drained.abort()
+            with pytest.raises(threading.BrokenBarrierError):
+                stream.run(schedule, 2.0, 2, drained)
+            answers = stream.answers
+        else:
+            answers = stream.run(schedule, 2.0, 2)
+    assert len(answers) == 2 and all(a.status == 200 for a in answers)
+    assert order[:2] == [("read", 10), ("read", 11)]
+    assert sorted(order[2:]) == [("close", 10), ("close", 11)]
 
 
 def test_each_client_process_interleaves_and_a_pause_ends_its_segment() -> None:

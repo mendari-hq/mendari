@@ -9,8 +9,9 @@ process and the driver, which is otherwise idle (on a thread). A watch records
 - each time its tick woke later than `LATE_S` after it was due, with what the ticking thread had
   of it: the CPU, and on Linux the wait for one (`/proc/thread-self/schedstat`: the runner gave
   the thread no CPU). Both are counted from before the tick slept, `TICK_S` before it was due.
-  The rest of that span is neither: the thread slept its tick, or waited for the interpreter's
-  lock (or in a system call);
+  The thread can also sleep, wait for the interpreter's lock or block in a system call.
+  Record total process CPU over the same span to distinguish work by other threads
+  from an idle process. Parallel threads can use more CPU than elapsed time.
 - each pause of the garbage collector of `PAUSE_S` or more, which holds that lock from its start
   to its end, so that no thread of the process runs Python meanwhile, with the CPU it took.
 
@@ -85,22 +86,23 @@ class Watch:
         if now - began >= PAUSE_S:
             self.pauses.append((began, now, info["generation"], time.thread_time() - cpu))
 
-    def _had(self) -> tuple[float, int | None]:
-        return time.thread_time(), _runqueue_ns()
+    def _had(self) -> tuple[float, float, int | None]:
+        return time.thread_time(), time.process_time(), _runqueue_ns()
 
-    def _woke(self, due: float, before: tuple[float, int | None]) -> None:
+    def _woke(self, due: float, before: tuple[float, float, int | None]) -> None:
         now = time.perf_counter()
         if now - due < LATE_S:
             return
-        cpu, queued = self._had()
+        cpu, process, queued = self._had()
         self.late.append(
             {
                 "due": due,
                 "woke": now,
                 "cpu_ms": (cpu - before[0]) * 1000,
+                "process_cpu_ms": (process - before[1]) * 1000,
                 "runqueue_ms": None
-                if queued is None or before[1] is None
-                else (queued - before[1]) / 1e6,
+                if queued is None or before[2] is None
+                else (queued - before[2]) / 1e6,
             }
         )
 
@@ -251,6 +253,9 @@ def summary(watched: Sequence[Watched], began: float, ends: float) -> dict[str, 
                 "at_s": round(each["due"] - began, 2),
                 "ms": _ms(each["woke"] - each["due"]),
                 "cpu_ms": round(each["cpu_ms"], 1),
+                "process_cpu_ms": None
+                if each.get("process_cpu_ms") is None
+                else round(each["process_cpu_ms"], 1),
                 "runqueue_ms": None
                 if each["runqueue_ms"] is None
                 else round(each["runqueue_ms"], 1),
