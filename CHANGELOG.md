@@ -17,6 +17,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   expired and consumed multipart uploads on quiet sites. Active transfers
   and the original retry receipts keep their existing lifetimes.
 
+- **Idle sites.** The same retention run now removes expired sign-in,
+  launch and one-time claim rows and expired machine tokens, even when
+  nobody signs in or requests another token. Each keeps its own expiry.
+
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already
   opened the draft can no longer submit a new grade. Previously submitted

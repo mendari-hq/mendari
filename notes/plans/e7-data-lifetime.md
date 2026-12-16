@@ -151,42 +151,41 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**39 named observations reach 115 distinct fields in 35 tables.** The
-remaining 477 fields have inventory rules and no direct lifetime observation
+**39 named observations reach 116 distinct fields in 35 tables.** The
+remaining 476 fields have inventory rules and no direct lifetime observation
 here. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
 field. Repeated reads, multiple markers, negative controls and different
 storage modes do not multiply the operation count.
 
-| Disposition | Original observations | Current observations | Original links | Current links | Original distinct fields | Current distinct fields |
+| Disposition | 0.5.2 observations | Current observations | 0.5.2 links | Current links | 0.5.2 distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 6 | 14 | 16 | 44 | 12 | 30 |
-| Retained | 6 | 24 | 12 | 118 | 11 | 96 |
+| Covered | 13 | 16 | 35 | 53 | 27 | 31 |
+| Retained | 24 | 22 | 118 | 112 | 96 | 90 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 13 | 39 | 29 | 163 | 21 | 115 |
+| Total, fields counted once | 38 | 39 | 154 | 166 | 112 | 116 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 19 fields have covered observations alone, 85 have
-retained observations alone, ten have both and `decisions.record` has all
-three. The ten are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
-`memberships.pending_email`, the token's digest, client, scope and expiry in
-`oauth_tokens`, and `data` and `kind` in `smart_sessions`. No status applies to every use
+In the current union 26 fields have covered observations alone, 85 have
+retained observations alone, four have both and `decisions.record` has all
+three. The four are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`
+and `memberships.pending_email`. No status applies to every use
 of a field. The count excludes incidental reads and values first created
 by cleanup, such as the registry deletion reason.
 
-| Field check | Catalog | Original reach | Current reach | No direct witness |
+| Field check | Catalog | 0.5.2 reach | Current reach | No direct witness |
 | --- | ---: | ---: | ---: | ---: |
-| Inspect content | 91 | 14 | 39 | 52 |
-| Restrict identity | 126 | 2 | 24 | 102 |
-| Check scalars | 292 | 3 | 44 | 248 |
-| Check numbers | 83 | 2 | 8 | 75 |
+| Inspect content | 91 | 39 | 39 | 52 |
+| Restrict identity | 126 | 22 | 24 | 102 |
+| Check scalars | 292 | 43 | 44 | 248 |
+| Check numbers | 83 | 8 | 9 | 74 |
 
-Original reach was 14 engine-only fields, four registry-only and three
-shared across 15 tables. Current reach is 102 engine-only, ten registry-only
-and the same three shared fields. The first 26 observation definitions
-and the path and writer pins are unchanged.
+Version 0.5.2 reached 99 engine-only fields, ten registry-only and three
+shared. The current checks reach 103 engine-only fields with the same
+registry and shared counts. The new upload observation adds three fields,
+the idle session check adds expiry and three earlier observations changed.
 
 ### Original observations
 
@@ -271,9 +270,9 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | removed_membership | retained | Removal ended access. The bound row kept the person's id. The pending one kept the address it was made for, with nobody ever having signed in. |
 | api_keys | retained | A revoked and an expired key kept their label, digest and scope, and each label is in an event for good. The secret was on no row. |
 | access_tokens | covered | Revoking a client deleted its tokens. The next issuance deleted the expired ones, equality included. |
-| expired_token | retained | With no later issuance an expired token was refused and its row stayed, 30 days on and through a scheduled purge. |
+| expired_token | covered | With no later issuance the scheduled purge removed the expired token at equality and after 30 days. A later token remained usable after reopening. |
 | sessions | covered | Logout, a one-time take and ending every session deleted the five kinds that hold data. The two kinds of used claim kept a digest alone, outlived every logout and went at the first sweep at or after expiry. |
-| idle_sessions | retained | With no later sign-in or claim, all seven kinds stayed 400 days past expiry. Readers were refused, and the cookie still opened the sealed bodies. |
+| idle_sessions | covered | All seven kinds survived a purge one second before expiry and disappeared at equality or after 400 days without another sign-in or claim. A current user and claim survived reopening. |
 | alerts | retained | A delivered and a failed alert kept the whole body sent, 400 days on. Success cleared the last failure's code. The recipient's answer and the address were never stored. |
 | rotation_settings | retained | Two rotations left a setting for each retired key, named by its id, and the current target. The text's first seal was on no row. |
 
@@ -367,8 +366,8 @@ included) passed against PostgreSQL 16 and SQLite in 190 seconds. Without a Post
 
 Select `-k 'retained or unsupported'` on the first pytest command to reproduce
 only the named survivor and refusal trials. Reopens use the same process.
-To recount both manifests with the same interpreter and environment, run
-the following from a checkout with the local integration commit.
+To recount the latest published manifest and this checkout with the same
+interpreter and environment, run the following with the release tag present.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" "${PYTHON:-.venv/bin/python}" - <<'PY'
@@ -376,10 +375,13 @@ from collections import Counter
 from subprocess import check_output
 from tests.support import data_lifetime as lifetime
 
-base = lifetime.parse(check_output(["git", "show", "fd1c3ea2:tests/contracts/data_lifetime.json"]))
+base = lifetime.parse(check_output(["git", "show", "v0.5.2:tests/contracts/data_lifetime.json"]))
 current = lifetime.read()
-assert all(current["observations"][k] == v for k, v in base["observations"].items())
-for snapshot, data in (("fd1c3ea2", base), ("current", current)):
+assert set(current["observations"]) - set(base["observations"]) == {"expired_upload"}
+assert {k for k, v in base["observations"].items() if current["observations"][k] != v} == {
+    "open_assignment", "expired_token", "idle_sessions"
+}
+for snapshot, data in (("v0.5.2", base), ("current", current)):
     rules = lifetime.checked(data)
     seen = {k: r for k, r in rules.items() if r.evidence}
     print(snapshot, len(rules), "fields,", len(seen), "observed,", len(rules) - len(seen), "open")

@@ -540,6 +540,15 @@ it). Decisions, reviews and the chain itself stay, and `mendari audit verify` st
 `--days 0 --yes` deletes and erases everything kept; no setting can ask for that, so a typo in a
 scheduled job never does.
 
+Both the command and the schedule also remove expired sign-in and launch
+state, one-time claim digests and OAuth access token rows. They use each
+row's own expiry in seconds, including equality at the start of the run.
+Changing the input retention period leaves those expiries alone. Cleanup
+runs in batches of 100 outside the audit lock, including on an idle site.
+The input and note counts in `retention.purged` exclude these temporary rows.
+An interrupted cleanup can be retried. This does not remove copies in
+backups or on a client.
+
 **Checkpoints.** Schedule `mendari audit checkpoint --db "$DATABASE_URL"` daily too, after the
 purge (the `deploy/` templates do). It verifies the chain from its last checkpoint (the whole of
 it, the first time) and, when it holds, records the head as the next checkpoint, one row outside

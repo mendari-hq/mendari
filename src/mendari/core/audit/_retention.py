@@ -13,7 +13,13 @@ from mendari.core import clock, idempotency
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
 from mendari.core.audit._replay import _Replays
-from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
+from mendari.core.audit._schema import (
+    ERASE_REASONS,
+    PURGE_BATCH,
+    RETENTION_CHAIN,
+    SESSION_PURGE_BATCH,
+    SYSTEM_ID,
+)
 from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
@@ -213,6 +219,7 @@ class _Retention(_Replays):
         notes = self.purge_notes(older_than_days, _at=at)
         written = self.purge_written(older_than_days, _at=at)
         keys = self.purge_keys()
+        self._purge_expired_access(int(at.timestamp()))
         summary = {
             "retention_days": older_than_days,
             "inputs": inputs,
@@ -226,6 +233,37 @@ class _Retention(_Replays):
         with self._db.session(exclusive=True, reads=[]) as db:  # its event, its one write
             self._append(db, RETENTION_CHAIN, "retention.purged", summary)
         return summary
+
+    def _purge_expired_access(self, now: int) -> None:
+        """Sweep even if nobody signs in or issues another token.
+
+        Both tables use epoch seconds and their own expiry index. Keep one cutoff for
+        the run. Recheck it on the row being deleted in case its expiry was extended
+        after the batch was selected. Each statement commits outside the audit lock.
+        Only a constant comes back, with no session or token data in the audit event.
+        """
+        # Keep both writes explicit so the recovery inventory can follow each table.
+        bounds = (now, now, SESSION_PURGE_BATCH)
+        while True:
+            with self._db.session(exclusive=False) as db:
+                removed = db.all(
+                    "DELETE FROM smart_sessions WHERE expires_at <= ? AND key_sha256 IN "
+                    "(SELECT key_sha256 FROM smart_sessions WHERE expires_at <= ? "
+                    "ORDER BY expires_at LIMIT ?) RETURNING 1 AS removed",
+                    bounds,
+                )
+            if len(removed) < SESSION_PURGE_BATCH:
+                break
+        while True:
+            with self._db.session(exclusive=False) as db:
+                removed = db.all(
+                    "DELETE FROM oauth_tokens WHERE expires_at <= ? AND token_sha256 IN "
+                    "(SELECT token_sha256 FROM oauth_tokens WHERE expires_at <= ? "
+                    "ORDER BY expires_at LIMIT ?) RETURNING 1 AS removed",
+                    bounds,
+                )
+            if len(removed) < SESSION_PURGE_BATCH:
+                break
 
     def purge_keys(self) -> int:
         """Delete the idempotency keys past their day (ADR-0037, section 2, point 8), in batches

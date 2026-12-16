@@ -13,9 +13,10 @@ import httpx
 import pytest
 
 from mendari import Agent, AuditStore, Decision, alerts
-from mendari.core import clock
-from mendari.core.audit._schema import KEYS_CHAIN
+from mendari.core import clock, failpoints
+from mendari.core.audit._schema import KEYS_CHAIN, SESSION_PURGE_BATCH
 from mendari.core.audit._sessions import _session_key
+from mendari.core.db import Insert
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.errors import InvitationRefused
 from tests.conftest import INPUT_HASH_KEY, PHI_KEY, encrypted_store, message
@@ -250,33 +251,39 @@ def test_covered_access_tokens(db_target: str, moment: Callable[[timedelta], Non
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_expired_token(db_target: str, moment: Callable[[timedelta], None]) -> None:
-    """With no later issuance, an expired token is refused and its row stays."""
-
-    def stays(current: AuditStore) -> None:
-        assert current.access_token(secret) is None
-        assert _rows(
-            current, "SELECT token_sha256, client_id, scope, expires_at FROM oauth_tokens"
-        ) == [
-            {
-                "token_sha256": _sha(secret),
-                "client_id": client,
-                "scope": "system/Task.rs",
-                "expires_at": until,
-            }
-        ]
-        assert not inspect_store(db_target, current.phi, {"token": secret})
-        assert current.verify(notes=True)["ok"]
-
+@pytest.mark.parametrize("after", [timedelta(seconds=60), timedelta(days=30)])
+def test_covered_expired_token(
+    db_target: str, moment: Callable[[timedelta], None], after: timedelta
+) -> None:
+    """No later issuance. The scheduled purge deletes only expired machine grants."""
     with encrypted_store(db_target) as store:
         client = _client(store, "synthetic-idle")
         secret, until = store.issue_token(client, "system/Task.rs", 60)
-        assert store.access_token(secret)
-        moment(timedelta(days=30))
-        assert store.purge(0, source="schedule")["inputs"] == 0
-        stays(store)
+        other, later = store.issue_token(client, "system/Task.s", 60 * 60 * 24 * 31)
+        live = {
+            "token_sha256": _sha(other),
+            "client_id": client,
+            "scope": "system/Task.s",
+            "expires_at": later,
+            "keys_version": 0,
+        }
+        moment(timedelta(seconds=59))
+        store.purge(0, source="command")
+        assert sorted(
+            _rows(store, "SELECT * FROM oauth_tokens"), key=lambda r: r["expires_at"]
+        ) == [
+            {**live, "token_sha256": _sha(secret), "scope": "system/Task.rs", "expires_at": until},
+            live,
+        ]
+        moment(after)
+        assert store.purge(365, source="schedule")["inputs"] == 0
+        assert _rows(store, "SELECT * FROM oauth_tokens") == [live]
     with encrypted_store(db_target) as reopened:
-        stays(reopened)
+        assert reopened.access_token(secret) is None
+        assert reopened.access_token(other)
+        assert _rows(reopened, "SELECT * FROM oauth_tokens") == [live]
+        assert not inspect_store(db_target, reopened.phi, {"token": secret, "digest": _sha(secret)})
+        assert reopened.verify(notes=True)["ok"]
 
 
 # Each kind with the data a holder leaves: sealed under its cookie, or clear.
@@ -345,19 +352,84 @@ def test_covered_sessions(db_target: str, moment: Callable[[timedelta], None]) -
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_idle_sessions(db_target: str, moment: Callable[[timedelta], None]) -> None:
-    """Expiry refuses a reader. Nothing deletes the row until some later sign-in or claim."""
+@pytest.mark.parametrize("after", [timedelta(seconds=60), timedelta(days=400)])
+def test_covered_idle_sessions(
+    db_target: str, moment: Callable[[timedelta], None], after: timedelta
+) -> None:
+    """All seven kinds expire on their own clock, even if there is no later put or claim."""
     with encrypted_store(db_target) as store:
         cookies = _open_sessions(store, 60)
-        moment(timedelta(days=400))
-        assert store.purge(0, source="schedule")["inputs"] == 0
-    with encrypted_store(db_target) as reopened:
-        for kind in HELD:
-            assert reopened.smart_read(kind, kind, secret=COOKIE + kind) is None
-        assert _kinds(reopened) == sorted([*HELD, *CLAIMS])
-        assert inspect_store(db_target, reopened.phi, {**HELD, **CLAIMS}, secrets=cookies) == {
+        expected = sorted([*HELD, *CLAIMS])
+        lifetime_s = 401 * 24 * 60 * 60
+        later = int(clock.epoch_s()) + lifetime_s
+        store.smart_put("later", "user", {"name": "later"}, later)
+        assert store.smart_claim("jti", "later", later)
+        moment(timedelta(seconds=59))
+        store.purge(0, source="schedule")
+        rows = _rows(store, "SELECT kind, expires_at FROM smart_sessions ORDER BY expires_at, kind")
+        assert [(row["kind"], row["expires_at"]) for row in rows] == [
+            *((kind, int(START.timestamp()) + 60) for kind in expected),
+            ("jti", later),
+            ("user", later),
+        ]
+        assert inspect_store(db_target, store.phi, {**HELD, **CLAIMS}, secrets=cookies) == {
             kind: ["smart_sessions.data"] for kind in HELD
         }
+        moment(after)
+        assert store.purge(365, source="schedule")["inputs"] == 0
+        assert _kinds(store) == ["jti", "user"]
+    with encrypted_store(db_target) as reopened:
+        assert _rows(
+            reopened, "SELECT key_sha256, kind, expires_at FROM smart_sessions ORDER BY kind"
+        ) == [
+            {"key_sha256": _session_key(kind, "later"), "kind": kind, "expires_at": later}
+            for kind in ("jti", "user")
+        ]
+        assert reopened.smart_read("later", "user") == ({"name": "later"}, later)
+        assert not inspect_store(db_target, reopened.phi, {**HELD, **CLAIMS}, secrets=cookies)
+        assert reopened.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("table", ["smart_sessions", "oauth_tokens"])
+def test_a_cut_between_access_sweeps_leaves_one_batch_committed(db_target: str, table: str) -> None:
+    """A retry can finish 101 rows after losing the process at the second statement."""
+    keys = [_sha(f"synthetic-{i}") for i in range(SESSION_PURGE_BATCH + 1)]
+    with encrypted_store(db_target) as store:
+        if table == "smart_sessions":
+            rows = Insert(
+                "smart_sessions",
+                ("key_sha256", "kind", "expires_at", "data"),
+                tuple((key, "user", 1, "{}") for key in keys),
+            )
+        else:
+            client = _client(store, "synthetic-batch")
+            rows = Insert(
+                "oauth_tokens",
+                ("token_sha256", "client_id", "scope", "expires_at", "keys_version"),
+                tuple((key, client, "system/Task.rs", 1, 0) for key in keys),
+            )
+        with store._db.unchained() as db:
+            db.commit_with([rows], "")
+        pages = 0
+
+        def before_delete(name: str, context: Any) -> None:
+            nonlocal pages
+            if f"DELETE FROM {table} " in str(context):
+                pages += 1
+                if pages == 2:
+                    raise failpoints.Crash(name)
+
+        with (
+            failpoints.install({"db.statement.before": before_delete}),
+            pytest.raises(failpoints.Crash),
+        ):
+            store.purge(30, source="command")
+        assert _rows(store, f"SELECT expires_at FROM {table}") == [{"expires_at": 1}]
+        assert store.last_purge() is None
+    with encrypted_store(db_target) as reopened:
+        summary = reopened.purge(30, source="command")
+        assert not _rows(reopened, f"SELECT expires_at FROM {table}")
+        assert summary == {"retention_days": 30, "inputs": 0, "notes": 0, "source": "command"}
         assert reopened.verify(notes=True)["ok"]
 
 
