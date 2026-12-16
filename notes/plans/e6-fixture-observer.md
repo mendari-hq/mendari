@@ -246,6 +246,42 @@ uv run --frozen python scripts/check_layout_suite.py compare "$out"
 This comparison exercises the candidate. Only the [tagged predecessor
 collector](e6-previous-suite.md) can establish what a published version did.
 
+### Candidate results for 0.5.2
+
+The [six runs and their comparison](https://github.com/mendari-hq/mendari/actions/runs/49747331351/job/153291829451)
+passed on 16 December 2026. The [saved summaries](e6-trials/candidate-0.5.2/)
+are the original JSON files from the six digest-checked CI archives. They name
+GitHub's test merge `43b88a57`. Its tree `5045bac90bf902a204143736e832910832ecd60a`
+also identifies the contents of the PR head `41a721a3`, the actual merge
+`78deca90` and the annotated tag `v0.5.2`.
+
+| Configuration | Passed per run | Skipped per run | Stores prepared per template | Opens on revision 0 | Opens on revision 1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 21,644 | 5,154 | 7,498 | 15,389 | 15,388 |
+| SQLite with PostgreSQL and PgBouncer | 26,640 | 158 | 12,317 | 26,317 | 26,316 |
+
+All runs selected the same 26,798 tests. Ordinary, revision zero and
+revision one produced identical per-test outcomes and skip reasons within
+each configuration. The two templates had different catalog digests and
+matched on assignments, declarations and cohorts. Each revision one run
+observed one fewer open. The summaries do not identify that individual
+open. The comparison requires agreement on coverage and behavior and
+allows the number of opens to vary.
+
+To check the saved summaries offline, pass the original test merge
+explicitly. The command reads six files and runs no historical release.
+
+```sh
+uv run --offline --frozen python - <<'PY'
+from pathlib import Path
+from scripts.check_layout_suite import compare
+
+evidence = Path("notes/plans/e6-trials/candidate-0.5.2")
+for report in compare(evidence, "43b88a57d16b2b05b214262b403254a8a5b47a30"):
+    print(report["backend"], report["mode"], report["passed"], report["skipped"])
+PY
+```
+
 ## Next integration steps
 
 1. Ship the inert observer API, approved fixture inventory and child entry points

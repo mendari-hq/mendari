@@ -59,6 +59,16 @@ Checks at `69f226b9` on 2026-12-16 UTC used disposable stores and synthetic case
   The [local site rehearsal](e4-site-cutover.md#local-052-candidate) passed in
   both directions and after six interruptions.
 
+On 16 December 2026, [Wave 7](https://github.com/mendari-hq/mendari/pull/503)
+passed all 59 checks. The [six database runs](e6-fixture-observer.md#candidate-results-for-052)
+matched across the three layouts on each backend. The annotated tag
+`v0.5.2` points at merge `78deca90` with the tested tree.
+The [release rehearsal](https://github.com/mendari-hq/mendari/actions/runs/49760580482)
+built the package, checked the two image architectures and assembled the
+corresponding source. Publishing was disabled. The wheel and source archive
+matched independent local builds of the tag byte for byte. The clean
+first-use check took 15 seconds on the runner and 22 seconds locally.
+
 ### Public registry observations
 
 On 2026-12-16 UTC, a clean installation of the locally rebuilt 0.5.2 wheel
