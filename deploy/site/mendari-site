@@ -384,6 +384,11 @@ same_logs() {
         [ "$request_key" = "$request_identity" ]
 }
 
+outstanding_advice() {
+    say "Add --cutover if the reader supports it. The 0.5.2 command samples recent events and can miss old, fresh or uncertain actions."
+    say "An empty report cannot prove that writers stopped. Check the audit trail and external receipts before resuming."
+}
+
 retry_advice() {
     say "Retry cutover $source_version to $target_version requires a drain and a verified stopped backup."
     say "Keep admission, retry queues and external schedules paused. Drain all other writers."
@@ -393,6 +398,7 @@ retry_advice() {
     # The newer of the two images reads both stores' retry records. Said, never run here.
     if [ "$retry_cut" = reverse ]; then outstanding_reader=$current; else outstanding_reader=$image; fi
     say "Once the writers are drained, list what is outstanding (read-only; the image needs the command, from the release after 0.5.1):"
+    outstanding_advice
     say "  MENDARI_IMAGE=$outstanding_reader docker compose run --rm --no-deps -T engine sh -c 'mendari system outstanding --db \"\$DATABASE_URL\"'"
 }
 
@@ -1574,6 +1580,7 @@ EOF
     if [ "$retry_cut" = reverse ]; then
         say "Keep admission and retry queues paused. Reconcile paid jobs, uploads, receipts and post-backup requests with the newer image before any resend."
         say "What the kept database holds outstanding (read-only; the image needs the command, from the release after 0.5.1):"
+        outstanding_advice
         say "  $(kept_outstanding)"
     fi
     say ""

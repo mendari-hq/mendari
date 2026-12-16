@@ -346,6 +346,11 @@ when going back.
    MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari system outstanding --db "$DATABASE_URL"'
    ```
 
+   Add `--cutover` inside the quoted command if the reader supports it, including on
+   the database kept after a restore. This includes recent actions and unknown outcomes.
+   The 0.5.2 command samples recent events and can miss outstanding actions. Check
+   complete audit and runner records even if that report is empty.
+
    It lists unanswered requests, actions with no receipt, claimed jobs and temporary
    uploads, by id ([upgrades](../operations/upgrades.md#listing-what-is-outstanding)).
    Match unanswered requests and receipts to the audit trail and any external effects.
