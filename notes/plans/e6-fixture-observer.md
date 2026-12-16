@@ -145,55 +145,58 @@ imported.
   from it only where there is none yet, in the SQLite file, the store's own memory connection
   or the Postgres schema, before the store's first reading. What was made must be the
   catalog the template declares.
-- Each check of a catalog by the stores' code, in an open or out of one (the migration's
-  preflight, `migrate --check`), is compared with the template. The report keeps the digest of
-  each catalog found, its writer marks, its triggers and the number of readings, and for each
-  node its opens, its other readings, the stores made for it and the Python processes it started.
+- Each catalog check counts, including preflight, `migrate --check` and both reads
+  when the serving URL and migration URL differ. The report links every test and
+  fixture to its exact catalog digests, marks, triggers and read counts. The
+  engine and registry share the rate-limit table and its indexes. The combined
+  catalog counts each shared object once.
+- Template preparation precedes the measured product open. The lock check still
+  attributes the open to the store and measures every row it reads under the lock.
 - What a fixture wider than a test did, in its setup or its teardown, on any worker, counts in
   each test that used it. What nobody collected accounts for fails the run.
 - Each collected node is in one cohort. Those that need an older, damaged, absent or exact
   catalog, or start a Python process, are named with a reason in the [reviewed
   inventory](../../tests/support/e6_fixture_inventory.py) or
   [`layout_cohorts.json`](../../tests/support/layout_cohorts.json). The hook makes no store for
-  the first four. `subprocess` excuses the child alone: what the test itself reads must be on
-  the template. `child-catalog` is for a test that opens the store its child made, and excuses
-  this release's own layout and nothing else. A reading of any other catalog, a name collected
-  twice, and a named node that does not do what its cohort says each fail the run.
+  the first four. A `subprocess` node must start a child, and every catalog it observes
+  must match the template. A reading of any other catalog, a name collected twice or
+  a named test that no longer meets its classification fails the run.
 - A name that no test has any more fails the default suite, with no hook:
   `tests/test_layout_hook.py` collects the files that hold named tests and compares.
 - A skipped node that read nothing is counted as `not-run`, not as a test without a database.
 
-**The negative control** (`--column`) is a template with a column this release does not know.
-Alone it shows the layout check and nothing about writers: a nullable column, which harms no
-writer, is refused at the open in the same words as a required one. So the control is also run
-where the reader's manifest accepts the template. There a nullable column changes nothing, and a
-required one with no default fails the writer's own `INSERT` (`NOT NULL constraint failed`).
+**The negative control** (`--column`) adds a column this release does not know.
+SQLite and PostgreSQL both refuse the new catalog at open, whether the column is
+required or nullable. A second run uses a test reader that accepts the altered
+manifest. Now the nullable column works, while the required column without a
+default fails at the decision writer's own `INSERT`. The registry test passes
+in every case.
 
-**Where this departs from the plan.** Step 2 of [the previous release's own
-suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite) asks that the template
-reach child processes. It does not. A child runs on the catalog it makes itself, and only that it
-was started is reported. Reaching it would mean loading the hook inside each child, and the tests
-that start one often give it an environment of its own, run it with `-I`, or test what it
-imports: the hook would change what they test. On 2026-12-15 420 nodes were named for a child,
-360 as `subprocess` and 60 as `child-catalog`. They show nothing of what the child would do on
-the template, and a predecessor's evidence must give their number beside the rest.
+**Child processes.** The 60 cases that once accepted a child-created database at
+the original layout now require the requested layout. The mixed and soak tests
+pass the same template reference to their fixture workers. Each worker opens
+both stores and returns its observations on its own output pipe. A missing,
+repeated or mismatched launch ticket fails the test. The command-line, MCP and
+worker-exit tests share a prepared database with their child and reopen it to
+check what survived. This preserves each command's own interpreter and environment.
 
-Outside its reach:
-
-- What a child reads, above.
-- Python that the command line does not show. The hook sees Python or a command of this project
-  named directly, behind `env`, `uv run` and the like, in a shell's `-c` text or script (with the
-  variable `$MENDARI`, as the repository's action writes it), or on a script's first line. It does
-  not see another variable, what a script or program it started runs in turn, or a process
-  `multiprocessing` spawns. Two such cases are known, and neither child opens a store: the site
-  tests' stand-in for `docker` runs `deploy/site`'s own Python, and
-  `tests/test_delay_proxy.py` spawns its proxy.
-- A connection a test makes with `sqlite3` or `psycopg` directly is no store's open.
+**Limits.** Step 2 of [the previous release's own suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite)
+still requires an inventory of what other children read. Only the mounted fixture
+workers report their internal reads. The hook sees launches through Python's
+subprocess and multiprocessing interfaces, system shells and POSIX spawn.
+It recognizes direct commands, common wrappers and scripts. A command held in an
+arbitrary shell variable or started by a program in turn may be invisible. A
+raw `sqlite3` or `psycopg` connection is outside the store observer.
 
 The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a reader of a
 new layout must review before that layout is released.
 
-@@HOOK@@
+**Checking a report.** The collector compares the reported outcome of every test
+against the independent pytest observation. It recounts each test's database opens
+and catalog readings, including shared fixture dependencies, and checks both
+the observed marks and the digests of the writer triggers. Repeated runs must
+agree on the assignment of each test, its declared exceptions and its outcome.
+Matching totals alone cannot establish this.
 
 ## Next integration steps
 

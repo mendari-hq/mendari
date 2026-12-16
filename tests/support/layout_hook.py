@@ -23,20 +23,19 @@ it. At the end of the run each collected node is in one cohort:
 - `no-database`: it read none;
 - `historical-mark`, `broken-catalog`, `absent-database`, `exact-schema`: it is named, and it
   read the kind of catalog its cohort says;
-- `subprocess`: it is named, it started a Python process, and what it read itself is on the
-  template;
-- `child-catalog`: it is named, it started a Python process, and it read the catalog that process
-  made: this release's own layout, or the template where they are one. Nothing else is excused.
+- `subprocess`: it is named, it started a Python process, and every observed read must still be
+  on the template. There is no exception for a store a child made.
 
 Any other catalog read, a name that is not collected, is there twice or no longer does what its
 cohort says, fails the run.
 
-A child process is outside. It runs on the catalog it makes itself, and what it reads is not
-reported, only that it was started. `starts_python` sees the command line the test runs: Python or
+The mounted fixture workers return their reads over the same pipe as their results. Standalone
+commands tested with a shared store get the prepared database itself. For other children the
+hook records only the launch. `starts_python` sees the command line the test runs: Python or
 one of this project's commands, behind a known wrapper (`env`, `uv run`), in a shell's `-c` text
 or script, or a program whose first line names Python. It does not see what a program started in
 turn runs (a script's script, a stub that stands for `docker`), a command a shell takes from a
-variable, or a process `multiprocessing` spawns, which Python reports to no audit hook.
+variable. The hook also observes Python's process API directly for multiprocessing spawns.
 
 Write a template with `uv run python -m tests.support.layout_hook --revision 1 --out FILE`.
 """
@@ -49,6 +48,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -85,12 +85,10 @@ KINDS = {
 }
 # The cohorts whose tests make the catalog they need: the hook leaves their stores alone.
 OWN_CATALOG = {"historical-mark", "broken-catalog", "absent-database", "exact-schema"}
-NAMED = OWN_CATALOG | {"subprocess", "child-catalog", "no-database"}
+NAMED = OWN_CATALOG | {"subprocess", "no-database"}
 # What an open with no exception may find: the template, the other store alone on it where the
 # open only reads (a command that looks whether a registry is there), or nothing read at all.
 ON_TEMPLATE = {"template", "peer", "unreached"}
-# And, after a child that made the store itself: this release's own layout.
-BY_CHILD = ON_TEMPLATE | {"own"}
 # The modules that hold the stores' check of a catalog (`_checked_layout`) by name.
 READERS = ("mendari.core.db", "mendari.core.preflight")
 Document = dict[str, Any]
@@ -105,9 +103,10 @@ _open = open
 class Template:
     """A template, checked whole before any store is made from it."""
 
-    def __init__(self, document: Document, sha256: str) -> None:
+    def __init__(self, document: Document, sha256: str, reference: str = "") -> None:
         self.document = document
         self.sha256 = sha256
+        self.reference = reference
         self.stores: dict[str, Document] = document["stores"]
         self.own = _own(self.stores)
 
@@ -138,7 +137,7 @@ class Template:
                 if backend in store
             ):
                 raise ValueError("incomplete layout template")
-        return cls(document, sha256)
+        return cls(document, sha256, f"{source.resolve()}#{sha256}")
 
     def expected(self, backend: str, stores: Iterable[str]) -> dict[str, str]:
         """The whole catalog of a database that holds these stores and nothing else."""
@@ -151,13 +150,16 @@ class Template:
         """What a report says of it: digests, never a statement."""
         return {
             "sha256": self.sha256,
+            "combined": {
+                backend: _catalog_summary(self.expected(backend, HELD))
+                for backend in ("sqlite", "postgres")
+                if all(backend in store for store in self.stores.values())
+            },
             "stores": {
                 f"{name}-{backend}": {
                     "mark": store["mark"],
                     "layout": store["layout"],
-                    "objects": len(store[backend]["objects"]),
-                    "catalog_sha256": digest(store[backend]["objects"]),
-                    "triggers": _triggers(store[backend]["objects"]),
+                    **_catalog_summary(store[backend]["objects"]),
                 }
                 for name, store in self.stores.items()
                 for backend in ("sqlite", "postgres")
@@ -181,6 +183,14 @@ def _own(stores: Mapping[str, Document]) -> dict[tuple[str, str], Mapping[str, s
 
 def _triggers(objects: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in objects.items() if key.startswith("trigger ")}
+
+
+def _catalog_summary(objects: Mapping[str, str]) -> Document:
+    return {
+        "objects": len(objects),
+        "catalog_sha256": digest(dict(objects)),
+        "triggers": _triggers(objects),
+    }
 
 
 def _store(baseline: Baseline) -> str:
@@ -286,6 +296,13 @@ def state(template: Template, backend: str, baseline: Baseline, read: SchemaRead
     if read.objects != template.expected(backend, here):
         mine = store in here and marks.get("schema") == wanted["mark"]
         return "own" if mine and _is_own(template, backend, here, read) else "other"
+    for peer in here:
+        # A read may include both sets of marks. A valid catalog does not repair a wrong mark.
+        seen = read.metadata.get(HELD[peer].partition(" ")[2])
+        if seen is not None:
+            expected = template.stores[peer]
+            if seen.get("schema") != expected["mark"] or seen.get("layout") != expected["layout"]:
+                return "other"
     if store not in here:
         return "peer" if here else "absent"
     same = marks.get("schema") == wanted["mark"] and marks.get("layout") == wanted["layout"]
@@ -318,6 +335,8 @@ def cohort(node: Document, named: str | None) -> tuple[str, str | None]:
     """A node's one cohort, and why it cannot be in it. `node` holds what its shared fixtures
     did too (`with_fixtures`)."""
     seen = _states(node) | set(node["reads"])
+    if "unobserved" in seen:
+        return "unclassified", "a successful open did not report a catalog"
     stores = bool(seen - {"unreached"})
     if named is None:
         if odd := _off(node, ON_TEMPLATE):
@@ -334,7 +353,6 @@ def cohort(node: Document, named: str | None) -> tuple[str, str | None]:
         "absent-database": bool(seen) and not seen & {"absent", "peer"},
         "exact-schema": not stores,
         "subprocess": not node["children"] or bool(_off(node, ON_TEMPLATE)),
-        "child-catalog": not node["children"] or not stores or bool(_off(node, BY_CHILD)),
         "no-database": stores or bool(node["children"]),
     }[named]
     if wrong:
@@ -374,13 +392,17 @@ def with_fixtures(node: Document, nodes: Mapping[str, Document]) -> Document:
 
 def _added(records: Sequence[Document]) -> Document:
     opens: Counter[str] = Counter()
+    catalogs: Counter[str] = Counter()
     for record in records:
         opens.update(record["opens"])
+        catalogs.update(record.get("catalogs", {}))
     return {
         "opens": dict(opens),
+        "catalogs": dict(catalogs),
         "reads": sorted({state for record in records for state in record["reads"]}),
         "prepared": sum(record["prepared"] for record in records),
         "children": sum(record["children"] for record in records),
+        "observed_children": sum(record.get("observed_children", 0) for record in records),
         "fixtures": sorted({name for record in records for name in record["fixtures"]}),
     }
 
@@ -390,14 +412,15 @@ def merge(workers: Sequence[Document]) -> Document:
     each did its own part."""
     owners: dict[str, list[Document]] = {}
     merged: Document = {"selected": workers[0]["selected"], "nodes": {}, "catalogs": {}}
+    selected = set(merged["selected"])
     for seen in workers:
         if seen["selected"] != merged["selected"]:
             raise ValueError("the workers collected different tests")
         for owner, record in seen["nodes"].items():
+            if owner in selected and owner in owners:
+                raise ValueError(f"{owner}: two workers reported the same test")
             owners.setdefault(owner, []).append(record)
-        for key, catalog in seen["catalogs"].items():
-            held = merged["catalogs"].setdefault(key, {**catalog, "reads": 0})
-            held["reads"] += catalog["reads"]
+        _merge_catalogs(merged["catalogs"], seen["catalogs"])
     for owner, records in owners.items():
         outcomes = {record["outcome"] for record in records} - {"passed"}
         merged["nodes"][owner] = {
@@ -405,6 +428,14 @@ def merge(workers: Sequence[Document]) -> Document:
             "outcome": min(outcomes, default="passed"),  # failed before skipped
         }
     return merged
+
+
+def _merge_catalogs(target: Document, observed: Document) -> None:
+    for key, catalog in observed.items():
+        held = target.setdefault(key, {**catalog, "reads": 0})
+        if held != {**catalog, "reads": held["reads"]}:
+            raise ValueError("workers disagree about a catalog")
+        held["reads"] += catalog["reads"]
 
 
 def conclude(
@@ -427,14 +458,14 @@ def conclude(
         if record is None:
             problems.append(f"{node}: no worker reported it")
             continue
+        record = with_fixtures(record, nodes)
+        used.update(record["fixtures"])
         if record["outcome"] == "skipped" and not any(
             record[key] for key in ("opens", "reads", "children")
         ):
             # Nothing of it ran, so nothing is claimed of it, not even that it needs no database.
             cohorts.setdefault("not-run", []).append(node)
             continue
-        record = with_fixtures(record, nodes)
-        used.update(record["fixtures"])
         found, problem = cohort(record, name)
         cohorts.setdefault(found, []).append(node)
         if problem:
@@ -448,6 +479,7 @@ def conclude(
             problems.append(f"{owner}: opens or children outside a collected test")
     return {
         "cohorts": {name: len(found) for name, found in sorted(cohorts.items())},
+        "assignments": {node: name for name, group in cohorts.items() for node in group},
         "problems": sorted(problems),
     }
 
@@ -463,7 +495,8 @@ _WRAPPERS = {"env", "nice", "nohup", "stdbuf", "time", "timeout", "uv", "uvx", "
 _IN_SHELL = re.compile(
     r"(?:^|[;&|({`!]|\b(?:then|do|else|if|elif|while|until|exec|command|time)\s)\s*"
     r"(?:\w+=\S*\s+)*"
-    rf"[\"']?(?P<program>(?:[^\s\"';&|(){{}}`#]*/)?{_NAMES}|\$\{{?MENDARI\b\}}?)"
+    rf"[\"']?(?P<program>(?:[^\s\"';&|(){{}}`#]*/)?(?:{_NAMES}|{'|'.join(sorted(_WRAPPERS))})"
+    r"|\$\{?MENDARI\b\}?)"
     r"(?=[\"'\s;&|)`]|$)",
     re.MULTILINE,
 )
@@ -490,7 +523,20 @@ def _starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
     if name in _SHELLS:
         return _shell_starts(words[1:], cwd, path)
     if name in _WRAPPERS:
-        return any(_starts(words[n:], cwd, path) for n in range(1, len(words)))
+        rest = iter(enumerate(words[1:], 1))
+        positional = name in {"timeout", "uv"}
+        for n, word in rest:
+            if word in {"-u", "--unset", "-n", "--adjustment", "-s", "--signal", "-k", "-P"}:
+                next(rest, None)
+            elif word.startswith("-") or (name == "env" and "=" in word):
+                continue
+            elif positional:
+                if name == "uv" and word != "run":
+                    return False
+                positional = False
+            else:
+                return _starts(words[n:], cwd, path)
+        return False
     first = _text(cwd / words[0], 256).partition("\n")[0] if "/" in words[0] else ""
     return first.startswith("#!") and (
         sys.executable in first or _starts([*first[2:].split(), words[0]], cwd, path)
@@ -518,16 +564,32 @@ def _shell_starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
             text = _text(cwd / word)
             break
     text = re.sub(r"^\s*#.*", "", text, flags=re.MULTILINE)  # a comment runs nothing
-    return sys.executable in text or any(
-        _is_python(found["program"], cwd, path) for found in _IN_SHELL.finditer(text)
-    )
+    if sys.executable in text:
+        return True
+    for found in _IN_SHELL.finditer(text):
+        program = found["program"]
+        if os.path.basename(program) not in _WRAPPERS:
+            if _is_python(program, cwd, path):
+                return True
+            continue
+        # Parse only this command, never a later pipeline stage or the argument of an echo.
+        tail = re.split(r"[\n;&|)]", text[found.end() :], maxsplit=1)[0]
+        try:
+            args = shlex.split(tail.lstrip("\"'"), comments=True)
+        except ValueError:
+            args = tail.split()
+        if _starts([program, *args], cwd, path):
+            return True
+    return False
 
 
 def _text(path: Path, size: int = 1 << 20) -> str:
     """The start of a file the command names, or nothing where there is no such file."""
     try:
+        if not path.is_file():
+            return ""
         with _open(path, "rb") as source:
-            return source.read(size).decode("utf-8", "replace") if os.path.isfile(path) else ""
+            return source.read(size).decode("utf-8", "replace")
     except (OSError, ValueError):
         return ""
 
@@ -546,15 +608,18 @@ class Hook:
         self.opening = threading.local()
         self.guard = threading.Lock()
         self.running = False
+        self.pending: dict[str, str] = {}
 
     def record(self, owner: str | None = None) -> Document:
         return self.nodes.setdefault(
             owner or self.owner,
             {
                 "opens": {},
+                "catalogs": {},
                 "reads": [],
                 "prepared": 0,
                 "children": 0,
+                "observed_children": 0,
                 "fixtures": [],
                 "outcome": "passed",
             },
@@ -563,13 +628,45 @@ class Hook:
     def prepares(self) -> bool:
         return self.names.get(self.owner, ("", ""))[0] not in OWN_CATALOG
 
+    def child_request(self) -> dict[str, str]:
+        """Bind a mounted fixture worker to its caller and the same verified file."""
+        ticket = uuid.uuid4().hex
+        self.pending[ticket] = self.owner
+        return {"ticket": ticket, "reference": self.template.reference}
+
+    def accept_child(self, request: dict[str, str], evidence: Document) -> None:
+        ticket = request["ticket"]
+        record = evidence["record"]
+        catalogs = evidence["catalogs"]
+        if (
+            self.pending.get(ticket) != self.owner
+            or evidence["ticket"] != ticket
+            or evidence["template"] != self.template.sha256
+            or not catalogs
+            or {key: value["reads"] for key, value in catalogs.items()} != record["catalogs"]
+            or {key.split()[1] for key in record["opens"] if key.endswith(" template")} != set(HELD)
+            or cohort(record, None)[0] != "ordinary-store"
+        ):
+            raise ValueError("incomplete or mismatched mounted child evidence")
+        del self.pending[ticket]
+        _merge_catalogs(self.catalogs, catalogs)
+        parent = self.record()
+        parent.update(_added([parent, record]))
+        parent["observed_children"] += 1
+
     # What the stores do, seen from around their own methods.
 
     def _read(self, backend: str, baseline: Baseline, read: SchemaRead) -> None:
         found = state(self.template, backend, baseline, read)
         here = present(read.objects)
-        sha256 = digest(dict(read.objects)) if found in ("mark", "other") else found
-        key = f"{backend} {'+'.join(here) or 'nothing'} {sha256}"
+        key = f"{backend} {'+'.join(here) or 'nothing'} {found}"
+        if found in ("mark", "other"):
+            # The same objects can be read with different writer marks.
+            key += " " + digest(
+                [dict(read.objects), {k: dict(v) for k, v in read.metadata.items()}]
+            )
+        elif len(here) > 1:
+            key += " " + "+".join(sorted(read.metadata))
         with self.guard:
             if key not in self.catalogs:
                 self.catalogs[key] = {
@@ -589,6 +686,8 @@ class Hook:
                     "reads": 0,
                 }
             self.catalogs[key]["reads"] += 1
+            counts = self.record()["catalogs"]
+            counts[key] = counts.get(key, 0) + 1
             if getattr(self.opening, "found", None) is None:
                 # Outside an open: a preflight or a command that only looks.
                 record = self.record()
@@ -603,6 +702,8 @@ class Hook:
         self.opening.found = []
         try:
             yield
+            if not self.opening.found:
+                self.opening.found.append("unobserved")
         finally:
             found = self.opening.found or ["unreached"]
             self.opening.found = outer
@@ -611,7 +712,13 @@ class Hook:
             last = "absent" if found[-1] == "peer" and not read_only else found[-1]
             key = f"{backend} {_store(baseline)} {last}"
             with self.guard:
-                opens = self.record()["opens"]
+                record = self.record()
+                # A distinct serving URL was read before the locked migration URL. Preserve
+                # that evidence without counting a single constructor as two opens.
+                for earlier in found[:-1]:
+                    if earlier not in record["reads"]:
+                        record["reads"].append(earlier)
+                opens = record["opens"]
                 opens[key] = opens.get(key, 0) + 1
 
     def _prepared(self, make: Any) -> None:
@@ -632,9 +739,34 @@ class Hook:
 
     @contextmanager
     def installed(self) -> Iterator[None]:
+        from multiprocessing.process import BaseProcess
+
         from mendari.core import db
 
         hook = self
+        get_fixture = pytest.FixtureRequest.getfixturevalue
+        start = BaseProcess.start
+
+        def getfixturevalue(request: Any, argname: str) -> Any:
+            value = get_fixture(request, argname)
+            # Dynamic dependencies need not appear in the next test's request. Capture the
+            # edge even if the requested fixture was already cached before this setup.
+            if hook.owner.startswith("fixture "):
+                used = hook.instances.get(request._fixture_defs.get(argname))
+                if used is not None and used != hook.owner:
+                    hook._uses(hook.owner, used)
+            return value
+
+        def start_process(process: BaseProcess) -> None:
+            # A spawn may bypass both Popen and the os.fork audit event.
+            hook.opening.spawning = True
+            try:
+                start(process)
+            finally:
+                hook.opening.spawning = False
+            if hook.running:
+                hook.record()["children"] += 1
+
         checked, sqlite_init = db._checked_layout, db.SqliteBackend.__init__
         sqlite_open, postgres_init = db.SqliteBackend._open, db.PostgresBackend.__init__
 
@@ -689,6 +821,10 @@ class Hook:
                 postgres_init(self, url, migrate_url, **options)
 
         with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(pytest.FixtureRequest, "getfixturevalue", getfixturevalue)
+            )
+            stack.enter_context(patch.object(BaseProcess, "start", start_process))
             for name in READERS:
                 module = importlib.import_module(name)
                 stack.enter_context(patch.object(module, "_checked_layout", checked_layout))
@@ -698,12 +834,18 @@ class Hook:
             yield
 
     def audit(self, event: str, args: tuple[Any, ...]) -> None:
-        if not self.running:
+        if not self.running or getattr(self.opening, "spawning", False):
             return
-        if event == "subprocess.Popen":
-            program, words, cwd, env = args
+        if event in ("subprocess.Popen", "os.posix_spawn"):
+            if event == "subprocess.Popen":
+                program, words, cwd, env = args
+            else:
+                program, words, env = args
+                cwd = None
             path = os.fsdecode((os.environ if env is None else env).get("PATH") or "") or None
             started = starts_python(words or (), cwd, path) or starts_python([program], cwd, path)
+        elif event == "os.system":
+            started = starts_python(["sh", "-c", args[0]])
         else:
             started = event == "os.fork"
         if started:
@@ -754,6 +896,7 @@ class Hook:
         if hasattr(request, "param"):
             name += f"[{request.param_index}]"
         self.instances[fixturedef] = name
+        self.record(name)
         self._uses(self.owner, name)
         held: list[str] = []
 
@@ -784,7 +927,19 @@ class Hook:
             self.nodes[report.nodeid]["outcome"] = report.outcome
 
     def seen(self) -> Document:
+        if self.pending:
+            raise ValueError("a mounted child did not report")
         return {"selected": self.selected, "nodes": self.nodes, "catalogs": self.catalogs}
+
+
+@contextmanager
+def mounted_child(request: dict[str, str]) -> Iterator[Document]:
+    """The test worker runs its normal workload and reports only catalog evidence."""
+    hook = Hook(Template.read(request["reference"]), {})
+    evidence: Document = {"ticket": request["ticket"], "template": hook.template.sha256}
+    with hook.installed():
+        yield evidence
+    evidence.update(record=hook.record(), catalogs=hook.catalogs)
 
 
 class Run:
@@ -794,12 +949,21 @@ class Run:
         self.hook = hook
         self.report = report
         self.workers: dict[str, Document] = {}
+        self.expected: set[str] = set()
+        self.errors: list[str] = []
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: Any) -> None:
+        self.expected.add(node.workerinput["workerid"])
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
+        worker = node.workerinput["workerid"]
         seen = getattr(node, "workeroutput", {}).get("layout_hook")
-        if seen is not None:
-            self.workers[node.workerinput["workerid"]] = json.loads(seen)
+        if error is not None or seen is None or worker in self.workers:
+            self.errors.append(f"{worker}: missing, repeated or failed layout worker")
+        else:
+            self.workers[worker] = json.loads(seen)
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
@@ -814,12 +978,16 @@ class Run:
         seen = merge([*self.workers.values()] or [self.hook.seen()])
         whole, selected = writer_pin.whole_run(config), set(seen["selected"])
         found = conclude(seen["nodes"], seen["selected"], self.hook.names, whole=whole)
+        found["problems"].extend(self.errors)
+        if self.expected != self.workers.keys():
+            found["problems"].append("the layout workers did not all report")
         opens: Counter[str] = Counter()
         for record in seen["nodes"].values():
             opens.update(record["opens"])
         document = {
             "format": "mendari.layout-run/1",
             "template": self.hook.template.summary(),
+            "declared": {n: v for n, v in self.hook.names.items() if n in selected},
             "whole": whole,
             "opens": dict(sorted(opens.items())),
             "prepared": sum(record["prepared"] for record in seen["nodes"].values()),
@@ -851,11 +1019,13 @@ class Run:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-_installed: list[Any] = []
+_installed: dict[pytest.Config, tuple[Hook, Any]] = {}
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """Only a session that named a template loads this plugin (`tests/conftest.py`)."""
+    """Wrap the instrumented store so the fixture finishes before a measured open begins.
+    The ratchet must still see every row the product reads under its own lock."""
     try:
         template = Template.read(os.environ[ENV])
     except (ValueError, KeyError) as error:
@@ -870,12 +1040,24 @@ def pytest_configure(config: pytest.Config) -> None:
     sys.addaudithook(hook.audit)
     context = hook.installed()
     context.__enter__()
-    _installed.append(context)
+    _installed[config] = hook, context
 
 
-def pytest_unconfigure() -> None:
-    while _installed:
-        _installed.pop().__exit__(None, None, None)
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    # Unwind in reverse order, before the ratchet removes its counter.
+    _uninstall(session.config)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    _uninstall(config)  # also when the session did not reach its finish hook
+
+
+def _uninstall(config: pytest.Config) -> None:
+    if config in _installed:
+        hook, context = _installed.pop(config)
+        hook.running = False
+        context.__exit__(None, None, None)
 
 
 # -- writing a template ---------------------------------------------------------------------------

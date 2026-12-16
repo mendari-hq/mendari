@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -174,7 +174,9 @@ def test_the_stdio_transport_answers_line_by_line(server: McpServer) -> None:
     assert answers[1] == {"jsonrpc": "2.0", "id": 1, "result": {}}
 
 
-def test_mendari_mcp_runs_as_a_command(tmp_path: Path) -> None:
+def test_mendari_mcp_runs_as_a_command(
+    tmp_path: Path, prepare_child_store: Callable[[str | Path], None]
+) -> None:
     """What an MCP client does: start the command, initialize, decide, read the trail after."""
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -184,6 +186,7 @@ def test_mendari_mcp_runs_as_a_command(tmp_path: Path) -> None:
          "params": {"name": "decide", "arguments": {"agent": AGENT, "input": URGENT}}},
     ]  # fmt: skip
     db = tmp_path / "mcp.db"
+    prepare_child_store(db)
     done = subprocess.run(
         [sys.executable, "-m", "mendari.cli", "mcp", "--db", str(db)],
         input="".join(json.dumps(m) + "\n" for m in messages),

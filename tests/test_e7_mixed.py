@@ -32,11 +32,14 @@ EXTRA = {"live": 1, "queue_probe": 1, "hold": 1, "lift": 1}
 
 
 @pytest.fixture(scope="module")
-def mounted() -> Iterator[bench_mounted.Prepared]:
+def mounted(request: pytest.FixtureRequest) -> Iterator[bench_mounted.Prepared]:
     with (
         patch.dict(os.environ, measured({}), clear=True),
         bench_mounted.prepare(
-            bench_mounted.Recipe(200), "sqlite", limits=Limits(1024, 256, 128, 120)
+            bench_mounted.Recipe(200),
+            "sqlite",
+            limits=Limits(1024, 256, 128, 120),
+            layout=request.config.pluginmanager.get_plugin("layout-hook"),
         ) as trial,
     ):
         yield trial

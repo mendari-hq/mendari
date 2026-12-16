@@ -120,6 +120,10 @@ def _layout(target: str) -> int | None:
 def test_both_stores_start_on_the_template_in_either_order(
     on: hook.Hook, db_target: str, first: str
 ) -> None:
+    from collections import Counter
+
+    from scripts import previous_suite
+
     opened = [AuditStore, RegistryStore]
     for store in opened if first == "engine" else reversed(opened):
         with store(db_target) as made:
@@ -134,10 +138,14 @@ def test_both_stores_start_on_the_template_in_either_order(
         f"{backend} registry template": 1,
     }
     # What each open read is kept by its catalog, with the writers' marks and the fences.
-    both = on.catalogs[f"{backend} engine+registry template"]
+    both = next(
+        v for k, v in on.catalogs.items() if k.startswith(f"{backend} engine+registry template ")
+    )
     assert both["objects"] == len(on.template.expected(backend, hook.HELD))
     assert [len(kept) for kept in both["marks"].values()] and len(both["triggers"]) >= 2
     assert hook.cohort(seen, None) == ("ordinary-store", None)
+    # The two stores share rate_limits. Reconcile the union, including both sets of fences.
+    previous_suite._catalogs(on.catalogs, on.template.summary(), Counter(seen["catalogs"]))
 
 
 def test_a_store_in_memory_is_seeded_on_its_own_connection(on: hook.Hook) -> None:
@@ -146,6 +154,35 @@ def test_a_store_in_memory_is_seeded_on_its_own_connection(on: hook.Hook) -> Non
         assert store.verify()["ok"] and other.verify()["ok"]
     assert on.nodes[NODE]["opens"] == {"sqlite engine template": 2}
     assert on.nodes[NODE]["prepared"] == 2
+
+
+def test_mounted_child_evidence_belongs_to_both_stores_and_one_launch(tmp_path: Path) -> None:
+    parent = hook.Hook(template(tmp_path, revision=1), {})
+    parent.owner = NODE
+    request = parent.child_request()
+    target = tmp_path / "child.db"
+    with hook.mounted_child(request) as evidence:
+        AuditStore(target).close()
+        RegistryStore(target).close()
+    record = evidence["record"]
+    assert record["prepared"] == 2
+    assert record["opens"] == {"sqlite engine template": 1, "sqlite registry template": 1}
+    changes: list[dict[str, Any]] = [
+        {"ticket": "wrong"},
+        {"template": "0" * 64},
+        {"catalogs": {}},
+        {"record": {**record, "opens": {"sqlite engine template": 1}}},
+        {"record": {**record, "reads": ["own"]}},
+    ]
+    for changed in changes:
+        with pytest.raises(ValueError, match="child"):
+            parent.accept_child(request, {**evidence, **changed})
+    parent.accept_child(request, evidence)
+    assert parent.nodes[NODE]["opens"] == record["opens"]
+    assert parent.nodes[NODE]["prepared"] == 2
+    assert parent.nodes[NODE]["observed_children"] == 1
+    with pytest.raises(ValueError, match="child"):
+        parent.accept_child(request, evidence)
 
 
 def test_a_test_that_needs_its_own_catalog_is_left_alone_and_still_seen(
@@ -206,6 +243,39 @@ def test_a_preflight_s_reading_is_judged_as_an_open_is(on: hook.Hook, db_target:
     seen = on.nodes[reader]
     assert "other" in seen["reads"] and not seen["opens"]
     assert hook.cohort(seen, None) == ("unclassified", "reads other")
+
+
+def test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one(on: hook.Hook) -> None:
+    """One open checks two URLs. Only the direct URL gets the template."""
+    with (
+        conftest.postgres_target() as serving,
+        conftest.postgres_target() as direct,
+        pytest.raises(MendariError, match="direct and serving layouts"),
+    ):
+        AuditStore(serving, migrate_url=direct)
+    seen = on.nodes[NODE]
+    assert seen["opens"] == {"postgres engine template": 1}
+    assert hook.cohort(seen, None) == ("unclassified", "reads absent")
+
+
+def test_the_product_open_is_still_measured_apart_from_fixture_preparation(tmp_path: Path) -> None:
+    from tests.support import round_trips
+
+    with conftest.postgres_target() as target:
+        layout = template(tmp_path, revision=1, postgres=conftest.POSTGRES_URL)
+        observer = hook.Hook(layout, {})
+        counter = round_trips.install()
+        try:
+            with observer.installed(), counter.measure() as measured:
+                AuditStore(target).close()
+        finally:
+            round_trips.uninstall()
+    (opened,) = [s for s in measured.sessions if s.kind == round_trips.OPEN]
+    assert opened.key == "mendari.core.audit._base:_Base.__init__ [open]"
+    assert opened.exclusive and opened.entered and opened.statements == 0
+    objects = len(layout.expected("postgres", ["engine"]))
+    assert objects <= opened.rows_under_lock < objects * 2
+    assert measured.outside > 0
 
 
 def test_every_module_that_holds_the_stores_check_by_name_is_wrapped() -> None:
@@ -295,14 +365,8 @@ def _node(*opens: str, **more: Any) -> dict[str, Any]:
         (_node("absent", children=1), "subprocess", "unclassified"),
         (_node("mark", children=1), "subprocess", "unclassified"),
         (_node("template", reads=["other"], children=1), "subprocess", "unclassified"),
-        (_node("own", children=1), "child-catalog", "child-catalog"),
-        (_node("template", children=1), "child-catalog", "child-catalog"),
-        (_node(reads=["own"], children=1), "child-catalog", "child-catalog"),
-        (_node("own"), "child-catalog", "unclassified"),
-        (_node(children=1), "child-catalog", "unclassified"),
-        (_node("own", "other", children=1), "child-catalog", "unclassified"),
-        (_node("own", "absent", children=1), "child-catalog", "unclassified"),
-        (_node("own", reads=["mark"], children=1), "child-catalog", "unclassified"),
+        (_node(reads=["own"], children=1), "subprocess", "unclassified"),
+        (_node("own", "template", children=1), "subprocess", "unclassified"),
         (_node(), "no-database", "no-database"),
         (_node("template"), "no-database", "unclassified"),
         (_node(reads=["template"]), "no-database", "unclassified"),
@@ -323,6 +387,7 @@ def test_a_run_accounts_for_every_collected_node_and_every_name() -> None:
     verdict = hook.conclude(nodes, ["a", "b", "c"], names, whole=True)
     assert verdict == {
         "cohorts": {"absent-database": 1, "not-run": 1, "ordinary-store": 1},
+        "assignments": {"a": "ordinary-store", "b": "not-run", "c": "absent-database"},
         "problems": [],
     }
     for selected, named, said in (
@@ -338,6 +403,38 @@ def test_a_run_accounts_for_every_collected_node_and_every_name() -> None:
         nodes, ["a", "b", "c"], {**names, "gone": ("subprocess", "x")}, whole=False
     )
     assert not partial["problems"]
+
+
+def test_two_workers_cannot_both_claim_the_same_test() -> None:
+    worker = {"selected": ["a"], "catalogs": {}, "nodes": {"a": _node("template")}}
+    with pytest.raises(ValueError, match="two workers"):
+        hook.merge([worker, worker])
+
+
+def test_a_successful_open_must_leave_a_catalog_read() -> None:
+    from mendari.core.audit import ENGINE_SCHEMA
+
+    observer = hook.Hook(hook.Template({"stores": {}}, "0" * 64), {})
+    observer.owner = NODE
+    with observer._open("sqlite", ENGINE_SCHEMA, False):
+        pass
+    for reason in [None, "exact-schema", "no-database"]:
+        assert hook.cohort(observer.record(), reason)[0] == "unclassified"
+    observer.owner = "refused"
+    with pytest.raises(OSError), observer._open("sqlite", ENGINE_SCHEMA, False):
+        raise OSError("refused before the catalog")
+    assert observer.record()["opens"] == {"sqlite engine unreached": 1}
+
+
+def test_a_shared_open_counts_even_if_the_test_later_skips() -> None:
+    fixture = "fixture x::shared"
+    nodes = {
+        "a": _node(fixtures=[fixture], outcome="skipped"),
+        "b": _node(fixtures=[fixture]),
+        fixture: _node("other"),
+    }
+    found = hook.conclude(nodes, ["a", "b"], {"b": ("broken-catalog", "Damage.")}, whole=True)
+    assert found["problems"] == ["a: opens on other"]
 
 
 SHARED = "fixture tests/test_example.py::shared"
@@ -403,6 +500,7 @@ def test_the_named_nodes_are_unique_explained_and_include_the_reviewed_inventory
         [{**group, "nodes": [REVIEW[0].node]}],
         [{**group, "reason": " "}],
         [{**group, "cohort": "ordinary-store"}],
+        [{**group, "cohort": "child-catalog"}],
         [{**group, "nodes": []}],
         [{**group, "note": "also"}],
     ):
@@ -453,6 +551,10 @@ def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
         ["uv", "run", "--offline", "python", "x.py"],
         ["env", "-i", "A=1", "mendari", "log"],
         ["timeout", "5", "nice", "pytest"],
+        ["bash", "-c", "/usr/bin/env A=1 python -m mendari"],
+        ["sh", "-c", "cd /tmp && uv run --offline --frozen python test.py"],
+        ["sh", "-c", "nohup timeout 5 python3 -m pytest"],
+        ["sh", "-c", "xargs python"],
         [str(tool)],
         ["env", str(tool)],
     ):
@@ -462,6 +564,7 @@ def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
         ["bash", "python.sh"],
         ["bash", str(quiet)],
         ["sh", "-c", "docker run python; echo mendari"],
+        ["sh", "-c", "env A=1 docker run python; echo pytest"],
         ["sh", "-c", 'docker run "$MENDARI"; "$MENDARI_IMAGE" x'],
         ["sh", "-c", "# in the image (`python -m mendari`)\necho"],
         ["docker", "run", "python"],
@@ -483,15 +586,31 @@ def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
     assert hook.starts_python(["sh", "-c", "pytest -q"], path=str(tools))
 
 
+def test_other_process_apis_are_observed_only_during_the_run() -> None:
+    # Simulated audit events. No command is executed.
+    observer = hook.Hook(hook.Template({"stores": {}}, "0" * 64), {})
+    for running in (False, True):
+        observer.running = running
+        observer.audit("os.system", (b"env A=1 python3 script.py",))
+        observer.audit("os.posix_spawn", (sys.executable, [sys.executable, "-c", ""], {}))
+        observer.audit("os.posix_spawn", ("/bin/echo", ["echo", "python"], {}))
+        assert observer.record()["children"] == (2 if running else 0)
+
+
 # -- a run of pytest ------------------------------------------------------------------------------
 
 AUDIT = "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]"
 REGISTRY = "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]"
 
 
-def _run(folder: Path, named: str, *options: str) -> tuple[subprocess.CompletedProcess[str], Any]:
+def _run(
+    folder: Path, named: str, *options: str, database: str = ""
+) -> tuple[subprocess.CompletedProcess[str], Any]:
     report = folder / "report.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MENDARI_", "PYTEST_"))}
+    if database:
+        env["MENDARI_TEST_DATABASE_URL"] = database
+        env["MENDARI_TEST_POSTGRES"] = os.environ.get("MENDARI_TEST_POSTGRES", "")
     path = {"PYTHONPATH": os.pathsep.join([str(folder), env.get("PYTHONPATH", "")])}
     done = subprocess.run(
         [
@@ -539,34 +658,47 @@ with open(path, encoding="utf-8") as source:
     stores = json.load(source)["stores"]
 known = dict(layout.manifests())
 for store in stores.values():
-    key = ("sqlite", store["mark"], 0)
-    known[key] = replace(known[key], objects=MappingProxyType(store["sqlite"]["objects"]))
+    for backend in ("sqlite", "postgres"):
+        if backend in store:
+            key = (backend, store["mark"], 0)
+            known[key] = replace(known[key], objects=MappingProxyType(store[backend]["objects"]))
 layout.manifests = lambda: known
 """
 
 
 @pytest.mark.parametrize("column", ["required", "nullable"])
 @pytest.mark.parametrize("accepted", [False, True], ids=["refused", "accepted"])
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_only_a_column_a_writer_must_fill_breaks_an_insert(
-    tmp_path: Path, column: str, accepted: bool
+    tmp_path: Path, column: str, accepted: bool, backend: str
 ) -> None:
     """The negative control, and what each half of it shows. A column the reader does not know is
     refused at the open whatever it is: that is the layout check, and says nothing of a writer.
     Where the reader accepts the layout, a nullable column changes nothing and a required one
     with no default fails the writer's own INSERT."""
+    database = conftest.POSTGRES_URL if backend == "postgres" else ""
+    if backend == "postgres" and not database:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL for the Postgres insert control")
     (tmp_path / "accepts.py").write_text(ACCEPTS, encoding="utf-8")
-    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, column=column))
+    named = hook.write(
+        tmp_path / "template.json", hook.build(tmp_path, column=column, postgres=database)
+    )
     plugin = ["-p", "accepts"] if accepted else []
-    done, found = _run(tmp_path, named, "-n0", *plugin, AUDIT, REGISTRY)
+    audit, registry = (node.replace("[sqlite]", f"[{backend}]") for node in (AUDIT, REGISTRY))
+    done, found = _run(tmp_path, named, "-n0", *plugin, audit, registry, database=database)
     if accepted and column == "nullable":
         assert done.returncode == 0, done.stdout
         assert found["cohorts"] == {"ordinary-store": 2} and not found["problems"]
         return
     # The registry's store, whose tables nothing changed, still passes.
     assert done.returncode == pytest.ExitCode.TESTS_FAILED and "1 passed" in done.stdout
-    assert found["nodes"][AUDIT]["outcome"] == "failed"
+    assert found["nodes"][audit]["outcome"] == "failed"
     refused = "layout mismatch" in done.stdout
-    inserted = "NOT NULL constraint failed: decisions.e6_required" in done.stdout
+    inserted = (
+        "NOT NULL constraint failed: decisions.e6_required"
+        if backend == "sqlite"
+        else 'null value in column "e6_required"'
+    ) in done.stdout
     assert (refused, inserted) == (not accepted, accepted), done.stdout
 
 
@@ -630,6 +762,50 @@ def test_alone(): pass
         "test_shared.py::test_child[0]: starts a Python process",
         "test_shared.py::test_child[1]: starts a Python process",
         "test_shared.py::test_stored[damaged]: reads other",
+    ]
+
+
+def test_a_cached_dynamic_fixture_is_still_a_dependency_of_every_user(tmp_path: Path) -> None:
+    (tmp_path / "test_dynamic.py").write_text(
+        """
+import os, subprocess, sys
+import multiprocessing
+import pytest
+
+@pytest.fixture(scope="session")
+def command():
+    subprocess.run([sys.executable, "-c", ""], check=True)
+
+@pytest.fixture(scope="module")
+def lookup(request):
+    return request.getfixturevalue("command")
+
+def test_first(command): pass
+def test_second(lookup): pass
+def test_third(lookup): pass
+def test_alone(): pass
+def test_process():
+    process = multiprocessing.get_context("spawn").Process(target=os.getcwd)
+    process.start()
+    process.join(timeout=10)
+    assert process.exitcode == 0
+"""
+    )
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path))
+    done, found = _run(
+        tmp_path,
+        named,
+        "-n0",
+        "-p",
+        "tests.conftest",
+        f"--rootdir={tmp_path}",
+        str(tmp_path / "test_dynamic.py"),
+    )
+    assert "5 passed" in done.stdout, done.stdout
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED
+    assert found["problems"] == [
+        f"test_dynamic.py::test_{case}: starts a Python process"
+        for case in ("first", "process", "second", "third")
     ]
 
 

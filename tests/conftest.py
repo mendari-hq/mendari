@@ -685,6 +685,24 @@ def db_target(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[str]:
         yield url
 
 
+@pytest.fixture
+def prepare_child_store(request: pytest.FixtureRequest) -> Callable[[str | Path], None]:
+    """Give a standalone command its real database, without changing its Python environment.
+
+    Only a layout run pre-creates the store. In a normal run the child still creates it.
+    The caller must reopen that same target afterwards to check what survived.
+    """
+    layout = request.config.pluginmanager.get_plugin("layout-hook")
+
+    def prepare(target: str | Path) -> None:
+        if layout is not None:
+            with AuditStore(target) as store:
+                wanted = layout.template.stores["engine"]["layout"]
+                assert store._db.layout_revision == int(wanted or 0)
+
+    return prepare
+
+
 @contextmanager
 def postgres_target() -> Iterator[str]:
     """A separate schema for one test or one state-machine example."""

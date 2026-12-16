@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +35,7 @@ from tests.support.child_env import measured
 
 if TYPE_CHECKING:
     from tests.support.bench_data_fixture import Scenario
+    from tests.support.layout_hook import Hook
 
 FORMAT = "mendari-bench-mounted/1"
 RECIPE_VERSION = "e7-mounted/1"
@@ -132,13 +133,22 @@ def _worker() -> None:
 
     if Path(mendari.__file__).resolve() != ROOT / "src/mendari/__init__.py":
         raise Stopped("wrong checkout")
-    result = _exercise(
-        Recipe(**request["recipe"]),
-        request["order"],
-        request["target"],
-        Path(request["folder"]),
-        request["fixture"],
-    )
+    # Only layout tests supply this field. A benchmark imports no hook and has no observer.
+    observation: AbstractContextManager[JSON | None] = nullcontext()
+    if "layout" in request:
+        from tests.support.layout_hook import mounted_child
+
+        observation = mounted_child(request["layout"])
+    with observation as layout:
+        result = _exercise(
+            Recipe(**request["recipe"]),
+            request["order"],
+            request["target"],
+            Path(request["folder"]),
+            request["fixture"],
+        )
+    if layout is not None:
+        result["layout"] = layout
     _unchanged(request["sources"])
     result["source_sha256"] = digest(encoded(request["sources"]))
     result["peak_rss_bytes"] = bench.peak_bytes()
@@ -182,6 +192,7 @@ class Prepared:
     recipe: Recipe
     backend: str
     limits: Limits
+    layout: Hook | None = field(default=None, repr=False)
     _stage: str = field(default="preflight", init=False)
     _report: JSON = field(default_factory=dict, init=False, repr=False)
     _guard: Guard = field(init=False, repr=False)
@@ -272,7 +283,7 @@ class Prepared:
                 shutil.copyfile(witness, folder / "queue.jsonl")
             prepare_ms = elapsed(start)
             guard.check()
-            request = {
+            request: JSON = {
                 "recipe": asdict(self.recipe),
                 "sources": report["sources"],
                 "order": BUILDS.get(stage, PROFILES),
@@ -280,6 +291,8 @@ class Prepared:
                 "folder": str(folder),
                 "fixture": report["fixture"] if name == "verify" else None,
             }
+            if self.layout is not None:
+                request["layout"] = self.layout.child_request()
             env = measured(
                 {
                     "HOME": str(folder),
@@ -303,6 +316,8 @@ class Prepared:
             if len(output) > bench.MAX_BYTES:
                 raise Stopped("oversized-measurement")
             stats = json.loads(output)
+            if self.layout is not None:
+                self.layout.accept_child(request["layout"], stats.pop("layout"))
             guard.check_rss(stats["peak_rss_bytes"])
             stats.update(
                 wall_ms=wall, prepare_database_ms=prepare_ms, load_1m=[load, os.getloadavg()[0]]
@@ -342,8 +357,10 @@ class Prepared:
             self._busy.release()
 
 
-def prepare(recipe: Recipe, backend: str, *, limits: Limits) -> AbstractContextManager[Prepared]:
-    return Prepared(recipe, backend, limits)._open()
+def prepare(
+    recipe: Recipe, backend: str, *, limits: Limits, layout: Hook | None = None
+) -> AbstractContextManager[Prepared]:
+    return Prepared(recipe, backend, limits, layout)._open()
 
 
 def _fingerprinted(data: JSON) -> bool:

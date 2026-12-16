@@ -166,8 +166,9 @@ policy, stores, clients, assertions or triggers.
    Use DB fixtures for file-backed SQLite and fresh Postgres schemas. For in-memory
    cases use the bridge's test-only connection fixture to copy the prepared SQLite
    snapshot into that connection before opening it. Propagate the template to child
-   processes (the hook of 2026-12-15 does not: 420 nodes start one, named and counted, and
-   [why](e6-fixture-observer.md#the-whole-suite-hook)). Instrument actual opens and require the expected layout digest,
+   processes. The [hook and its coverage limits](e6-fixture-observer.md#the-whole-suite-hook)
+   distinguish worker reports from commands that share a prepared database.
+   Instrument actual opens and require the expected layout digest,
    predecessor writer mark and intact triggers. Include both stores alone and together.
 3. Classify tests that specifically require an absent database, a historical mark,
    a broken catalog or an exact old catalog by node id and reason in the **predecessor**.

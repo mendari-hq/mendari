@@ -107,9 +107,15 @@ OPEN_SCHEMA_SUFFIX = " [open: schema]"
 SCHEMA = "SCHEMA"
 _OPENING, _STATEMENTS, _CLOSING = 0, 1, 2
 # Frames that are the machinery between the function that opened a session and the backend:
-# this module, `contextlib`, the database layer, and the suite's own wrapper of the backend's
-# constructor (`tests/conftest.py`, which closes every pool a test opens).
-_NOT_A_SITE = {__name__, "contextlib", "mendari.core.db", "tests.conftest"}
+# this module, `contextlib`, the database layer, and the suite's wrappers of the backend's
+# constructor. Attribute the open to the store even when a template is prepared first.
+_NOT_A_SITE = {
+    __name__,
+    "contextlib",
+    "mendari.core.db",
+    "tests.conftest",
+    "tests.support.layout_hook",
+}
 
 
 _SCHEMA_VERBS = frozenset(

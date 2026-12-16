@@ -483,6 +483,10 @@
   "cohort": "exact-schema",
   "reason": "Turns on a layout hook of its own inside this one, over stores it makes.",
   "nodes": [
+   "tests/test_layout_hook.py::test_mounted_child_evidence_belongs_to_both_stores_and_one_launch",
+   "tests/test_layout_hook.py::test_the_product_open_is_still_measured_apart_from_fixture_preparation",
+   "tests/test_layout_hook.py::test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one[queue]",
+   "tests/test_layout_hook.py::test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one[zero]",
    "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[queue-postgres]",
    "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[queue-sqlite]",
    "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[zero-postgres]",
@@ -516,6 +520,7 @@
   "cohort": "exact-schema",
   "reason": "Writes a template from the stores this release makes.",
   "nodes": [
+   "tests/test_layout_hook.py::test_a_cached_dynamic_fixture_is_still_a_dependency_of_every_user",
    "tests/test_layout_hook.py::test_a_shared_fixture_s_children_reads_and_opens_reach_the_tests_that_use_it",
    "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[digest]",
    "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[format]",
@@ -523,10 +528,14 @@
    "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[none]",
    "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[objects]",
    "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[store]",
-   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[accepted-nullable]",
-   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[accepted-required]",
-   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[refused-nullable]",
-   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[refused-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-accepted-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-accepted-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-accepted-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-accepted-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-refused-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-refused-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-refused-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-refused-required]",
    "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n0]",
    "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n1]",
    "tests/test_layout_hook.py::test_the_same_tree_writes_the_same_template"
@@ -1343,6 +1352,13 @@
  },
  {
   "cohort": "subprocess",
+  "reason": "The delay proxy runs in a separate Python process and opens no store.",
+  "nodes": [
+   "tests/test_delay_proxy.py::test_a_turn_held_back_is_never_early[process]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
   "reason": "The load job's own server and client run as processes, on a store only the server opens.",
   "nodes": [
    "tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
@@ -1371,8 +1387,8 @@
   ]
  },
  {
-  "cohort": "child-catalog",
-  "reason": "The benchmark's worker process makes the mounted stores, and the test opens a copy.",
+  "cohort": "subprocess",
+  "reason": "The benchmark worker builds and verifies both stores on the supplied layout. The test opens a copy.",
   "nodes": [
    "tests/test_e7_mixed.py::test_a_keyed_replay_needs_the_same_live_row_and_no_second_effect[extra_decision]",
    "tests/test_e7_mixed.py::test_a_keyed_replay_needs_the_same_live_row_and_no_second_effect[missing_header]",
@@ -1420,15 +1436,15 @@
   ]
  },
  {
-  "cohort": "child-catalog",
-  "reason": "The MCP server, run as a command, makes the store, and the test reads its trail.",
+  "cohort": "subprocess",
+  "reason": "The MCP command writes to the prepared database. The test reads its trail.",
   "nodes": [
    "tests/test_mcp.py::test_mendari_mcp_runs_as_a_command"
   ]
  },
  {
-  "cohort": "child-catalog",
-  "reason": "A worker process makes the store and exits part way through a request, and the test recovers on it.",
+  "cohort": "subprocess",
+  "reason": "A worker exits during a request against the prepared store. The parent checks recovery.",
   "nodes": [
    "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[pooler-metered]",
    "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[pooler-reserved]",
@@ -1448,8 +1464,8 @@
   ]
  },
  {
-  "cohort": "child-catalog",
-  "reason": "A server process makes the store and is stopped with a signal, and the test reads what it recorded.",
+  "cohort": "subprocess",
+  "reason": "A server receives a stop signal while writing to the prepared store. The parent reads its record.",
   "nodes": [
    "tests/test_stop.py::test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_the_one_in_flight"
   ]

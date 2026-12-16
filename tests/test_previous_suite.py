@@ -679,21 +679,59 @@ def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
         observe.source(config)
 
 
-LAYOUT = {"sha256": "e" * 64, "stores": {"engine-sqlite": {"mark": "mendari-engine/5"}}}
+ENGINE = {
+    "mark": "mendari-engine/5",
+    "layout": None,
+    "objects": 2,
+    "catalog_sha256": "a" * 64,
+    "triggers": {"trigger decisions_writer": "b" * 64},
+}
+LAYOUT = {"sha256": "e" * 64, "stores": {"engine-sqlite": ENGINE}}
+CATALOG = "sqlite engine template"
 
 
 def on_the_template() -> Document:
     """What a release that ships the hook would report of the same small session."""
     run = session()
+    empty: Document = {
+        "opens": {},
+        "reads": [],
+        "children": 0,
+        "fixtures": [],
+        "prepared": 0,
+        "outcome": "skipped",
+        "catalogs": {},
+    }
     run["layout"] = {
         "format": "mendari.layout-run/1",
         "template": copy.deepcopy(LAYOUT),
         "whole": True,
         "problems": [],
         "cohorts": {"ordinary-store": 1, "not-run": 1},
+        "assignments": {FIRST: "ordinary-store", SECOND: "not-run"},
+        "declared": {},
+        "fixtures": {},
+        "catalogs": {
+            CATALOG: {
+                "reads": 2,
+                "marks": {"settings": ["mendari-engine/5"]},
+                "triggers": ["b" * 64],
+                "objects": 2,
+                "catalog_sha256": "a" * 64,
+            }
+        },
         "prepared": 2,
-        "opens": {"sqlite engine template": 2},
-        "nodes": {FIRST: {}, SECOND: {}},
+        "opens": {CATALOG: 2},
+        "nodes": {
+            FIRST: {
+                **empty,
+                "opens": {CATALOG: 2},
+                "prepared": 2,
+                "outcome": "passed",
+                "catalogs": {CATALOG: 2},
+            },
+            SECOND: empty,
+        },
     }
     return run
 
@@ -727,6 +765,9 @@ def test_a_run_on_a_template_is_whole_classified_and_the_same_as_the_ordinary_on
         {"results_sha256": "0" * 64},
         {"fixtures": "template"},
         {"release": {}},
+        {"warnings_sha256": "0" * 64},
+        {"repetitions": 1},
+        {"format": "another-report"},
     ]
     for change in changes:
         with pytest.raises(ValueError):
@@ -745,6 +786,13 @@ def test_a_run_on_a_template_is_whole_classified_and_the_same_as_the_ordinary_on
         {"cohorts": {"ordinary-store": 1}},
         {"cohorts": {"no-database": 2}},
         {"prepared": 0},
+        {"prepared": -1},
+        {"prepared": 3},
+        {"opens": {}},
+        {"cohorts": {"ordinary-store": True, "not-run": 1}},
+        {"assignments": {FIRST: "not-run", SECOND: "ordinary-store"}},
+        {"catalogs": {}},
+        {"declared": {FIRST: ["exact-schema", ""]}},
         {"nodes": {FIRST: {}}},
         {"nodes": {FIRST: {}, SECOND: None}},
         {"format": "mendari.layout-run/0"},
@@ -760,3 +808,52 @@ def test_a_vacuous_or_partial_layout_report_is_refused(change: Document | None) 
             run["layout"].update(change)
     with pytest.raises(ValueError):
         suite.compare(session(collect=True), runs, workers=0, layout=LAYOUT)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "result",
+        "missing fixture",
+        "off-template",
+        "hidden child",
+        "lost reads",
+        "fence",
+        "digest",
+        "moved reads",
+        "wrong backend",
+        "unobserved catalog",
+        "child count",
+    ],
+)
+def test_aggregate_totals_do_not_prove_which_nodes_read_the_layout(damage: str) -> None:
+    run = on_the_template()
+    report = run["layout"]
+    first = report["nodes"][FIRST]
+    if damage == "result":
+        first["outcome"] = "skipped"
+    elif damage == "missing fixture":
+        first["fixtures"] = ["fixture ::gone"]
+    elif damage == "off-template":
+        first["reads"] = ["other"]
+    elif damage == "hidden child":
+        first["children"] = 1
+    elif damage == "lost reads":
+        first["catalogs"] = {}
+    elif damage == "fence":
+        report["catalogs"][CATALOG]["triggers"] = []
+    elif damage == "digest":
+        report["catalogs"][CATALOG]["catalog_sha256"] = "f" * 64
+    elif damage == "moved reads":
+        report["nodes"][SECOND]["catalogs"] = first.pop("catalogs")
+        first["catalogs"] = {}
+    elif damage == "wrong backend":
+        first["opens"] = report["opens"] = {"postgres engine template": 2}
+    elif damage == "unobserved catalog":
+        other = "sqlite engine other x"
+        report["catalogs"][other] = report["catalogs"].pop(CATALOG)
+        first["catalogs"] = {other: 2}
+    elif damage == "child count":
+        first["observed_children"] = 1
+    with pytest.raises(ValueError):
+        suite.compare(session(collect=True), [run, copy.deepcopy(run)], workers=0, layout=LAYOUT)

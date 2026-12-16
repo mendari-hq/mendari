@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,105 @@ def template(named: str) -> Document:
     return layout_hook.Template.read(named).summary()
 
 
+def _catalogs(catalogs: Document, wanted: Document, counts: Counter[str]) -> None:
+    """Match each observed template or peer to the supplied object and trigger digests."""
+    if not counts or catalogs.keys() != counts.keys():
+        raise ValueError("missing or unexpected predecessor catalog")
+    for key, record in catalogs.items():
+        if type(record["reads"]) is not int or record["reads"] != counts[key]:
+            raise ValueError("catalog read counts differ")
+        backend, present, state, *_ = key.split()
+        if state not in ("template", "peer"):
+            continue
+        names = present.split("+")
+        by_table = {
+            layout_hook.HELD[name].partition(" ")[2]: wanted["stores"][f"{name}-{backend}"]
+            for name in names
+        }
+        expected = next(iter(by_table.values())) if len(names) == 1 else wanted["combined"][backend]
+        marks = record["marks"]
+        if (
+            record["catalog_sha256"] != expected["catalog_sha256"]
+            or record["objects"] != expected["objects"]
+            or record["triggers"] != sorted(expected["triggers"].values())
+            or not marks
+        ):
+            raise ValueError("the observed catalog or its writer fences differ from the template")
+        for table, values in marks.items():
+            store = by_table[table]
+            if values != [v for v in (store["layout"], store["mark"]) if v is not None]:
+                raise ValueError("the observed layout or writer mark differs from the template")
+
+
+def _check_readings(record: Document) -> None:
+    """Global totals can agree even if a worker assigned the evidence to the wrong test."""
+    observed = record.get("observed_children", 0)
+    if type(observed) is not int or not 0 <= observed <= record["children"]:
+        raise ValueError("invalid observed child count")
+    readings = [(key.split()[:3], count) for key, count in record["catalogs"].items()]
+    states = {state for (_, _, state), _ in readings}
+    if not set(record["reads"]) <= states:
+        raise ValueError("a reading has no catalog evidence")
+    for key, count in record["opens"].items():
+        backend, store, state = key.split()
+        if state == "unreached":
+            continue  # the constructor refused the target before the first catalog read
+        # A writable open on a peer alone is counted as absent by the observer.
+        matching = sum(
+            n
+            for (kind, present, found), n in readings
+            if kind == backend
+            and (found == state or (state == "absent" and found == "peer"))
+            and (state != "template" or store in present.split("+"))
+        )
+        if matching < count:
+            raise ValueError("a predecessor open has no matching catalog evidence")
+
+
+def _reconcile_layout(run: Document, found: Document, selected: list[str]) -> None:
+    """Recount the raw observations, using only declarations emitted by the tagged hook."""
+    nodes, fixtures, names = found["nodes"], found["fixtures"], found["declared"]
+    if nodes.keys() & fixtures.keys() or any(
+        name not in layout_hook.NAMED or not reason.strip() for name, reason in names.values()
+    ):
+        raise ValueError("invalid fixture or exception in layout report")
+    for cases in run["reports"].values():
+        for node, phases in cases.items():
+            outcome = "skipped" if any(p[1] == "skipped" for p in phases) else "passed"
+            if nodes[node]["outcome"] != outcome:
+                raise ValueError("layout results differ from the predecessor's pytest results")
+    records = nodes | fixtures
+    opens: Counter[str] = Counter()
+    catalogs: Counter[str] = Counter()
+    prepared = 0
+    for record in records.values():
+        if (
+            not set(record["fixtures"]) <= fixtures.keys()
+            or any(type(n) is not int or n < 0 for n in (record["children"], record["prepared"]))
+            or any(
+                type(n) is not int or n < 1
+                for k in ("opens", "catalogs")
+                for n in record[k].values()
+            )
+        ):
+            raise ValueError("incomplete fixture or invalid layout counters")
+        _check_readings(record)
+        prepared += record["prepared"]
+        opens.update(record["opens"])
+        catalogs.update(record["catalogs"])
+    if (
+        prepared != found["prepared"]
+        or not opens
+        or dict(opens) != found["opens"]
+        or any(type(n) is not int for n in found["opens"].values())
+    ):
+        raise ValueError("layout opens or prepared stores differ from the observations")
+    _catalogs(found["catalogs"], found["template"], catalogs)
+    verdict = layout_hook.conclude(records, selected, names, whole=True)
+    if any(found[key] != value for key, value in verdict.items()):
+        raise ValueError("layout cohorts differ from the observations")
+
+
 def check_layout(run: Document, wanted: Document, selected: list[str]) -> Document:
     """The predecessor's own account of what its stores opened. Every node is in it, in a cohort
     the predecessor declares or observed, and nothing is left over."""
@@ -152,16 +252,23 @@ def check_layout(run: Document, wanted: Document, selected: list[str]) -> Docume
     if (
         sorted(found["nodes"]) != sorted(selected)
         or any(record is None for record in found["nodes"].values())
+        or any(type(n) is not int or n < 1 for n in cohorts.values())
         or sum(cohorts.values()) != len(selected)
         or not cohorts.get("ordinary-store")
         or type(found["prepared"]) is not int
-        or not found["prepared"]
+        or found["prepared"] < 1
     ):
         raise ValueError("the predecessor's layout report omits a node or prepared no store")
+    try:
+        _reconcile_layout(run, found, selected)
+    except (AttributeError, KeyError, TypeError, IndexError) as error:
+        raise ValueError("incomplete predecessor layout evidence") from error
     return {
         "template_sha256": wanted["sha256"],
         "stores": wanted["stores"],
         "cohorts": cohorts,
+        "assignments_sha256": previous_suite.digest(found["assignments"]),
+        "declarations_sha256": previous_suite.digest(found["declared"]),
         "prepared": found["prepared"],
         "opens": found["opens"],
     }
@@ -169,7 +276,18 @@ def check_layout(run: Document, wanted: Document, selected: list[str]) -> Docume
 
 def check_ordinary(summary: Document, ordinary: Document) -> None:
     """Node by node, the same results as on the stores it makes itself: no test newly skipped."""
-    for key in ("release", "postgres_configured", "collection_sha256", "results_sha256"):
+    for key in (
+        "format",
+        "release",
+        "postgres_configured",
+        "collection_sha256",
+        "results_sha256",
+        "warnings_sha256",
+        "repetitions",
+        "passed",
+        "skipped",
+        "deselected",
+    ):
         if ordinary.get(key) != summary[key]:
             raise ValueError(f"the ordinary run differs from the one on the template: {key}")
     if ordinary.get("fixtures") != "ordinary":
@@ -334,7 +452,11 @@ def compare(
             layouts.append(check_layout(run, layout, inventory["selected"]))
         elif "layout" in run:
             raise ValueError("a layout report from a run that was given no template")
-    if any(found["cohorts"] != layouts[0]["cohorts"] for found in layouts):
+    if any(
+        found[key] != layouts[0][key]
+        for found in layouts
+        for key in ("assignments_sha256", "declarations_sha256")
+    ):
         raise ValueError("predecessor layout cohorts changed")
     passed = sum(phases[0][1] == phases[1][1] == "passed" for phases in first.values())
     if not passed:

@@ -349,11 +349,14 @@ def test_the_real_clock_returns_what_is_in_first_and_never_early() -> None:
 
 
 @pytest.fixture(scope="module")
-def mounted() -> Iterator[bench_mounted.Prepared]:
+def mounted(request: pytest.FixtureRequest) -> Iterator[bench_mounted.Prepared]:
     with (
         patch.dict(os.environ, measured({}), clear=True),
         bench_mounted.prepare(
-            bench_mounted.Recipe(200), "sqlite", limits=Limits(1024, 256, 128, 120)
+            bench_mounted.Recipe(200),
+            "sqlite",
+            limits=Limits(1024, 256, 128, 120),
+            layout=request.config.pluginmanager.get_plugin("layout-hook"),
         ) as trial,
     ):
         yield trial

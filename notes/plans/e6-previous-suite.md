@@ -73,8 +73,8 @@ credentials and pin-writing controls. The operator provides network isolation.
 
 - `collection.json` records the controller's imports, module inventory, default
   node IDs in order, excluded IDs with their markers and pytest warnings. Every
-  tagged test module must contribute a node. The pinned tree lists 436 test
-  modules by filename, including 36 browser modules. This is a static inventory.
+  tagged test module must contribute a node. The 0.5.1 tree lists 584 test
+  modules by filename, including 43 browser modules. This is a static inventory.
   The observer checks the tag's
   `writer_pin.whole_run` and accepts exactly the tag's browser, slow and older
   exclusions. A skipped or failed collection is an error.
@@ -109,7 +109,7 @@ credentials and pin-writing controls. The operator provides network isolation.
   detects changes across sessions. It cannot attest dependency bytes or prove the
   origin of copied reports. Arbitrary test-launched subprocess imports, release
   signatures, wheel and image provenance are unverified.
-- No per-open catalog, trigger, chain, no-DB or exception census is made here.
+- An ordinary run has no per-open catalog, trigger, chain, no-DB or exception census.
   In-memory, file-backed and Postgres stores use whatever each predecessor test
   normally creates. The real expansion, its negative control, rollback and
   separate older-release, browser, slow and site runs still need their own evidence.
@@ -125,13 +125,31 @@ It did not independently capture the final worker process status.
 The stricter collector refused a later run. One worker returned −9 at
 the process boundary even though its pytest command reported zero.
 The following attempt stopped after collection. No completed pair
-meets the stricter evidence requirement yet. The ordinary runs use
+of 0.5.0 met the stricter evidence requirement. The ordinary runs use
 registry `/3`. The [prepared SQLite cases](e6-fixture-observer.md#prepared-sqlite-trial)
 exercise a separate development reader at registry `/4`.
 
 ### Version 0.5.1
 
-@@RUNS@@
+The 2026-12-15 runs used the annotated tag `v0.5.1` at `f5a3b8fce90e82dbf152132caff9f716568ad886`,
+Python 3.12.12, pytest 9.1.1 and pytest-xdist 3.8.0. Each row is a pair of fresh
+sessions. Each session selected 24,176 tests, deselected 718 and recorded zero
+warnings. Each worker and the controller reported success at session finish,
+command return and process exit. Recomputing each summary from its inventory and
+both raw reports reproduced all three summaries exactly.
+
+| Databases | Workers | Passed per run | Skipped per run | SHA-256 of results |
+| --- | ---: | ---: | ---: | --- |
+| SQLite | 3 | 19,361 | 4,815 | `846b700af0a610c89fc346b132edf3d26fbab9366eb37858d93309200e3e73ce` |
+| SQLite | 4 | 19,361 | 4,815 | `846b700af0a610c89fc346b132edf3d26fbab9366eb37858d93309200e3e73ce` |
+| SQLite and direct PostgreSQL | 4 | 23,764 | 412 | `b34cdaa76a095300007944412184a95088456b52a48c716ea0954bc12912ef3e` |
+
+All three inventories have SHA-256
+`e8b5123df29b71a4920781b63333a3456a1342d41d7a94a8a2332abca5b1f908`.
+The counts exclude incomplete attempts and runs rejected under load. These runs
+establish repeatability on the release's own databases. Only a tag that includes
+the [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook) can supply
+the corresponding run on an expanded catalog.
 
 ## Focused checks
 
