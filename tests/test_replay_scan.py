@@ -23,7 +23,7 @@ import pytest
 
 from mendari import Decision, load_agent
 from mendari.cli import main
-from mendari.core import replay, replay_wire, tenancy
+from mendari.core import replay, replay_capture, replay_wire, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.audit import _replay_scan as scanner
 from mendari.core.audit._chain import _chain_hash
@@ -31,9 +31,8 @@ from mendari.core.audit._schema import GENESIS
 from mendari.core.canonical import canonical
 from mendari.errors import StoreBusy
 from mendari.evals.harness import load_dataset
-from tests.conftest import DEMO_AGENT_DIR, ROOT
+from tests.conftest import DEMO_AGENT_DIR, ROOT, releasing
 from tests.support.released import catalog, downgrade, execute, postgres
-from tests.support.replay_demo import projection
 
 MARKER = "Synthetic-marker-7f3a9c"
 
@@ -134,21 +133,31 @@ def _without_row(target: str, decision: str) -> None:
     execute(target, f"DELETE FROM decisions WHERE id = '{decision}'")
 
 
-def _replayable(target: str, inputs: list[dict[str, Any]]) -> list[str]:
+def _replayable(
+    target: str,
+    inputs: list[dict[str, Any]],
+    org: str | None = None,
+    *,
+    shadow: bool = False,
+    refused: bool = False,
+    hash_only: bool = False,
+) -> list[str]:
     """Decisions whose stored records carry a replay member, as a later release would write
     them: projected from each decision's own facts, stored, and chained by their digest."""
     agent = load_agent(DEMO_AGENT_DIR)
     made, payloads = [], {}
     for one in inputs:
-        result = Decision(agent, origin_cap=False)(one)
-        with AuditStore(target) as store:
-            store.record(result, one)
+        result = Decision(agent, origin_cap=False).decide(
+            one, shadow=shadow, rejected=("synthetic",) if refused else ()
+        )
+        with AuditStore(target) as store, tenancy.acting_for(org):
+            store.record(result, one, store_input="hash" if hash_only else "full")
         record = {
             **json.loads(
                 _query(target, f"SELECT record FROM decisions WHERE id = '{result.id}'")[0][0]
             ),
             "record_format": replay_wire.RECORD,
-            "policy_replay": json.loads(projection(agent, result)),
+            "policy_replay": json.loads(replay_capture.from_attempt(agent, result)),
         }
         text = canonical(record)
         execute(target, f"UPDATE decisions SET record = {_text(text)} WHERE id = '{result.id}'")
@@ -159,6 +168,161 @@ def _replayable(target: str, inputs: list[dict[str, Any]]) -> list[str]:
         made.append(result.id)
     _rechain(target, payloads=payloads)
     return made
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "agent",
+        "decision",
+        "disposition",
+        "reason",
+        "effect",
+        "owner",
+        "missing",
+        "foreign_note",
+        "note_owner",
+        "held_output",
+        "held_note",
+        "request",
+        "detached",
+        "note_commitment",
+        "note_id",
+        "identifier",
+        "invalid_payload",
+        "invalid_json",
+        "broken_proposal",
+        "extra_answer",
+    ],
+)
+def test_the_recorded_facts_need_their_own_original_events_and_row(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    first, second = _replayable(db_target, cases[:2], shadow=True)
+    matched = []
+    for decision in (first, second):
+        events = _query(
+            db_target,
+            "SELECT seq, event, payload FROM audit_events "
+            f"WHERE decision_id = '{decision}' ORDER BY seq",
+        )
+        matched.append({kind: (seq, json.loads(value)) for seq, kind, value in events})
+    seq, action = matched[1]["action.proposed"]
+    held_seq, held = matched[1]["output.held"]
+    assert action["source"] == "answer" and held["note_ref"]
+    position = _seq(db_target, first)
+    if change == "agent":
+        execute(db_target, f"UPDATE decisions SET agent_digest = '{MARKER}' WHERE id = '{second}'")
+    elif change in ("decision", "detached"):
+        (raw,) = _query(db_target, f"SELECT record FROM decisions WHERE id = '{second}'")[0]
+        record = json.loads(raw)
+        record["id"] = first
+        text = canonical(record if change == "decision" else record["policy_replay"])
+        execute(db_target, f"UPDATE decisions SET record = {_text(text)} WHERE id = '{second}'")
+        payload = _payload(db_target, second)
+        payload["record_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+        _rechain(db_target, payloads={_seq(db_target, second): payload})
+    elif change == "missing":
+        execute(db_target, f"DELETE FROM audit_events WHERE seq = {seq}")
+        _rechain(db_target, payloads={})
+    elif change == "invalid_payload":
+        _rechain(db_target, payloads={seq: {"org": "default"}})
+    elif change == "invalid_json":
+        execute(db_target, f"UPDATE audit_events SET payload = '{MARKER}' WHERE seq = {seq}")
+        _rechain(db_target, payloads={})
+    elif change == "broken_proposal":
+        execute(
+            db_target, f"UPDATE audit_events SET created_at = created_at || ' ' WHERE seq = {seq}"
+        )
+    elif change == "extra_answer":
+        with AuditStore(db_target) as store, store._db.session(exclusive=True) as db:
+            store._append(db, second, "action.proposed", action)
+    elif change == "note_owner":
+        note = action["note_ref"]["id"]
+        execute(db_target, f"UPDATE notes SET org = '{MARKER}' WHERE id = '{note}'")
+    elif change in ("held_output", "held_note"):
+        if change == "held_note":
+            held["note_ref"] = action["note_ref"]
+        else:
+            held["output"] = MARKER
+        _rechain(db_target, payloads={held_seq: held})
+    else:
+        action.update(
+            {
+                "disposition": {"disposition": "released"},
+                "reason": {"reason": "automated"},
+                "owner": {"org": MARKER},
+                "effect": {"effect": "contact"},
+                "foreign_note": {"note_ref": matched[0]["action.proposed"][1]["note_ref"]},
+                "request": {"source": "request"},
+                "identifier": {"action_id": MARKER},
+                "note_commitment": {"note_ref": {**action["note_ref"], "sha256": MARKER}},
+                "note_id": {"note_ref": {"id": MARKER}},
+            }[change]
+        )
+        _rechain(db_target, payloads={seq: action})
+    code, found = _scan(capsys, "--db", db_target, "--org", "default", "--candidate")
+    a, b, summary = found
+    assert a["authenticated"] and a["status"] == "same"
+    assert code == 2 and b["evidence"] == "source" and not b["authenticated"]
+    assert b["status"] == "invalid" and b["candidate"] is None
+    assert summary["authenticated"] == 1 and summary["counts"] == {"same": 1, "invalid": 1}
+    assert MARKER not in json.dumps(found)
+    code, resumed = _scan(
+        capsys,
+        "--db",
+        db_target,
+        "--all-orgs",
+        "--end",
+        summary["end"],
+        "--resume",
+        str(position),
+    )
+    assert code == 2 and resumed[0]["decision"] == second and resumed[0]["evidence"] == "source"
+
+
+def test_later_review_and_erasure_cannot_change_the_original_observation(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (decision,) = _replayable(db_target, cases[:1], shadow=True)
+    with AuditStore(db_target) as store:
+        row = store.get(decision)
+        assert row is not None and row["review_status"] == "pending"
+        Decision(load_agent(DEMO_AGENT_DIR), store=store).authorize_action(
+            decision, "synthetic_undeclared", {}
+        )
+        assert [
+            json.loads(payload)["source"]
+            for (payload,) in _query(
+                db_target,
+                f"SELECT payload FROM audit_events WHERE decision_id = '{decision}' "
+                "AND event = 'action.proposed' ORDER BY seq",
+            )
+        ] == ["answer", "request"]
+        store.resolve_review(
+            decision, final_label=row["recommendation"], reviewer="synthetic", texts=releasing(row)
+        )
+        store.erase_input(decision, erased_by="operator", reason="request")
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--candidate")
+    assert code == 0 and lines[0]["status"] == lines[0]["candidate"] == "same"
+    assert lines[0]["authenticated"]
+
+
+def test_the_scan_needs_the_whole_creation_even_at_an_explicit_end(
+    db_target: str,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (decision,) = _replayable(db_target, cases[:1], shadow=True, hash_only=True)
+    end = _query(db_target, f"SELECT hash FROM audit_events WHERE seq = {_created(decision)}")[0][0]
+    monkeypatch.setattr(scanner, "PAGE_ROWS", 1)
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--end", end)
+    assert code == 2 and lines[0]["evidence"] == "source"
+    _replayable(db_target, cases[1:2], refused=True)
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default")
+    assert code == 0 and lines[-1]["counts"] == {"same": 1, "no_policy": 1}
+    assert lines[-1]["authenticated"] == 2
 
 
 def test_demo_decisions_scan_as_legacy_with_the_exact_denominator(
@@ -224,18 +388,11 @@ def test_a_link_to_another_event_breaks_the_chain(
     assert lines[-1]["broken_at"] == _seq(db_target, made[1])
 
 
-@pytest.fixture
-def agreeing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reader every record agrees with: what a scan then says is the scan's own."""
-    monkeypatch.setattr(replay, "document", lambda data, *, candidate: replay.Report("same"))
-
-
-@pytest.mark.usefixtures("agreeing")
 def test_a_break_outside_the_organizations_rows_is_never_agreement(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    own = _decide(db_target, cases[:2], "a")
-    other = _decide(db_target, cases[:1], "b")
+    own = _replayable(db_target, cases[:2], "a")
+    other = _replayable(db_target, cases[:1], "b")
     code, lines = _scan(capsys, "--db", db_target, "--org", "a")
     assert code == 0 and [row["decision"] for row in lines[:-1]] == own
     execute(
@@ -247,11 +404,10 @@ def test_a_break_outside_the_organizations_rows_is_never_agreement(
     assert [row["status"] for row in lines[:-1]] == ["same", "same"]  # before the break
 
 
-@pytest.mark.usefixtures("agreeing")
 def test_a_creation_event_moved_to_another_organization_is_counted(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    made = _decide(db_target, cases[:3], "a")
+    made = _replayable(db_target, cases[:3], "a")
     changed = {_seq(db_target, made[2]): {**_payload(db_target, made[2]), "org": "elsewhere"}}
     execute(
         db_target,
@@ -269,12 +425,11 @@ def test_a_creation_event_moved_to_another_organization_is_counted(
     assert code == 2 and lines[-1]["mismatched"] == 1 and "broken_at" not in lines[-1]
 
 
-@pytest.mark.usefixtures("agreeing")
 def test_a_payload_that_only_holds_the_organizations_name_is_not_its_own(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    own = _decide(db_target, cases[:1], "a")
-    other = _decide(db_target, cases[:1], "b")
+    own = _replayable(db_target, cases[:1], "a")
+    other = _replayable(db_target, cases[:1], "b")
     # The text the database looks for, inside another organization's payload.
     nested = {**_payload(db_target, other[0]), "inner": {"org": "a"}}
     _rechain(db_target, payloads={_seq(db_target, other[0]): nested})
@@ -316,7 +471,7 @@ def test_each_status_is_counted_and_the_worst_gives_the_exit_code(
     said: dict[str, int],
 ) -> None:
     target = str(tmp_path / "audit.db")
-    _decide(target, cases[:2])
+    _replayable(target, cases[:2])
     given = iter(reports)
 
     def reader(data: bytes, *, candidate: bool) -> replay.Report:
@@ -336,7 +491,7 @@ def test_candidate_changes_are_counted_apart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target = str(tmp_path / "audit.db")
-    _decide(target, cases[:4])
+    _replayable(target, cases[:4])
     same = replay.Report("same", candidate="same")
     given = iter(
         [
@@ -403,11 +558,10 @@ def test_an_organization_never_sees_another_organizations_decisions(
     assert [row["decision"] for row in lines[:-1]] == first + second + default
 
 
-@pytest.mark.usefixtures("agreeing")
 def test_a_row_moved_to_another_organization_is_counted_in_both_scopes_and_shown_in_neither(
     db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    moved, kept = _decide(db_target, cases[:2], "a")
+    moved, kept = _replayable(db_target, cases[:2], "a")
     execute(db_target, f"UPDATE decisions SET org = 'b' WHERE id = '{moved}'")
     code, lines = _scan(capsys, "--db", db_target, "--org", "a")
     assert code == 2 and [row["decision"] for row in lines[:-1]] == [kept]

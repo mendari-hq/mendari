@@ -1,0 +1,1205 @@
+{
+ "caller_cpus": [
+  2,
+  3
+ ],
+ "ci": [
+  {
+   "archive_sha256": "5c4dfa798bd6f16a800efd608591ade3a71ae56b4da1802a69eef94631e9c18a",
+   "artifact": 17039948701,
+   "causes": {
+    "server_loop": 38
+   },
+   "commit": "c8d553a",
+   "driver_kept_up": true,
+   "gate_failures": 1,
+   "job": 153738885004,
+   "lag_p99_ms": 0.6,
+   "late_by_second": {
+    "0": 38
+   },
+   "name": "pr511-6cc19525",
+   "new_connections": {
+    "late": 38,
+    "refused": 120
+   },
+   "queue_p99_s": 0.4106,
+   "refusal_p99_ms": 69.1,
+   "served_per_s": 64.6,
+   "sha256": "4466614e6bdec1c9cc2f001fdfc8b5e8b3e1c894faf345e33ea2f908cbb9d401",
+   "statuses": {
+    "200": 3878,
+    "503": 12214
+   },
+   "unrecorded": 0,
+   "verified": true,
+   "workflow_run": 49887325262
+  },
+  {
+   "archive_sha256": "ad892893d115791a7b2138e3a36989e6c92eb01ee82db440136a854c4d89e7fe",
+   "artifact": 17046249312,
+   "causes": {
+    "server_loop": 103
+   },
+   "commit": "c8d553a",
+   "driver_kept_up": true,
+   "gate_failures": 1,
+   "job": 153795348428,
+   "lag_p99_ms": 0.6,
+   "late_by_second": {
+    "0": 103
+   },
+   "name": "pr511-repeat-6cc19525",
+   "new_connections": {
+    "late": 103,
+    "refused": 126
+   },
+   "queue_p99_s": 0.4078,
+   "refusal_p99_ms": 76.15,
+   "served_per_s": 55.8,
+   "sha256": "382867c02540504c87eaebb2322b9f76717bbd75e5351491336fdad5ec341384",
+   "statuses": {
+    "200": 3345,
+    "503": 12747
+   },
+   "unrecorded": 0,
+   "verified": true,
+   "workflow_run": 49887325262
+  }
+ ],
+ "counter_sha256": "d003042db9c0babb4729d7e6466d43ea68bdb4e41d447556cd85aa01a4a83195",
+ "date_utc": "2026-12-16",
+ "format": "mendari.load-comparison/1",
+ "local": [
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "1-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 60
+   },
+   "queue_p99_s": 0.0782,
+   "quota": null,
+   "refusal_p99_ms": 5.75,
+   "served_per_s": 163.8,
+   "sha256": "4e92e8574ab9c4d84ed29c101e6a80658e2f2e219c33fe994e37bf77d8fe4b77",
+   "slots": 32,
+   "statuses": {
+    "200": 9829,
+    "503": 6263
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "1-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 67
+   },
+   "queue_p99_s": 0.0323,
+   "quota": null,
+   "refusal_p99_ms": 5.1,
+   "served_per_s": 175.8,
+   "sha256": "5554a70be39fd69d8ee1621d049f7120fa4bd98b41a57001e7ecbd0a8de12edf",
+   "slots": 12,
+   "statuses": {
+    "200": 10545,
+    "503": 5547
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "1-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 55
+   },
+   "queue_p99_s": 0.0784,
+   "quota": null,
+   "refusal_p99_ms": 6.02,
+   "served_per_s": 165.6,
+   "sha256": "ad17986a7a43ab83b76a4bab7ba8b228461ed0ac1929956b319e7b05d4e5b831",
+   "slots": 32,
+   "statuses": {
+    "200": 9938,
+    "503": 6154
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "2-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 61
+   },
+   "queue_p99_s": 0.0784,
+   "quota": null,
+   "refusal_p99_ms": 5.31,
+   "served_per_s": 166.0,
+   "sha256": "aeb63e8ecc63a16f628d7767469fa9b61f2ac13d8f3f8cffaf54a2a11f30585d",
+   "slots": 32,
+   "statuses": {
+    "200": 9961,
+    "503": 6131
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "2-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 69
+   },
+   "queue_p99_s": 0.0307,
+   "quota": null,
+   "refusal_p99_ms": 5.0,
+   "served_per_s": 174.2,
+   "sha256": "3017287f820d5ac21e44eaa27588601e2fa3661d47ac3d957984ba10cef2403d",
+   "slots": 12,
+   "statuses": {
+    "200": 10451,
+    "503": 5641
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "2-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 53
+   },
+   "queue_p99_s": 0.0655,
+   "quota": null,
+   "refusal_p99_ms": 5.96,
+   "served_per_s": 166.5,
+   "sha256": "f84dd5236c429a338ac79e5ccf7ba9bf2911f7cb048c8488b92e1253459b684e",
+   "slots": 32,
+   "statuses": {
+    "200": 9992,
+    "503": 6100
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "3-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 52
+   },
+   "queue_p99_s": 0.07,
+   "quota": null,
+   "refusal_p99_ms": 5.59,
+   "served_per_s": 164.8,
+   "sha256": "312012af039434e99dad3ceaf8917e678c0ae26125ac1a22d85c168b7d05ae2a",
+   "slots": 32,
+   "statuses": {
+    "200": 9886,
+    "503": 6206
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "3-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 72
+   },
+   "queue_p99_s": 0.0328,
+   "quota": null,
+   "refusal_p99_ms": 5.79,
+   "served_per_s": 172.5,
+   "sha256": "e092843607674b73eb53e304f54bba875f0c597ebb08474ede914b15f3e2e8f4",
+   "slots": 12,
+   "statuses": {
+    "200": 10349,
+    "503": 5743
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "3-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 62
+   },
+   "queue_p99_s": 0.0648,
+   "quota": null,
+   "refusal_p99_ms": 5.85,
+   "served_per_s": 164.3,
+   "sha256": "7e5668d84a63632048b8e55ecd7e26572e6227a498884639a06f9a8306432216",
+   "slots": 32,
+   "statuses": {
+    "200": 9857,
+    "503": 6235
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.8,
+   "late_by_second": {},
+   "name": "4-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 69
+   },
+   "queue_p99_s": 0.0995,
+   "quota": null,
+   "refusal_p99_ms": 10.57,
+   "served_per_s": 156.1,
+   "sha256": "ab82832a65fa840736d3ef17a046aa55bf7ff4e50e57db669a0159e4234a120e",
+   "slots": 32,
+   "statuses": {
+    "200": 9367,
+    "503": 6725
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.6,
+   "late_by_second": {},
+   "name": "4-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 69
+   },
+   "queue_p99_s": 0.0349,
+   "quota": null,
+   "refusal_p99_ms": 5.62,
+   "served_per_s": 171.9,
+   "sha256": "50c9543195fe68faa1a91f235c7ac9b1b21b27d3f5c97b2d254c71a07fdd22d1",
+   "slots": 12,
+   "statuses": {
+    "200": 10316,
+    "503": 5776
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "4-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 54
+   },
+   "queue_p99_s": 0.0682,
+   "quota": null,
+   "refusal_p99_ms": 7.61,
+   "served_per_s": 162.0,
+   "sha256": "e746d6bb584b40e6f2411f2feb2587a4625cc4b26a9cba5535d721eaee7bc407",
+   "slots": 32,
+   "statuses": {
+    "200": 9720,
+    "503": 6371
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "5-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 61
+   },
+   "queue_p99_s": 0.0789,
+   "quota": null,
+   "refusal_p99_ms": 5.66,
+   "served_per_s": 166.3,
+   "sha256": "a0278d56868847d1ec214dc349622709d1871240c4607b91d9b5a0fe65d35410",
+   "slots": 32,
+   "statuses": {
+    "200": 9981,
+    "503": 6111
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "5-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 69
+   },
+   "queue_p99_s": 0.0376,
+   "quota": null,
+   "refusal_p99_ms": 5.12,
+   "served_per_s": 173.4,
+   "sha256": "4490baaf717743228497e6848e0f7d93d82d2b417150413cd7a2883257d6f93c",
+   "slots": 12,
+   "statuses": {
+    "200": 10405,
+    "503": 5687
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 1.7,
+   "late_by_second": {},
+   "name": "5-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 54
+   },
+   "queue_p99_s": 0.0784,
+   "quota": null,
+   "refusal_p99_ms": 5.71,
+   "served_per_s": 165.2,
+   "sha256": "65ddb1475778909285ba8060ac8983b8f4038d16e8e0490afc5004fd2ba1f07b",
+   "slots": 32,
+   "statuses": {
+    "200": 9910,
+    "503": 6182
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.1,
+   "late_by_second": {},
+   "name": "meter-1-counter",
+   "new_connections": {
+    "late": 0,
+    "refused": 101
+   },
+   "queue_p99_s": 0.1702,
+   "quota": 0.75,
+   "refusal_p99_ms": 41.13,
+   "served_per_s": 94.8,
+   "sha256": "8804d95296b3aec7eaa13067266d85c2677e5b3f49140942cb207f7d22c6cc8c",
+   "slots": 32,
+   "statuses": {
+    "200": 5685,
+    "503": 10407
+   },
+   "unrecorded": 0,
+   "variant": "counter",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.2,
+   "late_by_second": {},
+   "name": "meter-1-pr",
+   "new_connections": {
+    "late": 0,
+    "refused": 102
+   },
+   "queue_p99_s": 0.1824,
+   "quota": 0.75,
+   "refusal_p99_ms": 44.71,
+   "served_per_s": 90.1,
+   "sha256": "8a0df3a47cc388e429210ab9d45c84f7c4b389433a30900630032e68748f30f9",
+   "slots": 32,
+   "statuses": {
+    "200": 5408,
+    "503": 10684
+   },
+   "unrecorded": 0,
+   "variant": "pr",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 37.1,
+   "late_by_second": {},
+   "name": "meter-2-counter",
+   "new_connections": {
+    "late": 0,
+    "refused": 100
+   },
+   "queue_p99_s": 0.1616,
+   "quota": 0.75,
+   "refusal_p99_ms": 42.18,
+   "served_per_s": 96.3,
+   "sha256": "4d2432f2a67a02f7b744281e20e694ee0f7c270c082de282a8a11c302a92d373",
+   "slots": 32,
+   "statuses": {
+    "200": 5778,
+    "503": 10313
+   },
+   "unrecorded": 0,
+   "variant": "counter",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.2,
+   "late_by_second": {},
+   "name": "meter-2-pr",
+   "new_connections": {
+    "late": 0,
+    "refused": 102
+   },
+   "queue_p99_s": 0.1664,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.11,
+   "served_per_s": 93.3,
+   "sha256": "58f249d94602b45c14521dd692bf4bf9206929d903e50d33ae23f54d8752caa4",
+   "slots": 32,
+   "statuses": {
+    "200": 5598,
+    "503": 10490
+   },
+   "unrecorded": 0,
+   "variant": "pr",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.0,
+   "late_by_second": {},
+   "name": "meter-3-counter",
+   "new_connections": {
+    "late": 0,
+    "refused": 97
+   },
+   "queue_p99_s": 0.1589,
+   "quota": 0.75,
+   "refusal_p99_ms": 39.88,
+   "served_per_s": 96.8,
+   "sha256": "3cb7a2a4d7dcf9772a26ebd99867748d03d57b1a687ccc1a0c41c3439c0d9965",
+   "slots": 32,
+   "statuses": {
+    "200": 5808,
+    "503": 10282
+   },
+   "unrecorded": 0,
+   "variant": "counter",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {
+    "runner+server_loop": 3,
+    "runner+server_loop+client": 7
+   },
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.7,
+   "late_by_second": {
+    "44": 10
+   },
+   "name": "meter-3-pr",
+   "new_connections": {
+    "late": 0,
+    "refused": 102
+   },
+   "queue_p99_s": 0.1515,
+   "quota": 0.75,
+   "refusal_p99_ms": 39.69,
+   "served_per_s": 94.5,
+   "sha256": "219993408e1c287ea349cd52bc7d9c1ad20817c1b22d59297cebd76e1559444b",
+   "slots": 32,
+   "statuses": {
+    "200": 5667,
+    "503": 10418
+   },
+   "unrecorded": 0,
+   "variant": "pr",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.1,
+   "late_by_second": {},
+   "name": "meter-4-counter",
+   "new_connections": {
+    "late": 0,
+    "refused": 97
+   },
+   "queue_p99_s": 0.1586,
+   "quota": 0.75,
+   "refusal_p99_ms": 39.58,
+   "served_per_s": 97.5,
+   "sha256": "34f4d997b75241c7056161b1fb799a48008db4717cde6a1597b6f647c4c991aa",
+   "slots": 32,
+   "statuses": {
+    "200": 5849,
+    "503": 10243
+   },
+   "unrecorded": 0,
+   "variant": "counter",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.1,
+   "late_by_second": {},
+   "name": "meter-4-pr",
+   "new_connections": {
+    "late": 0,
+    "refused": 103
+   },
+   "queue_p99_s": 0.1567,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.75,
+   "served_per_s": 92.5,
+   "sha256": "15e63486c4d5f9048eec0153b3d874b1a48a396d5d4c550dc09f4c6c93c8f59a",
+   "slots": 32,
+   "statuses": {
+    "200": 5552,
+    "503": 10532
+   },
+   "unrecorded": 0,
+   "variant": "pr",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 34.9,
+   "late_by_second": {},
+   "name": "meter-5-counter",
+   "new_connections": {
+    "late": 0,
+    "refused": 96
+   },
+   "queue_p99_s": 0.1581,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.22,
+   "served_per_s": 95.6,
+   "sha256": "c914d0dbae914b58b9617f413aae39a76fd2ee38da35d356bae49dc8747bfbb4",
+   "slots": 32,
+   "statuses": {
+    "200": 5736,
+    "503": 10353
+   },
+   "unrecorded": 0,
+   "variant": "counter",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.3,
+   "late_by_second": {},
+   "name": "meter-5-pr",
+   "new_connections": {
+    "late": 0,
+    "refused": 102
+   },
+   "queue_p99_s": 0.1564,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.58,
+   "served_per_s": 92.8,
+   "sha256": "6ad7b06a226c31ff49c1a46ee751adb26212fadafaa2ae716c014a943d075948",
+   "slots": 32,
+   "statuses": {
+    "200": 5570,
+    "503": 10522
+   },
+   "unrecorded": 0,
+   "variant": "pr",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.1,
+   "late_by_second": {},
+   "name": "quota-1-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 103
+   },
+   "queue_p99_s": 0.1609,
+   "quota": 0.75,
+   "refusal_p99_ms": 41.23,
+   "served_per_s": 91.2,
+   "sha256": "5733c1637242d6cef8eefa807be384dc2c2120536a2ec80ad18f4c787abe62fb",
+   "slots": 32,
+   "statuses": {
+    "200": 5469,
+    "503": 10622
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.8,
+   "late_by_second": {},
+   "name": "quota-1-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 111
+   },
+   "queue_p99_s": 0.0691,
+   "quota": 0.75,
+   "refusal_p99_ms": 39.9,
+   "served_per_s": 95.4,
+   "sha256": "f899f96e49613d7d26825b55271d5d88237b24c518517e227a603d4304dc24d8",
+   "slots": 12,
+   "statuses": {
+    "200": 5726,
+    "503": 10357
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 1,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.7,
+   "late_by_second": {},
+   "name": "quota-1-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 107
+   },
+   "queue_p99_s": 0.1825,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.95,
+   "served_per_s": 91.6,
+   "sha256": "95810bfc674df51cd1fe55ba4b36e1ba1fad89595b8f21d549a3df0c1fadc9d3",
+   "slots": 32,
+   "statuses": {
+    "200": 5497,
+    "503": 10588
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {
+    "runner+server_loop": 16,
+    "runner+server_loop+client": 109,
+    "server_gc": 1,
+    "server_loop": 742,
+    "server_loop+client": 147
+   },
+   "commit": "d0c72722",
+   "driver_kept_up": false,
+   "gate_failures": 2,
+   "lag_p99_ms": 1685.0,
+   "late_by_second": {
+    "24": 98,
+    "26": 13,
+    "27": 2,
+    "28": 241,
+    "29": 633,
+    "30": 25,
+    "31": 2,
+    "41": 1
+   },
+   "name": "quota-2-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 98
+   },
+   "queue_p99_s": 0.4349,
+   "quota": 0.75,
+   "refusal_p99_ms": 413.75,
+   "served_per_s": 76.8,
+   "sha256": "4889ee9587a97dc36d3ba254fa0292265e23783c44cf4b8a5b0e34c7587739b2",
+   "slots": 32,
+   "statuses": {
+    "200": 4606,
+    "503": 11486
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.6,
+   "late_by_second": {},
+   "name": "quota-2-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 110
+   },
+   "queue_p99_s": 0.0673,
+   "quota": 0.75,
+   "refusal_p99_ms": 39.05,
+   "served_per_s": 99.0,
+   "sha256": "1ef55559c24a347090f64cecb04afdcdb7d6ca7743d724d656d7783666312279",
+   "slots": 12,
+   "statuses": {
+    "200": 5937,
+    "503": 10150
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 2,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 35.5,
+   "late_by_second": {},
+   "name": "quota-2-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 104
+   },
+   "queue_p99_s": 0.1659,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.18,
+   "served_per_s": 92.9,
+   "sha256": "1262550104ef96e5b72405c0d0180bfd669203bd86338ea3c696a17e6cfc388c",
+   "slots": 32,
+   "statuses": {
+    "200": 5573,
+    "503": 10513
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {
+    "runner+server_loop": 8,
+    "runner+server_loop+client": 19,
+    "server_loop": 3
+   },
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 1,
+   "lag_p99_ms": 38.1,
+   "late_by_second": {
+    "55": 30
+   },
+   "name": "quota-3-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 105
+   },
+   "queue_p99_s": 0.2583,
+   "quota": 0.75,
+   "refusal_p99_ms": 45.01,
+   "served_per_s": 77.3,
+   "sha256": "4da23268dd30c4d2b65c6fe0675af8d55e607fded3eaf2c64b77211a4a4371dc",
+   "slots": 32,
+   "statuses": {
+    "200": 4640,
+    "503": 11449
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 38.1,
+   "late_by_second": {},
+   "name": "quota-3-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 119
+   },
+   "queue_p99_s": 0.0765,
+   "quota": 0.75,
+   "refusal_p99_ms": 43.52,
+   "served_per_s": 82.3,
+   "sha256": "3f1cff0305c0a646a9697f308e1c9e3f7fef9be630e2d07d9b2c07a6ea4c4a4c",
+   "slots": 12,
+   "statuses": {
+    "200": 4941,
+    "503": 11149
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 3,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.6,
+   "late_by_second": {},
+   "name": "quota-3-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 110
+   },
+   "queue_p99_s": 0.1867,
+   "quota": 0.75,
+   "refusal_p99_ms": 43.48,
+   "served_per_s": 78.6,
+   "sha256": "3e4de8ef2e7ae33ed11e1383dcd863084a2573e9e271bd8fa255950610f8211d",
+   "slots": 32,
+   "statuses": {
+    "200": 4714,
+    "503": 11378
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 38.2,
+   "late_by_second": {},
+   "name": "quota-4-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 105
+   },
+   "queue_p99_s": 0.2147,
+   "quota": 0.75,
+   "refusal_p99_ms": 43.38,
+   "served_per_s": 78.7,
+   "sha256": "064728722ec3426c2e98705272f673afd8432070c13d8b14097996a2696417c2",
+   "slots": 32,
+   "statuses": {
+    "200": 4723,
+    "503": 11364
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {
+    "runner+server_loop": 2,
+    "runner+server_loop+client": 5,
+    "server_loop": 9
+   },
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 1,
+   "lag_p99_ms": 37.9,
+   "late_by_second": {
+    "0": 16
+   },
+   "name": "quota-4-limit",
+   "new_connections": {
+    "late": 15,
+    "refused": 121
+   },
+   "queue_p99_s": 0.0792,
+   "quota": 0.75,
+   "refusal_p99_ms": 43.3,
+   "served_per_s": 83.5,
+   "sha256": "150cdd39ddd56d398e8fef7a305a3088fefe0022c9ad0e60b61b8e8f5df80dda",
+   "slots": 12,
+   "statuses": {
+    "200": 5008,
+    "503": 11083
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 4,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 38.1,
+   "late_by_second": {},
+   "name": "quota-4-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 104
+   },
+   "queue_p99_s": 0.2075,
+   "quota": 0.75,
+   "refusal_p99_ms": 44.36,
+   "served_per_s": 77.5,
+   "sha256": "0ca908ccfdd1da96152434eb6341c1065b8ed1a683134e0f5db39de436534131",
+   "slots": 32,
+   "statuses": {
+    "200": 4648,
+    "503": 11444
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "d0c72722",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 36.2,
+   "late_by_second": {},
+   "name": "quota-5-base",
+   "new_connections": {
+    "late": 0,
+    "refused": 111
+   },
+   "queue_p99_s": 0.163,
+   "quota": 0.75,
+   "refusal_p99_ms": 40.65,
+   "served_per_s": 92.7,
+   "sha256": "9d0665cb9d30256814c507cbcfdb9fb908857aff7703cb4576fb73ee40784d28",
+   "slots": 32,
+   "statuses": {
+    "200": 5562,
+    "503": 10530
+   },
+   "unrecorded": 0,
+   "variant": "base",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {},
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 0,
+   "lag_p99_ms": 37.9,
+   "late_by_second": {},
+   "name": "quota-5-limit",
+   "new_connections": {
+    "late": 0,
+    "refused": 116
+   },
+   "queue_p99_s": 0.085,
+   "quota": 0.75,
+   "refusal_p99_ms": 41.79,
+   "served_per_s": 82.7,
+   "sha256": "af2fffce1432c771f9ebea48747ef6edd77b21b2af4a27ca0db53fe166a773ab",
+   "slots": 12,
+   "statuses": {
+    "200": 4960,
+    "503": 11132
+   },
+   "unrecorded": 0,
+   "variant": "limit",
+   "verified": true
+  },
+  {
+   "block": 5,
+   "causes": {
+    "runner+server_loop": 6,
+    "runner+server_loop+client": 19,
+    "server_loop": 54,
+    "server_loop+client": 6,
+    "undetermined": 5
+   },
+   "commit": "6cc19525",
+   "driver_kept_up": true,
+   "gate_failures": 1,
+   "lag_p99_ms": 38.1,
+   "late_by_second": {
+    "58": 83,
+    "59": 7
+   },
+   "name": "quota-5-replay",
+   "new_connections": {
+    "late": 0,
+    "refused": 113
+   },
+   "queue_p99_s": 0.2317,
+   "quota": 0.75,
+   "refusal_p99_ms": 86.93,
+   "served_per_s": 76.2,
+   "sha256": "085f380054a95244b846f5a2c78daa0e62ef6c936b61a56c921090f36493fe82",
+   "slots": 32,
+   "statuses": {
+    "200": 4575,
+    "503": 11517
+   },
+   "unrecorded": 0,
+   "variant": "replay",
+   "verified": true
+  }
+ ],
+ "local_platform": "Linux ARM64, CPython 3.12.16, PostgreSQL 16.16",
+ "offered_per_s": 268.2,
+ "seconds": 60,
+ "shape": "install",
+ "site_cpus": [
+  0,
+  1
+ ],
+ "target": "direct"
+}
