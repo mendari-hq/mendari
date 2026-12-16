@@ -76,6 +76,7 @@ def test_engine_only_check_reports_the_maintenance_window_without_taking_it(tmp_
     for phrase in ("0.5.0", "0.5.1", "retry", "drain", "backup", "paid", "upload"):
         assert phrase in advice
     assert listings(checked.stdout) == [listing(CURRENT, "$DATABASE_URL")]
+    assert "--cutover" in advice and "0.5.2" in advice and "sample" in advice
     assert not list(site.backups.iterdir())
     no_switch(site)
 
@@ -322,6 +323,8 @@ def test_retry_rollback_uses_the_original_dump_and_takes_a_stopped_copy_of_the_n
     (receipt,) = site.backups.glob(".restore-*.json")
     plan = json.loads(receipt.read_text())["plan"]
     assert listings(ran.stdout)[-1] == listing(CURRENT, f"{KEPT}mendari_before_{plan['stamp']}")
+    kept = ran.stdout.split("What the kept database holds outstanding", 1)[1]
+    assert "--cutover" in kept and "0.5.2" in kept and "sample" in kept
     assert all(f"MENDARI_IMAGE={CURRENT} " in line for line in listings(ran.stdout))
     assert plan["name"] == original and plan["safety"] != original
     assert (

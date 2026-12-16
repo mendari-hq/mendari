@@ -2144,6 +2144,23 @@ concerns reuse **after** a complete response. Checking for closed sockets
 before reuse in that experiment cannot resolve a delay on a first connection.
 The ordinary install job retains its cold connections and all its limits.
 
+### A blind interval in the stall observer (2026-12-16 UTC)
+
+In [a coverage run](https://github.com/mendari-hq/mendari/actions/runs/49875142409/job/153695965268)
+the test paused the server for at least 200 ms and saw a longest late tick of
+33 ms. The log alone cannot locate the pause inside the observer. A deterministic
+test reproduced a blind interval. Suspending a tick inside its scheduler sample
+for 250 ms lost the entire interval, both on the loop and on the client thread.
+The monitor set the deadline after returning from the sample.
+
+The first deadline now starts when the watch is requested. Each subsequent
+deadline starts at the preceding wake time, before recording diagnostics.
+Only the rest of the 10 ms tick is slept. A 250 ms interval produces one tick
+240 ms late, with no catch-up burst. The real two-process test still requires
+each pause to register at least 100 ms late. No refusal deadline, queue
+threshold, placement rule or server setting changes. This fixes attribution
+and does not explain the earlier cold-connection result.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch

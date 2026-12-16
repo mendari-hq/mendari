@@ -8,7 +8,8 @@ process and the driver, which is otherwise idle (on a thread). A watch records
 
 - each time its tick woke later than `LATE_S` after it was due, with what the ticking thread had
   of it: the CPU, and on Linux the wait for one (`/proc/thread-self/schedstat`: the runner gave
-  the thread no CPU). Both are counted from before the tick slept, `TICK_S` before it was due.
+  the thread no CPU). These are deltas between samples. A wait inside a sample can delay the
+  tick itself, so its wall deadline starts at the previous wake, before taking the samples.
   The thread can also sleep, wait for the interpreter's lock or block in a system call.
   Record total process CPU over the same span to distinguish work by other threads
   from an idle process. Parallel threads can use more CPU than elapsed time.
@@ -89,10 +90,11 @@ class Watch:
     def _had(self) -> tuple[float, float, int | None]:
         return time.thread_time(), time.process_time(), _runqueue_ns()
 
-    def _woke(self, due: float, before: tuple[float, float, int | None]) -> None:
+    def _woke(self, due: float, before: tuple[float, float, int | None]) -> float:
+        """Return the wake time before any diagnostics. Start the next interval there."""
         now = time.perf_counter()
         if now - due < LATE_S:
-            return
+            return now
         cpu, process, queued = self._had()
         self.late.append(
             {
@@ -106,26 +108,31 @@ class Watch:
             }
         )
 
-    async def ticks(self) -> None:
-        """Tick on the running event loop until cancelled."""
+        return now
+
+    async def ticks(self, due: float) -> None:
+        """Tick on the running event loop until cancelled. A long pause costs one tick."""
         while True:
-            before, due = self._had(), time.perf_counter() + TICK_S
-            await asyncio.sleep(TICK_S)
-            self._woke(due, before)
+            before = self._had()
+            await asyncio.sleep(max(0.0, due - time.perf_counter()))
+            due = self._woke(due, before) + TICK_S
 
     def on_loop(self) -> None:
         """Begin ticking on the running event loop, once."""
         if self._task is None:
-            self._task = asyncio.get_running_loop().create_task(self.ticks())
+            due = time.perf_counter() + TICK_S
+            self._task = asyncio.get_running_loop().create_task(self.ticks(due))
 
     def on_thread(self) -> Watch:
         """Tick on a thread of this process's own until `stop`."""
+        first = time.perf_counter() + TICK_S
 
         def tick() -> None:
+            due = first
             while not self._stop.is_set():
-                before, due = self._had(), time.perf_counter() + TICK_S
-                time.sleep(TICK_S)
-                self._woke(due, before)
+                before = self._had()
+                time.sleep(max(0.0, due - time.perf_counter()))
+                due = self._woke(due, before) + TICK_S
 
         self._thread = threading.Thread(target=tick, daemon=True)
         self._thread.start()
