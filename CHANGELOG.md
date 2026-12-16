@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Grading after erasure.** When retention erases a draft, its ungraded
+  assignments leave the queue and count as withdrawn. A grader who already
+  opened the draft can no longer submit a new grade. Previously submitted
+  grades still count.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay

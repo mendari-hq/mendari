@@ -36,15 +36,16 @@ from unittest.mock import patch
 import pytest
 from pydantic import BaseModel
 
-from mendari import Agent, AuditStore, Decision, load_agent
+from mendari import Agent, AuditStore, CallBudget, Decision, load_agent
 from mendari.core import decision as decision_module
-from mendari.core import replay, replay_wire, workflow_runs
+from mendari.core import replay, replay_arithmetic, replay_wire, workflow_runs
 from mendari.core.actions import Proposed
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride, PolicyInputs, apply_policy
 from mendari.core.policy_view import PolicyView
+from mendari.core.replay_capture import Basis, capture
 from mendari.core.spec import AgentManifest
 from mendari.errors import ProviderError
 from mendari.evals.harness import load_dataset
@@ -409,6 +410,8 @@ def recorded() -> Iterator[list[Recorded]]:
             return result
 
         decide(plain, "plain")
+        exhausted = CallBudget(store, {}, org_limits={"decisions": 0})
+        decide(Decision(agent, store=store, budget=exhausted), "quota")
         failed = decide(plain, "failed")
         decide(plain, "refused", rejected=("synthetic refusal",), after=[failed.id])
         decide(
@@ -569,14 +572,45 @@ def test_what_is_persisted_was_given_a_value(recorded: list[Recorded]) -> None:
 
 
 def test_the_cases_give_what_is_not_yet_persisted(recorded: list[Recorded]) -> None:
-    """Each entry the cases can give is given, so that it is a loss of the record, not of the
-    cases, that keeps it here: all but the quota, which needs a day's decisions used up."""
+    """Every missing input is exercised, including an exhausted daily quota."""
     empty = sorted(
-        name
-        for name in NOT_YET_PERSISTED
-        if not any(value for _, value in given(name, recorded)) and name != "over_quota"
+        name for name in NOT_YET_PERSISTED if not any(value for _, value in given(name, recorded))
     )
     assert empty == []
+
+
+def test_a_detached_projection_carries_every_missing_input(recorded: list[Recorded]) -> None:
+    """Apply the existing ratchet to a second, in-memory copy only. The originals stay /5."""
+    projected = []
+    for item in recorded:
+        policy = item.policed or {}
+        basis = Basis(
+            shadow=item.result.held_from is not None,
+            rejections=len(item.pre["problems"]) if item.pre else 0,
+            holds=("operator",) if policy.get("hold_read") else (),
+            origin=("unknown",) if policy.get("origin_holds") else (),
+            quota=policy.get("over_quota", False),
+            governance="fixed" if policy.get("governance") is not None else None,
+        )
+        data = capture(_agent(), item.result, basis=basis, checked=policy.get("checked", ()))
+        assert not any(word in data for word in (b"SYNTHETIC-", b"synthetic", b"loinc", b"refill"))
+        assert _member(item) is None
+        trial = dict(item.record, record_format=replay_wire.RECORD, policy_replay=json.loads(data))
+        document = canonical(trial)
+        report = replay.document(document.encode(), candidate=True)
+        assert report.status == ("no_policy" if item.pre else "same") and report.exit_code == 0
+        projected.append(replace(item, record=trial, stored=document))
+    assert sorted(name for name in NOT_YET_PERSISTED if not carried(name, projected)) == []
+    values = {
+        item.case: replay_wire.read(canonical(item.record["policy_replay"]).encode())
+        for item in projected
+    }
+    quota = values["quota"].facts.evaluation
+    assert quota and quota.quota and not quota.holds
+    loaded = values["loaded"].facts.evaluation
+    assert loaded and loaded.canned and loaded.governance and loaded.governance.source == "fixed"
+    assert [(c.kind, c.group) for c in loaded.caps] == [(kind, i) for i, kind in enumerate(KINDS)]
+    assert replay_arithmetic.real(loaded.answers[0].confidence) == math.nextafter(0.95, 1.0)
 
 
 def test_the_cases_reach_both_paths(recorded: list[Recorded]) -> None:

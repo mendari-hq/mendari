@@ -203,6 +203,25 @@ The tests' passing run is on a virtual clock that stands still during a
 request, where neither lag nor latency can fail. It shows the mix, the jobs'
 durable effects, the samples and the command's two stages, and no speed.
 
+### Two five-minute checks on the same revision
+
+On 2026-12-16 UTC, `23e05b85` ran with seed 41 and the limits in the
+example above, first with jobs enabled and then with `--jobs off`. Each
+run on the shared development machine answered and reconciled all 300
+scheduled calls. Each had 180 decisions, 45 queue reads, 30 reviews and
+15 calls apiece for retries, proofs and registry work. Neither missed an
+offer or recorded a refusal.
+
+| Scheduled jobs | Final engine events | Final registry events | Audited input reads |
+| --- | ---: | ---: | ---: |
+| Integration each minute, one retention pass and one checkpoint | 2,230 | 215 | 1,704 |
+| None during the five minutes | 2,340 | 215 | 1,848 |
+
+The fixture capped both runs at one offer per second. They exercised
+the accounting and the final checks after reopening each store. They
+cannot establish a throughput ceiling or the cost of maintenance on a
+populated service.
+
 ## Evidence still needed
 
 The tests use compressed virtual time (`control_minutes` in multiples
@@ -215,3 +234,53 @@ paired comparisons, a final drain, both chain and export checks, reopen and
 witness reconciliation. Preserve failures and actual growing cuts separately
 from fixed-size maintenance measurements. No release or performance decision
 follows from this file.
+
+## Estimate time and disk before a rental
+
+Run `python scripts/plan_soak.py` from the repository root. The
+[planner](../../../scripts/plan_soak.py) uses the actual schedule and benchmark
+grid. It starts no workers and opens no database. Six 6-hour runs at two
+starting sizes on three paths, plus one 24-hour run and seven 15-minute
+warmups, take 3,705 minutes in sequence. Each size has four local SQLite cells
+and 24 Postgres cells across direct and pooled connections. For the proposed
+six request types this gives 336 comparisons. Five one-minute pairs require
+at least 3,360 more minutes. This estimate excludes setup, rebuilding clones,
+draining and all other comparisons. A cell needing longer to reach 1,000
+replies extends the run. The development driver still runs for minutes only.
+
+For a single profile, give `--control` a JSON object on standard input.
+The following synthetic example prints the scheduled counts and exits 2
+because it supplies no storage measurements.
+
+```sh
+printf '%s\n' '{"events":1000000,"path":"sqlite","hours":6,"jobs":true,"seed":41,"requests":100,"elapsed_ns":2000000000}' |
+  python scripts/plan_soak.py --control
+```
+
+Use the completed request count and elapsed nanoseconds of a sustainable
+control at the same starting size, path and machine limits. Choose 1 or 10
+million events, `sqlite`, `direct` or `pooled`, and six hours. Only the
+ten-million cut has a 24-hour plan. To estimate storage, supply three
+additional fields together.
+
+- `fixed_bytes` gives separate integer byte counts for `seed`, `clone`,
+  `indexes`, `wal`, `spool`, `rollback` and `next_maintenance`. Include one
+  complete additional maintenance cycle. Count each byte once, including
+  journals, temporary exports and space for a rollback. Use zero only for
+  components accounted for elsewhere or absent on that profile.
+- `increments` has one entry for every name under `counts`, including scheduled
+  work, overload probes, jobs and faults. Each entry gives measured upper
+  bounds per occurrence for `engine` and `registry` events, `input_reads` (the
+  subset of engine events audited for disclosures) and `bytes` of additional
+  disk use. Include the cost of reading a full page and growth under bursts.
+  Never substitute zero for a missing observation.
+- `free_bytes` is usable free space before staging anything, on one volume.
+  The minimum is the fixed total plus scheduled growth, with 25% headroom
+  rounded up to the byte. Multi-volume capacity needs separate checks.
+
+A complete estimate that fits exits 0. A shortfall exits 1. Incomplete or
+invalid evidence exits 2. Every result is a forecast. The tool cannot
+authenticate the inputs, measure the host or establish qualification.
+[Tests](../../../tests/test_e7_soak_preflight.py) compare the counts against
+every scheduled offer at a small rate and check the largest rate without
+materializing the requests.

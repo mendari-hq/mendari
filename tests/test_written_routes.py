@@ -598,3 +598,39 @@ def test_a_report_is_served_only_as_the_audit_trail_has_it(world: World) -> None
     (left,) = world.client.get(ROUNDS, headers=viewer).json()
     assert left["state"] == "closing" and left["report"] is None
     assert "Run `mendari written round close` on it again to finish" in left["note"]
+
+
+def test_purge_invalidates_previously_displayed_items_without_losing_a_receipt(
+    world: World,
+) -> None:
+    """Order the two writes both ways. A completed grade keeps the count it returned."""
+    (first, a), (second, b) = world.person("grader-a"), world.person("grader-b")
+    round_id = world.round([first, second], sample=2)
+    done = world.next(a).json()["assignment"]
+    waiting = world.next(b).json()["assignment"]
+    submitted = {**a, "Idempotency-Key": "graded-before-purge"}
+    once = world.grade(done, PASS, submitted)
+    assert (once.status_code, once.json()) == (200, {"remaining": 1})
+    other = world.next(a).json()["assignment"]
+    assert world.store.purge(0, source="schedule")["written"] == 2
+    assert world.next(a).status_code == world.next(b).status_code == 204
+    assert world.rounds.progress(round_id)["assignments"] == {
+        "open": 0,
+        "withdrawn": 3,
+        "graded": 1,
+    }
+    (summary,) = world.rounds.rounds(CLINIC)
+    assert summary["open"] == 0 and summary["graded"] == 1
+    for assignment, headers in ((other, a), (waiting, {**b, "Idempotency-Key": "after-purge"})):
+        for values in (PASS, {"invalid": "PRIVATE"}):
+            response = world.grade(assignment, values, headers)
+            assert response.status_code == 404
+            assert response.json()["detail"] == "no open assignment of this labeller has that id"
+    again = world.grade(done, PASS, submitted)
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert again.json() == {"remaining": 1, "replay": {"complete": True, "unavailable": {}}}
+    assert len(events(world.store, "written.graded")) == 1
+    closed = world.rounds.close(round_id, by="operator")
+    assert closed["graded"] == 1 and closed["erased"] == 0
+    assert closed["report"]["graders"] == {first: 1}
+    assert world.store.verify(notes=True)["ok"]

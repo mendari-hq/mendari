@@ -333,6 +333,7 @@ NO_INPUT: tuple[str, ...] = (
     "core/https_only.py",
     "core/ids.py",
     "core/policy.py",
+    "core/replay_capture.py",  # the checked in-memory decision and its final policy inputs
     "core/slo.py",  # puts a day's service levels together from counts the store read
     "core/status.py",
     "core/tenancy.py",

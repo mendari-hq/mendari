@@ -11,6 +11,8 @@ import pytest
 from mendari import AuditStore
 from mendari.hub.registry import RegistryStore
 from tests.support import data_lifetime as lifetime
+from tests.support import queue_layout
+from tests.support.released import execute
 
 
 @pytest.mark.parametrize(
@@ -33,6 +35,23 @@ def test_each_catalog_matches_the_inventory_in_both_directions(
     assert len({table for table, column in actual}) == tables
     rules = lifetime.checked(lifetime.read())
     lifetime.compare(rules, order, actual)
+    if "engine" in order:
+        # The new queue indexes have no fields of their own. The marker alone must
+        # never authorize a missing index or one with the wrong predicate.
+        queue_layout.prepare(db_target)
+        assert lifetime.catalog(db_target) == actual
+        execute(db_target, f"DROP INDEX {queue_layout.AGENT}")
+        with pytest.raises(ValueError, match="unreviewed layout"):
+            lifetime.catalog(db_target)
+        wrong = queue_layout.indexes(db_target)[1].replace("'pending'", "'resolved'")
+        execute(db_target, wrong)
+        with pytest.raises(ValueError, match="unreviewed layout"):
+            lifetime.catalog(db_target)
+        execute(db_target, f"DROP INDEX {queue_layout.AGENT}", queue_layout.indexes(db_target)[1])
+        assert lifetime.catalog(db_target) == actual
+        execute(db_target, "UPDATE settings SET value='2' WHERE name='layout'")
+        with pytest.raises(ValueError, match="unreviewed layout"):
+            lifetime.catalog(db_target)
     if len(order) == 2:
         assert Counter(actual.values()) == {
             "TEXT": 496,

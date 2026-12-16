@@ -698,7 +698,7 @@ jobs:
           uv run pytest -n0 tests/test_replay_corpus.py
           tests/test_policy_replay.py tests/test_replay_arithmetic.py
           tests/test_replay_documents.py tests/test_replay_reasons.py
-          tests/test_e6_replay_trial.py
+          tests/test_e6_replay_trial.py tests/test_replay_inputs.py tests/test_replay_capture.py
 
   r4-structure:
     # The structural R4 gate's rules are derived from HL7's R4 JSON Schema, pinned by digest:
@@ -1442,9 +1442,9 @@ jobs:
   older-releases:
     # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
     # tests/support/older.py pins, 0.5.2 now), installed from PyPI (its wheel checked by that
-    # sha256, its dependencies as of its upload, wheels only), against this tree on one database,
-    # SQLite and Postgres. It is at this tree's marks (engine /5, registry /4), so both write in
-    # turn, upgrade and come back with no migration, and neither is fenced. The fence scenarios
+    # sha256, its dependencies as of its upload, wheels only). Exercise SQLite, direct Postgres
+    # and the pooled retry trials. Both versions write engine /5 and registry /4, so they can
+    # take turns on the same database without a migration. The fence scenarios
     # alone (four in test_older_releases.py, one in test_older_registry.py) are skipped until this
     # tree raises that store's mark, and then run in place of the sharing ones; the job's other
     # tests are written for equal marks, and a raise rewrites those that fail. A new release takes
@@ -1463,6 +1463,7 @@ jobs:
           --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -1481,6 +1482,28 @@ jobs:
             sudo apt-get install -y postgresql-client-16
           fi
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      # Keep the job's own database and client tools. Each trial creates its database
+      # directly, then reaches that same database through the transaction pooler.
+      - name: Start PgBouncer for the release tests
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: &release-pooler |
+          docker network create mendari-release
+          docker network connect --alias release-db mendari-release "$POSTGRES_CONTAINER"
+          docker run -d --rm --name mendari-release-pool --network mendari-release \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=release-db -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if PGCONNECT_TIMEOUT=2 psql -Xw "$MENDARI_TEST_POOLER_URL" -c 'SELECT 1' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs --tail 80 mendari-release-pool
+          exit 1
       - run: uv sync --locked
       - name: Compare contract evidence against the published wheel and tagged source
         run: uv run --frozen python scripts/check_contracts.py
@@ -1489,8 +1512,8 @@ jobs:
           cosign-release: "v3.1.6"  # the cosign release.yml signs with
       - name: The predecessor's wheel and image were published by release.yml at the release's tag
         run: uv run --frozen python scripts/check_provenance.py --attempts 7 --wait 10
-      - name: The latest published release against this tree, on SQLite and Postgres
-        run: uv run pytest -m older -n auto
+      - name: The latest published release on SQLite, PostgreSQL 16 and PgBouncer
+        run: uv run pytest -m older -n auto -rs
 
   postgres-hosted:
     # The hosted deployment (Vercel with Neon) runs PostgreSQL 18, not the 16 the installs ship
@@ -1503,6 +1526,7 @@ jobs:
     timeout-minutes: 40
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test
       MENDARI_TEST_POSTGRES: hosted
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1543,6 +1567,10 @@ jobs:
             sudo apt-get install -y postgresql-client-18
           fi
           echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Start PgBouncer for the release tests
+        env:
+          POSTGRES_CONTAINER: mendari-pg
+        run: *release-pooler
       - run: uv sync --locked
       - name: The layout, migration, restore and Postgres backend tests, on PostgreSQL 18
         run: >-
@@ -1553,8 +1581,8 @@ jobs:
           tests/test_registry_migration.py tests/test_registry_upgrade_check.py
           tests/test_schema_baseline.py tests/test_writer_fence.py tests/test_backend_services.py
           tests/test_audit_store_rows.py tests/test_state_machine_postgres.py tests/test_restore.py
-      - name: The latest published release against this tree, on SQLite and PostgreSQL 18
-        run: uv run pytest -m older -n auto
+      - name: The latest published release on SQLite, PostgreSQL 18 and PgBouncer
+        run: uv run pytest -m older -n auto -rs
       - name: Postgres container logs on failure
         if: failure()
         run: docker logs --tail 80 mendari-pg || true

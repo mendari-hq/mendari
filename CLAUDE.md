@@ -13,15 +13,16 @@ uv run pytest --lf                        # after a failing full run: only what 
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
 # The latest published release alone (tests/support/older.py: 0.5.2), from PyPI (cached in
-# var/older-releases), against this tree, as CI's older-releases job (ADR-0028): with
-# MENDARI_TEST_DATABASE_URL, on Postgres too. A new release replaces it there (the rule:
-# tests/test_older_releases_rule.py). It is at this tree's marks, so nothing is fenced now: four
-# scenarios of test_older_releases.py (the engine) and one of test_older_registry.py (the registry)
+# var/older-releases), against this tree (ADR-0028). Set MENDARI_TEST_DATABASE_URL for
+# Postgres and MENDARI_TEST_POOLER_URL for PgBouncer on that same disposable server.
+# Both CI release checks set both variables. Without the pooler six retry cases skip.
+# A new release replaces the pin (tests/test_older_releases_rule.py). At the current marks,
+# four engine cases in test_older_releases.py and one registry case in test_older_registry.py
 # are skipped until that store's mark rises, and then run in place of the sharing ones. No other
 # test switches: test_older_digest.py, test_layout_releases.py, test_retry_predecessor.py and the
 # site's rehearsals are written for equal marks, and whoever raises one rewrites those that fail.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
-uv run pytest -m older
+uv run pytest -m older -rs
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
 uv run mendari migrate --db var/mendari.db --check   # what migrating a database would do
 # Postgres backend tests (Mendari's own container; never reuse another project's database), on

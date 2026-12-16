@@ -3,7 +3,8 @@
 2026-12-12 · Original observations at `03f8027e`, extended from the integrated
 local snapshot `fd1c3ea2`. Extended 2026-12-15 from `0c7ab91f`: the same reads on
 Postgres, identity and session fields, database files and backups, and every value
-a store sends. Test-only work on layout 0.
+a store sends. The original census used layout 0. The 2026-12-16 check
+also covers the engine's proposed queue indexes on layout 1.
 This is the current-catalog slice of [ADR-0041](../../docs/decisions/ADR-0041-organization-data-and-scale.md)
 and [E7 sections 4 and 5](e7-organization-data-and-scale.md#4-inventory-by-content-and-lifetime).
 
@@ -15,10 +16,11 @@ can also carry input text past a scheduled purge. The chains still verified.
 
 Four additional findings matter for a cleanup design.
 
-- **A grading purge left the assignment open.** The draft disappeared from
-  the queue. After reopening, a grader who had already seen it could still
-  submit a grade by assignment id. Closing the round refused the other
-  pending submission.
+- **A grading purge previously left the assignment open.** After the draft
+  disappeared, a grader who already had its id could still submit. The
+  [grading tests](../../tests/test_data_lifetime_grading.py) now require
+  the draft in the grade transaction. The round excludes erased items from
+  open work. The assignment and grader links remain as history.
 - **Sealing an upload left derivatives in clear text.** Duplicate inputs put
   both case ids in the check report. In a separate evaluation the first 64
   characters of a subgroup value became both a report key and a ledger value.
@@ -42,6 +44,14 @@ SQLite catalogs after the writers close.
 | Engine /5 | 52 | 411 | 65 | 97 | 190 | 59 |
 | Registry /4 | 28 | 184 | 26 | 30 | 102 | 26 |
 | Shared, either order | 79 | 592 | 91 | 126 | 292 | 83 |
+
+The layout 1 check uses the same read-only snapshot for the marker, the
+complete catalog and the contents. Both original and shared catalogs must
+match the installed definitions. The engine may add only the two reviewed
+queue indexes. A missing index, an altered predicate or a future revision
+fails the check. The grading race runs on ordinary layouts and both test
+templates. The full set of content observations remains scoped to its
+original catalog.
 
 The Postgres catalog of a new store holds the same columns and is compared with the
 same inventory by the same [catalog tests](../../tests/test_data_lifetime.py).
@@ -218,7 +228,7 @@ reopening the store. Inspections run through a separate read-only connection.
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
 | grade_history | retained | Two labellers saw one input-supplied draft. One graded it. Close cleared the body and ended the other assignment. The round header, exact ledger, item and assignment links, grader ids, grade, salt and matching commitment survived in off and encrypt. |
-| open_assignment | retained | A zero-day scheduled purge removed the encrypted draft from both queues. Both assignments remained open. A submission by the first id succeeded after reopening. Close counted one grade and zero newly erased bodies, then the second submission failed. |
+| open_assignment | retained | Both ids and grader links survived a zero-day scheduled purge. Both queues and the round showed zero open assignments. Reopening refused both submissions and close counted no grades. |
 
 #### [Uploads, completed evaluation and deletion](../../tests/test_data_lifetime_uploads.py)
 
@@ -392,9 +402,11 @@ or establish complete lineage. The proposal witness covers acceptance before
 source erasure. The action witness exercises a caller's proposal. Neither
 establishes behavior for every producer, event variant or historical body.
 The upload trials call the library's real lease, admission, refusal and
-cleanup methods. No HTTP client retry, 24-hour expiry, interrupted lease,
-concurrent grading, independent source-to-grade link or partial evaluation
-slice was tested here. The local registry used a
+cleanup methods. These trials exclude upload retries over HTTP, 24-hour
+expiry, interrupted leases, independent source-to-grade links and partial
+evaluation slices. A separate two-connection grading test checks the event
+order during purge. A [route test](../../tests/test_written_routes.py)
+checks a retry of an already committed grade and refuses a new grade. The local registry used a
 synthetic publisher key, with its regression worker disabled.
 The inspector is bounded to small fixtures. It does not handle arbitrary
 encodings, fragments in unrelated fields, modified copies or hosted archive
