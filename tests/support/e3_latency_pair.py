@@ -86,6 +86,7 @@ def _conditions(report: dict[str, Any], *, include_mirror: bool = True) -> tuple
         d["observed"],
         d.get("wire", False),
         d.get("lightweight", False),
+        d.get("check_idle_socket", False),
         [(beside[o]["offered_per_s"], beside[o]["seconds"]) for o in (A, B)],
         [sorted(d["schedule"][o]["clients"]) for o in (A, B, "strangers")],
     )

@@ -70,7 +70,9 @@ import multiprocessing
 import os
 import queue
 import secrets
+import select
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -316,6 +318,7 @@ class Answer:
     idle_band: str = "unknown"
     seen: str | None = None  # when the server's application had the request, and answered it
     opened: bool = False  # the first request on its connection, which it opened
+    retired_idle: str | None = None  # idle band of a socket discarded before the only send
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -705,6 +708,22 @@ def due_times(schedule: Schedule, ends: float) -> Iterator[float]:
             count += 1
 
 
+def _idle_readable(connection: http.client.HTTPConnection) -> bool:
+    """A fully read, non-pipelined HTTP connection should have nothing left to read.
+
+    Readability while idle includes EOF after the server's keep-alive timeout.
+    Poll without blocking. A close after this check still fails the original offer.
+    """
+    sock = connection.sock
+    if not isinstance(sock, socket.socket):
+        return False
+    if hasattr(select, "poll"):
+        poll = select.poll()
+        poll.register(sock, select.POLLIN)
+        return bool(poll.poll(0))
+    return bool(select.select([sock], [], [], 0)[0])
+
+
 class _Stream:
     """Decisions offered on a schedule for one organization, open loop: each meant to leave at
     its time whatever the answers before it, taken by the first of `workers` callers free;
@@ -816,6 +835,13 @@ class _Stream:
                 opened=getattr(connection, "sock", None) is None,
             )
             try:
+                if previous is not None and _idle_readable(connection):
+                    # The timer already started. Charge closing and reconnecting to
+                    # this offer, on its scheduled port, before sending any bytes.
+                    connection.close()
+                    answer.retired_idle = IDLE_BANDS[bisect_right(_IDLE_NS, sent_ns - previous)]
+                    answer.opened = True
+                    previous = None
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
                 read = got.read()
@@ -1394,6 +1420,7 @@ def _diagnose(
     trial["limits_by_worker"] = [server["limits"] for server in taken]
     if experiment:
         trial["lightweight"] = lightweight
+        trial["check_idle_socket"] = True
         trial["stop_confirmed"] = stop_confirmed
         trial["priming"] = {
             "successes": len(ids),
@@ -1970,6 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
                         "observed": args.trial.observe,
                         "wire": args.trial.wire,
                         "lightweight": args.lightweight,
+                        "check_idle_socket": True,
                         "scored": args.trial.score,
                     },
                 }

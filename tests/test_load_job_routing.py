@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import io
 import json
+import socket
 from contextlib import contextmanager, nullcontext
 from dataclasses import astuple
 from pathlib import Path
@@ -164,6 +165,70 @@ def test_a_long_uptime_cannot_change_the_measured_full_read_by_one_nanosecond(
     stream._caller(0)
     (a,) = stream.answers
     assert a.sent == start / 1e9 and round(a.took * 1e9) == 14_400_001
+
+
+def test_a_closed_idle_connection_is_replaced_before_the_only_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support import load_diagnostics as diag
+
+    # Real socket EOF, no wall-clock sleep. The third offer reuses a live connection.
+    # The fourth loses its reply after sending and must never be tried again.
+    sent: list[tuple[int, int]] = []
+    peers: list[socket.socket] = []
+    connects_ns = 0
+    ticks_ms = iter([0, 10, 5010, 5020, 5030, 5040, 5050, 5060])
+
+    class Connection(FakeConnection):
+        sock: socket.socket | None = None
+
+        def request(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> None:
+            nonlocal connects_ns
+            if self.sock is None:
+                self.sock, peer = socket.socketpair()
+                peers.append(peer)
+                connects_ns += 13_000_000
+            sent.append((self.port, len(peers)))
+            self.sock.sendall(b"x")
+            assert peers[-1].recv(1) == b"x"
+            super().request(method, path, body, headers)
+
+        def read(self) -> bytes:
+            data = super().read()
+            if len(sent) == 1:
+                peers[-1].close()
+            if len(sent) == 4:
+                raise job.http.client.RemoteDisconnected("private-message")
+            return data
+
+        def close(self) -> None:
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+
+    def tick() -> int:
+        return next(ticks_ms) * 1_000_000 + connects_ns
+
+    monkeypatch.setattr(job, "time", SimpleNamespace(perf_counter_ns=tick))
+    monkeypatch.setattr(job.http.client, "HTTPConnection", Connection)
+    stream = job._Stream([10], "synthetic", B, b"{}", trial=Trial("natural"))
+    for i in range(4):
+        stream._due.put((float(i), i))
+    stream._due.put(None)
+    try:
+        stream._caller(0)
+    finally:
+        for peer in peers:
+            peer.close()
+    rows = [job.Answer(*astuple(a)) for a in stream.answers]
+    assert sent == [(10, 1), (10, 2), (10, 2), (10, 2)]
+    assert [a.status for a in rows] == [200, 200, 200, 0]
+    assert [a.opened for a in rows] == [True, True, False, False]
+    assert rows[1].took == 0.023  # includes opening the replacement
+    assert [a.idle_band for a in rows] == ["new", "new", "lt_100ms", "lt_100ms"]
+    counts = diag._transport(rows)
+    assert counts["retired_by_idle"] == {"ge_5s": 1}
+    assert counts["errors_by_idle"] == {"lt_100ms": {"remote_disconnected": 1}}
 
 
 def test_transport_errors_keep_every_offer_once_and_age_each_callers_own_connection(
@@ -512,6 +577,7 @@ def test_driver_with_synthetic_interleaved_offers(
     assert info["priming"]["recorded"] == (4 if trial.controlled else 0)
     assert info["stop_confirmed"] and info["limits_by_worker"] == [limits] * workers
     assert info["lightweight"] == args.lightweight
+    assert info["check_idle_socket"] is True
     assert result["connections"]["budget"]["total"] == 11 * workers
     for org, schedule in info["schedule"].items():
         assert set(schedule["observed_by_worker"]) == {str(w) for w in range(workers)}
@@ -662,6 +728,7 @@ def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
     assert body["parts"]["orgs"]["diagnostics"]["aborted"] == "priming"
     assert body["parts"]["orgs"]["diagnostics"]["mirrored"]
     assert body["parts"]["orgs"]["diagnostics"]["lightweight"]
+    assert body["parts"]["orgs"]["diagnostics"]["check_idle_socket"] is True
 
 
 def test_no_recorded_prime_can_earn_progress_again_or_hide_a_missing_stop() -> None:
