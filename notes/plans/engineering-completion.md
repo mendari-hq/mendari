@@ -1,6 +1,6 @@
 # Engineering program status
 
-Updated 2026-12-13 UTC. The [engineering standard](../../docs/engineering-standard.md)
+Updated 2026-12-16 UTC. The [engineering standard](../../docs/engineering-standard.md)
 lists the acceptance checks. A release proves only the work its checks cover.
 
 ## Released
@@ -33,9 +33,57 @@ lists the acceptance checks. A release proves only the work its checks cover.
   and no released older engine. The runs named below against 0.5.0 and earlier stand as records of
   their revisions, and no job repeats them.
 
-## Local integration
+## 0.5.2 release candidate
 
-The production baseline remains 0.5.0. The compatible reader keeps
+The 0.5.2 release keeps the research preview status and the two existing
+writer marks. No upgrade activates the queue indexes or enables a new writer.
+The [strict 0.5.1 runs](e6-previous-suite.md#version-051) used the original tag
+without adding a hook. The [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook)
+belongs to the candidate and can support the next release once this one ships.
+
+Checks at `69f226b9` on 2026-12-16 UTC used disposable stores and synthetic cases.
+
+- The source distribution and wheel reproduced byte for byte in another build
+  environment. A fresh pip installation completed the first-use walkthrough in
+  57 seconds, including creating and testing an agent and serving the console.
+  The 600 demo outcomes matched the published wheel individually. Both automated
+  326 cases, nine incorrectly.
+- The [contract comparison](../../tests/contracts/README.md) matched the 0.5.1
+  tag and two observations of its published wheel. Only the registry's version
+  row digest and the public reference to it changed when the version in its
+  metadata changed. In the replay suite, 1,222 projections on each of Python
+  3.11, 3.12 and 3.13, seeds 0 and 2, gave no historical mismatches or policy
+  changes. Each run reproduced the two expected arithmetic differences.
+- The latest-release suite passed 70 tests on SQLite, PostgreSQL and PgBouncer.
+  Ten cross-mark cases skipped because the two versions write identical marks.
+  The [local site rehearsal](e4-site-cutover.md#local-052-candidate) passed in
+  both directions and after six interruptions.
+
+### Public registry observations
+
+On 2026-12-16 UTC, a clean installation of the locally rebuilt 0.5.2 wheel
+fetched `mendari/portal-message-agent@0.3.0` three times using public reads
+and fresh in-memory pins. Each pull verified the shipped trust entry, publisher
+and registry acceptance. The TypeScript follower separately checked the three
+signed registry notes against the public trust entry from the 0.5.1 tag.
+
+| Signed at (UTC) | Tree size | SHA-256 of signed note |
+| --- | ---: | --- |
+| 00:00:27.694 | 2 | `d75678dc158729b9be2d6bf0ce14d50d7e90e5ed4a099e514dd3a56cb49435a7` |
+| 00:30:27.279 | 2 | `b295c4e4d826296d7285262c93f6d9f32e459790c9237138d9919d4c99bdc2d1` |
+| 01:00:26.291 | 2 | `cf11c17d35ced891e234dd4754c8539408114b0780d4666469710e0a53376188` |
+
+The root, withdrawal commitment and archive stayed identical. At 00:59 UTC the
+hosted engine and registry reported 0.5.1 and the database was ready. These
+observations establish current public verification and renewed signatures on the
+same registry tree. The [cutover check](../../docs/operations/upgrades.md#check-the-signed-registry-from-a-separate-machine)
+also needs an independently saved pre-migration acceptance and final checkpoint,
+plus an authenticated scheduler receipt. The engine log and retention of external
+exports require separate evidence.
+
+## Earlier local integration
+
+At this stage the production baseline was 0.5.0. The compatible reader keeps
 engine `/5` and accepts registry `/4`. New stores and ordinary upgrades
 use layout zero. A separately prepared engine may also have the two
 exact [queue indexes](e6-layout-bridge.md#queue-layout-recognition).
@@ -52,8 +100,8 @@ remaining item in the standard. Statements 2, 4–11 and 14 remain open.
 |---|---|---|
 | E3 | Bounded Postgres reader pipelines reduced signed-in decision trips from 19 to 13 and fresh keyed trips from 26 to 18. Pre-auth overload shedding now answers directly on the event loop without spawning a request task, and `_pipelined` reuses one cursor for utility statements. The [pressure trial](e3-trials/pressure.md#measured-outcomes-on-december-13) still missed the 1.20× limit on both database paths; `tests/test_e3_recent.py` adds a test-only recent-peer admission control. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
 | E4 | [Application checks](e4-effect-matrix.md) exercised both sides of the business commit for 68 keyed operations on SQLite, Postgres and PgBouncer. The [callback run](e4-trials/callbacks.json) reconciled 886 online starts with calls and durable receipts across 12,013 requests, 1,175 dropped requests or answers and five simulated crashes. No duplicate decisions or repeated effects were observed. The [transport checks](e4-transport-matrix.md) cover 59 JSON methods, nine empty responses and the 37 exceptions to keyed replay. The [site cutover gate](e4-site-cutover.md) pins stopped backups across the 0.5.0→0.5.1 retry protocol change and refuses newer dump bytes under a legacy reader. The five [0.5.0 retry trials](e4-predecessor.md) give the same results on SQLite, Postgres and PgBouncer, and a decision whose `COMMIT` lost its answer is kept once. | The direct and pooled tests passed all 408 transaction interruption cases each. Real worker exits passed on three database paths. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
-| E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. The [release test](../../tests/test_registry_upgrade_check.py) matched the prior acceptance and authenticated idle turn on SQLite and Postgres. | Independent deployed trust, scheduled heartbeat, external retention, access isolation and the measured gap to external coverage. |
-| E6 | The [bridge](e6-layout-bridge.md) matched the tagged source and wheel observations with the declared field changes. [Offline replay](e6-replay-trial.md) matched 144 detached historical judgments. All 24 stored `/5` cases stayed legacy. [Private SQLite fixtures](e6-fixture-observer.md#prepared-sqlite-trial) and the [activation controller](e6-activation-authority.md) remain isolated tests. | The [stricter predecessor collector](e6-previous-suite.md#ordinary-predecessor-observations) still needs two clean runs. A released bridge, complete expanded-layout coverage and independent deployment fencing must precede any `/6` write. |
+| E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. The [release test](../../tests/test_registry_upgrade_check.py) matched the prior acceptance and authenticated idle turn on SQLite and Postgres. | Migration continuity, authenticated scheduler receipts, the deployed engine head, external retention, access isolation and the measured gap to external coverage. |
+| E6 | The [bridge](e6-layout-bridge.md) matched the tagged source and wheel observations with the declared field changes. [Offline replay](e6-replay-trial.md) matched 144 detached historical judgments. All 24 stored `/5` cases stayed legacy. [Private SQLite fixtures](e6-fixture-observer.md#prepared-sqlite-trial) and the [activation controller](e6-activation-authority.md) remain isolated tests. | The [stricter predecessor collector](e6-previous-suite.md#version-051) passed on 0.5.1's own stores. A released bridge, complete expanded-layout coverage and independent deployment fencing must precede any `/6` write. |
 | E7 | [38 observations](e7-data-lifetime.md) directly examine 112 of 592 fields. The [survey](e7-rotation-survey.md), [head](e7-head-trial.md), [row](e7-row-trial.md), [Postgres scope](e7-scope-trial.md) and [SQLite scope trials](e7-sqlite-scope-trial.md) use synthetic data. [Six 100,000-event builds](e7-trials/engineering-100k.md) agreed on the same logical fixture. The [soak schedule, scorer and paced driver](e7-trials/soak.md) (two five-minute runs in real time, one failed on a busy machine and one passed), [mounted engine+registry fixture](e7-trials/mounted.md) and [mixed ASGI control](e7-trials/mixed.md) are in place for a dedicated runner. | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale (1M/10M) and sustained (24h soak) operation on a dedicated runner. A blocked read can still leave a sealed copy. |
 | Providers | [Accounting](provider-accounting.md) and [paired repeats](provider-concurrency-and-availability.md#repeat-only-rest-trial) used simulated calls. With three primary and three checker draws at 20 ms of delay each, increasing the width to two raised p95 from 216.91 to 288.33 ms. Serving remains serial by default with the opt-in circuit off. | Sustained measurement and independent approval before a live trial. Speculative checks and circuit breaking remain disabled. |
 
@@ -177,9 +225,10 @@ timeout, coverage floors and lock checks remain in force.
   On 2026-12-12 the hosted registry's acceptance key matched the one in the
   client. Its separate log key and origin were set in Vercel Production only.
   The built 0.5.1 wheel reproduced the [public trust entry](../../docs/operations/registry.md#checking-a-version-against-the-signed-log).
-  Production still served 0.5.0 at that check. The first live signed head,
-  continuity across migration, an independent pull and an idle heartbeat remain
-  release checks. Keep the credential and log origin out of preview deployments.
+  Production still served 0.5.0 at that check. The [public observations](#public-registry-observations)
+  now cover signed heads, fresh pulls and two idle renewals. Continuity across
+  migration and proof of the scheduler's actions remain open. Keep the credential
+  and log origin out of preview deployments.
 - [ ] E5 phase 6. The owner chose [AWS S3 Object Lock](e5-hosted-archive.md)
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.

@@ -45,8 +45,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Following a log from outside.** The log's second verifier has a command,
   `follow`, that keeps the last head an engine served it from run to run,
   compares it with the published export and measures the longest time a head
-  went without an export that covers it. It reads files alone. No live
-  deployment has been followed with it yet. See
+  went without an export that covers it. It reads files alone. Keep the
+  follower's state and the export outside the engine. See
   [the log's export](docs/operations/log-export.md#following-a-log-from-outside).
 - **Registry verification.** `mendari registry verify` reads the chain, the
   rows and the archives a page at a time, with one archive's bytes in memory,
