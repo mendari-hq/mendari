@@ -90,6 +90,11 @@ credentials and pin-writing controls. The operator provides network isolation.
   Separately, the controller retains the local execnet process handle and
   reads its exit code after pytest finishes. The driver records the controller
   process exit. Every command and process must report a successful exit.
+  The collector gives its local xdist workers 60 seconds to shut down once the
+  tests have ended. In a controlled run with 12 seconds of interpreter cleanup,
+  xdist's default 10 seconds caused execnet to kill the worker after pytest
+  returned zero. The longer grace let that worker exit normally. This does not
+  change test deadlines, the outer four-hour limit or the required exit status.
   The local process handle depends on the locked execnet transport. A
   different transport with no observable return cannot qualify.
   A missing worker, duplicate node, missing phase, failure, unexpected xfail,

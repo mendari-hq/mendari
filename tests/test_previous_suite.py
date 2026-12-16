@@ -586,6 +586,10 @@ def test_final_command_status_includes_late_session_finish_failures(
         "import pytest\n"
         "import _previous_suite_observer as observer\n"
         f"observer.source = lambda config: {SOURCE!r}\n"
+        "@pytest.hookimpl(trylast=True)\n"
+        "def pytest_configure_node(node):\n"
+        "    from pathlib import Path\n"
+        "    Path('exit-grace').write_text(str(node.nodemanager.EXIT_TIMEOUT))\n"
         "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
         "def pytest_sessionfinish(session):\n"
         "    yield\n"
@@ -621,6 +625,7 @@ def test_final_command_status_includes_late_session_finish_failures(
     output = tmp_path / "test-results.json"
     if late == "neither":
         suite._run(root, output, 1, postgres=False)
+        assert (root / "exit-grace").read_text() == "60"
     else:
         with pytest.raises(ValueError):
             suite._run(root, output, 1, postgres=False)

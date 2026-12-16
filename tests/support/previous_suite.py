@@ -24,6 +24,10 @@ import pytest
 
 Document = dict[str, Any]
 EXCLUDED = {"browser", "slow", "older"}
+# xdist hands execnet ten seconds to terminate a worker after pytest finishes.
+# A full-suite interpreter can still be releasing its objects then. Bound this
+# phase separately from the test run and continue to require a clean OS exit.
+WORKER_EXIT_GRACE_S = 60
 
 
 def digest(value: Any) -> str:
@@ -186,6 +190,9 @@ class Observer:
         process = getattr(getattr(node.gateway, "_io", None), "popen", None)
         if name in self.processes or not isinstance(process, subprocess.Popen):
             raise ValueError("expected one local process per predecessor worker")
+        # Only this collector's local node manager. Leave the class default and any
+        # nested test sessions alone. No pytest, process or time-limit failure is ignored.
+        node.nodemanager.EXIT_TIMEOUT = WORKER_EXIT_GRACE_S
         self.processes[name] = process
 
     @pytest.hookimpl(optionalhook=True)
