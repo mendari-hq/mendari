@@ -36,6 +36,21 @@ and independent signed-history verification remain live gates.
 
 ## Rehearsal with the exact images
 
+For the published upgrade, check out the new release tag while it still names
+its predecessor, and use the engine index digest from the release workflow's
+`verify-release` job. Both the engine image and its predecessor must have
+signatures and attestations for their own tags and commits. An empty or changed
+digest stops the run. Without the variable the rehearsal builds a local candidate.
+
+```sh
+: "${ENGINE_INDEX:?set this to the published engine index digest, including sha256:}"
+MENDARI_REHEARSAL_REPORT="$(mktemp)" && export MENDARI_REHEARSAL_REPORT
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" \
+  uv run --frozen pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
+```
+
+### Earlier local candidate
+
 [`tests/test_upgrade_rehearsal.py`](../../tests/test_upgrade_rehearsal.py) runs the
 wrapper with Docker from the published images to this tree's build and back.
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14

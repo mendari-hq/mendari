@@ -100,6 +100,9 @@ MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
 # The upgrade from the published 0.5.1, by digest, to this tree and back, and cut at each
 # durable step (several minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
 MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
+# After publication, on the new release tag, before advancing the predecessor pin.
+# Use the engine index digest (sha256:...) recorded by verify-release. Requires cosign.
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/mendari-site /mnt/jobs.sh
 # The Hub (hub/, Next.js) against a seeded local registry, as CI's hub-site job: npm ci, lint, typecheck, build, test.
 # The log's second verifier (verifiers/log), as CI's log-verifiers job: npm ci, npm run typecheck, npm test, npm run test:browser.

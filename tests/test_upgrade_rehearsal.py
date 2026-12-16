@@ -7,6 +7,8 @@ install (`deploy/site`), and back again (ADR-0040, "Proof and rollback"):
 Skipped unless asked for: it pulls the latest published image by digest, builds this tree's (the
 candidate) and runs the whole stack with Docker, several minutes. Every person, message and
 namespace in it is synthetic, and its project, subnet and ports are its own.
+After publication, set MENDARI_REHEARSAL_DIGEST to the SHA-256 index digest from the
+release run while on its tag. Both images must then verify, with no local build or fallback.
 
 - **The pin is the release's.** The digest its tag serves anyone is the one pinned here, and
   the signature and the provenance on it are `release.yml`'s at that tag
@@ -43,9 +45,9 @@ from typing import Any
 
 import httpx
 import pytest
-from scripts import check_provenance, verify_release
+from scripts import check_provenance, check_release, verify_release
 
-from mendari import install
+from mendari import __version__, install
 from mendari.core import audit
 from tests.conftest import ROOT
 from tests.support.older import LATEST
@@ -69,7 +71,36 @@ LISTED = "SELECT count(*) FROM"
 
 def verifier(work: Path) -> verify_release.Verifier:
     """The release check's own reader (`scripts/verify_release.py`), for that release."""
-    return verify_release.Verifier(version=LATEST.version, work=work)
+    return verify_release.Verifier(
+        version=LATEST.version, work=work, expected_commit=check_provenance.released()["commit"]
+    )
+
+
+def verified_image(release: verify_release.Verifier, digest: str) -> str:
+    """Pin one verified index. Neither a moved tag nor a different build can stand in."""
+    if not check_release.DIGEST.fullmatch(digest) or not release.expected_commit:
+        raise verify_release.Wrong("a pinned index digest and release commit are required")
+    release.index(ENGINE, release.tag)
+    served, _ = release.indexed(ENGINE, release.tag, "the rehearsal was")
+    if served != digest:
+        raise verify_release.Wrong("the release tag no longer serves the supplied digest")
+    release.signature(ENGINE, release.tag)
+    release.attested(ENGINE, release.tag)
+    return f"{ENGINE}:{release.tag}@{digest}"
+
+
+def published_candidate(work: Path, digest: str) -> str:
+    """Use the just-published tag, before advancing the test baseline to it."""
+    if verify_release.release_number(__version__) <= verify_release.release_number(LATEST.version):
+        raise verify_release.Wrong("the candidate must be newer than the predecessor")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if check_release.version_problems(f"v{__version__}", root=ROOT, head=head):
+        raise verify_release.Wrong("the candidate must match the checked-out tag")
+    candidate = verify_release.Verifier(version=__version__, work=work, expected_commit=head)
+    source = verified_image(verifier(work), check_provenance.IMAGE_DIGEST)
+    target = verified_image(candidate, digest)
+    report("published images verified", source=source, target=target, commit=head)
+    return target
 
 
 def test_the_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
@@ -86,11 +117,7 @@ def test_the_pin_is_the_digest_its_release_published(tmp_path: Path) -> None:
 )
 def test_the_pin_is_signed_by_its_release(tmp_path: Path) -> None:
     release = verifier(tmp_path)
-    image = release.image("mendari-engine")
-    # What cosign is asked about is the digest this index gives.
-    assert check_provenance.IMAGE_DIGEST in release.index(image, release.tag)
-    assert release.signer in release.signature(image, release.tag)
-    assert release.signer in release.attested(image, release.tag)
+    assert verified_image(release, check_provenance.IMAGE_DIGEST) == RELEASED
     report("the pin's signature and provenance", verified=RELEASED)
 
 
@@ -213,8 +240,12 @@ def site(tmp_path: Path) -> Iterator[Rehearsal]:
 
 
 @pytest.fixture(scope="module")
-def candidate() -> Iterator[str]:
-    """This tree's image, built here and named by its digest, as a published one is."""
+def candidate(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Test the signed release when requested. Otherwise build this tree locally."""
+    if "MENDARI_REHEARSAL_DIGEST" in os.environ:
+        work = tmp_path_factory.mktemp("published")
+        yield published_candidate(work, os.environ["MENDARI_REHEARSAL_DIGEST"])
+        return
     tag = f"mendari-engine:rehearsal-{os.getpid()}"
     built = subprocess.run(
         ["docker", "build", "-q", "-t", tag, str(ROOT)],

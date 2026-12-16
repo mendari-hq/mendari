@@ -362,3 +362,38 @@ def test_ci_runs_the_full_check_with_the_cosign_a_release_is_signed_with() -> No
     assert len(used) == 1 and all(
         (step["uses"], step["with"]) == (used[0]["uses"], used[0]["with"]) for step in signing
     )
+
+
+def test_the_upgrade_drill_binds_the_image_to_the_release_commit_and_digest(
+    world: test_verify_release.World,
+    tmp_path: Path,
+) -> None:
+    from tests import test_upgrade_rehearsal as drill
+
+    reader = drill.verifier(tmp_path)
+    digest = test_verify_release.INDEX
+    assert reader.expected_commit == RELEASE["commit"]
+    assert drill.verified_image(reader, digest) == f"{drill.ENGINE}:v{LATEST.version}@{digest}"
+    assert [argv[1] for argv, _ in world.commands] == ["verify", "verify-attestation"]
+    world.commands.clear()
+    for wrong in ("", "latest", "sha256:" + "0" * 64):
+        with pytest.raises(verify_release.Wrong, match="digest"):
+            drill.verified_image(reader, wrong)
+    assert not world.commands
+    world.commit = "0" * 40
+    with pytest.raises(verify_release.Wrong, match="does not name commit"):
+        drill.verified_image(reader, digest)
+
+
+def test_the_published_drill_rejects_a_local_build_or_the_same_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests import test_upgrade_rehearsal as drill
+
+    monkeypatch.setattr(drill, "__version__", LATEST.version)
+    with pytest.raises(verify_release.Wrong, match="newer"):
+        drill.published_candidate(tmp_path, test_verify_release.INDEX)
+    monkeypatch.setattr(drill, "__version__", "8.9.1")
+    with pytest.raises(verify_release.Wrong, match="checked-out tag"):
+        drill.published_candidate(tmp_path, test_verify_release.INDEX)
