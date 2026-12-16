@@ -159,12 +159,54 @@ def test_fresh_child_coverage_cannot_be_inferred_from_a_parent_open() -> None:
     node = report["nodes"][sample.FIRST]
     node.update(children=3, observed_children=1)
     report["assignments"][sample.FIRST] = "subprocess"
+    report["declared"][sample.FIRST] = ["subprocess", "Runs a reader"]
     record = qualification.observations(report)
     assert record["launches"] == 3 and record["child_reports"] == 1
     assert record["children_without_reports"] == 2
     assert record["nodes_without_child_reports"] == [sample.FIRST]
+    assert record["unreported_launches"] == [
+        {
+            "reasons": ["Runs a reader"],
+            "launches": 2,
+            "shared": 0,
+            "owners": 1,
+            "nodes": 1,
+        }
+    ]
     node["observed_children"] = 3
     assert qualification.observations(report)["nodes_without_child_reports"] == []
+    assert qualification.observations(report)["unreported_launches"] == []
+
+
+def test_a_nested_fixture_launch_is_counted_once_and_charged_to_every_user() -> None:
+    report = sample.on_the_template()["layout"]
+    fixture = copy.deepcopy(report["nodes"][sample.SECOND])
+    report["fixtures"] = {
+        "outer": {**fixture, "fixtures": ["inner"]},
+        "inner": {**fixture, "children": 4, "observed_children": 1},
+    }
+    for n, node in enumerate((sample.FIRST, sample.SECOND)):
+        report["nodes"][node]["fixtures"] = ["outer", "inner"]
+        report["declared"][node] = ["subprocess", f"Declared {n}"]
+    result = qualification.observations(report)
+    assert result["children_without_reports"] == 3
+    assert result["nodes_without_child_reports"] == sorted((sample.FIRST, sample.SECOND))
+    assert result["unreported_launches"] == [
+        {
+            "reasons": ["Declared 0", "Declared 1"],
+            "launches": 3,
+            "shared": 3,
+            "owners": 1,
+            "nodes": 2,
+        }
+    ]
+    report["declared"].pop(sample.FIRST)
+    with pytest.raises(ValueError, match="undeclared"):
+        qualification.observations(report)
+    for node in report["nodes"].values():
+        node["fixtures"] = []
+    with pytest.raises(ValueError, match="orphan"):
+        qualification.observations(report)
 
 
 def test_each_writing_witness_has_to_pass_on_its_own_prepared_store() -> None:

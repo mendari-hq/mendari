@@ -62,16 +62,59 @@ def template(path: Path, postgres: bool) -> Document:
     return observed.summary()
 
 
+def _unreported(report: Document, records: Document, users: dict[str, set[str]]) -> list[Document]:
+    """Group by the published explanations. No explanation is proof of a child's reads.
+
+    Charge a single launch to its owner. A shared setup can serve two tests with
+    different declarations, or be reached by two paths from the same test.
+    """
+    groups: dict[tuple[str, ...], Document] = {}
+    for owner, nodes in users.items():
+        if not nodes:
+            raise ValueError("orphan child launch")
+        reasons = tuple(sorted({report["declared"][node][1] for node in nodes}))
+        group = groups.setdefault(
+            reasons, {"launches": 0, "shared": 0, "owners": 0, "users": set()}
+        )
+        case = records[owner]
+        count = case["children"] - case.get("observed_children", 0)
+        group["launches"] += count
+        if owner in report["fixtures"]:
+            group["shared"] += count
+        group["owners"] += 1
+        group["users"].update(nodes)
+    return [
+        {
+            "reasons": list(reasons),
+            "launches": group["launches"],
+            "shared": group["shared"],
+            "owners": group["owners"],
+            "nodes": len(group["users"]),
+        }
+        for reasons, group in sorted(groups.items())
+    ]
+
+
 def observations(report: Document) -> Document:
     # Count each shared fixture once. Attribute its missing child evidence to every
     # dependent node separately so it can be investigated by name.
     records = report["nodes"] | report["fixtures"]
     launches = sum(row["children"] for row in records.values())
     observed = sum(row.get("observed_children", 0) for row in records.values())
+    users: dict[str, set[str]] = {
+        owner: set()
+        for owner, row in records.items()
+        if row["children"] != row.get("observed_children", 0)
+    }
     missing = []
     for node, case in report["nodes"].items():
         full = layout_hook.with_fixtures(case, records)
         if full["children"] != full["observed_children"]:
+            if node not in report["declared"]:
+                raise ValueError("undeclared test with unreported child")
+            for owner in {node, *full["fixtures"]}:
+                if owner in users:
+                    users[owner].add(node)
             missing.append(node)
     return {
         "template_opens": {
@@ -86,6 +129,7 @@ def observations(report: Document) -> Document:
         "child_reports": observed,
         "children_without_reports": launches - observed,
         "nodes_without_child_reports": sorted(missing),
+        "unreported_launches": _unreported(report, records, users),
     }
 
 
