@@ -810,6 +810,15 @@ def test_a_vacuous_or_partial_layout_report_is_refused(change: Document | None) 
         suite.compare(session(collect=True), runs, workers=0, layout=LAYOUT)
 
 
+def test_an_open_that_reached_no_catalog_owes_no_catalog_evidence() -> None:
+    record = on_the_template()["layout"]["nodes"][SECOND]
+    for state in ("unreached", "unreadable"):
+        suite._check_readings({**record, "opens": {f"sqlite engine {state}": 1}})
+    for state in ("template", "absent", "other", "unobserved"):
+        with pytest.raises(ValueError, match="no matching catalog evidence"):
+            suite._check_readings({**record, "opens": {f"sqlite engine {state}": 1}})
+
+
 @pytest.mark.parametrize(
     "damage",
     [

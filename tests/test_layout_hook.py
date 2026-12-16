@@ -214,6 +214,38 @@ def test_a_refusal_is_still_the_stores_own(on: hook.Hook, tmp_path: Path) -> Non
     assert not (tmp_path / "missing.db").exists()
 
 
+def test_a_file_that_is_no_database_is_not_taken_for_one_nothing_read(
+    on: hook.Hook, tmp_path: Path
+) -> None:
+    """The store reads it and SQLite says what it is, before any catalog is checked. A missing
+    file, or one another connection holds, says nothing of a catalog."""
+    nothing, torn, held = (tmp_path / name for name in ("nothing.db", "torn.db", "held.db"))
+    nothing.write_bytes(b"not a db" * 1000)
+    for path in (torn, held):
+        AuditStore(path).close()
+    raw = torn.read_bytes()
+    torn.write_bytes(raw[:100] + b"x" * 4000 + raw[4100:])  # its header, then no page of one
+    for path in (nothing, torn):
+        for read_only in (False, True):
+            on.owner = f"{path.name} {read_only}"
+            with pytest.raises((sqlite3.DatabaseError, MendariError)):
+                AuditStore(path, read_only=read_only)
+            seen = on.nodes[on.owner]
+            assert seen["opens"] == {"sqlite engine unreadable": 1}
+            assert hook.cohort(seen, None) == ("unclassified", "opens on unreadable")
+            assert hook.cohort(seen, "broken-catalog") == ("broken-catalog", None)
+    on.owner = "neither"
+    with pytest.raises(MendariError):
+        AuditStore(tmp_path / "missing.db", read_only=True)
+    with closing(sqlite3.connect(held, isolation_level=None)) as holder:
+        holder.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(MendariError):
+            AuditStore(held)
+        holder.execute("ROLLBACK")
+    assert on.nodes["neither"]["opens"] == {"sqlite engine unreached": 2}
+    assert hook.cohort(on.nodes["neither"], None) == ("no-database", None)
+
+
 def test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_exception(
     on: hook.Hook, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,6 +368,9 @@ def _node(*opens: str, **more: Any) -> dict[str, Any]:
         (_node(reads=["template", "peer"]), None, "ordinary-store"),
         (_node(), None, "no-database"),
         (_node("unreached"), None, "no-database"),
+        (_node("unreadable"), None, "unclassified"),
+        (_node("unreadable"), "broken-catalog", "broken-catalog"),
+        (_node("unreadable", children=1), "subprocess", "unclassified"),
         (_node("template", "other"), None, "unclassified"),
         (_node("mark"), None, "unclassified"),
         (_node("absent"), None, "unclassified"),
@@ -555,6 +590,27 @@ def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
         ["sh", "-c", "cd /tmp && uv run --offline --frozen python test.py"],
         ["sh", "-c", "nohup timeout 5 python3 -m pytest"],
         ["sh", "-c", "xargs python"],
+        # An option's value is no command, whatever the option is.
+        ["uv", "--directory", "/x", "run", "python", "a.py"],
+        ["uv", "run", "--project", "/x", "python", "a.py"],
+        ["uv", "run", "--with", "foo", "--extra=x", "python", "a.py"],
+        ["uv", "run", "--extra", "x", "pytest"],
+        ["uv", "run", "--frozen", "a.py"],
+        ["uv", "run", "-m", "a"],
+        ["uv", "tool", "run", "pytest"],
+        ["stdbuf", "-o", "L", "python", "a"],
+        ["env", "-C", "/x", "python"],
+        ["env", "-u", "A", "B=1", "--", "python"],
+        ["env", "-S", "python a.py"],
+        ["env", "-iS", "A='b c' python a.py"],
+        ["env", "--split-string=python a.py"],
+        ["xargs", "-I", "{}", "python", "{}"],
+        ["timeout", "--foreground", "5", "python"],
+        ["timeout", "-k", "5", "--signal", "KILL", "9", "python"],
+        ["nice", "-n", "5", "python"],
+        ["sh", "-c", "uv run --extra x python a.py"],
+        ["sh", "-c", "env -S 'python a.py'"],
+        ["sh", "-c", "timeout 5 \\\n  python a.py"],
         [str(tool)],
         ["env", str(tool)],
     ):
@@ -570,6 +626,16 @@ def test_a_python_child_is_told_from_any_other(tmp_path: Path) -> None:
         ["docker", "run", "python"],
         ["git", "log", "python"],
         ["uv", "lock"],
+        ["uv", "pip", "install", "pytest"],
+        ["uv", "--offline", "add", "pytest"],
+        ["uv", "run", "docker", "run", "python"],
+        ["uv", "run", "--extra", "x", "docker", "run", "python"],
+        ["env", "-u", "A", "docker", "run", "python"],
+        ["env", "-S", "docker run python"],
+        ["env", "-S"],
+        ["timeout", "-k", "5", "9", "docker", "run", "python"],
+        ["xargs", "-I", "{}", "docker", "run", "python"],
+        ["xargs"],
         [str(quiet)],
         [],
         "",
@@ -643,6 +709,30 @@ def test_ordinary_tests_pass_on_a_template(tmp_path: Path, workers: str) -> None
     assert found["nodes"].keys() == {AUDIT, REGISTRY}
     assert found["cohorts"] == {"ordinary-store": 2} and not found["problems"]
     assert found["prepared"] == 2
+
+
+# Cases of tests whose other cases make a catalog of their own. These open the queue's as it is.
+QUEUE = [
+    "tests/test_queue_pages.py::"
+    "test_pending_pages_keep_the_original_order_feedback_and_filters[None-queue-a-0]",
+    "tests/test_workflow_run_decisions.py::"
+    "test_a_read_only_store_refuses_before_workflow_run_rows_or_providers[sqlite-3]",
+]
+COLD = (
+    "tests/test_client_bounds.py::test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client"
+    "[server-statement_s-pg_advisory_xact_lock-1.0]"
+)
+
+
+def test_a_case_that_makes_no_catalog_of_its_own_runs_on_the_template(tmp_path: Path) -> None:
+    """Their exemption covered every case of the test, and hid these from the queue's layout."""
+    url = conftest.POSTGRES_URL
+    nodes = [*QUEUE, *([COLD] if url else [])]
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, revision=1, postgres=url))
+    done, found = _run(tmp_path, named, "-n0", *nodes, database=url)
+    assert done.returncode == 0, done.stdout
+    assert found["assignments"] == dict.fromkeys(nodes, "ordinary-store")
+    assert all(found["nodes"][node]["prepared"] for node in nodes)
 
 
 # A reader that knows the template's layout, as a careless release's reviewed manifest might: this

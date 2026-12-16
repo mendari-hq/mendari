@@ -164,6 +164,13 @@ imported.
 - A name that no test has any more fails the default suite, with no hook:
   `tests/test_layout_hook.py` collects the files that hold named tests and compares.
 - A skipped node that read nothing is counted as `not-run`, not as a test without a database.
+- An open that ended before its catalog check is `unreached` where nothing could be read: no
+  such file, a lock or a server that did not answer, a refused setting. Where SQLite says the
+  file is damaged or is no database it is `unreadable`, and the test must be named: 22 cases
+  of the command line's errors once passed as tests without a database.
+- A name covers one case, not its whole test. The 16 queue pages and two read-only refusals
+  that make no catalog of their own, and the two cold starts that stop at the schema's lock,
+  were named with the other cases of their tests. They now run on the template.
 
 **The negative control** (`--column`) adds a column this release does not know.
 SQLite and PostgreSQL both refuse the new catalog at open, whether the column is
@@ -184,9 +191,12 @@ check what survived. This preserves each command's own interpreter and environme
 still requires an inventory of what other children read. Only the mounted fixture
 workers report their internal reads. The hook sees launches through Python's
 subprocess and multiprocessing interfaces, system shells and POSIX spawn.
-It recognizes direct commands, common wrappers and scripts. A command held in an
+It recognizes direct commands, common wrappers and scripts. A wrapper's options are
+not listed, so a word after one is tried as the command and as a value. This can count
+a child that is not there (`env -i docker python`) rather than miss one. A command held in an
 arbitrary shell variable or started by a program in turn may be invisible. A
-raw `sqlite3` or `psycopg` connection is outside the store observer.
+raw `sqlite3` or `psycopg` connection is outside the store observer, and so is a file that a
+preflight, outside any open, finds is no database.
 
 The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a reader of a
 new layout must review before that layout is released.

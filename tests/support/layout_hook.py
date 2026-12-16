@@ -34,7 +34,7 @@ commands tested with a shared store get the prepared database itself. For other 
 hook records only the launch. `starts_python` sees the command line the test runs: Python or
 one of this project's commands, behind a known wrapper (`env`, `uv run`), in a shell's `-c` text
 or script, or a program whose first line names Python. It does not see what a program started in
-turn runs (a script's script, a stub that stands for `docker`), a command a shell takes from a
+turn runs (a script's script, a stub that stands for `docker`), or a command a shell takes from a
 variable. The hook also observes Python's process API directly for multiprocessing spawns.
 
 Write a template with `uv run python -m tests.support.layout_hook --revision 1 --out FILE`.
@@ -87,7 +87,9 @@ KINDS = {
 OWN_CATALOG = {"historical-mark", "broken-catalog", "absent-database", "exact-schema"}
 NAMED = OWN_CATALOG | {"subprocess", "no-database"}
 # What an open with no exception may find: the template, the other store alone on it where the
-# open only reads (a command that looks whether a registry is there), or nothing read at all.
+# open only reads (a command that looks whether a registry is there), or nothing read at all: no
+# such file, a server or a lock that did not answer, a refused setting. A file SQLite says is
+# damaged, or no database, is `unreadable`, which is none of these.
 ON_TEMPLATE = {"template", "peer", "unreached"}
 # The modules that hold the stores' check of a catalog (`_checked_layout`) by name.
 READERS = ("mendari.core.db", "mendari.core.preflight")
@@ -348,7 +350,7 @@ def cohort(node: Document, named: str | None) -> tuple[str, str | None]:
         # Its store is made on no template: it opens the older mark, or only makes the store it
         # then takes back.
         "historical-mark": not seen & {"mark", "absent"},
-        "broken-catalog": not seen & {"other", "mark"},
+        "broken-catalog": not seen & {"other", "mark", "unreadable"},
         # A command may refuse a file that is not there before it reads any catalog.
         "absent-database": bool(seen) and not seen & {"absent", "peer"},
         "exact-schema": not stores,
@@ -523,24 +525,49 @@ def _starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
     if name in _SHELLS:
         return _shell_starts(words[1:], cwd, path)
     if name in _WRAPPERS:
-        rest = iter(enumerate(words[1:], 1))
-        positional = name in {"timeout", "uv"}
-        for n, word in rest:
-            if word in {"-u", "--unset", "-n", "--adjustment", "-s", "--signal", "-k", "-P"}:
-                next(rest, None)
-            elif word.startswith("-") or (name == "env" and "=" in word):
-                continue
-            elif positional:
-                if name == "uv" and word != "run":
-                    return False
-                positional = False
-            else:
-                return _starts(words[n:], cwd, path)
-        return False
+        return _wrapped(name, words[1:], cwd, path)
     first = _text(cwd / words[0], 256).partition("\n")[0] if "/" in words[0] else ""
     return first.startswith("#!") and (
         sys.executable in first or _starts([*first[2:].split(), words[0]], cwd, path)
     )
+
+
+def _wrapped(name: str, words: Sequence[str], cwd: Path, path: str | None) -> bool:
+    """What a wrapper runs. Which of its options take a value is not listed here: a word after an
+    option may be its value or the command, so it is tried as the command, then passed over."""
+    before = name in {"timeout", "uv"}  # a duration, or uv's own command, comes first
+    valued = False
+    for n, word in enumerate(words):
+        split = re.fullmatch(r"(?:-[0iv]*S|--split-string=?)(.*)", word, re.DOTALL)
+        if name == "env" and split:  # its value is more of env's own command line
+            text, *rest = [word for word in (split[1], *words[n + 1 :]) if word] or [""]
+            return _wrapped(name, [*_words(text), *rest], cwd, path)
+        if name == "uv" and not before and word in ("-m", "--module"):
+            return True
+        if word.startswith("-"):
+            valued = word != "--" and "=" not in word
+        elif name == "env" and "=" in word:
+            valued = False
+        elif name == "uv" and before:
+            if word not in ("run", "tool") and not valued:
+                return False  # `uv lock`, `uv pip install pytest`
+            before, valued = word != "run", False
+        elif _starts(words[n:], cwd, path) or (name == "uv" and word.endswith(".py")):
+            return True
+        elif valued:
+            valued = False
+        elif before:
+            before = False
+        else:
+            return False
+    return False
+
+
+def _words(text: str) -> list[str]:
+    try:
+        return shlex.split(text, comments=True)
+    except ValueError:  # an open quote
+        return text.split()
 
 
 def _is_python(word: str, cwd: Path, path: str | None) -> bool:
@@ -564,6 +591,7 @@ def _shell_starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
             text = _text(cwd / word)
             break
     text = re.sub(r"^\s*#.*", "", text, flags=re.MULTILINE)  # a comment runs nothing
+    text = text.replace("\\\n", " ")  # a line that goes on
     if sys.executable in text:
         return True
     for found in _IN_SHELL.finditer(text):
@@ -574,11 +602,7 @@ def _shell_starts(words: Sequence[str], cwd: Path, path: str | None) -> bool:
             continue
         # Parse only this command, never a later pipeline stage or the argument of an echo.
         tail = re.split(r"[\n;&|)]", text[found.end() :], maxsplit=1)[0]
-        try:
-            args = shlex.split(tail.lstrip("\"'"), comments=True)
-        except ValueError:
-            args = tail.split()
-        if _starts([program, *args], cwd, path):
+        if _starts([program, *_words(tail.lstrip("\"'"))], cwd, path):
             return True
     return False
 
@@ -592,6 +616,16 @@ def _text(path: Path, size: int = 1 << 20) -> str:
             return source.read(size).decode("utf-8", "replace")
     except (OSError, ValueError):
         return ""
+
+
+def _unreadable(error: BaseException | None) -> bool:
+    """Whether SQLite read the file and said it is damaged, or no database."""
+    while error is not None:
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 class Hook:
@@ -704,6 +738,10 @@ class Hook:
             yield
             if not self.opening.found:
                 self.opening.found.append("unobserved")
+        except Exception as error:
+            if not self.opening.found and _unreadable(error):
+                self.opening.found.append("unreadable")
+            raise
         finally:
             found = self.opening.found or ["unreached"]
             self.opening.found = outer

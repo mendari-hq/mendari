@@ -180,8 +180,8 @@ def _check_readings(record: Document) -> None:
         raise ValueError("a reading has no catalog evidence")
     for key, count in record["opens"].items():
         backend, store, state = key.split()
-        if state == "unreached":
-            continue  # the constructor refused the target before the first catalog read
+        if state in ("unreached", "unreadable"):
+            continue  # the constructor refused the target, or SQLite did, before a catalog read
         # A writable open on a peer alone is counted as absent by the observer.
         matching = sum(
             n
