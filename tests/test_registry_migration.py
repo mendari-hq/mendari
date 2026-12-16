@@ -39,8 +39,7 @@ def chain(target: str) -> list[tuple[Any, ...]]:
 
 
 def as_released(store: RegistryStore, target: str, mark: int = 3) -> None:
-    """Give the test's synthetic records the pre-log event names and hashes, keeping seq gaps.
-    The separate older-releases job also exercises the exact published wheel."""
+    """Give the test's synthetic records the pre-log event names and hashes, keeping seq gaps."""
     with store._db.session(exclusive=True) as db:
         db.all("DELETE FROM hub_events WHERE event IN ('agent.published', 'agent.yanked')")
         for new, old in OLD_KINDS.items():
@@ -508,6 +507,46 @@ def test_failure_after_the_opening_insert_rolls_back_the_fence_and_every_stateme
     with RegistryStore(db_target, migrate=True) as retried:
         assert retried.migrated == (3, 4) and retried.verify()["ok"]
         assert len([p for _, _, p in statements(retried) if "source_sha256" in p]) == 2
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["kept", "deleted"])
+def test_a_version_the_log_cannot_name_stops_the_migration_unless_it_was_deleted(
+    registry: Registry, db_target: str, deleted: bool
+) -> None:
+    """Up to 0.4.2 a registry took any script's digits in a version, and the log's grammar takes
+    ASCII's alone. Kept, such a version is named and nothing changes. Deleted by the release that
+    took it, it is the subject of no statement, and the migration leaves the chain as it was."""
+    number = "\N{MATHEMATICAL DOUBLE-STRUCK DIGIT ONE}" * 60 + ".2.3"  # 64 characters
+    subject, store = f"{TRIAGE.id}@{number}", registry.operator
+    assert registry.publish().status_code == 201
+    if deleted:
+        store.delete(NAMESPACE, NAME, TRIAGE.version, reason="withdrawn", by="operator")
+    # This release takes no such version, so one it took is given that number, row and event.
+    with store._db.session(exclusive=True) as db:
+        rows = {}
+        for table in ("versions", "deletions"):
+            db.all(f"UPDATE hub_{table} SET version = ?", (number,))
+            for row in db.all(f"SELECT * FROM hub_{table}"):
+                rows[table] = _row_sha(row)
+        for event in db.all("SELECT seq, payload FROM hub_events WHERE subject = ?", (SUBJECT,)):
+            payload = json.loads(event["payload"]) | {"version": number}
+            if held := payload.get("row"):
+                held.update(key=subject, sha256=rows[held["kind"]])
+            db.all(
+                "UPDATE hub_events SET subject = ?, payload = ? WHERE seq = ?",
+                (subject, _canonical(payload), event["seq"]),
+            )
+    as_released(store, db_target)
+    old_chain, before = chain(db_target), (catalog(db_target), contents(db_target))
+    if not deleted:
+        with pytest.raises(HubError, match="mendari registry delete") as refused:
+            RegistryStore(db_target, migrate=True)
+        assert repr(subject) in str(refused.value)
+        assert (catalog(db_target), contents(db_target)) == before
+        return
+    with RegistryStore(db_target, migrate=True) as current:
+        assert current.migrated == (3, 4)
+        assert current.verify()["ok"] and chain(db_target) == old_chain
 
 
 @pytest.mark.parametrize("damage", ["head-time", "bad-json", "list", "claim", "orphan"])

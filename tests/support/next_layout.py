@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """A test-only SQLite template hook and catalog census. Inert unless explicitly loaded.
 
-v0.5.0 has no such hook. The two named tests can still be observed: after the tag's
-own db_target fixture has returned a private path, supply an unchanged empty store
-at that path. Nothing replaces a fixture, assertion, store, policy or writer fence.
-The bad template is a separate trial. This is not expanded-layout suite coverage.
+The latest release, 0.5.1, has this module and no hook for a whole suite. The two named tests can
+still be observed: after the release's own db_target fixture has returned a private path, supply
+an unchanged empty store at that path. Nothing replaces a fixture, assertion, store, policy or
+writer fence. The bad template is a separate trial: a release that checks its layout, as 0.5.1
+does, refuses it at the open. This is not expanded-layout suite coverage.
 """
 
 from __future__ import annotations
@@ -96,8 +97,29 @@ def seed(template: Path, target: Path, kind: str, expected: Document) -> None:
         raise
 
 
-def require_result(results: list[str], *, control: bool) -> None:
-    if results != (["insert refused"] if control else ["passed"]):
+# How each release notices the column no writer fills. A test that got further than its
+# release should let it is not the control that was asked for.
+INSERT_REFUSED, LAYOUT_REFUSED = "insert refused", "layout refused"
+REFUSALS = {
+    INSERT_REFUSED: ("IntegrityError", "NOT NULL constraint failed: decisions.e6_required"),
+    LAYOUT_REFUSED: (
+        "LayoutError",
+        "mendari-engine/5 layout mismatch: changed table decisions (1).",
+    ),
+}
+
+
+def refusal(when: str, error: BaseException) -> str | None:
+    """Which refusal this is, by the exact error, at the one place its release gives it."""
+    for name, (kind, words) in REFUSALS.items():
+        phase = "call" if name == INSERT_REFUSED else "setup"
+        if when == phase and type(error).__name__ == kind and str(error) == words:
+            return name
+    return None
+
+
+def require_result(results: list[str], *, control: bool, refused: str = INSERT_REFUSED) -> None:
+    if results != ([refused] if control else ["passed"]):
         raise ValueError("missing, skipped, extra or unexpected tagged test result")
 
 
@@ -140,20 +162,18 @@ class _Trial:
         report = yield
         if report.when == "call" or not report.passed:
             outcome = report.outcome
-            if (
-                report.when == "call"
-                and report.failed
-                and call.excinfo is not None
-                and isinstance(call.excinfo.value, sqlite3.IntegrityError)
-                and str(call.excinfo.value) == "NOT NULL constraint failed: decisions.e6_required"
-            ):
-                outcome = "insert refused"
+            if report.failed and call.excinfo is not None:
+                outcome = refusal(report.when, call.excinfo.value) or outcome
             self.results[item.nodeid].append(outcome)
         return report
 
     def report(self) -> Document:
+        from importlib.util import find_spec
+
+        # A release with layout recognition has to refuse before a test writes anything.
+        refused = LAYOUT_REFUSED if find_spec("mendari.core.layout") else INSERT_REFUSED
         for node, kind in self.nodes.items():
-            require_result(self.results[node], control=self.control)
+            require_result(self.results[node], control=self.control, refused=refused)
             before = self.observed[node]
             after = census(self.targets[node], kind)
             events = after.pop("events")

@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Observe two offline runs of the previous tag's ordinary default suite. No layout claim."""
+"""Observe two offline runs of the previous tag's default suite, on the stores it makes itself
+or, with `--layout`, on a template of the next release's catalog.
+
+A template is accepted only where the tag itself ships the hook that uses one
+(`tests/support/layout_hook.py`): nothing here hooks a release that has none, and 0.5.0 and
+0.5.1 have none. Without a template the summary makes no layout claim."""
 
 from __future__ import annotations
 
@@ -12,6 +17,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,16 +29,18 @@ if __name__ == "__main__":
 from scripts import check_contracts, contract_snapshot  # noqa: E402
 from scripts.check_coverage import git_environment  # noqa: E402
 from scripts.check_release import version_problems  # noqa: E402
-from tests.support import older, previous_suite  # noqa: E402
+from tests.support import layout_hook, older, previous_suite  # noqa: E402
 
 Document = dict[str, Any]
 SHA256 = re.compile(r"[a-f0-9]{64}")
+LOCAL_DATABASE = re.compile(
+    r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test"
+)
 
 
 def release() -> Document:
-    index = check_contracts.read(
-        check_contracts.RELEASE / "index.json", check_contracts.INDEX_SHA256
-    )
+    """The newest reviewed release. Its suite is the one that has to pass on the next layout."""
+    index = check_contracts.index(contract_snapshot.stable(check_contracts.BASELINES))
     # The wheel and image are not inputs to these source runs.
     return {
         key: index["release"][key]
@@ -114,7 +123,7 @@ def checkout(root: Path) -> list[str]:
     if (
         version_problems(pinned["tag"], root=root)
         or hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest() != pinned["lock_sha256"]
-        or (root / "tests/support/next_layout.py").exists() != pinned["layout_hook"]
+        or (root / contract_snapshot.LAYOUT_HOOK).exists() != pinned["layout_hook"]
         or not (root / ".venv/bin/python").is_file()
         or (root / ".venv").is_symlink()
     ):
@@ -125,6 +134,168 @@ def checkout(root: Path) -> list[str]:
         if path.startswith(b"tests/")
         and re.fullmatch(rb"test_.*\.py|.*_test\.py", os.path.basename(path))
     )
+
+
+def template(named: str) -> Document:
+    """The template `--layout` names, where the predecessor has the hook that reads one."""
+    if not release()["layout_hook"]:
+        raise ValueError("this predecessor ships no layout hook, so it can be given no template")
+    return layout_hook.Template.read(named).summary()
+
+
+def _catalogs(catalogs: Document, wanted: Document, counts: Counter[str]) -> None:
+    """Match each observed template or peer to the supplied object and trigger digests."""
+    if not counts or catalogs.keys() != counts.keys():
+        raise ValueError("missing or unexpected predecessor catalog")
+    for key, record in catalogs.items():
+        if type(record["reads"]) is not int or record["reads"] != counts[key]:
+            raise ValueError("catalog read counts differ")
+        backend, present, state, *_ = key.split()
+        if state not in ("template", "peer"):
+            continue
+        names = present.split("+")
+        by_table = {
+            layout_hook.HELD[name].partition(" ")[2]: wanted["stores"][f"{name}-{backend}"]
+            for name in names
+        }
+        expected = next(iter(by_table.values())) if len(names) == 1 else wanted["combined"][backend]
+        marks = record["marks"]
+        if (
+            record["catalog_sha256"] != expected["catalog_sha256"]
+            or record["objects"] != expected["objects"]
+            or record["triggers"] != sorted(expected["triggers"].values())
+            or not marks
+        ):
+            raise ValueError("the observed catalog or its writer fences differ from the template")
+        for table, values in marks.items():
+            store = by_table[table]
+            if values != [v for v in (store["layout"], store["mark"]) if v is not None]:
+                raise ValueError("the observed layout or writer mark differs from the template")
+
+
+def _check_readings(record: Document) -> None:
+    """Global totals can agree even if a worker assigned the evidence to the wrong test."""
+    observed = record.get("observed_children", 0)
+    if type(observed) is not int or not 0 <= observed <= record["children"]:
+        raise ValueError("invalid observed child count")
+    readings = [(key.split()[:3], count) for key, count in record["catalogs"].items()]
+    states = {state for (_, _, state), _ in readings}
+    if not set(record["reads"]) <= states:
+        raise ValueError("a reading has no catalog evidence")
+    for key, count in record["opens"].items():
+        backend, store, state = key.split()
+        if state in ("unreached", "unreadable"):
+            continue  # the constructor refused the target, or SQLite did, before a catalog read
+        # A writable open on a peer alone is counted as absent by the observer.
+        matching = sum(
+            n
+            for (kind, present, found), n in readings
+            if kind == backend
+            and (found == state or (state == "absent" and found == "peer"))
+            and (state != "template" or store in present.split("+"))
+        )
+        if matching < count:
+            raise ValueError("a predecessor open has no matching catalog evidence")
+
+
+def _reconcile_layout(run: Document, found: Document, selected: list[str]) -> None:
+    """Recount the raw observations, using only declarations emitted by the tagged hook."""
+    nodes, fixtures, names = found["nodes"], found["fixtures"], found["declared"]
+    if nodes.keys() & fixtures.keys() or any(
+        name not in layout_hook.NAMED or not reason.strip() for name, reason in names.values()
+    ):
+        raise ValueError("invalid fixture or exception in layout report")
+    for cases in run["reports"].values():
+        for node, phases in cases.items():
+            outcome = "skipped" if any(p[1] == "skipped" for p in phases) else "passed"
+            if nodes[node]["outcome"] != outcome:
+                raise ValueError("layout results differ from the predecessor's pytest results")
+    records = nodes | fixtures
+    opens: Counter[str] = Counter()
+    catalogs: Counter[str] = Counter()
+    prepared = 0
+    for record in records.values():
+        if (
+            not set(record["fixtures"]) <= fixtures.keys()
+            or any(type(n) is not int or n < 0 for n in (record["children"], record["prepared"]))
+            or any(
+                type(n) is not int or n < 1
+                for k in ("opens", "catalogs")
+                for n in record[k].values()
+            )
+        ):
+            raise ValueError("incomplete fixture or invalid layout counters")
+        _check_readings(record)
+        prepared += record["prepared"]
+        opens.update(record["opens"])
+        catalogs.update(record["catalogs"])
+    if (
+        prepared != found["prepared"]
+        or not opens
+        or dict(opens) != found["opens"]
+        or any(type(n) is not int for n in found["opens"].values())
+    ):
+        raise ValueError("layout opens or prepared stores differ from the observations")
+    _catalogs(found["catalogs"], found["template"], catalogs)
+    verdict = layout_hook.conclude(records, selected, names, whole=True)
+    if any(found[key] != value for key, value in verdict.items()):
+        raise ValueError("layout cohorts differ from the observations")
+
+
+def check_layout(run: Document, wanted: Document, selected: list[str]) -> Document:
+    """The predecessor's own account of what its stores opened. Every node is in it, in a cohort
+    the predecessor declares or observed, and nothing is left over."""
+    found = run.get("layout")
+    if not isinstance(found, dict) or found.get("format") != "mendari.layout-run/1":
+        raise ValueError("missing predecessor layout report")
+    cohorts = found["cohorts"]
+    if found["template"] != wanted:
+        raise ValueError("the predecessor ran on another template")
+    if found["whole"] is not True or found["problems"] != [] or "unclassified" in cohorts:
+        raise ValueError("the predecessor's layout run is partial or left an open unclassified")
+    if (
+        sorted(found["nodes"]) != sorted(selected)
+        or any(record is None for record in found["nodes"].values())
+        or any(type(n) is not int or n < 1 for n in cohorts.values())
+        or sum(cohorts.values()) != len(selected)
+        or not cohorts.get("ordinary-store")
+        or type(found["prepared"]) is not int
+        or found["prepared"] < 1
+    ):
+        raise ValueError("the predecessor's layout report omits a node or prepared no store")
+    try:
+        _reconcile_layout(run, found, selected)
+    except (AttributeError, KeyError, TypeError, IndexError) as error:
+        raise ValueError("incomplete predecessor layout evidence") from error
+    return {
+        "template_sha256": wanted["sha256"],
+        "stores": wanted["stores"],
+        "cohorts": cohorts,
+        "assignments_sha256": previous_suite.digest(found["assignments"]),
+        "declarations_sha256": previous_suite.digest(found["declared"]),
+        "prepared": found["prepared"],
+        "opens": found["opens"],
+    }
+
+
+def check_ordinary(summary: Document, ordinary: Document) -> None:
+    """Node by node, the same results as on the stores it makes itself: no test newly skipped."""
+    for key in (
+        "format",
+        "release",
+        "postgres_configured",
+        "collection_sha256",
+        "results_sha256",
+        "warnings_sha256",
+        "repetitions",
+        "passed",
+        "skipped",
+        "deselected",
+    ):
+        if ordinary.get(key) != summary[key]:
+            raise ValueError(f"the ordinary run differs from the one on the template: {key}")
+    if ordinary.get("fixtures") != "ordinary":
+        raise ValueError("--ordinary needs a summary of a run without a template")
 
 
 def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, str]:
@@ -150,15 +321,42 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
     if postgres:
         # Never opt in via inheritance alone. No host overrides or connection options.
         url = os.environ.get("MENDARI_TEST_DATABASE_URL", "")
-        if not re.fullmatch(
-            r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test", url
-        ):
+        if not LOCAL_DATABASE.fullmatch(url):
             raise ValueError("supply the dedicated loopback mendari_test URL for --postgres")
         env["MENDARI_TEST_DATABASE_URL"] = url
     return env
 
 
+def worker_status(session: Document, workers: int) -> str:
+    """Expose only expected worker labels and numeric statuses in ephemeral CI logs."""
+
+    def status(section: str, name: str) -> str:
+        records = session.get(section)
+        if not isinstance(records, dict) or name not in records:
+            return "missing"
+        code = records[name]
+        if section == "workers":
+            code = code.get("exitstatus") if isinstance(code, dict) else None
+        return str(code) if type(code) is int else "invalid"
+
+    errors = session.get("worker_channel_errors", [])
+    lines = []
+    for index in range(workers):
+        name = f"gw{index}"
+        channel_error = str(name in errors) if isinstance(errors, list) else "invalid"
+        lines.append(
+            f"{name} session={status('final_sessions', name)} "
+            f"command={status('worker_returncodes', name)} "
+            f"process={status('worker_process_returncodes', name)} "
+            f"witness={status('workers', name)} "
+            f"channel_error={channel_error}"
+        )
+    return "\n".join(lines)
+
+
 def _check_session(session: Document) -> None:
+    if session.get("worker_channel_errors", []) != []:
+        raise ValueError("predecessor worker channel did not finish cleanly")
     if any(
         type(session.get(key)) is not int or session[key] != 0
         for key in ("exitstatus", "controller_returncode", "controller_command")
@@ -201,8 +399,12 @@ def _check_session(session: Document) -> None:
 
 
 def check_inventory(reference: Document, modules: list[str]) -> None:
+    check_collection(reference, modules, release())
+
+
+def check_collection(reference: Document, modules: list[str], pinned: Document) -> None:
+    """Check a default collection against the expected source and tracked modules."""
     _check_session(reference)
-    pinned = release()
     source, collection = reference["source"], reference["collection"]
     if (
         reference["reports"]
@@ -266,7 +468,9 @@ def _results(reference: Document, run: Document, workers: int) -> Document:
     return results
 
 
-def compare(reference: Document, runs: list[Document], *, workers: int) -> Document:
+def compare(
+    reference: Document, runs: list[Document], *, workers: int, layout: Document | None = None
+) -> Document:
     """Compare node by node, ignoring only which worker took which work."""
     if len(runs) < 2:
         raise ValueError("need repeated default runs")
@@ -277,6 +481,18 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
     for run in runs[1:]:
         if _results(reference, run, workers) != first or run["warnings"] != warnings:
             raise ValueError("predecessor outcomes, skips or warnings changed")
+    layouts = []
+    for run in runs:
+        if layout is not None:
+            layouts.append(check_layout(run, layout, inventory["selected"]))
+        elif "layout" in run:
+            raise ValueError("a layout report from a run that was given no template")
+    if any(
+        found[key] != layouts[0][key]
+        for found in layouts
+        for key in ("assignments_sha256", "declarations_sha256")
+    ):
+        raise ValueError("predecessor layout cohorts changed")
     passed = sum(phases[0][1] == phases[1][1] == "passed" for phases in first.values())
     if not passed:
         raise ValueError("no predecessor node passed")
@@ -284,7 +500,8 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
     return {
         "format": "mendari.previous-suite/1",
         "release": pinned,
-        "fixtures": "ordinary",
+        "fixtures": "template" if layout is not None else "ordinary",
+        **({"layout": layouts[0]} if layouts else {}),
         "layout_hook": pinned["layout_hook"],
         "postgres_configured": reference["source"]["postgres_configured"],
         "workers": workers,
@@ -319,19 +536,52 @@ def _codes(folder: Path, phase: str) -> Document:
     return codes
 
 
-def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool = False) -> Document:
+def _run(
+    root: Path,
+    out: Path,
+    workers: int,
+    *,
+    postgres: bool,
+    collect: bool = False,
+    layout: str = "",
+) -> Document:
+    return observe_session(
+        root,
+        out,
+        workers,
+        lambda folder: environment(root, folder, postgres=postgres),
+        collect=collect,
+        layout=layout,
+    )
+
+
+def observe_session(
+    root: Path,
+    out: Path,
+    workers: int,
+    settings: Callable[[Path], dict[str, str]],
+    *,
+    collect: bool = False,
+    layout: str = "",
+    show_output: bool = False,
+) -> Document:
+    """Run the same observer for a tagged suite and for candidate CI, with separate settings."""
     print(f"Observing {out.name}", flush=True)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
         observer = folder / "_previous_suite_observer.py"
         shutil.copyfile(previous_suite.__file__, observer)
         args = ["--collect-only", "-n0"] if collect else [f"-n{workers}"]
+        env = settings(folder)
+        if layout:
+            env[layout_hook.ENV] = layout
+            env[layout_hook.REPORT] = str(folder / "layout.json")
         done = subprocess.run(
             [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
             cwd=root,
-            env=environment(root, folder, postgres=postgres),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            env=env,
+            stdout=None if show_output else subprocess.DEVNULL,
+            stderr=None if show_output else subprocess.DEVNULL,
             timeout=4 * 60 * 60,
         )
         path = folder / "report.json"
@@ -339,20 +589,38 @@ def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool =
             raise ValueError("missing or oversized pytest observation")
         data: Document = json.loads(path.read_bytes())
         data["controller_returncode"] = done.returncode
+        if layout:
+            opened = folder / "layout.json"
+            if opened.is_symlink() or not opened.is_file() or opened.stat().st_size > 64 << 20:
+                raise ValueError("missing or oversized predecessor layout report")
+            data["layout"] = json.loads(opened.read_bytes())
         data["final_sessions"] = _codes(folder, "session")
         returns = _codes(folder, "return")
         data["controller_command"] = returns.pop("controller", None)
         data["worker_returncodes"] = returns
         _write(out, data)
+        if show_output and workers:
+            print(worker_status(data, workers), flush=True)
         _check_session(data)
         if set(returns) != {f"gw{i}" for i in range(workers)}:
             raise ValueError("unexpected final predecessor worker set")
         return data
 
 
-def capture(root: Path, out: Path, workers: int, *, postgres: bool = False) -> Document:
+def capture(
+    root: Path,
+    out: Path,
+    workers: int,
+    *,
+    postgres: bool = False,
+    layout: str = "",
+    ordinary: Path | None = None,
+) -> Document:
     if out.is_relative_to(root) or workers < 0:
         raise ValueError("use a new output directory outside the checkout and nonnegative workers")
+    if bool(layout) != (ordinary is not None):
+        raise ValueError("a template and the summary of the ordinary runs go together")
+    wanted = template(layout) if layout else None
     modules = checkout(root)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     reference = _run(root, out / "collection.json", 0, postgres=postgres, collect=True)
@@ -362,11 +630,13 @@ def capture(root: Path, out: Path, workers: int, *, postgres: bool = False) -> D
     runs = []
     for number in (1, 2):
         checkout(root)
-        run = _run(root, out / f"run-{number}.json", workers, postgres=postgres)
+        run = _run(root, out / f"run-{number}.json", workers, postgres=postgres, layout=layout)
         _results(reference, run, workers)
         runs.append(run)
     checkout(root)
-    summary = compare(reference, runs, workers=workers)
+    summary = compare(reference, runs, workers=workers, layout=wanted)
+    if ordinary is not None:
+        check_ordinary(summary, check_contracts.read(ordinary))
     _write(out / "summary.json", summary)
     return summary
 
@@ -379,10 +649,27 @@ def main() -> None:
     parser.add_argument(
         "--postgres", action="store_true", help="also use a dedicated local test database"
     )
+    parser.add_argument(
+        "--layout",
+        default="",
+        metavar="FILE#SHA256",
+        help="a template of the next layout, for a predecessor that ships the hook",
+    )
+    parser.add_argument(
+        "--ordinary",
+        type=Path,
+        metavar="SUMMARY",
+        help="with --layout: the summary of the same suite's runs without one",
+    )
     args = parser.parse_args()
     try:
         summary = capture(
-            args.checkout.resolve(), args.out.resolve(), args.workers, postgres=args.postgres
+            args.checkout.resolve(),
+            args.out.resolve(),
+            args.workers,
+            postgres=args.postgres,
+            layout=args.layout,
+            ordinary=args.ordinary,
         )
     except ValueError as error:
         parser.error(str(error))

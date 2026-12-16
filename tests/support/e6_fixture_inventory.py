@@ -280,8 +280,8 @@ def _declarations() -> Iterator[Named]:
         )
         yield Named(
             MIGRATE + "the_hosted_entry_point_migrates_only_where_told_to" + suffix,
-            "subprocess",
-            "Three fresh interpreters open the historical store under different settings.",
+            "historical",
+            "Starts from a pre-upgrade mark, which three fresh interpreters then open.",
         )
         yield Named(
             MIGRATE + "a_migration_only_adds_columns" + suffix,

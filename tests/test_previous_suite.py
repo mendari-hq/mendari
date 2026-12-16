@@ -7,6 +7,7 @@ import copy
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,8 +22,8 @@ from tests.support import previous_suite as observe
 MODULE = "tests/test_example.py"
 FIRST, SECOND, OTHER = [f"{MODULE}::test_{name}" for name in ("one", "two", "browser")]
 SOURCE = {
-    "version": "0.5.0",
-    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/3"},
+    "version": "0.5.1",
+    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
     "module": "src/mendari/__init__.py",
     "python": "3.12.12",
     "interpreter": ".venv/bin/python",
@@ -216,7 +217,7 @@ def test_every_worker_must_confirm_the_same_source_collection_and_its_results(pr
     elif problem == "source":
         worker["source"]["module"] = "candidate/src/mendari/__init__.py"
     elif problem == "writer":
-        worker["source"]["writers"]["registry"] = "mendari-registry/4"
+        worker["source"]["writers"]["registry"] = "mendari-registry/5"
     elif problem == "collection":
         worker["collection_sha256"] = "0" * 64
     elif problem == "reports":
@@ -240,7 +241,7 @@ def test_no_empty_reference_no_unrepeated_or_self_baselined_candidate() -> None:
         with pytest.raises(ValueError):
             suite.compare(reference, [session(), session()], workers=0)
     reference = session(collect=True)
-    reference["source"]["writers"]["registry"] = "mendari-registry/4"
+    reference["source"]["writers"]["registry"] = "mendari-registry/5"
     wrong = session()
     wrong["source"] = reference["source"]
     with pytest.raises(ValueError):
@@ -397,18 +398,22 @@ def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
     (tmp_path / ".gitignore").write_text(".venv/\n")
     git("add", ".")
     git("commit", "-qs", "-m", "synthetic release")
-    git("tag", "-a", "v0.5.0", "-m", "synthetic")
+    git("tag", "-a", "v0.5.1", "-m", "synthetic")
     python = tmp_path / ".venv/bin/python"
     python.parent.mkdir(parents=True)
     python.touch()
     pinned = suite.release()
-    for name, key, rev in (
-        ("COMMIT", "commit", "HEAD"),
-        ("TREE", "tree", "HEAD^{tree}"),
-        ("TAG_OBJECT", "tag_object", "refs/tags/v0.5.0"),
-    ):
-        pinned[key] = git("rev-parse", rev)
-        monkeypatch.setattr(contract_snapshot, name, pinned[key])
+    made = {
+        key: git("rev-parse", rev)
+        for key, rev in (
+            ("commit", "HEAD"),
+            ("tree", "HEAD^{tree}"),
+            ("tag_object", "refs/tags/v0.5.1"),
+        )
+    }
+    pinned.update(made)
+    known = contract_snapshot.PREDECESSORS["0.5.1"]
+    monkeypatch.setitem(contract_snapshot.PREDECESSORS, "0.5.1", replace(known, **made))
     pinned["lock_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     monkeypatch.setattr(suite, "release", lambda: pinned)
     monkeypatch.setattr(suite, "version_problems", lambda tag, root: [])
@@ -503,6 +508,57 @@ def test_postgres_is_explicit_local_test_only_and_never_in_the_evidence(
     assert suite.environment(tmp_path, tmp_path, postgres=True)[name] == local
 
 
+def test_worker_commands_share_a_deadline_before_xdist_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = observe.Observer()
+    controller.source = SOURCE
+    seen: list[float] = []
+    ticks = iter([100.0, 100.0, 123.0, 163.0])
+    monkeypatch.setattr(observe, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+
+    def wait(*, timeout: float) -> None:
+        seen.append(timeout)
+        if len(seen) == 2:
+            raise TimeoutError("private data")
+
+    controller.channels = {f"gw{i}": SimpleNamespace(waitclose=wait) for i in range(3)}
+    controller.pytest_wait_for_worker_commands()
+    assert seen == [60.0, 37.0, 0.0]
+    observed = session(distributed=True)
+    observed["worker_channel_errors"] = controller.report()["worker_channel_errors"]
+    assert observed["worker_channel_errors"] == ["gw1"]
+    diagnostics = suite.worker_status(observed, 2).splitlines()
+    assert diagnostics[0].endswith("channel_error=False")
+    assert diagnostics[1].endswith("channel_error=True")
+    with pytest.raises(ValueError, match="channel") as error:
+        suite._check_session(observed)
+    assert "private" not in str(error.value)
+
+
+def test_worker_exit_diagnostics_show_missing_and_killed_workers_without_raw_values() -> None:
+    run = session(distributed=True)
+    run["worker_process_returncodes"]["gw1"] = -9
+    run["worker_returncodes"]["gw0"] = "private result"
+    del run["final_sessions"]["gw1"]
+    run["workers"]["private name"] = {"exitstatus": 0}
+    message = suite.worker_status(run, 2)
+    assert "gw0 session=0 command=invalid process=0" in message
+    assert "gw1 session=missing command=0 process=-9" in message
+    assert "private" not in message
+    with pytest.raises(ValueError):
+        suite._check_session(run)
+
+
+def test_malformed_worker_status_cannot_mask_the_validation_failure() -> None:
+    run = session(distributed=True)
+    run["worker_channel_errors"] = None
+    run["workers"]["gw0"] = 0
+    assert "witness=invalid channel_error=invalid" in suite.worker_status(run, 2)
+    with pytest.raises(ValueError, match="channel"):
+        suite._check_session(run)
+
+
 def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
 ) -> None:
@@ -510,7 +566,12 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     monkeypatch.setattr(observe, "source", lambda config: SOURCE)
     worker, controller = observe.Observer(), observe.Observer()
     remote: Any = SimpleNamespace(
-        config=SimpleNamespace(workerinput={"workerid": "gw0"}, workeroutput={}), exitstatus=0
+        config=SimpleNamespace(
+            workerinput={"workerid": "gw0"},
+            workeroutput={},
+            channel=SimpleNamespace(waitclose=lambda **kwargs: None),
+        ),
+        exitstatus=0,
     )
     local: Any = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
     worker.pytest_sessionstart(remote)
@@ -581,6 +642,16 @@ def test_final_command_status_includes_late_session_finish_failures(
         "import pytest\n"
         "import _previous_suite_observer as observer\n"
         f"observer.source = lambda config: {SOURCE!r}\n"
+        "@pytest.hookimpl(trylast=True)\n"
+        "def pytest_configure_node(node):\n"
+        "    from pathlib import Path\n"
+        "    Path('exit-grace').write_text(str(node.nodemanager.EXIT_TIMEOUT))\n"
+        "    close = node.gateway.exit\n"
+        "    def exit_gateway():\n"
+        "        marker = Path(observer.__file__).with_name('return-gw0.json')\n"
+        "        Path('command-before-exit').write_text(str(marker.is_file()))\n"
+        "        return close()\n"
+        "    node.gateway.exit = exit_gateway\n"
         "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
         "def pytest_sessionfinish(session):\n"
         "    yield\n"
@@ -616,6 +687,8 @@ def test_final_command_status_includes_late_session_finish_failures(
     output = tmp_path / "test-results.json"
     if late == "neither":
         suite._run(root, output, 1, postgres=False)
+        assert (root / "exit-grace").read_text() == "60"
+        assert (root / "command-before-exit").read_text() == "True"
     else:
         with pytest.raises(ValueError):
             suite._run(root, output, 1, postgres=False)
@@ -672,3 +745,192 @@ def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
     monkeypatch.setattr(metadata, "version", lambda name: "0.0.0")
     with pytest.raises(ValueError, match="lock"):
         observe.source(config)
+
+
+ENGINE = {
+    "mark": "mendari-engine/5",
+    "layout": None,
+    "objects": 2,
+    "catalog_sha256": "a" * 64,
+    "triggers": {"trigger decisions_writer": "b" * 64},
+}
+LAYOUT = {"sha256": "e" * 64, "stores": {"engine-sqlite": ENGINE}}
+CATALOG = "sqlite engine template"
+
+
+def on_the_template() -> Document:
+    """What a release that ships the hook would report of the same small session."""
+    run = session()
+    empty: Document = {
+        "opens": {},
+        "reads": [],
+        "children": 0,
+        "fixtures": [],
+        "prepared": 0,
+        "outcome": "skipped",
+        "catalogs": {},
+    }
+    run["layout"] = {
+        "format": "mendari.layout-run/1",
+        "template": copy.deepcopy(LAYOUT),
+        "whole": True,
+        "problems": [],
+        "cohorts": {"ordinary-store": 1, "not-run": 1},
+        "assignments": {FIRST: "ordinary-store", SECOND: "not-run"},
+        "declared": {},
+        "fixtures": {},
+        "catalogs": {
+            CATALOG: {
+                "reads": 2,
+                "marks": {"settings": ["mendari-engine/5"]},
+                "triggers": ["b" * 64],
+                "objects": 2,
+                "catalog_sha256": "a" * 64,
+            }
+        },
+        "prepared": 2,
+        "opens": {CATALOG: 2},
+        "nodes": {
+            FIRST: {
+                **empty,
+                "opens": {CATALOG: 2},
+                "prepared": 2,
+                "outcome": "passed",
+                "catalogs": {CATALOG: 2},
+            },
+            SECOND: empty,
+        },
+    }
+    return run
+
+
+def test_no_released_predecessor_can_be_given_a_template(tmp_path: Path) -> None:
+    """0.5.0 and 0.5.1 ship no hook for a whole suite. Nothing supplies them one."""
+    assert suite.release()["layout_hook"] is False
+    for version in contract_snapshot.PREDECESSORS:
+        assert suite.check_contracts.index(version)["release"]["layout_hook"] is False
+    out = tmp_path / "evidence"
+    with pytest.raises(ValueError, match="ships no layout hook"):
+        suite.capture(
+            tmp_path / "tag", out, 0, layout="template#" + "0" * 64, ordinary=tmp_path / "s.json"
+        )
+    with pytest.raises(ValueError, match="go together"):
+        suite.capture(tmp_path / "tag", out, 0, layout="template#" + "0" * 64)
+    assert not out.exists()
+
+
+def test_a_run_on_a_template_is_whole_classified_and_the_same_as_the_ordinary_one() -> None:
+    reference = session(collect=True)
+    runs = [on_the_template(), on_the_template()]
+    summary = suite.compare(reference, runs, workers=0, layout=LAYOUT)
+    assert summary["fixtures"] == "template"
+    assert summary["layout"]["template_sha256"] == LAYOUT["sha256"]
+    assert summary["layout"]["cohorts"] == {"ordinary-store": 1, "not-run": 1}
+    ordinary = compare(session(), session())
+    assert "layout" not in ordinary
+    suite.check_ordinary(summary, ordinary)
+    changes: list[Document] = [
+        {"results_sha256": "0" * 64},
+        {"fixtures": "template"},
+        {"release": {}},
+        {"warnings_sha256": "0" * 64},
+        {"repetitions": 1},
+        {"format": "another-report"},
+    ]
+    for change in changes:
+        with pytest.raises(ValueError):
+            suite.check_ordinary(summary, {**ordinary, **change})
+    with pytest.raises(ValueError, match="given no template"):
+        compare(*runs)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"template": {"sha256": "f" * 64}},
+        {"whole": False},
+        {"problems": ["tests/test_example.py::test_one: opens on other"]},
+        {"cohorts": {"ordinary-store": 1, "unclassified": 1}},
+        {"cohorts": {"ordinary-store": 1}},
+        {"cohorts": {"no-database": 2}},
+        {"prepared": 0},
+        {"prepared": -1},
+        {"prepared": 3},
+        {"opens": {}},
+        {"cohorts": {"ordinary-store": True, "not-run": 1}},
+        {"assignments": {FIRST: "not-run", SECOND: "ordinary-store"}},
+        {"catalogs": {}},
+        {"declared": {FIRST: ["exact-schema", ""]}},
+        {"nodes": {FIRST: {}}},
+        {"nodes": {FIRST: {}, SECOND: None}},
+        {"format": "mendari.layout-run/0"},
+        None,
+    ],
+)
+def test_a_vacuous_or_partial_layout_report_is_refused(change: Document | None) -> None:
+    runs = [on_the_template(), on_the_template()]
+    for run in runs:
+        if change is None:
+            del run["layout"]
+        else:
+            run["layout"].update(change)
+    with pytest.raises(ValueError):
+        suite.compare(session(collect=True), runs, workers=0, layout=LAYOUT)
+
+
+def test_an_open_that_reached_no_catalog_owes_no_catalog_evidence() -> None:
+    record = on_the_template()["layout"]["nodes"][SECOND]
+    for state in ("unreached", "unreadable"):
+        suite._check_readings({**record, "opens": {f"sqlite engine {state}": 1}})
+    for state in ("template", "absent", "other", "unobserved"):
+        with pytest.raises(ValueError, match="no matching catalog evidence"):
+            suite._check_readings({**record, "opens": {f"sqlite engine {state}": 1}})
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "result",
+        "missing fixture",
+        "off-template",
+        "hidden child",
+        "lost reads",
+        "fence",
+        "digest",
+        "moved reads",
+        "wrong backend",
+        "unobserved catalog",
+        "child count",
+    ],
+)
+def test_aggregate_totals_do_not_prove_which_nodes_read_the_layout(damage: str) -> None:
+    run = on_the_template()
+    report = run["layout"]
+    first = report["nodes"][FIRST]
+    if damage == "result":
+        first["outcome"] = "skipped"
+    elif damage == "missing fixture":
+        first["fixtures"] = ["fixture ::gone"]
+    elif damage == "off-template":
+        first["reads"] = ["other"]
+    elif damage == "hidden child":
+        first["children"] = 1
+    elif damage == "lost reads":
+        first["catalogs"] = {}
+    elif damage == "fence":
+        report["catalogs"][CATALOG]["triggers"] = []
+    elif damage == "digest":
+        report["catalogs"][CATALOG]["catalog_sha256"] = "f" * 64
+    elif damage == "moved reads":
+        report["nodes"][SECOND]["catalogs"] = first.pop("catalogs")
+        first["catalogs"] = {}
+    elif damage == "wrong backend":
+        first["opens"] = report["opens"] = {"postgres engine template": 2}
+    elif damage == "unobserved catalog":
+        other = "sqlite engine other x"
+        report["catalogs"][other] = report["catalogs"].pop(CATALOG)
+        first["catalogs"] = {other: 2}
+    elif damage == "child count":
+        first["observed_children"] = 1
+    with pytest.raises(ValueError):
+        suite.compare(session(collect=True), [run, copy.deepcopy(run)], workers=0, layout=LAYOUT)

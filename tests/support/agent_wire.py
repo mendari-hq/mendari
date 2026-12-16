@@ -728,7 +728,8 @@ def exchange(
     return Exchanged(gave, seen)
 
 
-# What 0.5.0's `Case` holds. A later kit may read more of a request, never less.
+# What the latest published release's `Case` holds. A later kit may read more of a request, never
+# less.
 CASE_FIELDS = (
     "agent_id",
     "slot",

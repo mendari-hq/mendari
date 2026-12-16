@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Each release adds the one before it (ADR-0028, point 5): the released versions CI runs against
-this tree (`tests/support/older.py`'s `RELEASES`, the job `older-releases`) include the release
-before this version, so that the release being made is tested against the one it replaces. And
-each one named there is a release: no newer than this version, with its section in
-CHANGELOG.md, its wheel pinned by sha256 and its upload time stated. These read no network:
-they run in the default suite, so a version bumped without its predecessor fails where every
-change is tested."""
+"""This tree is tested against the latest published release alone (ADR-0028, the note of
+2026-12-15): `tests/support/older.py` names one release, the newest published one the changelog
+can tell of, and a release published after it replaces it there and is never added beside it.
+What it names is a release: no newer than this version, with its section in CHANGELOG.md, its
+wheel pinned by sha256 and its upload time stated. These read no network: they run in the default
+suite, so a release that shipped and was not taken up fails where every change is tested."""
 
 from __future__ import annotations
 
@@ -14,10 +13,16 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
+import pytest
+
 import mendari
-from tests.support.older import RELEASES
+from mendari.core.audit import ENGINE_SCHEMA
+from mendari.hub.registry import REGISTRY_SCHEMA
+from tests import test_older_registry, test_older_releases
+from tests.support.older import LATEST, LATEST_REGISTRY_MARK, RELEASES, is_fenced
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -50,42 +55,129 @@ def released() -> list[str]:
     return versions
 
 
-def missing_predecessor(current: str, sections: list[str], runs: list[str]) -> str | None:
-    """What to add when the releases the job `runs` leave out the release before `current`
-    (the newest of the changelog's `sections` older than it); None when they hold it."""
-    older = [version for version in sections if order(version) < order(current)]
-    if not older:
+def has_unreleased(text: str) -> bool:
+    """Whether CHANGELOG.md lists a change under `## Unreleased`."""
+    found = re.search(r"^## Unreleased\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    return found is not None and bool(found[1].strip())
+
+
+def latest_published(current: str, sections: list[str], unreleased: bool) -> set[str]:
+    """What the latest published release can be, for a tree that says it is `current`. Before its
+    release, that is the newest of the changelog's `sections` older than it. Once a change is
+    listed as unreleased over `current`'s own section, `current` is out, and it is that one. In
+    between (the release's own commit, and those up to the next change) it is either."""
+    before = [version for version in sections if order(version) < order(current)]
+    found = {max(before, key=order)} if before else set()
+    if current not in sections:
+        return found
+    return {current} if unreleased else {*found, current}
+
+
+def wrong_releases(
+    current: str, sections: list[str], runs: list[str], *, unreleased: bool
+) -> str | None:
+    """What to change when the releases the job `runs` are not the latest published one, alone;
+    None when they are."""
+    latest = latest_published(current, sections, unreleased)
+    if not latest:
         return f"CHANGELOG.md names no release before {current}"
-    before = max(older, key=order)
-    if before in runs:
+    if len(runs) == 1 and runs[0] in latest:
         return None
+    named = " or ".join(sorted(latest, key=order))
     return (
-        f"This is Mendari {current}, and the release before it, {before}, is not among the "
-        f"releases the older-releases job runs ({', '.join(runs)}). Add {before} to RELEASES "
-        "in tests/support/older.py: its wheel's file name, address and sha256, and its upload "
-        f"time, from https://pypi.org/pypi/mendari/{before}/json (ADR-0028, point 5: each "
-        "release adds the one before it)."
+        f"This is Mendari {current}. It is tested against the latest published release alone, "
+        f"{named}, and not against {', '.join(runs) or 'none'}. Make LATEST in "
+        "tests/support/older.py that release: its wheel's file name, address and sha256, and its "
+        f"upload time, from https://pypi.org/pypi/mendari/{max(latest, key=order)}/json, and the "
+        "mark it writes. It replaces the one before it (ADR-0028, the note of 2026-12-15)."
     )
 
 
-def test_the_job_runs_the_release_before_this_one() -> None:
-    assert missing_predecessor(mendari.__version__, released(), list(RELEASES)) is None
+def test_the_job_runs_the_latest_published_release_and_no_other() -> None:
+    unreleased = has_unreleased(CHANGELOG.read_text())
+    wrong = wrong_releases(mendari.__version__, released(), list(RELEASES), unreleased=unreleased)
+    assert wrong is None, wrong
+    assert {LATEST.version: LATEST} == RELEASES
 
 
-def test_a_version_bumped_without_its_predecessor_is_caught_and_told_what_to_add() -> None:
+def test_a_release_added_beside_the_latest_is_refused() -> None:
+    sections = ["0.5.1", "0.5.0", "0.4.2"]
+    for runs in (["0.5.1", "0.5.0"], ["0.5.0", "0.5.1"], ["0.5.1", "0.5.2"], ["0.5.0"], []):
+        told = wrong_releases("0.5.1", sections, runs, unreleased=True)
+        assert told is not None and "alone, 0.5.1, and not against" in told, runs
+    assert wrong_releases("0.5.1", sections, ["0.5.1"], unreleased=True) is None
+
+
+def test_the_next_release_replaces_this_one_once_it_is_published() -> None:
     sections = ["0.2.1", "0.2.0", "0.1.2", "0.1.1", "0.1.0"]
-    for current in ("0.2.1", "0.2.1rc1"):
-        assert missing_predecessor(current, sections, ["0.2.0"]) is None
-        told = missing_predecessor(current, sections, ["0.1.2"])
-        assert told is not None and told.startswith(
-            f"This is Mendari {current}, and the release before it, 0.2.0, is not among"
-        )
-        assert "Add 0.2.0 to RELEASES" in told and "/pypi/mendari/0.2.0/json" in told
-    # A tree that still carries the last release's number is tested against the one before.
-    assert missing_predecessor("0.2.0", sections[1:], ["0.1.2", "0.2.0"]) is None
+
+    def wrong(current: str, at: int, runs: str, *, unreleased: bool) -> str | None:
+        return wrong_releases(current, sections[at:], [runs], unreleased=unreleased)
+
+    # The version is bumped, its section not written yet or a candidate's: the one before it.
+    for unreleased in (False, True):
+        assert wrong("0.2.1", 1, "0.2.0", unreleased=unreleased) is None
+        assert wrong("0.2.1rc1", 0, "0.2.0", unreleased=unreleased) is None
+        told = wrong("0.2.1", 1, "0.1.2", unreleased=unreleased)
+        assert told is not None and "/pypi/mendari/0.2.0/json" in told
+    # The release's own commit: its wheel is not on PyPI yet, and is a moment later.
+    for runs in ("0.2.0", "0.2.1"):
+        assert wrong("0.2.1", 0, runs, unreleased=False) is None
+    assert wrong("0.2.1", 0, "0.1.2", unreleased=False) is not None
+    # The first change after it: the release before it is no longer the one tested against.
+    assert wrong("0.2.1", 0, "0.2.1", unreleased=True) is None
+    assert wrong("0.2.1", 0, "0.2.0", unreleased=True) is not None
     assert (
-        missing_predecessor("0.1.0", ["0.1.0"], []) == "CHANGELOG.md names no release before 0.1.0"
+        wrong("0.1.0", 4, "0.1.0", unreleased=False) is None
+        and wrong("0.1.0rc1", 4, "0.1.0", unreleased=False)
+        == "CHANGELOG.md names no release before 0.1.0rc1"
     )
+
+
+def test_an_unreleased_change_is_read_from_the_changelog() -> None:
+    assert has_unreleased("# C\n\n## Unreleased\n\n- **One.**\n\n## 0.2.0\n\n- Two.\n")
+    assert not has_unreleased("# C\n\n## Unreleased\n\n## 0.2.0\n\n- Two.\n")
+    assert not has_unreleased("# C\n\n## 0.2.0\n\n- `## Unreleased` is above.\n")
+
+
+def skipped(module: ModuleType, word: str) -> list[bool]:
+    """Whether each test of `module` whose skip's reason says `word` is skipped."""
+    return [
+        mark.args[0]
+        for name, test in vars(module).items()
+        if name.startswith("test_")
+        for mark in getattr(test, "pytestmark", [])
+        if mark.name == "skipif" and word in mark.kwargs["reason"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("released", "current", "module", "fences", "shares", "always"),
+    [
+        (LATEST.mark, ENGINE_SCHEMA.mark, test_older_releases, 4, 2, 0),
+        (LATEST_REGISTRY_MARK, REGISTRY_SCHEMA.mark, test_older_registry, 1, 1, 1),
+    ],
+    ids=["engine", "registry"],
+)
+def test_the_release_meets_either_the_fence_or_this_trees_own_mark(
+    released: str, current: str, module: ModuleType, fences: int, shares: int, always: int
+) -> None:
+    """Each store's module runs its fence scenarios against a release at an older mark of that
+    store, and its sharing ones against a release at this tree's. One set always runs; which one
+    is said here, so that a raise of either mark, alone, is seen to turn its own fence's on."""
+    store = current.partition("/")[0]
+    assert not is_fenced(f"{store}/5", f"{store}/5")
+    assert is_fenced(f"{store}/5", f"{store}/6") and is_fenced(f"{store}/9", f"{store}/10")
+    with pytest.raises(ValueError, match=f"newer than {store}/5"):
+        is_fenced(f"{store}/10", f"{store}/5")
+    with pytest.raises(ValueError, match="two stores"):
+        is_fenced("mendari-other/5", f"{store}/6")
+    now = is_fenced(released, current)
+    assert skipped(module, "to fence yet") == [not now] * fences
+    assert skipped(module, "cannot share") == [now] * shares
+    # A scenario of neither kind is counted too: it must hold on both sides of a raise.
+    tests = [name for name in vars(module) if name.startswith("test_")]
+    assert len(tests) == fences + shares + always
 
 
 def test_each_release_the_job_runs_is_an_older_release_pinned_by_its_wheel() -> None:

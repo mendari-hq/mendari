@@ -1,13 +1,18 @@
 # E6 phase 0 contract evidence
 
-This is an observation of published Mendari 0.5.0 and a comparison with the
-local candidate. The release writes engine `/5` and registry `/3`. The candidate
-writes engine `/5` and registry `/4`. This check changes no writer or service.
-All examples use synthetic data in disposable SQLite files.
+These are observations of the latest published Mendari, 0.5.1, and a comparison of the local
+candidate with it. Both write engine `/5` and registry `/4`. This check changes no writer or
+service. All examples use synthetic data in disposable SQLite files.
+
+**A new release replaces this baseline.** One release is compared, the latest published
+(`tests/support/older.py`). `PREDECESSORS` in `scripts/contract_snapshot.py` holds its tag, commit,
+tree and pin, and `BASELINES` in `scripts/check_contracts.py` its evidence and the reviewed
+differences from it. Until the release that `tests/support/older.py` pins is the one in both,
+nothing compares. The evidence of the release before goes with it: git history keeps it.
 
 ## Run from the repository root
 
-Use a checkout with the annotated `v0.5.0` tag, uv and Python 3.12. The
+Use a checkout with the annotated `v0.5.1` tag, uv and Python 3.12. The
 `older-releases` job runs this comparison. To reproduce it locally, use these commands.
 
 ```sh
@@ -30,8 +35,8 @@ the application, site packages or the producer.
 
 ```sh
 scratch=$(mktemp -d)
-uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/release"
-diff -r -x provenance tests/contracts/releases/0.5.0 "$scratch/release"
+uv run --frozen python scripts/contract_snapshot.py predecessor --release 0.5.1 --out "$scratch/0.5.1"
+diff -r -x provenance tests/contracts/releases/0.5.1 "$scratch/0.5.1"
 uv run --frozen python scripts/contract_snapshot.py candidate --out "$scratch/candidate"
 python3 -I -S scripts/check_contracts.py --compare "$scratch/candidate"
 ```
@@ -41,12 +46,12 @@ where its files came from. Only the full command collects provenance again.
 
 ## What the evidence covers
 
-[The index](releases/0.5.0/index.json) records the annotated tag, commit,
+[The index](releases/0.5.1/index.json) records the annotated tag, commit,
 source tree, lock digest, release URL, wheel hash, upload cutoff, both writer
-marks, observations and tagged test results. The newest stable entry in
-`tests/support/older.py` selects the predecessor by numeric version. Its
+marks, observations and tagged test results. The release that
+`tests/support/older.py` pins has to be the one reviewed. Its
 identity is fixed independently of the checkout's version. A new stable
-pin needs review. This check does not query a live publication index or
+pin needs review. The check does not query a live publication index or
 verify a signed container image. The next one does.
 
 The generator checks the cached wheel bytes and installed Mendari files
@@ -61,10 +66,10 @@ runs in a separate interpreter using the current source.
 
 | Observation | Checks and limits |
 | --- | --- |
-| [Decisions](releases/0.5.0/decisions.json) | The bundled demo makes automated, pending, shadow and refused decisions with fixed clocks and random draws. Hash mode retains no input text. The driver reads actual stored bytes and initial events, verifies the chain and checks the committed record digest. The checker recomputes that digest independently. These legacy records have no policy replay member. |
-| [Events](releases/0.5.0/events.json) | Each store's actual mark, catalog and code inventory must match its own writer pin. The 65 engine and 27 released registry kinds are inventories of observed keys and vocabularies. They do not say that each field is required or that this probe emitted every kind. An actual signed publication and withdrawal distinguish private source rows from the candidate's public statements. |
-| [Agent wire](releases/0.5.0/agent.json) | The provider constructs requests, the kit parses and answers them, and the provider validates replies. Fixtures cover omitted and declared actions and outputs, order and ties, service identity, score levels, usage, independent draws, invalid replies, limits and manifest and configuration schema digests. |
-| [HTTP](releases/0.5.0/http.json) | The four contract worlds, SMART Backend Services, a named registry with an agent store and a standalone registry expose 247 method and path pairs. The candidate exposes 265. Entries bind the full documented operation and reachable local components or explicitly say `hidden`. Paths retain route converters. Static files are outside the inventory. Permissions, roles, security schemes and all 105 retry policies, including writing GETs, are compared. Live examples exercise replay, body mismatch, a sign-in challenge, FHIR metadata, CDS discovery, SMART discovery and registry health. |
+| [Decisions](releases/0.5.1/decisions.json) | The bundled demo makes automated, pending, shadow and refused decisions with fixed clocks and random draws. Hash mode retains no input text. The driver reads actual stored bytes and initial events, verifies the chain and checks the committed record digest. The checker recomputes that digest independently. These legacy records have no policy replay member. |
+| [Events](releases/0.5.1/events.json) | Each store's actual mark, catalog and code inventory must match its own writer pin. The 65 engine and 29 registry kinds are inventories of observed keys and vocabularies. They do not say that each field is required or that this probe emitted every kind. An actual signed publication and withdrawal distinguish private source rows from public statements. |
+| [Agent wire](releases/0.5.1/agent.json) | The provider constructs requests, the kit parses and answers them, and the provider validates replies. Fixtures cover omitted and declared actions and outputs, order and ties, service identity, score levels, usage, independent draws, invalid replies, limits and manifest and configuration schema digests. |
+| [HTTP](releases/0.5.1/http.json) | The four contract worlds, SMART Backend Services, a named registry with an agent store and a standalone registry expose 266 method and path pairs. Entries bind the full documented operation and reachable local components or explicitly say `hidden`. Paths retain route converters. Static files are outside the inventory. Permissions, roles, security schemes and all 105 retry policies, including writing GETs, are compared. Live examples exercise replay, body mismatch, a sign-in challenge, FHIR metadata, CDS discovery, SMART discovery and registry health. |
 
 The historical examples reproduce rounding at three inclusive thresholds and
 two explicit binary64 addition orders. An intentionally invalid adapter passes
@@ -72,8 +77,8 @@ integer zero where a named first label was required and loses its automation
 cap. This is a warning about a future adapter. It is not a supported manifest.
 A separate trial records three starts for the same natural proposal across a
 restored pre-proposal copy and a changed input hash key. No effect is run.
-Only the predecessor has to reproduce these historical examples. The candidate
-must refuse the cross-organization replay that the release allowed.
+Only the predecessor has to reproduce these historical examples. Neither
+the release nor the candidate replays another organization's decision.
 
 ## Who published the predecessor
 
@@ -81,7 +86,7 @@ must refuse the cross-organization replay that the release allowed.
 publisher: `release.yml` of this repository, run at the release's tag and commit, with a
 certificate issued for a GitHub Actions token.
 
-- `releases/0.5.0/provenance/wheel.json` is the provenance PyPI serves for the wheel (PEP 740),
+- `releases/0.5.1/provenance/wheel.json` is the provenance PyPI serves for the wheel (PEP 740),
   as it was served. `trusted_root.json` beside it is Sigstore's public root. The script pins the
   digest of each, and verifies the one against the other with no network.
 - The full check also asks PyPI for the provenance again, and `cosign` (3.1.6, as the release)
@@ -105,9 +110,9 @@ engine's own limits by `scripts/agent_wire_schema.py` (`--check` compares).
 Rules that JSON Schema cannot state, such as a sum, a size in bytes or a reply
 that has to match its request, are listed by name under `x-mendari-rules`.
 `tests/test_agent_wire_schema.py` holds both to the engine, the kit and the
-0.5.0 observation above, in the default suite.
+0.5.1 observation above, in the default suite.
 
-`tests/test_agent_compatibility.py` runs the 0.5.0 kit against this tree's
+`tests/test_agent_compatibility.py` runs the 0.5.1 kit against this tree's
 provider and the reverse, over loopback HTTP, each in its own interpreter. The
 cases are in `tests/support/agent_wire.py`. It also makes breaking changes to
 this tree's side, one at a time, and requires the comparison to fail.
@@ -120,42 +125,36 @@ uv run pytest -m older tests/test_agent_compatibility.py -n0
 
 The released index postdates the tag. Its digest is fixed in
 `scripts/check_contracts.py`, separately from the generator, and it binds the
-four released files. Never regenerate over an older baseline. The checker pins
-the [registry differences](registry-4.json),
-[paired readiness descriptions](paired-readiness.json) and
-[guarded writes and archive access](guarded-writes.json) separately. The
-six readiness entries cover the same handler across the six application
-configurations. They describe the registry's check and the shared time
-limit. The predecessor observations remain unchanged. Each field has an
-exact path and before and after values, with an absent side for an addition
-or removal. The groups explain the replay fix, registry migration, new log
-routes, revised withdrawal descriptions, administrative archive lookup and
-the original per-route retry operation and response. The four new dispatch
-attributes are included for every observed route, even when inactive.
-Eight explanation-only changes describe repeat behavior for scheduled
-work, checks, publisher keys and immutable publications. Each entry pins
-the exact old and new `reason`. The policy stays the same. The
-[API guide](../../docs/guides/api.md#operations-without-keyed-replay)
+four released files. Never regenerate over a released baseline. The predecessor
+observations remain unchanged. A reviewed difference is a file of its own, its digest
+pinned in the baseline's `transitions`. Each field in it has an exact path and before and
+after values, with an absent side for an addition or removal, under a reason. Duplicate,
+wildcard, stale and unclassified differences fail. The [0.5.2 publication
+transition](publication-0.5.2.json) pins one four-event sequence. Changing
+`engine_release` in the registry's metadata changes the version row digest and
+the published statement's reference to it. The test reproduces both digests
+by changing that one field. The agent archive, withdrawal, decisions, agent
+protocol and HTTP observations match 0.5.1 byte for byte.
+The engine /5 pin's metadata also lists five interval fields already understood by 0.5.1.
+The observation requires their exact declaration and the pin's digest. The physical
+catalog, event payloads and value sets must match the predecessor. A changed constraint or
+unknown keyword also changes its operation digest. Phase 0 makes no inference that an
+undemonstrated change is compatible. The HTTP gate below makes that inference for schemas
+and removes nothing from this one. The checker reads regular files only, each at most
+1 MiB (4 MiB for OpenAPI documents), rejects duplicate names and nonfinite numbers, and
+bounds nesting and node count. It reports a location without dumping payloads.
+
+The [API guide](../../docs/guides/api.md#operations-without-keyed-replay)
 lists every operation outside keyed replay.
-The engine /5 pin's metadata also lists five interval fields already
-understood by 0.5.0. The observation requires their exact declaration and
-the revised pin digest. The physical catalog, event payloads and value sets
-must still match the predecessor. Duplicate, wildcard, stale and
-unclassified differences fail. A changed constraint or unknown keyword also
-changes its operation digest. Phase 0 makes no inference that an undemonstrated
-change is compatible. The HTTP gate below makes that inference for schemas and
-removes nothing from this one. The checker reads regular files only, each at most
-1 MiB (4 MiB for OpenAPI documents), rejects duplicate names and nonfinite numbers, and bounds nesting and node count.
-It reports a location without dumping payloads.
 
 ## HTTP compatibility
 
 After equality, a second gate reads the OpenAPI operations themselves.
-[openapi-0.5.0.json](openapi-0.5.0.json) holds every operation 0.5.0 documented,
+[openapi-0.5.1.json](openapi-0.5.1.json) holds every operation 0.5.1 documented,
 with the definitions it reaches. Each is stored under its digest in the pinned
 `http.json`, so the file cannot say anything the release did not. The full check
 collects it again from the wheel.
-`tests/support/http_inclusion.py` then asks, for each operation of 0.5.0 in each
+`tests/support/http_inclusion.py` then asks, for each operation of 0.5.1 in each
 application configuration:
 
 - does the new request schema accept everything the old one did (old ⊆ new)?
@@ -175,47 +174,42 @@ counterexamples and checks the answer against jsonschema on generated schemas.
 
 Some limits are deliberate. An optional request property is compatible only where
 the old schema refused unknown properties, since it could otherwise already arrive
-with any value. A parameter 0.5.0 never declared counts as never sent. Added response
+with any value. A parameter 0.5.1 never declared counts as never sent. Added response
 headers are compatible. Hidden routes publish no schema, so each is `unknown`. The
 gate compares what is documented and does not prove that a server keeps to it.
 
-[http-compatibility.json](http-compatibility.json) lists what the gate cannot show,
-reviewed, with a reason for each group. An entry names its exact pointer, operation
-and configurations, and the digest of both sides. Wildcards, duplicates and stale
-entries fail, and the file's own digest is pinned in `scripts/check_contracts.py`.
-Most entries are statuses and error bodies that 0.5.0 already used and did not
-document, and the keyed replay it refused. A `409` is grouped by what could conflict
-in 0.5.0: the operation itself, the guard's check of `X-Mendari-Org` (memberships only),
-or nothing without a key. Three reasons say otherwise. Some 404, 429 and 401 entries are
-documented for a whole family and given by neither release on that operation. The CDS
-hook's 409 and 410, and the 409 of conflicting card feedback, are new even for a client
-that sends no key, and were accepted on purpose. Reviewing an entry means finding out
-what 0.5.0 did. Any other change that breaks a 0.5.0 client does not belong there.
-To see every difference with its digest, call `http_inclusion.differences`.
+[http-compatibility-0.5.1.json](http-compatibility-0.5.1.json) lists what the gate cannot
+show, reviewed, with a reason for each group. Its only entries now are the 26 operations with
+no published schema. An entry names its exact pointer, operation and configurations, and the
+digest of both sides. Wildcards, duplicates and stale entries fail, and the file's own digest
+is pinned in `scripts/check_contracts.py`. Reviewing an entry means finding out what 0.5.1
+did. Any other change that breaks a 0.5.1 client does not belong there. To see every
+difference with its digest, call `http_inclusion.differences`.
 
 To collect the released operations again, write them to a new file:
 
 ```sh
-uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/again" --documents "$scratch/openapi.json"
-cmp tests/contracts/openapi-0.5.0.json "$scratch/openapi.json"
+uv run --frozen python scripts/contract_snapshot.py predecessor --release 0.5.1 --out "$scratch/again" --documents "$scratch/openapi.json"
+cmp tests/contracts/openapi-0.5.1.json "$scratch/openapi.json"
 ```
 
-**The tag has no layout hook.** The external test adapter in
+**The tag has no hook of a whole suite.** 0.5.1 ships the adapter below, a trial of two
+tests and no more, so its index says `layout_hook: false`. The external test adapter in
 `tests/support/next_layout.py` runs two named tests from the tagged source.
 After the original `db_target` fixture supplies a private path, the adapter
 copies an empty, unchanged store created by the predecessor into it. It
 checks the catalog, trigger and mark before and after the test and verifies
 the resulting hash chain independently. The engine test writes two events
 and the registry test writes seven. In a separate run, an additional required
-column without a default must cause that same engine test to fail on the
-specific SQLite insert with zero committed events. A skip, no result, another
+column without a default must have that same engine test refused at the open, by the exact
+layout error, with zero committed events. A skip, no result, another
 failure or a passing negative control fails the check.
 
 This evidence does not establish expanded-layout compatibility. The full
 predecessor suite, Postgres and in-memory coverage, migration and rollback
 proofs, mixed-version client
 tests, independent release signatures, policy replay and recovery drills remain
-separate work. Existing writer-pin, older-release and E5 checks still apply.
+separate work. Existing writer-pin, latest-release and E5 checks still apply.
 
 ## The stored record and the chained events
 

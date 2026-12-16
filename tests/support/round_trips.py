@@ -107,9 +107,15 @@ OPEN_SCHEMA_SUFFIX = " [open: schema]"
 SCHEMA = "SCHEMA"
 _OPENING, _STATEMENTS, _CLOSING = 0, 1, 2
 # Frames that are the machinery between the function that opened a session and the backend:
-# this module, `contextlib`, the database layer, and the suite's own wrapper of the backend's
-# constructor (`tests/conftest.py`, which closes every pool a test opens).
-_NOT_A_SITE = {__name__, "contextlib", "mendari.core.db", "tests.conftest"}
+# this module, `contextlib`, the database layer, and the suite's wrappers of the backend's
+# constructor. Attribute the open to the store even when a template is prepared first.
+_NOT_A_SITE = {
+    __name__,
+    "contextlib",
+    "mendari.core.db",
+    "tests.conftest",
+    "tests.support.layout_hook",
+}
 
 
 _SCHEMA_VERBS = frozenset(
@@ -385,7 +391,9 @@ class RoundTrips:
         self._guard = threading.Lock()
         self._local = threading.local()
         # The session each thread's connection carries: (thread, connection) -> session.
-        self._by_connection: dict[tuple[int, int], SessionTrips] = {}
+        # A named layout fixture connection belongs to no product session, even while
+        # this thread is opening one. Its round trips still count as outside traffic.
+        self._by_connection: dict[tuple[int, int], SessionTrips | None] = {}
         self._windows: list[Measured] = []
         self._listeners: list[Callable[[SessionTrips], None]] = []
         self._wire: Callable[[str, float, float], None] | None = None
@@ -477,9 +485,7 @@ class RoundTrips:
             listener(session)
 
     def _trip(self, connection: Any, sent: float, answered: float) -> None:
-        session = self._by_connection.get((threading.get_ident(), id(connection)))
-        if session is None:
-            session = getattr(self._local, "opening", None)
+        session = self._session_of(connection)
         with self._guard:
             self.round_trips += 1
             if session is None:
@@ -521,9 +527,7 @@ class RoundTrips:
         with self._guard:
             queued = self._pipelines.pop(key, [])
             self.round_trips += 1
-        session = self._by_connection.get(key)
-        if session is None:
-            session = getattr(self._local, "opening", None)
+        session = self._session_of(connection)
         if session is None:
             with self._guard:
                 self.outside += 1
@@ -569,10 +573,8 @@ class RoundTrips:
 
     def _session_of(self, connection: Any) -> SessionTrips | None:
         """The session the statement this thread sends on `connection` belongs to (`_trip`)."""
-        session = self._by_connection.get((threading.get_ident(), id(connection)))
-        if session is None:
-            session = getattr(self._local, "opening", None)
-        return session
+        key = (threading.get_ident(), id(connection))
+        return self._by_connection.get(key, getattr(self._local, "opening", None))
 
     def _executed(self, connection: Any, cursor: Any, sql: str, params: Any) -> None:
         """A statement given to psycopg on `connection` through `cursor`: what it is, recorded
@@ -667,6 +669,27 @@ _undo: list[Callable[[], None]] = []
 def installed() -> RoundTrips | None:
     """The counter in place, if one is."""
     return _installed
+
+
+@contextmanager
+def layout_connection(connection: psycopg.Connection[Any]) -> Iterator[None]:
+    """The layout hook's private setup connection is outside even a nested store open.
+
+    Mark only this connection on this thread. A missing entry still attributes an
+    opening read to the waiting session until it acquires its pooled connection.
+    """
+    counter = installed()
+    if counter is None:
+        yield
+        return
+    key = threading.get_ident(), id(connection.pgconn)
+    if key in counter._by_connection:
+        raise RuntimeError("layout preparation requires its own connection")
+    counter._by_connection[key] = None
+    try:
+        yield
+    finally:
+        del counter._by_connection[key]
 
 
 def install(*, lightweight: bool = False) -> RoundTrips:

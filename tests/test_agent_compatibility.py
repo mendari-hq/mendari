@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The HTTP protocol between the engine and an agent's service, across releases (ADR-0040,
-section 2): an engine is upgraded on its own day, and its agents' services, each with the copy of
-the kit it was built with, on theirs. So 0.5.0's kit, installed from PyPI, answers this tree's
-provider, and this tree's kit answers 0.5.0's, each in an interpreter of its own and over loopback
-HTTP, on the cases of `tests/support/agent_wire.py`. `uv run pytest -m older`: it needs the network
-the first time.
+section 2): an engine is upgraded on its own day, and its agents' services, each with the copy
+of the kit it was built with, on theirs. So the latest release's kit, installed from PyPI, answers
+this tree's provider, and this tree's kit answers the release's, each in an interpreter of its own
+and over loopback HTTP, on the cases of `tests/support/agent_wire.py`. `uv run pytest -m older`:
+it needs the network the first time.
 
 What must hold: a valid exchange gives the engine the same answers whichever the pair; a reply that
 breaks the contract is refused by both engines, with the same code; the service is asked the same
@@ -29,11 +29,11 @@ from mendari.providers import upstream
 from tests.conftest import DEMO_AGENT_DIR, message
 from tests.support import agent_wire as wire
 from tests.support.agent_wire_driver import ASK_BREAKS, SERVE_BREAKS
-from tests.support.older import RELEASES, install
+from tests.support.older import LATEST, install
 
 pytestmark = pytest.mark.older
 
-RELEASED = "0.5.0"
+RELEASED = LATEST.version
 CANDIDATE = wire.Side("this tree", Path(sys.executable))
 # (engine, kit): the two releases crossed, then this tree alone.
 PAIRS = [(CANDIDATE.name, RELEASED), (RELEASED, CANDIDATE.name), (CANDIDATE.name,) * 2]
@@ -42,7 +42,7 @@ Run = Callable[[str, str], wire.Exchanged]
 
 @pytest.fixture(scope="module")
 def sides() -> dict[str, wire.Side]:
-    installed = install(RELEASES[RELEASED])
+    installed = install(LATEST)
     return {RELEASED: wire.Side(RELEASED, installed.python), CANDIDATE.name: CANDIDATE}
 
 
@@ -95,7 +95,7 @@ def test_every_case_ends_as_the_contract_says(
 @pytest.mark.parametrize(("engine", "kit"), PAIRS)
 def test_the_pair_agrees_with_the_release_alone(run: Run, engine: str, kit: str) -> None:
     """Every field a decision reads, the keys sent and the `Case` each handler was given are what
-    0.5.0's engine and 0.5.0's kit make of the same cases."""
+    the release's engine and the release's kit make of the same cases."""
     assert wire.differences(run(RELEASED, RELEASED), run(engine, kit)) == {}
 
 
@@ -140,7 +140,7 @@ def test_what_crosses_is_what_was_meant(run: Run, engine: str, kit: str) -> None
     }
     for name, model in models.items():
         assert {item["model"] for item in gave(name)["answers"]} == {model}, name
-    # The evidence kept, cut at the limits 0.5.0 documents.
+    # The evidence kept, cut at the limits the release documents.
     tools = [f"tool:{'t' * 128}"] * 2 + ["tool:look_up"]
     for name in ("evidence past its limits", "evidence past its limits, from the kit"):
         assert gave(name)["answers"][1]["evidence"] == ["r" * 500, *tools], name
@@ -295,8 +295,8 @@ def test_a_change_the_release_cannot_live_with_is_caught(
     change: str,
 ) -> None:
     """The comparison is worth something: this tree with one breaking change, made in its own
-    process, against 0.5.0's other side, no longer agrees with 0.5.0 alone; without the change,
-    the same few cases do."""
+    process, against the release's other side, no longer agrees with the release alone; without the
+    change, the same few cases do."""
     few = [case for case in matrix if case.name in CAUGHT.values()]
     asking = change in ASK_BREAKS
     engine, kit = (CANDIDATE.name, RELEASED) if asking else (RELEASED, CANDIDATE.name)

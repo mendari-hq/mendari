@@ -1,10 +1,11 @@
 # E6 fixture accounting in a private SQLite trial
 
-**Statement 8 remains open.** On `8c539d92`, the development tree is 0.5.1 with
-engine `/5` and registry `/4`. This experiment uses that tree's current catalogs.
-The published `v0.5.0` predecessor has engine `/5`, registry `/3` and no layout
-hook. Its ordinary-suite evidence and the separate two-node template trial keep
-their original meanings. Nothing here runs that tag or supplies it a fixture.
+**Statement 8 remains open.** The predecessor is the latest release, `v0.5.1`, with
+engine `/5` and registry `/4`. It ships the two-node template trial
+(`tests/support/next_layout.py`) and no hook for a whole suite. This experiment, made on
+`8c539d92` (by 2026-12-13), uses the development tree's own catalogs. The predecessor then was
+`v0.5.0`, with registry `/3` and no layout hook, and its ordinary-suite evidence and the
+two-node trial keep their original meanings. Nothing here runs a tag or supplies it a fixture.
 
 ## What the observer can count
 
@@ -123,6 +124,128 @@ declared as layout zero are both refused.
 This checks preloading in the synthetic cases only. The compatible
 predecessor must still own the fixture inventory, reader and hooks.
 
+## The whole-suite hook
+
+[`tests/support/layout_hook.py`](../../tests/support/layout_hook.py) runs this tree's whole
+default suite on a catalog another release made. It is the part the predecessor must own, so
+it counts as evidence only from the first release that ships it. `v0.5.1` does not.
+
+```sh
+uv run python -m tests.support.layout_hook --revision 1 --out "$evidence/queue.json"
+MENDARI_TEST_LAYOUT="$evidence/queue.json#<sha256 it printed>" \
+  MENDARI_TEST_LAYOUT_REPORT="$evidence/queue-run.json" uv run pytest -n 4
+```
+
+Revision 0 is the catalog this tree makes and 1 adds the [queue
+layout](e6-layout-bridge.md#queue-layout-recognition). With `MENDARI_TEST_DATABASE_URL` set
+the template holds the Postgres catalog too. Without the first variable the module is never
+imported.
+
+- A template is DDL, marks and the hash of each object, never code. The hook makes a store
+  from it only where there is none yet, in the SQLite file, the store's own memory connection
+  or the Postgres schema, before the store's first reading. What was made must be the
+  catalog the template declares.
+- Each catalog check counts, including preflight, `migrate --check` and both reads
+  when the serving URL and migration URL differ. The report links every test and
+  fixture to its exact catalog digests, marks, triggers and read counts. The
+  engine and registry share the rate-limit table and its indexes. The combined
+  catalog counts each shared object once.
+- Template preparation precedes the measured product open. The Postgres fixture
+  uses a separate connection. Its round trips count as outside traffic even if
+  another session on that thread is waiting for a lock. The lock check still
+  counts the waiting writer's own reads and the nested store's catalog reads
+  separately. [The nested-open test](../../tests/test_layout_hook.py) checks
+  both at the same fail point used to change the database's protection mode.
+- What a fixture wider than a test did, in its setup or its teardown, on any worker, counts in
+  each test that used it. What nobody collected accounts for fails the run.
+- Each collected node is in one cohort. Those that need an older, damaged, absent or exact
+  catalog, or start a Python process, are named with a reason in the [reviewed
+  inventory](../../tests/support/e6_fixture_inventory.py) or
+  [`layout_cohorts.json`](../../tests/support/layout_cohorts.json). The hook makes no store for
+  the first four. A `subprocess` node must start a child, and every catalog it observes
+  must match the template. A reading of any other catalog, a name collected twice or
+  a named test that no longer meets its classification fails the run.
+- A name that no test has any more fails the default suite, with no hook:
+  `tests/test_layout_hook.py` collects the files that hold named tests and compares.
+- A skipped node that read nothing is counted as `not-run`, not as a test without a database.
+- An open that ended before its catalog check is `unreached` where nothing could be read: no
+  such file, a lock or a server that did not answer, a refused setting. Where SQLite says the
+  file is damaged or is no database it is `unreadable`, and the test must be named: 22 cases
+  of the command line's errors once passed as tests without a database.
+- A name covers one case, not its whole test. The 16 queue pages and two read-only refusals
+  that make no catalog of their own, and the two cold starts that stop at the schema's lock,
+  were named with the other cases of their tests. They now run on the template.
+
+**The negative control** (`--column`) adds a column this release does not know.
+SQLite and PostgreSQL both refuse the new catalog at open, whether the column is
+required or nullable. A second run uses a test reader that accepts the altered
+manifest. Now the nullable column works, while the required column without a
+default fails at the decision writer's own `INSERT`. The registry test passes
+in every case.
+
+**Child processes.** The 60 cases that once accepted a child-created database at
+the original layout now require the requested layout. The mixed and soak tests
+pass the same template reference to their fixture workers. Each worker opens
+both stores and returns its observations on its own output pipe. A missing,
+repeated or mismatched launch ticket fails the test. The command-line, MCP and
+worker-exit tests share a prepared database with their child and reopen it to
+check what survived. This preserves each command's own interpreter and environment.
+
+**Limits.** Step 2 of [the previous release's own suite](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite)
+still requires an inventory of what other children read. Only the mounted fixture
+workers report their internal reads. The hook sees launches through Python's
+subprocess and multiprocessing interfaces, system shells and POSIX spawn.
+It recognizes direct commands, common wrappers and scripts. A wrapper's options are
+not listed, so a word after one is tried as the command and as a value. This can count
+a child that is not there (`env -i docker python`) rather than miss one. A command held in an
+arbitrary shell variable or started by a program in turn may be invisible. A
+raw `sqlite3` or `psycopg` connection is outside the store observer, and so is a file that a
+preflight, outside any open, finds is no database.
+
+The exceptions in `exact-schema` (the data-lifetime inventory above all) say what a reader of a
+new layout must review before that layout is released.
+
+**Checking a report.** The collector compares the reported outcome of every test
+against the independent pytest observation. It recounts each test's database opens
+and catalog readings, including shared fixture dependencies, and checks both
+the observed marks and the digests of the writer triggers. Repeated runs must
+agree on the assignment of each test, its declared exceptions and its outcome.
+Matching totals alone cannot establish this.
+
+### Candidate checks in CI
+
+On a pull request that changes the release version, database layout or layout
+harness, `layout-scope` selects six full runs. For SQLite alone and for SQLite
+with PostgreSQL and PgBouncer, `layout-run` uses ordinary fixtures, a revision
+zero template and a revision one template with the queue indexes. The PostgreSQL
+jobs enforce the lock limits and require the pooled migration test to pass.
+
+Each runner records its collection before starting any worker. It checks every
+worker exit and reconciles the raw layout report before uploading a summary.
+The raw reports stay in temporary directories. The job `layout-compare` requires
+all six summaries for the same commit and test inventory. On each database it
+compares every test's phases and skip reasons by digest. The two template runs
+must also agree on which tests used each fixture class.
+
+To reproduce this from a clean checkout, set the two loopback URLs described
+in `CLAUDE.md` for the disposable test database and its pooler. Each run gets a
+fresh output file outside the checkout.
+
+```sh
+set -eu
+out=$(mktemp -d)
+for backend in sqlite postgres; do
+  for mode in ordinary 0 1; do
+    uv run --frozen python scripts/check_layout_suite.py run \
+      --backend "$backend" --mode "$mode" --out "$out/$backend-$mode.json"
+  done
+done
+uv run --frozen python scripts/check_layout_suite.py compare "$out"
+```
+
+This comparison exercises the candidate. Only the [tagged predecessor
+collector](e6-previous-suite.md) can establish what a published version did.
+
 ## Next integration steps
 
 1. Ship the inert observer API, approved fixture inventory and child entry points
@@ -131,7 +254,7 @@ predecessor must still own the fixture inventory, reader and hooks.
    module/session fixtures, intentional failures and no-DB cases there. Decide
    how to prove historical, deliberately broken and exact-pin cases separately.
    The lists in this test model ownership only. Never let the candidate choose
-   exemptions or retrofit a hook onto `v0.5.0`.
+   exemptions or retrofit a hook onto a published release.
 2. In that release's own fixture code, prepare verified private file copies
    and copy a verified snapshot into each fresh memory connection before the
    opening read. Require the proposed layout, exact writer and fences on every

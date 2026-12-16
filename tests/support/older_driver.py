@@ -11,21 +11,20 @@ the type and the message of whatever the step raised. A step that runs longer th
 `timeout` (seconds, 60 unless given) raises TimeoutError, so a step that hangs comes back as an
 error too; the caller also gives up on a child that stops answering, and kills it.
 
-The steps use only the public Python API that 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2,
-0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 all have (`mendari.AuditStore`, `mendari.Decision`):
+The steps use the Python API of the release `tests/support/older.py` names (`mendari.AuditStore`,
+`mendari.Decision`):
 
 - `open` (`target`: a SQLite path or a Postgres URL): the audit store, and the release's bundled
   demo agent bound to it (`Decision.from_hub`), as a deployment opens them;
 - `decide` (`input`): one decision by the demo agent, recorded;
 - `resolve` (`decision_id`, `label`, `reviewer`, `texts`): a review, by its label. `texts` is
-  null for a label alone (0.1.2's way), or `"release"` to release each text the decision holds,
-  as a release that knows held texts requires (0.2.0, ADR-0027);
+  null for a label alone, or `"release"` to release each text the decision holds (ADR-0027);
 - `action` (`decision_id`, `name`, `arguments`): ask whether an action may be run for a
   decision (`Decision.authorize_action`), which records the asking;
 - `verify`: the chain verified by this release, with its count of events and its head;
 - `exit`: close the store and end.
 
-These take an organization's agent store and a registry as 0.3.1 has them (`AgentStore`,
+These take an organization's agent store and a registry as the release has them (`AgentStore`,
 `JobStore`, `hub.client`, `hub.site_signing`), each on the store `open` opened
 (`tests/test_older_digest.py`, ADR-0034):
 
@@ -35,27 +34,14 @@ These take an organization's agent store and a registry as 0.3.1 has them (`Agen
   `registry` and verified, added as a pull into a store adds it (`AgentStore.admit_pulled`);
 - `evaluate` (`org`, `digest`, `by`, `dataset`): a job on a version and a dataset it declares,
   run to its end as the store's job routes run one (`JobStore`): the job as it ended;
-- `promote` (`org`, `digest`, `approver`, `reports`): the version signed off to be served;
 - `served` (`org`): what the release serves `org` from its store, each promoted version loaded
   on its own as its server loads it (`promoted_versions`): its digest, or what refused it;
-- `approve` (`org`, `agent_id`, `digest`, `risk_level`, `approver`): a governance approval;
 - `ticket` (`registry`, `site`, `fields`): a site's ticket request, signed with the keys in the
   folder `site` and sent to the registry at `registry`: the ticket and its secret.
 
 The registry of the older release opens on `registry_open` and stays open through a migration.
 `registry_publish` builds and signs a synthetic agent in that release, publishes it, and optionally
-recalls it. `registry_delete` deletes a version and `registry_create` creates a namespace.
-
-For the side-by-side case of 0.4.1 and this tree forgetting a site's old nonces (E3 batch
-6: 0.4.1 deletes every old nonce in a site record's session, under the chain's lock; this tree
-after it, outside the lock):
-
-- `withdraw_ticket` (`target`, `ticket_id`, `record`: the signed withdrawal, and `hold_s`, 0
-  unless given): the ticket withdrawn by 0.4.1's registry on `target` (its status), or how a
-  busy store refused it, and how long it took (`took`, seconds). With `hold_s`, its session waits
-  that long where its write and its `COMMIT` are about to leave (the fail point
-  `db.commit.before`): its delete of the old nonces done and their rows and the chain's lock held
-  meanwhile.
+recalls it. `registry_create` creates a namespace.
 
 Standard output carries nothing but these lines: whatever the release prints goes to standard
 error."""
@@ -63,22 +49,18 @@ error."""
 from __future__ import annotations
 
 import base64
-import inspect
 import json
 import os
 import signal
 import sys
-import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 DEMO_AGENT = "mendari/portal-message-agent"
 DEFAULT_TIMEOUT = 60.0
-REFERENCE = "CAB-2026-12 (synthetic)"
 
 
 class Driver:
@@ -115,7 +97,7 @@ class Driver:
     ) -> dict[str, Any]:
         store = self._store()
         options: dict[str, Any] = {}
-        if texts == "release" and "texts" in inspect.signature(store.resolve_review).parameters:
+        if texts == "release":
             shown = store.get(decision_id) or {}
             held = [o["name"] for o in shown.get("outputs", ()) if o.get("state") == "held"]
             if held:
@@ -135,7 +117,7 @@ class Driver:
         checked: dict[str, Any] = self._store().verify()
         return checked
 
-    # -- an organization's agent store and a registry (0.3.1) ----------------------------------
+    # -- an organization's agent store and a registry --------------------------------------------
 
     def admit(self, org: str, files: dict[str, str], by: str) -> dict[str, Any]:
         content = {path: base64.b64decode(data) for path, data in files.items()}
@@ -162,12 +144,6 @@ class Driver:
             job = jobs.advance(org, job["id"])
         return job
 
-    def promote(self, org: str, digest: str, approver: str, reports: list[str]) -> dict[str, Any]:
-        promoted: dict[str, Any] = self._agents().promote(
-            org, digest, approver=approver, reports=reports, reference=REFERENCE
-        )
-        return promoted
-
     def served(self, org: str) -> dict[str, Any]:
         agents = self._agents()
         found: dict[str, Any] = {}
@@ -177,23 +153,6 @@ class Driver:
             except Exception as error:
                 found[agent_id] = {"refused": f"{type(error).__name__}: {error}"}
         return found
-
-    def approve(
-        self, org: str, agent_id: str, digest: str, risk_level: int, approver: str
-    ) -> dict[str, Any]:
-        from mendari.core import tenancy
-
-        expires = (datetime.now(UTC) + timedelta(days=30)).isoformat(timespec="seconds")
-        with tenancy.acting_for(org):
-            approval: dict[str, Any] = self._store().approve_automation(
-                agent_id=agent_id,
-                agent_digest=digest,
-                risk_level=risk_level,
-                approver=approver,
-                reference=REFERENCE,
-                expires_at=expires,
-            )
-        return approval
 
     def ticket(self, registry: str, site: str, fields: dict[str, Any]) -> dict[str, Any]:
         from mendari.hub import site_signing
@@ -242,21 +201,6 @@ class Driver:
         checked: dict[str, Any] = self.registry.verify()
         return checked
 
-    def registry_delete(self, namespace: str, name: str, version: str) -> None:
-        self.registry.delete(namespace, name, version, reason="withdrawn", by="operator")
-
-    # -- a site's records under the chain's lock (0.4.1) -----------------------------------------
-
-    def withdraw_ticket(
-        self, target: str, ticket_id: str, record: Any, hold_s: float = 0.0
-    ) -> dict[str, Any]:
-        from mendari.hub.registry import RegistryStore
-
-        if self.registry is None:
-            self.registry = RegistryStore(target)
-        registry = self.registry
-        return _held(lambda: registry.withdraw_ticket(ticket_id, record)["status"], hold_s)
-
     def close(self) -> None:
         if self.registry is not None:
             self.registry.close()
@@ -280,39 +224,6 @@ class Driver:
         if self.agents is None:
             self.agents = AgentStore(self._store(), scratch=Path.cwd() / "store-scratch")
         return self.agents
-
-
-def _held(work: Callable[[], Any], hold_s: float) -> dict[str, Any]:
-    """`work`, `_timed`; with `hold_s`, its session held that long, once, where its write and
-    its `COMMIT` are about to leave (the fail point `db.commit.before`)."""
-    if not hold_s:
-        return _timed(work)
-    from mendari.core import failpoints
-
-    held: list[float] = []
-
-    def hold(name: str, context: Any) -> None:
-        if not held:  # its one write: held once
-            held.append(hold_s)
-            time.sleep(hold_s)
-
-    with failpoints.install({"db.commit.before": hold}):
-        return _timed(work)
-
-
-def _timed(work: Callable[[], Any]) -> dict[str, Any]:
-    """What `work` answered, or how a store refused it, with the seconds it took."""
-    from mendari.core.agent_store import StoreError
-    from mendari.errors import StoreBusy
-
-    started = time.monotonic()
-    try:
-        answer = {"answer": work()}
-    except StoreBusy as busy:
-        answer = {"refused": type(busy).__name__, "wait": busy.wait}
-    except StoreError as refused:
-        answer = {"refused": type(refused).__name__, "status": getattr(refused, "status", None)}
-    return {**answer, "took": time.monotonic() - started}
 
 
 def _stored(stored: Any) -> dict[str, Any]:
@@ -357,15 +268,11 @@ def main() -> int:
         "admit": driver.admit,
         "admit_pulled": driver.admit_pulled,
         "evaluate": driver.evaluate,
-        "promote": driver.promote,
         "served": driver.served,
-        "approve": driver.approve,
         "ticket": driver.ticket,
         "registry_open": driver.registry_open,
         "registry_create": driver.registry_create,
         "registry_publish": driver.registry_publish,
-        "registry_delete": driver.registry_delete,
-        "withdraw_ticket": driver.withdraw_ticket,
     }
     for line in sys.stdin:
         if not line.strip():

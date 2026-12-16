@@ -344,19 +344,22 @@ def test_a_lost_swap_reply_cannot_start_the_newer_image_on_a_restored_database(
 
 
 @pytest.mark.older
-def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path: Path) -> None:
-    """Exercise the probe itself with both installed releases in the older-releases job."""
+def test_the_site_probe_answers_alike_for_the_release_and_this_tree(tmp_path: Path) -> None:
+    """The probe itself, run by the latest published release and by this tree on one database the
+    release made, in the older-releases job: the same marks, each with its own version."""
     import subprocess
     import sys
 
     from mendari import __version__
+    from mendari.core.audit import ENGINE_SCHEMA
     from mendari.core.migration import migrate_database
+    from mendari.hub.registry import REGISTRY_SCHEMA
     from tests.conftest import postgres_target
     from tests.support.older import older_engine, snapshot
     from tests.test_older_releases import installed
 
     with postgres_target() as target:
-        release = installed("0.5.0")
+        release = installed()
         with older_engine(release, tmp_path / "old") as old:
             assert old.step("open", target=target).ok
             assert old.step("registry_open", target=target).ok
@@ -376,17 +379,14 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
 
         before = snapshot(target)
         source = probe(release.python)
+        marks = [str(ENGINE_SCHEMA.version), str(REGISTRY_SCHEMA.version)]
         config = ["keep", "-.-", "-", "unsigned"]
-        previous = ["5", "3", *config, "0.5.0", "-"]
-        candidate = ["5", "4", *config, __version__, "-"]
-        assert source[:1] == ["site/3"] and source[2:] == ["5", "3", *previous]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", *candidate]
+        previous = [*marks, *config, release.version, "-"]
+        candidate = [*marks, *config, __version__, "-"]
+        assert source[:1] == ["site/3"] and source[2:] == [*marks, *previous]
+        assert probe(Path(sys.executable)) == [*source[:2], *marks, *candidate]
+        assert not any(s.migrated for s in migrate_database(target))
         assert snapshot(target) == before
-        assert [s.migrated for s in migrate_database(target)] == [False, True]
-        after = snapshot(target)
-        assert probe(release.python) == [*source[:2], "5", "4", *previous]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", *candidate]
-        assert snapshot(target) == after
 
 
 def test_a_log_command_failure_does_not_turn_a_restore_into_one_without_a_log(

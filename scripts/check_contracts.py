@@ -8,7 +8,7 @@ array order, null versus absent, and false versus zero. No payload is printed.
 After that, a separate gate decides conservatively, for each HTTP operation of the release,
 that its requests are still accepted and that its clients can read the new responses
 (`tests/support/http_inclusion.py`). What it cannot show is listed place by place, with a
-reason, in `tests/contracts/http-compatibility.json`.
+reason, in the file the baseline names (`tests/contracts/http-compatibility-0.5.1.json`).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,13 +33,36 @@ if __name__ == "__main__":
 from tests.support import http_inclusion  # noqa: E402  (standard library only)
 
 BASE = ROOT / "tests" / "contracts"
-RELEASE = BASE / "releases" / "0.5.0"
-# This first index postdates the tag. Bind it separately from the producer.
-INDEX_SHA256 = "2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4"
-TRANSITION_SHA256 = "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f"
-READINESS_SHA256 = "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed7688c1a"
-WRITES_SHA256 = "efeb12b9200dc864fc87407541aa8fabce70bf6148229c4e5ae3f24bb2a3e3cb"
-COMPATIBILITY_SHA256 = "3552925f54261bcfd8ecbf64382458ae98847189851c17edbfa98aa0a85ee2ff"
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """One reviewed release's saved evidence, and the reviewed differences of this tree from it.
+    The indexes postdate their tags, so each is bound here, apart from the producer."""
+
+    index_sha256: str
+    # Each file of exact differences with its digest. None: this tree observes the same.
+    transitions: tuple[tuple[str, str], ...]
+    # What the HTTP gate cannot show, reviewed place by place, and its digest.
+    compatibility: tuple[str, str]
+
+
+# The latest published release alone: the next one, once reviewed, replaces it here.
+BASELINES = {
+    "0.5.1": Baseline(
+        index_sha256="19d6d5a14a88af6ae8497a4096bc96cdcca1a03f657905f878077bb8e38331d7",
+        transitions=(
+            (
+                "publication-0.5.2.json",
+                "57b96eb318f56dc456c1bda6e31c9e3ae7c5235fcb77b108b1e326086b2628b1",
+            ),
+        ),
+        compatibility=(
+            "http-compatibility-0.5.1.json",
+            "5dc685b95920d3058f34e3162b5a1b6aceee7c0bf8f35e40dd262381e8767a5e",
+        ),
+    ),
+}
 SURFACES = {"agent", "decisions", "events", "http"}
 # The release's signed provenance, beside its observations: scripts/check_provenance.py's.
 PROVENANCE = "provenance"
@@ -100,28 +124,42 @@ def _inventory(folder: Path, names: set[str], beside: str | None = None) -> None
         raise ValueError("incomplete contract evidence")
 
 
-def release(folder: Path = RELEASE) -> Document:
+def index(version: str, folder: Path | None = None) -> Document:
+    """The release's identity and trials, as reviewed."""
+    folder = folder or BASE / "releases" / version
+    found: Document = read(folder / "index.json", BASELINES[version].index_sha256)
+    return found
+
+
+def release(version: str, folder: Path | None = None) -> Document:
+    """The release's four surfaces. `folder`: evidence elsewhere that claims to be them."""
+    folder = folder or BASE / "releases" / version
     _inventory(folder, SURFACES | {"index"}, beside=PROVENANCE)
-    index = read(folder / "index.json", INDEX_SHA256)
+    contracts = index(version, folder)["contracts"]
     return {
-        name: read(folder / f"{name}.json", index["contracts"][name]["sha256"])
-        for name in sorted(SURFACES)
+        name: read(folder / f"{name}.json", contracts[name]["sha256"]) for name in sorted(SURFACES)
     }
 
 
-def documents() -> Document:
+def documents(version: str) -> Document:
     """The release's OpenAPI operations. Each is bound by its digest in the pinned `http.json`."""
-    return http_inclusion.unfold(read(BASE / "openapi-0.5.0.json", limit=OPENAPI_LIMIT))
+    return http_inclusion.unfold(read(BASE / f"openapi-{version}.json", limit=OPENAPI_LIMIT))
 
 
 def compatible(
-    before: Document, after: Document, new: Document, *, reviewed: list[Document] | None = None
+    version: str,
+    before: Document,
+    after: Document,
+    new: Document,
+    *,
+    reviewed: list[Document] | None = None,
 ) -> None:
     """The release's clients against the candidate's HTTP API. `new`: the candidate's documents."""
     if reviewed is None:
-        reviewed = read(BASE / "http-compatibility.json", COMPATIBILITY_SHA256)
+        name, sha = BASELINES[version].compatibility
+        reviewed = read(BASE / name, sha)
     try:
-        known = {**documents(), **new}
+        known = {**documents(version), **new}
         http_inclusion.check(before["http"], after["http"], known, reviewed)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("malformed HTTP contract") from exc
@@ -193,17 +231,13 @@ def _bindings(data: Document) -> None:
             raise ValueError("invalid decisions record binding")
     events = data["events"]
     rows = events["publication"]
-    if events["registry"]["mark"] not in ("mendari-registry/3", "mendari-registry/4"):
+    if events["registry"]["mark"] != "mendari-registry/4":
         raise ValueError("unclassified registry mark")
-    current = events["registry"]["mark"] == "mendari-registry/4"
-    private = (
-        ["agent.submitted", "agent.recalled"] if current else ["agent.published", "agent.yanked"]
-    )
-    kinds = [private[0], "agent.published", private[1], "agent.yanked"] if current else private
+    kinds = ["agent.submitted", "agent.published", "agent.recalled", "agent.yanked"]
     if [row["kind"] for row in rows] != kinds:
         raise ValueError("unexpected registry event history")
     for i, kind in enumerate(("versions", "yanks")):
-        source = rows[i * 2 if current else i]
+        source, statement = rows[i * 2], rows[i * 2 + 1]
         payload = source["payload"]
         subject = f"{payload['agent']}@{payload['version']}"
         if (
@@ -212,27 +246,26 @@ def _bindings(data: Document) -> None:
             or payload["row"]["key"] != subject
         ):
             raise ValueError("incorrect private registry event")
-        if current:
-            statement = rows[i * 2 + 1]
-            public = {k: payload[k] for k in ("agent", "version")}
-            public["source_sha256"] = payload["row"]["sha256"]
-            if i == 0:
-                public.update(digest=payload["digest"], archive_sha256=payload["archive_sha256"])
-            else:
-                public["cause"] = "yank"
-            if statement["subject"] != subject or statement["payload"] != public:
-                raise ValueError("incorrect public registry statement")
+        public = {k: payload[k] for k in ("agent", "version")}
+        public["source_sha256"] = payload["row"]["sha256"]
+        if i == 0:
+            public.update(digest=payload["digest"], archive_sha256=payload["archive_sha256"])
+        else:
+            public["cause"] = "yank"
+        if statement["subject"] != subject or statement["payload"] != public:
+            raise ValueError("incorrect public registry statement")
 
 
-def compare(before: Document, after: Document, *, changes: list[Document] | None = None) -> None:
+def transitions(version: str) -> list[Document]:
+    """Every reviewed difference of this tree from the release."""
+    return [
+        group for name, sha in BASELINES[version].transitions for group in read(BASE / name, sha)
+    ]
+
+
+def compare(before: Document, after: Document, *, changes: list[Document]) -> None:
     if set(before) != SURFACES or set(after) != SURFACES:
         raise ValueError("missing or unknown contract surface")
-    if changes is None:
-        changes = [
-            *read(BASE / "registry-4.json", TRANSITION_SHA256),
-            *read(BASE / "paired-readiness.json", READINESS_SHA256),
-            *read(BASE / "guarded-writes.json", WRITES_SHA256),
-        ]
     rules = _rules(changes)
     for change in _delta(before, after):
         path = tuple(change["path"])
@@ -247,6 +280,20 @@ def compare(before: Document, after: Document, *, changes: list[Document] | None
             _bindings(data)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError("malformed contract observation") from exc
+
+
+def _collected(version: str, before: Document) -> None:
+    """The saved evidence is what the tag and the published wheel give again, now."""
+    from scripts import contract_snapshot
+
+    old: Document = {}
+    collected = contract_snapshot.predecessor(version, old)
+    if _canonical(collected) != _canonical({"index": index(version), **before}) or _canonical(
+        old
+    ) != _canonical(documents(version)):
+        raise ValueError(
+            f"the saved observations of {version} differ from fresh tag and wheel evidence"
+        )
 
 
 def main() -> None:
@@ -265,7 +312,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
-        before = release()
+        saved = {version: release(version) for version in BASELINES}
         if args.compare is not None:
             source = "file comparison only"
             _inventory(args.compare, SURFACES | {"openapi"})
@@ -274,25 +321,23 @@ def main() -> None:
         else:
             from scripts import contract_snapshot
 
+            contract_snapshot.reviewed(BASELINES)
             source = "candidate against saved evidence only"
             if not args.candidate_only:
-                source = "tag, wheel twice, two SQLite tests and control"
-                old: Document = {}
-                collected = contract_snapshot.predecessor(old)
-                index = read(RELEASE / "index.json", INDEX_SHA256)
-                if _canonical(collected) != _canonical({"index": index, **before}) or _canonical(
-                    old
-                ) != _canonical(documents()):
-                    raise ValueError(
-                        "released observations differ from fresh tag and wheel evidence"
-                    )
+                source = "each tag, its wheel twice, two SQLite tests and control"
+                for version in BASELINES:
+                    _collected(version, saved[version])
             new = {}
             after = contract_snapshot.candidate(new)
-        compare(before, after)
-        compatible(before, after, new)
+        for version, before in saved.items():
+            try:
+                compare(before, after, changes=transitions(version))
+                compatible(version, before, after, new)
+            except ValueError as exc:
+                raise ValueError(f"against {version}: {exc}") from exc
     except (ValueError, OSError, subprocess.SubprocessError, AssertionError) as exc:
         parser.error(str(exc) if type(exc) is ValueError else "contract check failed")
-    print(f"E6 observations matched ({source}). Engine /5, registry /3 to /4.")
+    print(f"E6 observations matched {' and '.join(BASELINES)} ({source}).")
     print("Documented HTTP requests and responses are compatible, or reviewed place by place.")
     print("No full predecessor layout suite, agent, event or record schema, image or replay claim.")
 

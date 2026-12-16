@@ -165,6 +165,17 @@ as they were.
    running older server's decide, review and action routes answer 500 there and write
    nothing (nothing can change a released one), where this release's answer 503.
 
+   *Note, 2026-12-15.* The job now runs one release, the latest published, and each new release
+   replaces the one before it: the owner decided it, since nobody outside the project runs an
+   earlier one. That release (0.5.1) is at the marks this tree writes, so no released engine is
+   refused there at present. Until a mark rises again, the fence is proven with stores made by
+   hand and an older writer's inserts (`tests/test_writer_fence.py`, `tests/test_migrate.py`,
+   `tests/test_registry_migration.py`), and upgrades from releases before 0.5.1 are no longer
+   tested. The fence itself and the migrations are unchanged. The scenarios that fence a release
+   are kept, skipped, for each store (`tests/test_older_releases.py`, `tests/test_older_registry.py`)
+   and run once its mark rises. The job's other tests are written for equal marks: a change that
+   raises one rewrites those that fail.
+
 6. **The mark moves with what a writer writes.** A test pins, for each mark (`tests/pins/`):
    the schema; the kinds of chained event and the keys of each kind's payload; the keys of the
    documents a reader concludes from beside the chain; and the values of the closed

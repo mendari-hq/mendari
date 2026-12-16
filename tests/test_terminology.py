@@ -44,6 +44,20 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # Only the version carried by the fixed resources changed.
+    "0.5.2": {
+        "CodeSystem/decision-outcome": "a0d59d13f38f66c9",
+        "CodeSystem/audit-event": "18be52281453305f",
+        "CodeSystem/audit-administrative-event": "a3bf9183fa10e73f",
+        "CodeSystem/card-override-reasons": "9414de6c3e6c2268",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "307c9f80f4d04063",
+        "CodeSystem/message-channel": "3984b6d3ef02f864",
+    },
     # E5 phases 4 and 5. The version changes, with the fixed resources otherwise unchanged.
     "0.5.1": {
         "CodeSystem/decision-outcome": "4137d072bc2f09e9",

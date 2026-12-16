@@ -15,7 +15,7 @@ sets can share a stream, and so a name. The properties here hold the record's ar
 So refusing the byte in a covered file leaves one set of files to each name, and renames no
 agent: the vectors of spec section 11, and every agent in this tree,
 are named here as every release from 0.1.0 to 0.3.1 named them (framing 1, which none
-changed; `tests/test_older_releases.py` asks 0.3.1 itself)."""
+changed; `tests/test_older_digest.py` asks the latest release itself)."""
 
 from __future__ import annotations
 

@@ -30,7 +30,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -365,6 +365,7 @@ class _Stalled(http.server.BaseHTTPRequestHandler):
 @pytest.mark.skipif(not hasattr(signal, "SIGTERM") or os.name == "nt", reason="a POSIX signal")
 def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_the_one_in_flight(
     tmp_path: Path,
+    prepare_child_store: Callable[[str | Path], None],
 ) -> None:
     """`mendari serve`, run as a site runs it and stopped as a container is (SIGTERM), with a
     decision in flight whose agent's service has its request and does not answer. From the
@@ -382,6 +383,7 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
     service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=service.serve_forever, daemon=True).start()
     port, db = free_port(), tmp_path / "signal.db"
+    prepare_child_store(db)
     env = {
         **os.environ,
         "PYTHONPATH": str(ROOT / "src"),

@@ -3,33 +3,39 @@
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
 It records what the predecessor's own default tests did twice. **Expanded-layout
-compatibility and engineering statement 8 remain open.** No full-suite result is
-included here.
+compatibility and engineering statement 8 remain open.** The results so far are under
+[Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
 | --- | --- | --- | --- |
 | Published `v0.5.0`, commit `99732607858e146aa3134bd4bef9c67493974b1b` | `/5` | `/3` | No `tests/support/next_layout.py` in the tag. Ordinary predecessor fixtures only. |
+| Published `v0.5.1`, commit `f5a3b8fce90e82dbf152132caff9f716568ad886` | `/5` | `/4` | It has `tests/support/next_layout.py` and checks its own layout, and no whole-suite hook. Ordinary predecessor fixtures only. |
 | Local bridge dependency `4e61ad1d` | `/5` | `/4` | The bridge's layout reader and separate two-node SQLite trial do not change the tag's fixtures. |
 
-The bridge checkout reports development version 0.5.1. Production stays at 0.5.0.
-The collector supplies no registry at `/4` to the predecessor. The
+The collector observes the newest release whose [contract evidence](../../tests/contracts/README.md)
+was reviewed, which is 0.5.1 since that evidence was added. The
 [existing trial](../../tests/contracts/README.md#comparison-and-layout-boundaries)
 checks a baseline template and a deliberately broken insert separately. This
-command accepts no template, manifest, test paths, marker override or fixture list.
+command accepts no test paths, marker override or fixture list. It accepts a template
+(`--layout FILE#SHA256`, with `--ordinary SUMMARY`) only where the predecessor's own tag ships
+[the whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook). 0.5.0 and 0.5.1 ship none
+and none is added to them, so the option takes effect with the first release that has it.
 
 ## Parent run
 
 Use only synthetic data and an offline host with the project's dependencies cached.
 Start at the bridge root. Set `PREVIOUS` to a dedicated, clean, full-history Git
-checkout already at `v0.5.0` with the annotated tag and a merge base with
-`origin/main` or `main`. The installation step prepares the tag's own editable
+checkout already at `v0.5.1` with the annotated tag and a merge base with
+`origin/main` or `main`. No part of its path may hold the word `private`
+(so not macOS's `/private/tmp`): one of the tag's tests reads a report that names the
+checkout, and refuses that word in it. The installation step prepares the tag's own editable
 project and development dependencies. Omit that step if already prepared. Use
 a fresh output directory for every invocation. No fetch or installation occurs
 inside the collector.
 
 ```sh
 set -eu
-: "${PREVIOUS:?set PREVIOUS to the local v0.5.0 checkout}"
+: "${PREVIOUS:?set PREVIOUS to the local v0.5.1 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
 printf 'Evidence directory %s\n' "$evidence"
@@ -67,8 +73,8 @@ credentials and pin-writing controls. The operator provides network isolation.
 
 - `collection.json` records the controller's imports, module inventory, default
   node IDs in order, excluded IDs with their markers and pytest warnings. Every
-  tagged test module must contribute a node. The pinned tree lists 436 test
-  modules by filename, including 36 browser modules. This is a static inventory.
+  tagged test module must contribute a node. The 0.5.1 tree lists 584 test
+  modules by filename, including 43 browser modules. This is a static inventory.
   The observer checks the tag's
   `writer_pin.whole_run` and accepts exactly the tag's browser, slow and older
   exclusions. A skipped or failed collection is an error.
@@ -84,6 +90,21 @@ credentials and pin-writing controls. The operator provides network isolation.
   Separately, the controller retains the local execnet process handle and
   reads its exit code after pytest finishes. The driver records the controller
   process exit. Every command and process must report a successful exit.
+  The controller waits for the workers' command channels to close before xdist
+  terminates the gateways. All workers share one 60-second deadline for this
+  phase. In a seven-second cleanup trial, starting gateway shutdown as soon
+  as xdist announced the final test result interrupted the command after
+  five seconds. The worker's OS exit was zero but its command return was
+  missing. Waiting for command completion first produced all three zero
+  statuses. A timeout or channel error still fails validation. The candidate
+  CI log names each expected worker and its session, command, process and
+  initial status without printing test data or exception messages.
+
+  The collector separately gives its local processes 60 seconds to exit
+  after gateway shutdown. In a controlled run with 12 seconds of interpreter cleanup,
+  xdist's default 10 seconds caused execnet to kill the worker after pytest
+  returned zero. The longer grace let that worker exit normally. This does not
+  change test deadlines, the outer four-hour limit or the required exit status.
   The local process handle depends on the locked execnet transport. A
   different transport with no observable return cannot qualify.
   A missing worker, duplicate node, missing phase, failure, unexpected xfail,
@@ -103,7 +124,7 @@ credentials and pin-writing controls. The operator provides network isolation.
   detects changes across sessions. It cannot attest dependency bytes or prove the
   origin of copied reports. Arbitrary test-launched subprocess imports, release
   signatures, wheel and image provenance are unverified.
-- No per-open catalog, trigger, chain, no-DB or exception census is made here.
+- An ordinary run has no per-open catalog, trigger, chain, no-DB or exception census.
   In-memory, file-backed and Postgres stores use whatever each predecessor test
   normally creates. The real expansion, its negative control, rollback and
   separate older-release, browser, slow and site runs still need their own evidence.
@@ -119,9 +140,31 @@ It did not independently capture the final worker process status.
 The stricter collector refused a later run. One worker returned −9 at
 the process boundary even though its pytest command reported zero.
 The following attempt stopped after collection. No completed pair
-meets the stricter evidence requirement yet. The ordinary runs use
+of 0.5.0 met the stricter evidence requirement. The ordinary runs use
 registry `/3`. The [prepared SQLite cases](e6-fixture-observer.md#prepared-sqlite-trial)
 exercise a separate development reader at registry `/4`.
+
+### Version 0.5.1
+
+The 2026-12-15 runs used the annotated tag `v0.5.1` at `f5a3b8fce90e82dbf152132caff9f716568ad886`,
+Python 3.12.12, pytest 9.1.1 and pytest-xdist 3.8.0. Each row is a pair of fresh
+sessions. Each session selected 24,176 tests, deselected 718 and recorded zero
+warnings. Each worker and the controller reported success at session finish,
+command return and process exit. Recomputing each summary from its inventory and
+both raw reports reproduced all three summaries exactly.
+
+| Databases | Workers | Passed per run | Skipped per run | SHA-256 of results |
+| --- | ---: | ---: | ---: | --- |
+| SQLite | 3 | 19,361 | 4,815 | `846b700af0a610c89fc346b132edf3d26fbab9366eb37858d93309200e3e73ce` |
+| SQLite | 4 | 19,361 | 4,815 | `846b700af0a610c89fc346b132edf3d26fbab9366eb37858d93309200e3e73ce` |
+| SQLite and direct PostgreSQL | 4 | 23,764 | 412 | `b34cdaa76a095300007944412184a95088456b52a48c716ea0954bc12912ef3e` |
+
+All three inventories have SHA-256
+`e8b5123df29b71a4920781b63333a3456a1342d41d7a94a8a2332abca5b1f908`.
+The counts exclude incomplete attempts and runs rejected under load. These runs
+establish repeatability on the release's own databases. Only a tag that includes
+the [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook) can supply
+the corresponding run on an expanded catalog.
 
 ## Focused checks
 

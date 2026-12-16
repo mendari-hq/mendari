@@ -26,7 +26,7 @@ MAX_VALUES = 100_000
 MAX_DEPTH = 16
 # Reviewed input revisions. Bumping the package version by itself neither drops
 # an old reader nor attests compatibility with a future writer.
-ENGINES = frozenset({"0.5.1"})
+ENGINES = frozenset({"0.5.1", "0.5.2"})
 _ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 Ordinal = Annotated[int, Field(ge=0, le=16_383)]

@@ -979,7 +979,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_wire.MAX_RECORD": 33_554_432,
     "mendari.core.replay_wire.MAX_VALUES": 100_000,
     "mendari.core.replay_wire.MAX_DEPTH": 16,
-    "mendari.core.replay_wire.ENGINES": frozenset({"0.5.1"}),
+    "mendari.core.replay_wire.ENGINES": frozenset({"0.5.1", "0.5.2"}),
     "mendari.core.replay_wire._ATOM": re.compile(
         r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     ),

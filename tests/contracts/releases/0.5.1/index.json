@@ -12,21 +12,21 @@
       "direction": "both ways at the same mark",
       "evidence": "observations",
       "producer": "engine",
-      "sha256": "c779af0fd0843be29f5ff0b9eba18f79142c370a762531108fc6cffc6305d105"
+      "sha256": "7088be062c0620e653c58624bb7abd64b7c8a4dc065c511fefd9940a2dedbc0f"
     },
     "events": {
       "consumer": "store readers",
       "direction": "read earlier events",
       "evidence": "observations",
       "producer": "engine and registry",
-      "sha256": "cfb51f37d87f290a831095237899ccb07fcde00b6822ed5914222d9197f56c89"
+      "sha256": "a96121db50999129f05df7bab0ed0b9d2bae826c3ac35df898cdd068b3668e64"
     },
     "http": {
       "consumer": "servers and clients",
       "direction": "accept old requests and replies",
       "evidence": "observations",
       "producer": "clients and servers",
-      "sha256": "6c3947a63e6ce0ccc8f506c0938c151880396c0abb3b96a7da89888eab861fa9"
+      "sha256": "18b1fe4134c518b52eaf5f3119ee23abf4a18588463c52384f05bf47837ff33e"
     }
   },
   "format": "mendari.contract-observations/1",
@@ -70,7 +70,7 @@
         "layout": null,
         "mark": "mendari-engine/5",
         "objects": 91,
-        "result": "insert refused",
+        "result": "layout refused",
         "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
       }
     },
@@ -86,34 +86,34 @@
         "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
       },
       "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]": {
-        "catalog_sha256": "ddf12ad567e715001ec8035b59f4c31c8eae003a4ec7a4a4262bb254ff09b039",
+        "catalog_sha256": "e022a15bf24f90966dcc51f7e2074b213d2cb4ad49274138665abef672e4af10",
         "events": 0,
-        "events_after": 7,
+        "events_after": 8,
         "layout": null,
-        "mark": "mendari-registry/3",
-        "objects": 29,
+        "mark": "mendari-registry/4",
+        "objects": 38,
         "result": "passed",
-        "trigger_sha256": "7d6ed134189d6533157acebef4e466aa34e09af4296aaa3d874165b97fc6c3c7"
+        "trigger_sha256": "bc596be05edf1f177c5c5dc8a21f2f47ca4c467c4c384f5e189d223b231cfea5"
       }
     }
   },
   "release": {
-    "commit": "99732607858e146aa3134bd4bef9c67493974b1b",
+    "commit": "f5a3b8fce90e82dbf152132caff9f716568ad886",
     "image_verification": "not checked",
     "layout_hook": false,
-    "lock_sha256": "910e70d91fbf266efdcb1bcdaac1a9034b8a922fe1da74914b8e6568d710ddea",
+    "lock_sha256": "415fcced9df84f95ebbf1bbf3cf1e8df242e3543efbb6d5a05330c499e546dde",
     "mark": "mendari-engine/5",
-    "sha256": "b40ca2c37da866bb396c67f8eb978f389b881d59a84e9f94cc4db08419847ecc",
-    "tag": "v0.5.0",
-    "tag_object": "58dddcfa45cf4754b0f6a4773a0f4ab03239e190",
-    "tree": "377e501b12f14915d9fe756be8c6a5ddec6ab91e",
-    "uploaded": "2026-12-12T04:40:20Z",
-    "url": "https://files.pythonhosted.org/packages/0c/cb/8cc347d0ddc6944bf564c21e961a1caeb5703c9554b7f5a633f90964936d/mendari-0.5.0-py3-none-any.whl",
-    "version": "0.5.0",
-    "wheel": "mendari-0.5.0-py3-none-any.whl",
+    "sha256": "04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
+    "tag": "v0.5.1",
+    "tag_object": "58491e22186d7f29d71bcf443511256227e28540",
+    "tree": "fb84322d3164a44c14a728dfbe5458493589b79d",
+    "uploaded": "2026-12-14T08:51:44Z",
+    "url": "https://files.pythonhosted.org/packages/d3/66/0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/mendari-0.5.1-py3-none-any.whl",
+    "version": "0.5.1",
+    "wheel": "mendari-0.5.1-py3-none-any.whl",
     "writers": {
       "engine": "mendari-engine/5",
-      "registry": "mendari-registry/3"
+      "registry": "mendari-registry/4"
     }
   }
 }

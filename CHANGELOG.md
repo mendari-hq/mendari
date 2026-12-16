@@ -8,6 +8,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+## 0.5.2
+
+- **Upgrading from 0.5.1.** Both releases use engine mark `/5`, registry mark
+  `/4` and the same retry protocol. The upgrade needs no database migration.
+  The release adds a whole-suite layout check to the tagged test source for
+  the next upgrade. Mendari remains in research preview.
+- **Offline replay.** The evaluator accepts development vectors from 0.5.1
+  and 0.5.2 with the same policy rules. Stored decisions still have no
+  replay inputs. See [offline policy replay](docs/spec/replay.md).
 - **Shorter stalls under load.** `mendari serve` sets aside what its start made
   before it listens, so a full garbage collection walks only what is made
   after that. Each used to hold up every answer, refusals and liveness
@@ -36,8 +45,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Following a log from outside.** The log's second verifier has a command,
   `follow`, that keeps the last head an engine served it from run to run,
   compares it with the published export and measures the longest time a head
-  went without an export that covers it. It reads files alone. No live
-  deployment has been followed with it yet. See
+  went without an export that covers it. It reads files alone. Keep the
+  follower's state and the export outside the engine. See
   [the log's export](docs/operations/log-export.md#following-a-log-from-outside).
 - **Registry verification.** `mendari registry verify` reads the chain, the
   rows and the archives a page at a time, with one archive's bytes in memory,
@@ -56,6 +65,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   starts the recorded image, when that one opens both stores and the two
   share one retry protocol. In that state `upgrade --check` and `rollback`
   still refuse, and now name `./mendari-site start`, which finishes it.
+- **Tested against the latest release only.** Upgrades are now tested from 0.5.1
+  alone, and no longer from any release before it. The migrations from older
+  releases are unchanged. See [upgrades](docs/operations/upgrades.md).
 
 ## 0.5.1
 

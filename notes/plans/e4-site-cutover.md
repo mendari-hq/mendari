@@ -36,11 +36,44 @@ and independent signed-history verification remain live gates.
 
 ## Rehearsal with the exact images
 
+For the published upgrade, check out the new release tag while it still names
+its predecessor, and use the engine index digest from the release workflow's
+`verify-release` job. Both the engine image and its predecessor must have
+signatures and attestations for their own tags and commits. An empty or changed
+digest stops the run. Without the variable the rehearsal builds a local candidate.
+
+```sh
+: "${ENGINE_INDEX:?set this to the published engine index digest, including sha256:}"
+MENDARI_REHEARSAL_REPORT="$(mktemp)" && export MENDARI_REHEARSAL_REPORT
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" \
+  uv run --frozen pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
+```
+
+### Local 0.5.2 candidate
+
+On 2026-12-16 UTC the four tests passed in 318 seconds on an arm64 Mac.
+The starting image was the published 0.5.1 index pinned below, checked with
+cosign 3.1.6 against its release tag and commit. The locally built candidate
+at `69f226b9` had digest
+`sha256:cdc20b6b8186d48aeff6fe8d786efb0896b56633b18cd24b07440eb01164f292`.
+
+The site kept engine mark `/5` throughout. The front was unavailable for
+3.7 seconds during the upgrade and 3.7 seconds during rollback. Both versions'
+work survived. The trail verified at 60 events after the upgrade and at 111
+after rollback. A second site recovered through six interruptions, before and
+after backup, before and after recording the new image, after recording the
+rollback image and after requesting startup. Its trail verified at 88 events.
+These observations are specific to the test machine. This run had no registry
+store, migration or restore, and used a local candidate image.
+
+### Earlier local candidate
+
 [`tests/test_upgrade_rehearsal.py`](../../tests/test_upgrade_rehearsal.py) runs the
 wrapper with Docker from the published images to this tree's build and back.
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14
 (US Eastern), one arm64 Mac under other load, synthetic work, all five tests
-passed in 18.6 minutes:
+passed in 18.6 minutes. Since 2026-12-15 the file starts from 0.5.1 alone: the 0.5.0 rows below
+are a record, and nothing repeats them.
 
 | Image | Digest |
 |---|---|
@@ -92,5 +125,5 @@ written by the transaction of the cut command, so no resumption migrated again.
 
 Not rehearsed here: a kill while a container is in the middle of its step, host
 or Docker failure, a host with a signed registry, amd64, and a candidate with
-another release number or a raised engine mark (the 0.2.0 trial in
-`tests/test_site_e2e.py` crosses one).
+another release number or a raised engine mark (a trial from 0.2.0 crossed one
+until 2026-12-15; no test does with real images now).

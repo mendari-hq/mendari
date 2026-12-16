@@ -1,0 +1,203 @@
+[
+  {
+    "differences": [
+      {
+        "operations": {
+          "GET /": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /api/internal/checkpoint": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /api/internal/log": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /api/internal/monitor": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /api/internal/retention": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /auth/callback": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /auth/login": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /docs": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart",
+            "standalone"
+          ],
+          "GET /docs/oauth2-redirect": [
+            "standalone"
+          ],
+          "GET /docs/reference": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /favicon.ico": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /invite": [
+            "hub",
+            "memberships",
+            "registry"
+          ],
+          "GET /openapi.json": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart",
+            "standalone"
+          ],
+          "GET /redoc": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart",
+            "standalone"
+          ],
+          "GET /smart/callback": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /smart/launch": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "GET /status": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "HEAD /api/health/live": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "HEAD /api/health/ready": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "HEAD /docs": [
+            "standalone"
+          ],
+          "HEAD /docs/oauth2-redirect": [
+            "standalone"
+          ],
+          "HEAD /openapi.json": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart",
+            "standalone"
+          ],
+          "HEAD /redoc": [
+            "standalone"
+          ],
+          "POST /api/internal/backup": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "POST /api/internal/log/export": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ],
+          "POST /auth/logout": [
+            "claims",
+            "hub",
+            "memberships",
+            "open",
+            "registry",
+            "smart"
+          ]
+        },
+        "pointer": "",
+        "sha256": "1ec4b99450c7fad5d2ea4c5a75c183c2f13ccdeb726a476dfb4a3acd6b2cba0f",
+        "verdict": "unknown"
+      }
+    ],
+    "reason": "Left out of the OpenAPI document in both releases: pages, sign-in and launch redirects, probes and the deployment's own scheduled jobs. No schema is published, so nothing can be compared. Their presence, permissions and retry policies are still compared exactly."
+  }
+]

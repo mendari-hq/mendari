@@ -28,10 +28,11 @@ from scripts import event_schemas
 
 from mendari import AuditStore
 from tests.support import stored_contracts, writer_pin
+from tests.support.older import LATEST
 from tests.support.stored_contracts import RECORD, Contract
 
 VECTORS = stored_contracts.SCHEMAS / "vectors"
-RELEASED = stored_contracts.ROOT / "tests" / "contracts" / "releases" / "0.5.0"
+RELEASED = stored_contracts.ROOT / "tests" / "contracts" / "releases" / LATEST.version
 CURRENT = writer_pin.mark_versions()
 
 
@@ -634,13 +635,14 @@ def test_a_list_of_one_type_may_say_what_its_fields_could_not_read() -> None:
 # -- what the published predecessor stored ------------------------------------------------------
 
 
-def test_what_the_released_0_5_0_stored_fits_the_schemas_of_its_marks() -> None:
+def test_what_the_latest_release_stored_fits_the_schemas_of_its_marks() -> None:
     """The observations of the published wheel (`tests/contracts/README.md`): its decisions and
-    their events at engine `/5`, and its private publication and withdrawal at registry `/3`."""
+    their events at engine `/5`, and its publication and withdrawal, private and public, at
+    registry `/4`."""
     decisions = json.loads((RELEASED / "decisions.json").read_text())["cases"]
     chained = [("engine", 5, event) for case in decisions.values() for event in case["events"]]
     published = json.loads((RELEASED / "events.json").read_text())["publication"]
-    chained += [("registry", 3, event) for event in published]
+    chained += [("registry", 4, event) for event in published]
     for case in decisions.values():
         assert stored_contracts.record_problems(case["record"], mark=5) == []
     row = first("engine", "decision.created")  # the rest of the row, which they leave out
@@ -648,8 +650,10 @@ def test_what_the_released_0_5_0_stored_fits_the_schemas_of_its_marks() -> None:
         whole = {**row, "store": store, "event": event["kind"], "subject": event["subject"],
                  "payload": event["payload"], "writer": mark}  # fmt: skip
         assert stored_contracts.event_problems(whole, store=store, mark=mark) == []
-    assert {event["kind"] for _, mark, event in chained if mark == 3} == {
+    assert {event["kind"] for _, mark, event in chained if mark == 4} == {
+        "agent.submitted",
         "agent.published",
+        "agent.recalled",
         "agent.yanked",
     }
 

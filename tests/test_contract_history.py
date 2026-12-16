@@ -6,10 +6,13 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,24 +20,57 @@ import pytest
 from scripts import check_contracts as check
 from scripts import contract_snapshot as snapshot
 
+from mendari import __version__
+from mendari.core import clock, ids
+from mendari.core.audit import ENGINE_SCHEMA
+from mendari.hub import registry
+from mendari.hub.registry import REGISTRY_SCHEMA
+from tests.support import contract_probe
 from tests.support.http_inclusion import fold
 from tests.support.older import RELEASES
 
 HERE = Path(__file__).parent / "contracts"
-RELEASE = HERE / "releases" / "0.5.0"
+(VERSION,) = check.BASELINES
+RELEASE = HERE / "releases" / VERSION
+IDENTITY = {
+    "0.5.1": (
+        "f5a3b8fce90e82dbf152132caff9f716568ad886",
+        "fb84322d3164a44c14a728dfbe5458493589b79d",
+    ),
+}
 
 
 def test_stable_is_chosen_in_version_order_even_on_an_unbumped_development_tree() -> None:
     assert snapshot.stable(["0.5.0", "0.11.0rc1", "0.10.0", "0.9.1"]) == "0.10.0"
-    assert snapshot.stable(RELEASES) == "0.5.0"
+    assert snapshot.stable(RELEASES) == "0.5.1"
     with pytest.raises(ValueError):
         snapshot.stable(["1.0.0a1"])
 
 
+def test_the_release_tested_against_is_the_one_reviewed_and_no_other_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A newer pin needs a review before anything compares, and evidence of its own."""
+    assert set(check.BASELINES) == set(snapshot.PREDECESSORS) == set(IDENTITY)
+    assert {p.name for p in (HERE / "releases").iterdir()} == set(IDENTITY)
+    assert set(IDENTITY) == set(RELEASES)
+    snapshot.reviewed(check.BASELINES)
+    for other in (set(), {"0.5.2"}, {VERSION, "0.5.2"}):
+        with pytest.raises(ValueError, match="review the predecessor"):
+            snapshot.reviewed(other)
+    later = replace(RELEASES[VERSION], version="0.5.2")
+    monkeypatch.setitem(RELEASES, "0.5.2", later)
+    for refused in (lambda: snapshot.reviewed(check.BASELINES), snapshot.identity):
+        with pytest.raises(ValueError, match="review the predecessor"):
+            refused()
+    with pytest.raises(ValueError, match="review the predecessor"):
+        snapshot.check_pin(later)
+
+
 def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: Path) -> None:
-    release = RELEASES["0.5.0"]
+    release = RELEASES[VERSION]
     with pytest.raises(ValueError, match="tag"):
-        snapshot.identity(tmp_path)
+        snapshot.identity(tmp_path, VERSION)
     for changed in (
         replace(release, sha256="0" * 64),
         replace(release, uploaded="2026-12-12T05:00:00Z"),
@@ -50,14 +86,13 @@ def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: 
 
 
 def test_the_release_contains_observations_with_an_immutable_identity() -> None:
-    saved = check.release(RELEASE)
+    saved = check.release(VERSION)
     index = json.loads((RELEASE / "index.json").read_bytes())
     meta = index["release"]
-    assert meta["version"] == "0.5.0"
-    assert meta["commit"] == "99732607858e146aa3134bd4bef9c67493974b1b"
-    assert meta["tree"] == "377e501b12f14915d9fe756be8c6a5ddec6ab91e"
-    assert meta["sha256"] == RELEASES["0.5.0"].sha256
-    assert meta["uploaded"] == RELEASES["0.5.0"].uploaded
+    assert meta["version"] == VERSION
+    assert (meta["commit"], meta["tree"]) == IDENTITY[VERSION]
+    assert meta["sha256"] == RELEASES[VERSION].sha256
+    assert meta["uploaded"] == RELEASES[VERSION].uploaded
     assert not meta["layout_hook"]
     assert meta["image_verification"] == "not checked"
     assert set(saved) == {"agent", "decisions", "events", "http"}
@@ -84,7 +119,7 @@ def test_a_rewritten_or_incomplete_release_is_not_a_baseline(tmp_path: Path, cha
         index["contracts"]["agent"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         (folder / "index.json").write_bytes(snapshot.encode(index))
     elif change == "substitute":
-        shutil.copyfile(HERE / "registry-4.json", folder / "events.json")
+        shutil.copyfile(RELEASE / "agent.json", folder / "events.json")
     elif change == "extra":
         (folder / "surprise.json").write_bytes(b"{}")
     else:
@@ -92,7 +127,7 @@ def test_a_rewritten_or_incomplete_release_is_not_a_baseline(tmp_path: Path, cha
         if change == "symlink":
             path.symlink_to(RELEASE / path.name)
     with pytest.raises(ValueError):
-        check.release(folder)
+        check.release(VERSION, folder)
 
 
 @pytest.mark.parametrize(
@@ -121,47 +156,129 @@ def test_capture_never_overwrites_an_existing_release(tmp_path: Path) -> None:
     assert protected.read_bytes() == b"keep"
 
 
+def moved(saved: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A later tree that answers another status, has a route more and one fewer, and the list
+    that reviews exactly that."""
+    later = deepcopy(saved)
+    retry = later["http"]["retry"]
+    before = retry["GET /fhir/metadata"]["status"]
+    retry["GET /fhir/metadata"]["status"] = 299
+    retry["GET /new"] = {"policy": "natural"}
+    gone = retry.pop("GET /api/audit/{decision_id}")
+    at = ["http", "retry"]
+    fields = [
+        {"path": [*at, "GET /fhir/metadata", "status"], "before": before, "after": 299},
+        {"path": [*at, "GET /new"], "after": {"policy": "natural"}},
+        {"path": [*at, "GET /api/audit/{decision_id}"], "before": gone},
+    ]
+    return later, [{"reason": "Synthetic.", "fields": fields}]
+
+
 def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
-    saved = check.release(RELEASE)
+    saved = check.release(VERSION)
+    later, changes = moved(saved)
+    check.compare(saved, later, changes=changes)
     with pytest.raises(ValueError, match=r"stale|transition"):
-        check.compare(saved, saved)
+        check.compare(saved, saved, changes=changes)
+    with pytest.raises(ValueError, match="unclassified change"):
+        check.compare(saved, later, changes=[])
+    for field in changes[0]["fields"]:
+        kept = [f for f in changes[0]["fields"] if f is not field]
+        with pytest.raises(ValueError, match="unclassified change"):
+            check.compare(saved, later, changes=[{**changes[0], "fields": kept}])
+
+
+def test_a_file_of_reviewed_differences_is_bound_by_its_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reviewed difference is read from a pinned file."""
+    _, changes = moved(check.release(VERSION))
+    path = tmp_path / "changes.json"
+    path.write_bytes(snapshot.encode(changes))
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(check, "BASE", tmp_path)
+    pinned = replace(check.BASELINES[VERSION], transitions=(("changes.json", sha),))
+    monkeypatch.setitem(check.BASELINES, VERSION, pinned)
+    assert check.transitions(VERSION) == changes
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError):
+        check.transitions(VERSION)
+
+
+def test_the_publication_transition_is_only_the_registry_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recreate both row digests by changing only the version in the registry metadata."""
+    observed = []
+    metadata = []
+    for version in (VERSION, __version__):
+        target = tmp_path / f"{version}.db"
+        with (
+            monkeypatch.context() as patch,
+            ids.seeded(700),
+            clock.override(
+                utc=lambda: datetime(2026, 12, 12, tzinfo=UTC),
+                monotonic=lambda: 0.0,
+                chain_uses_clock=True,
+                process_wide=True,
+            ),
+        ):
+            patch.setattr(registry, "__version__", version)
+            # The isolated contract probe runs the registry's default regression check.
+            patch.delenv("MENDARI_REGISTRY_REGRESSION", raising=False)
+            observed.append(contract_probe._publication(target))
+        with closing(sqlite3.connect(target)) as db:
+            (row,) = db.execute("SELECT metadata FROM hub_versions").fetchall()
+            metadata.append(json.loads(row[0]))
+    before, after = observed
+    assert before == check.release(VERSION)["events"]["publication"]
+    assert metadata[0]["engine_release"] == VERSION
+    assert metadata[1] == {**metadata[0], "engine_release": __version__}
+    expected = deepcopy(before)
+    digest = after[0]["payload"]["row"]["sha256"]
+    assert digest != before[0]["payload"]["row"]["sha256"]
+    expected[0]["payload"]["row"]["sha256"] = expected[1]["payload"]["source_sha256"] = digest
+    assert after == expected
+    (review,) = check.transitions(VERSION)
+    assert review["fields"] == [
+        {"path": ["events", "publication"], "before": before, "after": after}
+    ]
+
+
+def test_the_template_trial_ran_on_the_release_with_its_own_refusal() -> None:
+    (control,) = check.index(VERSION)["layout"]["control"].values()
+    assert (control["result"], control["events_after"]) == ("layout refused", 0)
 
 
 def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     documents: dict[str, Any] = {}
     candidate: dict[str, Any] = snapshot.candidate(documents)
-    saved = check.release(RELEASE)
-    assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
-    assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
-    assert saved["events"]["engine"]["mark"] == "mendari-engine/5"
-    initial, now = saved["events"]["engine"], candidate["events"]["engine"]
-    assert "compatible" not in initial
-    assert set(now) == set(initial) | {"compatible"}
-    for key in initial.keys() - {"pin_sha256"}:
-        assert initial[key] == now[key]
-    assert initial["pin_sha256"] != now["pin_sha256"]
-    (change,) = now["compatible"]
-    assert change["document"] == "written_rounds.report"
-    assert len(change["keys"]) == 5
-    assert len(candidate["events"]["registry"]["kinds"]) == 29
-    assert len(saved["events"]["registry"]["kinds"]) == 27
-    assert len(saved["events"]["engine"]["kinds"]) == 65
-    check.compare(saved, candidate)
+    saved = check.release(VERSION)
+    changes = check.transitions(VERSION)
+    for store, mark, kinds in (
+        ("engine", ENGINE_SCHEMA.mark, 65),
+        ("registry", REGISTRY_SCHEMA.mark, 29),
+    ):
+        assert saved["events"][store]["mark"] == candidate["events"][store]["mark"] == mark
+        assert len(saved["events"][store]["kinds"]) == kinds
+    (change,) = candidate["events"]["engine"]["compatible"]
+    assert change["document"] == "written_rounds.report" and len(change["keys"]) == 5
+    check.compare(saved, candidate, changes=changes)
 
-    # Each known difference pins the precise new value, even when it
-    # changes an inactive dispatch flag or compatibility metadata.
+    # A difference is refused even in an inactive dispatch flag or compatibility metadata.
     changed = deepcopy(candidate)
     changed["events"]["engine"]["compatible"][0]["keys"].append("other")
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
     changed = deepcopy(candidate)
-    changed["http"]["retry"]["POST /api/store/uploads"]["registry"] = True
+    flags = changed["http"]["retry"]["POST /api/store/uploads"]
+    flags["registry"] = not flags["registry"]
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
     changed = deepcopy(candidate)
     changed["http"]["permissions"]["GET /api/log/archive"]["viewer"] = ["memberships"]
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
 
     # A second, standard-library-only process compares files. No candidate
     # interpreter, test imports or release installation are needed in this mode.

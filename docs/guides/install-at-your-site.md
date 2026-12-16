@@ -51,7 +51,7 @@ first time). Name a release's image by digest instead, so that what runs is exac
 published:
 
 ```bash
-./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.5.1@sha256:<digest>
+./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:<digest>
 ```
 
 [Verifying a release](../operations/verifying-a-release.md) shows how to find that digest and
@@ -323,6 +323,10 @@ settings, backup or data changes. A site installed with `--no-start` and no data
 yet has nothing to check or back up.
 
 ### Crossing from 0.5.0 or earlier to 0.5.1 or later
+
+Upgrades from releases before 0.5.1 are no longer tested with those releases. Try yours on a
+restored copy first
+([what is tested](../operations/upgrades.md)).
 
 **Schedule downtime, even on an engine-only site.** Both 0.5.0 and 0.5.1
 write `mendari-engine/5`. An old worker can release a newer worker's retry

@@ -30,7 +30,10 @@ BROKEN = (
     "test_a_name_alone_does_not_identify_a_writer_fence_or_index[sqlite-missing-engine]"
 )
 EXACT = "tests/test_writer_pin.py::test_the_schema_a_new_store_has_is_the_pin_s[engine]"
-PROCESS = "tests/test_migrate.py::test_the_hosted_entry_point_migrates_only_where_told_to[sqlite]"
+PROCESS = (
+    "tests/test_sqlite_connections.py::"
+    "test_a_read_as_a_file_keeps_another_process_out_until_it_ends"
+)
 Document = dict[str, Any]
 
 

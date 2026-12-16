@@ -13,9 +13,11 @@ from scripts import check_contracts as check
 
 from tests.support import contract_http
 
+(VERSION,) = check.BASELINES
+
 
 def test_genuine_hash_only_decisions_match_the_record_committed_by_their_events() -> None:
-    cases = check.release()["decisions"]["cases"]
+    cases = check.release(VERSION)["decisions"]["cases"]
     for name, outcome in (("auto", "AUTO"), ("review", "HUMAN_REVIEW")):
         case = cases[name]
         kept = case["record"]
@@ -32,7 +34,7 @@ def test_genuine_hash_only_decisions_match_the_record_committed_by_their_events(
 
 
 def test_the_engine_and_the_kit_exercised_both_message_variants() -> None:
-    agent = check.release()["agent"]
+    agent = check.release(VERSION)["agent"]
     request = agent["minimal"]["request"]
     assert "actions" not in request and "outputs" not in request
     full = agent["declared"]
@@ -48,7 +50,7 @@ def test_the_engine_and_the_kit_exercised_both_message_variants() -> None:
 
 
 def test_every_world_including_hidden_operations_has_an_inventory() -> None:
-    http = check.release()["http"]
+    http = check.release(VERSION)["http"]
     routes = http["operations"]
     decision = "POST /api/agents/{namespace}/{name}/decide"
     assert set(routes[decision]) >= {"open", "claims", "memberships", "registry"}
@@ -96,7 +98,7 @@ def test_closed_local_references_bind_nested_changes_and_refuse_unknown_targets(
 def test_undeclared_differences_are_rejected_without_a_payload_dump(
     path: tuple[str | int, ...], replacement: Any
 ) -> None:
-    before = check.release()
+    before = check.release(VERSION)
     changed = deepcopy(before)
     value: Any = changed
     for part in path[:-1]:
@@ -110,7 +112,7 @@ def test_undeclared_differences_are_rejected_without_a_payload_dump(
 
 
 def test_a_missing_operation_fails_even_if_its_declaration_was_hidden() -> None:
-    before = check.release()
+    before = check.release(VERSION)
     changed = deepcopy(before)
     del changed["http"]["operations"]["GET /api/internal/log"]
     with pytest.raises(ValueError, match="http"):
@@ -119,17 +121,8 @@ def test_a_missing_operation_fails_even_if_its_declaration_was_hidden() -> None:
 
 @pytest.mark.parametrize("fault", ["private", "source", "subject", "writer", "order", "missing"])
 def test_public_statements_are_closed_and_bound_to_distinct_private_sources(fault: str) -> None:
-    data = check.release()
-    groups = check.read(check.BASE / "registry-4.json")
-    events = data["events"]
-    events["registry"]["mark"] = "mendari-registry/4"
-    publication = next(
-        field["after"]
-        for group in groups
-        for field in group["fields"]
-        if field["path"] == ["events", "publication"]
-    )
-    events["publication"] = publication
+    data = check.release(VERSION)
+    publication = data["events"]["publication"]
     check.compare(data, data, changes=[])
     if fault == "private":
         publication[1]["payload"]["by"] = "operator"
@@ -138,8 +131,8 @@ def test_public_statements_are_closed_and_bound_to_distinct_private_sources(faul
     elif fault == "subject":
         publication[3]["subject"] = "other/agent@1.0.0"
     elif fault == "writer":
-        historical = check.release()["events"]["publication"][0]
-        publication[1] = {**historical, "writer": 4}
+        # The private source's body under the public kind, as `mendari-registry/3` chained one.
+        publication[1] = {**publication[0], "kind": "agent.published"}
     elif fault == "order":
         publication.reverse()
     else:
@@ -149,8 +142,9 @@ def test_public_statements_are_closed_and_bound_to_distinct_private_sources(faul
 
 
 def test_a_difference_cannot_be_ignored_twice_or_by_a_pattern() -> None:
-    changes = check.read(check.BASE / "registry-4.json")
-    before = check.release()
+    change = {"path": ["http", "retry", "GET /new"], "after": True}
+    changes = [{"reason": "Synthetic.", "fields": [change]}]
+    before = check.release(VERSION)
     for damaged in (
         [*changes, changes[0]],
         [{"reason": "all", "fields": [{"path": ["http", "*"]}]}],

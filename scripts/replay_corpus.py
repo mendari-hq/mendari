@@ -4,8 +4,8 @@
     uv run python scripts/replay_corpus.py --check                   # verify and replay it
     uv run python scripts/replay_corpus.py --write [--python PY ...] # write it again
 
-Two sets. `0.5.0/` holds the released 0.5.0 records exactly as stored, taken from the committed
-observation (`tests/contracts/releases/0.5.0/decisions.json`), each bound to the digest its
+Two sets. `0.5.1/` holds the released 0.5.1 records exactly as stored, taken from the committed
+observation (`tests/contracts/releases/0.5.1/decisions.json`), each bound to the digest its
 creation event chained, and one refusal: a legacy record carrying a replay member it may not
 have. `candidate/` holds the unreleased, unfrozen projected members of the demo's 600 cases, the
 phase-1 trial's edge cases and three synthetic fixtures, for each arithmetic profile. The trial's
@@ -19,7 +19,7 @@ installed `mendari audit replay` and compares it with that.
 
 `--check` verifies the index against `INDEX_SHA256`, every file against the index, the folder's
 inventory, that no file holds input text, a note, a salt or a token, and re-derives every set
-this interpreter can (both profiles of the demo and fixtures, the 0.5.0 records, and the trial's
+this interpreter can (both profiles of the demo and fixtures, the 0.5.1 records, and the trial's
 set for this interpreter's profile and `PYTHONHASHSEED`) byte for byte. `--write --python PY`
 runs the trial in other interpreters (each with the locked dependencies) for their profiles.
 """
@@ -45,16 +45,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests.support: the demo projection and trial
 
 FOLDER = ROOT / "tests" / "vectors" / "replay"
-OBSERVATION = ROOT / "tests" / "contracts" / "releases" / "0.5.0" / "decisions.json"
+OBSERVATION = ROOT / "tests" / "contracts" / "releases" / "0.5.1" / "decisions.json"
 # The index's own digest. Writing the corpus again prints the new one to set here.
-INDEX_SHA256 = "5ea1309f418c027464ba93c2d97d18790f0a69416f15c938b69af87c5b54ebba"
+INDEX_SHA256 = "4185e605cfac8fae164b204402279b3b41fef3a63cb73eb22058825b6f5ea916"
 FORMAT = "mendari.replay-corpus/1"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
 PROFILES = (LEFT, COMPENSATED)
 SEEDS = (0, 2)
 # What every candidate member shares: the corpus is of one release.
 ONE_OF = ("format", "policy", "spec", "engine")
-RELEASED = "0.5.0"
+RELEASED = "0.5.1"
 LEGACY_CASES = ("auto", "refused", "review", "shadow")
 REFUSAL = "legacy-with-member"
 TRIAL = ("filled", "below", "stacked", "shadow")
@@ -218,7 +218,8 @@ def legacy_files() -> Files:
         files[f"{RELEASED}/{case}.json"] = data + b"\n"
         expected[case] = {"status": "legacy", "exit": 2, "record_sha256": digest}
     # A legacy record may never carry a member: refused, never read as replayable.
-    refusal = {**observed["auto"]["record"], "policy_replay": member()}
+    # The synthetic refusal belongs to the frozen set even when the candidate version moves.
+    refusal = {**observed["auto"]["record"], "policy_replay": {**member(), "engine": RELEASED}}
     files[f"{RELEASED}/{REFUSAL}.json"] = _canonical(refusal).encode() + b"\n"
     expected[REFUSAL] = {"status": "invalid", "exit": 2}
     files[f"{RELEASED}/expected.json"] = _pretty({"cases": expected})

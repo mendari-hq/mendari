@@ -1,0 +1,1504 @@
+[
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes a store back to an earlier mark and reads or searches it there, not migrated.",
+  "nodes": [
+   "tests/test_fhir_search.py::test_group_identifier_search_falls_back_on_a_pre_mark_3_store[postgres]",
+   "tests/test_fhir_search.py::test_group_identifier_search_falls_back_on_a_pre_mark_3_store[sqlite]",
+   "tests/test_log_identities.py::test_an_old_registry_opened_without_migration_reads_no_engine_tables[postgres]",
+   "tests/test_log_identities.py::test_an_old_registry_opened_without_migration_reads_no_engine_tables[sqlite]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-postgres-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-postgres-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-postgres-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-sqlite-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-sqlite-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[direct-sqlite-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-postgres-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-postgres-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-postgres-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-postgres-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-postgres-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-postgres-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-sqlite-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-sqlite-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[direct-sqlite-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-postgres-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-postgres-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-postgres-4]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-1]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-3]",
+   "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-4]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[postgres-1]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[postgres-3]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[postgres-4]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[sqlite-1]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[sqlite-3]",
+   "tests/test_outstanding.py::test_an_older_store_is_read_without_ddl_or_any_write[sqlite-4]",
+   "tests/test_paired_health.py::test_an_older_registry_keeps_the_pair_unready_without_migrating[postgres]",
+   "tests/test_paired_health.py::test_an_older_registry_keeps_the_pair_unready_without_migrating[sqlite]",
+   "tests/test_rotation_survey.py::test_earlier_layouts_are_surveyed_without_a_migration[1]",
+   "tests/test_rotation_survey.py::test_earlier_layouts_are_surveyed_without_a_migration[2]",
+   "tests/test_rotation_survey.py::test_earlier_layouts_are_surveyed_without_a_migration[3]",
+   "tests/test_rotation_survey.py::test_earlier_layouts_are_surveyed_without_a_migration[4]",
+   "tests/test_workflow_run_store.py::test_a_store_not_yet_migrated_reads_a_decision_as_a_workflow_run_of_one[postgres-1]",
+   "tests/test_workflow_run_store.py::test_a_store_not_yet_migrated_reads_a_decision_as_a_workflow_run_of_one[postgres-2]",
+   "tests/test_workflow_run_store.py::test_a_store_not_yet_migrated_reads_a_decision_as_a_workflow_run_of_one[sqlite-1]",
+   "tests/test_workflow_run_store.py::test_a_store_not_yet_migrated_reads_a_decision_as_a_workflow_run_of_one[sqlite-2]",
+   "tests/test_workflow_run_store.py::test_a_store_taken_back_to_mark_2_answers_the_record_the_task_and_the_queue_as_before[postgres]",
+   "tests/test_workflow_run_store.py::test_a_store_taken_back_to_mark_2_answers_the_record_the_task_and_the_queue_as_before[sqlite]",
+   "tests/test_workflow_run_verify.py::test_verify_of_a_store_not_yet_migrated_passes[postgres-1]",
+   "tests/test_workflow_run_verify.py::test_verify_of_a_store_not_yet_migrated_passes[postgres-2]",
+   "tests/test_workflow_run_verify.py::test_verify_of_a_store_not_yet_migrated_passes[sqlite-1]",
+   "tests/test_workflow_run_verify.py::test_verify_of_a_store_not_yet_migrated_passes[sqlite-2]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes a store back to an earlier mark, where a write, a replay or a counter must be refused.",
+  "nodes": [
+   "tests/test_counter_isolation.py::test_a_store_not_migrated_has_no_counters_and_writes_none[direct]",
+   "tests/test_counter_isolation.py::test_a_store_not_migrated_has_no_counters_and_writes_none[pooler]",
+   "tests/test_log_migration.py::test_an_open_not_told_to_migrate_opens_no_log[postgres]",
+   "tests/test_log_migration.py::test_an_open_not_told_to_migrate_opens_no_log[sqlite]",
+   "tests/test_replay_scan.py::test_an_older_store_is_refused_without_a_change[postgres]",
+   "tests/test_replay_scan.py::test_an_older_store_is_refused_without_a_change[sqlite]",
+   "tests/test_workflow_run_decisions.py::test_a_read_only_store_refuses_before_workflow_run_rows_or_providers[postgres-2]",
+   "tests/test_workflow_run_decisions.py::test_a_read_only_store_refuses_before_workflow_run_rows_or_providers[sqlite-2]",
+   "tests/test_workflow_run_decisions.py::test_decide_fhir_refuses_malformed_after_before_reading_linked_resources[postgres]",
+   "tests/test_workflow_run_decisions.py::test_decide_fhir_refuses_malformed_after_before_reading_linked_resources[sqlite]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes the engine back to before its signed log, and checks the migration that opens the log or refuses to.",
+  "nodes": [
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[postgres-1]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[postgres-2]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[postgres-3]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[postgres-4]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[sqlite-1]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[sqlite-2]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[sqlite-3]",
+   "tests/test_log_migration.py::test_a_chain_migrates_behind_its_bridge[sqlite-4]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[postgres-128 two-byte]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[postgres-256 bytes]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[postgres-64 four-byte]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[postgres-U+0000]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[postgres-lone surrogate]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[sqlite-128 two-byte]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[sqlite-256 bytes]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[sqlite-64 four-byte]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[sqlite-U+0000]",
+   "tests/test_log_migration.py::test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated[sqlite-lone surrogate]",
+   "tests/test_log_migration.py::test_an_organization_of_255_bytes_is_migrated[postgres-four-byte]",
+   "tests/test_log_migration.py::test_an_organization_of_255_bytes_is_migrated[postgres-two-byte]",
+   "tests/test_log_migration.py::test_an_organization_of_255_bytes_is_migrated[sqlite-four-byte]",
+   "tests/test_log_migration.py::test_an_organization_of_255_bytes_is_migrated[sqlite-two-byte]",
+   "tests/test_log_migration.py::test_the_bridges_time_is_no_leafs_in_a_heads_time[postgres]",
+   "tests/test_log_migration.py::test_the_bridges_time_is_no_leafs_in_a_heads_time[sqlite]",
+   "tests/test_log_migration.py::test_two_databases_opened_alike_get_two_origins[postgres]",
+   "tests/test_log_migration.py::test_two_databases_opened_alike_get_two_origins[sqlite]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[postgres-128 two-byte]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[postgres-256 bytes]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[postgres-64 four-byte]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[postgres-U+0000]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[postgres-lone surrogate]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[sqlite-128 two-byte]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[sqlite-256 bytes]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[sqlite-64 four-byte]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[sqlite-U+0000]",
+   "tests/test_log_migration.py::test_what_the_refusal_keeps_from_happening[sqlite-lone surrogate]",
+   "tests/test_log_receipts.py::test_a_decision_chained_before_the_log_was_opened_has_no_receipt[postgres]",
+   "tests/test_log_receipts.py::test_a_decision_chained_before_the_log_was_opened_has_no_receipt[sqlite]",
+   "tests/test_site_install.py::test_migrate_check_says_when_the_migration_opens_the_log"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes the engine back to mark 2, before workflow runs, and migrates the decisions it holds.",
+  "nodes": [
+   "tests/test_workflow_run_store.py::test_a_decision_recorded_at_mark_2_joins_a_workflow_run_once_migrated[postgres]",
+   "tests/test_workflow_run_store.py::test_a_decision_recorded_at_mark_2_joins_a_workflow_run_once_migrated[sqlite]",
+   "tests/test_workflow_run_verify.py::test_verify_passes_a_decision_made_before_0_3_0[postgres]",
+   "tests/test_workflow_run_verify.py::test_verify_passes_a_decision_made_before_0_3_0[sqlite]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes the registry back to before its signed log, and checks what its migration writes and whom it lets sign.",
+  "nodes": [
+   "tests/test_lock_ratchet.py::test_the_registry_migrates_and_attests_in_four_statements",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[postgres-False-MENDARI_LOG_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[postgres-False-MENDARI_LOG_NEXT_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[postgres-True-MENDARI_LOG_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[postgres-True-MENDARI_LOG_NEXT_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[sqlite-False-MENDARI_LOG_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[sqlite-False-MENDARI_LOG_NEXT_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[sqlite-True-MENDARI_LOG_KEY]",
+   "tests/test_log_identities.py::test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes[sqlite-True-MENDARI_LOG_NEXT_KEY]",
+   "tests/test_log_identities.py::test_engine_preflight_cannot_open_over_an_existing_registry_identity[postgres]",
+   "tests/test_log_identities.py::test_engine_preflight_cannot_open_over_an_existing_registry_identity[sqlite]",
+   "tests/test_log_identities.py::test_the_first_registry_signature_must_use_the_identity_chosen_at_opening[postgres-MENDARI_REGISTRY_LOG_KEY]",
+   "tests/test_log_identities.py::test_the_first_registry_signature_must_use_the_identity_chosen_at_opening[postgres-MENDARI_REGISTRY_SIGNING_KEY]",
+   "tests/test_log_identities.py::test_the_first_registry_signature_must_use_the_identity_chosen_at_opening[sqlite-MENDARI_REGISTRY_LOG_KEY]",
+   "tests/test_log_identities.py::test_the_first_registry_signature_must_use_the_identity_chosen_at_opening[sqlite-MENDARI_REGISTRY_SIGNING_KEY]",
+   "tests/test_registry_migration.py::test_a_version_the_log_cannot_name_stops_the_migration_unless_it_was_deleted[postgres-deleted]",
+   "tests/test_registry_migration.py::test_a_version_the_log_cannot_name_stops_the_migration_unless_it_was_deleted[postgres-kept]",
+   "tests/test_registry_migration.py::test_a_version_the_log_cannot_name_stops_the_migration_unless_it_was_deleted[sqlite-deleted]",
+   "tests/test_registry_migration.py::test_a_version_the_log_cannot_name_stops_the_migration_unless_it_was_deleted[sqlite-kept]",
+   "tests/test_registry_upgrade_check.py::test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory[postgres]",
+   "tests/test_registry_upgrade_check.py::test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory[sqlite]",
+   "tests/test_registry_upgrade_check.py::test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn[postgres]",
+   "tests/test_registry_upgrade_check.py::test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn[sqlite]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Makes a store at an earlier mark, which the migration's preflight must read and leave as it is.",
+  "nodes": [
+   "tests/test_migration_preflight.py::test_a_controller_plan_requires_explicit_deployment_and_integrity_evidence",
+   "tests/test_migration_preflight.py::test_a_paired_check_refuses_divergent_catalogs_before_migration",
+   "tests/test_migration_preflight.py::test_check_both_catalogs_including_the_unchanged_store[postgres]",
+   "tests/test_migration_preflight.py::test_check_both_catalogs_including_the_unchanged_store[sqlite]",
+   "tests/test_migration_preflight.py::test_configuration_conflict_blocks_the_plan_before_any_ddl[postgres]",
+   "tests/test_migration_preflight.py::test_configuration_conflict_blocks_the_plan_before_any_ddl[sqlite]",
+   "tests/test_migration_preflight.py::test_separate_targets_must_name_the_same_postgres_database_and_schema",
+   "tests/test_site_upgrade.py::test_site_probe_supplies_missing_opening_checks_by_capability[engine]",
+   "tests/test_site_upgrade.py::test_site_probe_supplies_missing_opening_checks_by_capability[registry]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Takes a store back to an earlier mark for a migration that waits longer than an ordinary statement may.",
+  "nodes": [
+   "tests/test_client_bounds.py::test_a_migration_keeps_the_long_read_s_bound[postgres]",
+   "tests/test_client_bounds.py::test_a_migration_keeps_the_long_read_s_bound[sqlite]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Makes the registry at an earlier mark, and migrates it through a pooler and its direct connection.",
+  "nodes": [
+   "tests/test_migration_preflight.py::test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Opens a database that holds another application's tables.",
+  "nodes": [
+   "tests/test_access_cli.py::test_the_read_commands_leave_the_database_as_it_was",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit export]",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify --notes]",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify]",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[feedback export]",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[monitor]",
+   "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[system outstanding]",
+   "tests/test_schema_baseline.py::test_a_read_only_open_of_a_database_without_the_store_is_refused[postgres-engine]",
+   "tests/test_schema_baseline.py::test_a_read_only_open_of_a_database_without_the_store_is_refused[postgres-registry]",
+   "tests/test_schema_baseline.py::test_a_read_only_open_of_a_database_without_the_store_is_refused[sqlite-engine]",
+   "tests/test_schema_baseline.py::test_a_read_only_open_of_a_database_without_the_store_is_refused[sqlite-registry]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Opens a database shaped as a pre-release Mendari left it, with tables and no mark.",
+  "nodes": [
+   "tests/test_schema_baseline.py::test_a_pre_release_anchor_is_not_a_verified_peer_for_first_creation[postgres-engine]",
+   "tests/test_schema_baseline.py::test_a_pre_release_anchor_is_not_a_verified_peer_for_first_creation[postgres-registry]",
+   "tests/test_schema_baseline.py::test_a_pre_release_anchor_is_not_a_verified_peer_for_first_creation[sqlite-engine]",
+   "tests/test_schema_baseline.py::test_a_pre_release_anchor_is_not_a_verified_peer_for_first_creation[sqlite-registry]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-engine-from before its settings-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-engine-from before its settings-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-engine-marked by an older store-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-engine-marked by an older store-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-registry-from before its meta table-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-registry-from before its meta table-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-registry-marked by an older store-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[postgres-registry-marked by an older store-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-engine-from before its settings-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-engine-from before its settings-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-engine-marked by an older store-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-engine-marked by an older store-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-registry-from before its meta table-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-registry-from before its meta table-write]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-registry-marked by an older store-read-only]",
+   "tests/test_schema_baseline.py::test_a_pre_release_database_is_refused_and_left_as_it_was[sqlite-registry-marked by an older store-write]",
+   "tests/test_schema_baseline.py::test_the_command_line_refuses_a_pre_release_database_in_one_line[postgres-engine]",
+   "tests/test_schema_baseline.py::test_the_command_line_refuses_a_pre_release_database_in_one_line[postgres-registry]",
+   "tests/test_schema_baseline.py::test_the_command_line_refuses_a_pre_release_database_in_one_line[sqlite-engine]",
+   "tests/test_schema_baseline.py::test_the_command_line_refuses_a_pre_release_database_in_one_line[sqlite-registry]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Plants a mark no Mendari writes.",
+  "nodes": [
+   "tests/test_lock_ratchet.py::test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it[]",
+   "tests/test_lock_ratchet.py::test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it[a & <b>]",
+   "tests/test_lock_ratchet.py::test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it[mendari-engine/x]",
+   "tests/test_lock_ratchet.py::test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it[mendari-engine\\x01/4]",
+   "tests/test_lock_ratchet.py::test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it[mendari-other/1]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-engine-]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-engine-mendari-engine]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-engine-mendari-registry/4]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-engine-x/0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-engine-x/1.0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-registry-]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-registry-mendari-engine]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-registry-mendari-registry/4]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-registry-x/0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[postgres-registry-x/1.0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-engine-]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-engine-mendari-engine]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-engine-mendari-registry/4]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-engine-x/0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-engine-x/1.0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-registry-]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-registry-mendari-engine]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-registry-mendari-registry/4]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-registry-x/0]",
+   "tests/test_schema_baseline.py::test_a_mark_no_mendari_writes_is_refused[sqlite-registry-x/1.0]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Plants the mark of a release newer than this one.",
+  "nodes": [
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[postgres-engine-read-only]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[postgres-engine-write]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[postgres-registry-read-only]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[postgres-registry-write]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[sqlite-engine-read-only]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[sqlite-engine-write]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[sqlite-registry-read-only]",
+   "tests/test_schema_baseline.py::test_a_schema_a_newer_mendari_made_is_refused[sqlite-registry-write]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Drops or changes an object of a current store, and the open must refuse it.",
+  "nodes": [
+   "tests/test_bounds.py::test_an_open_refuses_to_repair_a_current_catalog[postgres]",
+   "tests/test_bounds.py::test_an_open_refuses_to_repair_a_current_catalog[sqlite]",
+   "tests/test_layout_manifests.py::test_a_validated_not_null_still_changes_the_table",
+   "tests/test_log_identities.py::test_missing_engine_settings_do_not_make_a_signed_engine_disappear[postgres-False]",
+   "tests/test_log_identities.py::test_missing_engine_settings_do_not_make_a_signed_engine_disappear[postgres-True]",
+   "tests/test_log_identities.py::test_missing_engine_settings_do_not_make_a_signed_engine_disappear[sqlite-False]",
+   "tests/test_log_identities.py::test_missing_engine_settings_do_not_make_a_signed_engine_disappear[sqlite-True]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Drops indexes and adds a table, and the preflight must say what is missing without opening a store.",
+  "nodes": [
+   "tests/test_migration_preflight.py::test_damaged_current_pair_lists_known_missing_objects_but_no_unknown_names[postgres]",
+   "tests/test_migration_preflight.py::test_damaged_current_pair_lists_known_missing_objects_but_no_unknown_names[sqlite]"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Gives the preflight an empty file, then one with a settings table and a mark no Mendari writes.",
+  "nodes": [
+   "tests/test_migration_preflight.py::test_empty_and_incomplete_deployments_have_no_activatable_plan"
+  ]
+ },
+ {
+  "cohort": "broken-catalog",
+  "reason": "Gives a command a file that is no database, which its store must refuse.",
+  "nodes": [
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[access clients]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[access requests]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[mcp]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry recall]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry refuse]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry revoke-token]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry serve]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry site-revoke-key]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[registry site-verify]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[serve]",
+   "tests/test_cli_errors.py::test_a_broken_input_is_one_line_and_exit_1[store verify]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[access clients]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[access requests]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[mcp]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry recall]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry refuse]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry revoke-token]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry serve]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry site-revoke-key]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[registry site-verify]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[serve]",
+   "tests/test_cli_errors.py::test_debug_lets_the_error_through[store verify]"
+  ]
+ },
+ {
+  "cohort": "absent-database",
+  "reason": "Counts what a store's first open sends or the connections it makes, so there must be no store yet.",
+  "nodes": [
+   "tests/test_client_bounds.py::test_every_connection_is_made_with_the_client_s_bounds[pooler]",
+   "tests/test_client_bounds.py::test_every_connection_is_made_with_the_client_s_bounds[server]",
+   "tests/test_lock_ratchet.py::test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock[engine]",
+   "tests/test_lock_ratchet.py::test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock[registry]",
+   "tests/test_lock_ratchet.py::test_a_store_s_open_is_told_apart_by_whether_it_changed_the_schema",
+   "tests/test_lock_ratchet.py::test_cold_starts_racing_on_an_empty_database_run_no_statement_under_the_lock_but_one[engine]",
+   "tests/test_lock_ratchet.py::test_cold_starts_racing_on_an_empty_database_run_no_statement_under_the_lock_but_one[registry]",
+   "tests/test_round_trips.py::test_a_session_is_counted_in_its_three_parts"
+  ]
+ },
+ {
+  "cohort": "absent-database",
+  "reason": "Stops the server, or holds a table, as a store opens again. The hook's own connection would meet that first.",
+  "nodes": [
+   "tests/test_client_bounds.py::test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon[pooler]",
+   "tests/test_client_bounds.py::test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon[server]",
+   "tests/test_client_bounds.py::test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client[pooler-lock_wait_s-pg_catalog.pg_attribute-1.5]",
+   "tests/test_client_bounds.py::test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client[server-lock_wait_s-pg_catalog.pg_attribute-1.5]",
+   "tests/test_client_bounds.py::test_an_opening_whose_mark_read_waits_for_its_table_is_refused_as_that_wait[pooler]",
+   "tests/test_client_bounds.py::test_an_opening_whose_mark_read_waits_for_its_table_is_refused_as_that_wait[server]",
+   "tests/test_client_bounds.py::test_making_a_connection_to_a_frozen_server_ends_at_its_bound[pooler]",
+   "tests/test_client_bounds.py::test_making_a_connection_to_a_frozen_server_ends_at_its_bound[server]"
+  ]
+ },
+ {
+  "cohort": "absent-database",
+  "reason": "Stops or refuses a store's first open, which must leave the database empty.",
+  "nodes": [
+   "tests/test_failpoints.py::test_an_open_reaches_the_points_of_the_session_it_is[postgres]",
+   "tests/test_failpoints.py::test_an_open_reaches_the_points_of_the_session_it_is[sqlite]",
+   "tests/test_failpoints.py::test_an_open_that_fails_before_its_commit_leaves_an_empty_database[postgres]",
+   "tests/test_failpoints.py::test_an_open_that_fails_before_its_commit_leaves_an_empty_database[sqlite]",
+   "tests/test_log_identities.py::test_a_busy_identity_check_defers_creation_but_never_stops_a_current_open[postgres]",
+   "tests/test_log_identities.py::test_a_busy_identity_check_defers_creation_but_never_stops_a_current_open[sqlite]",
+   "tests/test_read_only_commands.py::test_an_empty_postgres_schema_is_refused_and_left_empty[postgres]",
+   "tests/test_read_only_commands.py::test_an_empty_postgres_schema_is_refused_and_left_empty[sqlite]",
+   "tests/test_schema_baseline.py::test_a_schema_and_its_mark_are_made_in_one_transaction[postgres]",
+   "tests/test_schema_baseline.py::test_a_schema_and_its_mark_are_made_in_one_transaction[sqlite]"
+  ]
+ },
+ {
+  "cohort": "absent-database",
+  "reason": "Refuses a log name or a signing key, which must leave the store not made.",
+  "nodes": [
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[postgres-key]",
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[postgres-next]",
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[postgres-origin]",
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[sqlite-key]",
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[sqlite-next]",
+   "tests/test_log_identities.py::test_an_engine_created_after_the_registry_also_checks_its_identity[sqlite-origin]",
+   "tests/test_log_identities.py::test_an_unsigned_registry_keeps_its_acceptance_identity_apart_from_the_engine[postgres]",
+   "tests/test_log_identities.py::test_an_unsigned_registry_keeps_its_acceptance_identity_apart_from_the_engine[sqlite]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[postgres-\\xe9]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[postgres-a+b]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[postgres-mendari.example/log]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[postgres-with space]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[postgres-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[sqlite-\\xe9]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[sqlite-a+b]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[sqlite-mendari.example/log]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[sqlite-with space]",
+   "tests/test_log_migration.py::test_an_origin_no_head_could_name_opens_nothing[sqlite-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Compares every stored row with the rows an earlier writer left.",
+  "nodes": [
+   "tests/test_audit_store_rows.py::test_every_site_writes_what_it_wrote_before_batch_4[postgres]",
+   "tests/test_audit_store_rows.py::test_every_site_writes_what_it_wrote_before_batch_4[sqlite]",
+   "tests/test_store_rows.py::test_every_site_matches_the_previous_writer_with_reviewed_sources[postgres]",
+   "tests/test_store_rows.py::test_every_site_matches_the_previous_writer_with_reviewed_sources[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Adds the queue layout itself, to the catalog this release makes, and tests how a reader takes it.",
+  "nodes": [
+   "tests/test_layout_manifests.py::test_a_separate_serving_schema_cannot_inherit_the_direct_targets_indexes",
+   "tests/test_layout_manifests.py::test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog[postgres]",
+   "tests/test_layout_manifests.py::test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog[sqlite]",
+   "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[postgres-engine]",
+   "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[postgres-registry]",
+   "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[sqlite-engine]",
+   "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[sqlite-registry]",
+   "tests/test_queue_layout_postgres.py::test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn[0]",
+   "tests/test_queue_layout_postgres.py::test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn[1]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Adds the queue layout itself, to the catalog this release makes, and compares the pages read from each.",
+  "nodes": [
+   "tests/test_queue_layout_postgres.py::test_an_agent_that_fit_the_published_queue_can_still_be_written",
+   "tests/test_queue_layout_postgres.py::test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row[direct]",
+   "tests/test_queue_layout_postgres.py::test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row[pooler]",
+   "tests/test_queue_layout_trial.py::test_pages_bind_complete_rows_exact_statements_and_the_executed_plan",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[False-None-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[False-absent-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[False-trial/few-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[False-trial/routing-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[True-None-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[True-absent-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[True-trial/few-1]",
+   "tests/test_queue_pages.py::test_expanded_queue_seeks_only_the_owner_with_one_ordered_read[True-trial/routing-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[None-None-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[None-empty-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[None-queue-a-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[None-queue-b-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[absent-None-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[absent-empty-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[absent-queue-a-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[absent-queue-b-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/few-None-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/few-empty-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/few-queue-a-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/few-queue-b-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/routing-None-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/routing-empty-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/routing-queue-a-1]",
+   "tests/test_queue_pages.py::test_pending_pages_keep_the_original_order_feedback_and_filters[trial/routing-queue-b-1]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Holds the plan or the reads of the published queue, which the queue layout changes.",
+  "nodes": [
+   "tests/test_queue_pages.py::test_a_missing_agent_does_not_walk_any_priority_group",
+   "tests/test_queue_read_evidence.py::test_only_gets_count_even_when_evidence_and_setup_cost_more_than_requests"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Makes and checks its own layout template.",
+  "nodes": [
+   "tests/test_e6_fixture_observer.py::test_an_ordinary_private_copy_must_already_contain_the_expected_catalog",
+   "tests/test_e6_prepared_fixtures.py::test_changed_layout_evidence_cannot_be_selected_by_the_template",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[bytes]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[index]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[link]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[marker]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[required]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[sidecar]",
+   "tests/test_e6_prepared_fixtures.py::test_reject_before_application_open_even_if_the_payload_digest_is_updated[trigger]",
+   "tests/test_e6_prepared_fixtures.py::test_the_first_open_sees_the_prepared_layout_in_every_process[0-engine]",
+   "tests/test_e6_prepared_fixtures.py::test_the_first_open_sees_the_prepared_layout_in_every_process[0-registry]",
+   "tests/test_e6_prepared_fixtures.py::test_the_first_open_sees_the_prepared_layout_in_every_process[1-engine]",
+   "tests/test_e6_prepared_fixtures.py::test_the_first_open_sees_the_prepared_layout_in_every_process[1-registry]",
+   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[ALTER TABLE decisions ADD COLUMN opaque TEXT DEFAULT 'changed']",
+   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[DROP TRIGGER audit_events_writer]",
+   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[INSERT INTO settings(name, value) VALUES('layout','unknown')]",
+   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[UPDATE settings SET value='mendari-engine/6' WHERE name='schema']",
+   "tests/test_next_layout.py::test_the_template_reaches_a_private_database_with_its_actual_catalog[engine]",
+   "tests/test_next_layout.py::test_the_template_reaches_a_private_database_with_its_actual_catalog[registry]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Counts the layout revision of the stores it makes.",
+  "nodes": [
+   "tests/test_layout_bridge.py::test_postgres_catalog_qualification_is_independent_of_the_schema_name"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Turns on a layout hook of its own inside this one, over stores it makes.",
+  "nodes": [
+   "tests/test_layout_hook.py::test_mounted_child_evidence_belongs_to_both_stores_and_one_launch",
+   "tests/test_layout_hook.py::test_the_product_open_is_still_measured_apart_from_fixture_preparation",
+   "tests/test_layout_hook.py::test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one[queue]",
+   "tests/test_layout_hook.py::test_a_valid_migration_catalog_cannot_hide_an_empty_serving_one[zero]",
+   "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[queue-postgres]",
+   "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[queue-sqlite]",
+   "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[zero-postgres]",
+   "tests/test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[zero-sqlite]",
+   "tests/test_layout_hook.py::test_a_file_that_is_no_database_is_not_taken_for_one_nothing_read[queue]",
+   "tests/test_layout_hook.py::test_a_file_that_is_no_database_is_not_taken_for_one_nothing_read[zero]",
+   "tests/test_layout_hook.py::test_a_preflight_s_reading_is_judged_as_an_open_is[queue-postgres]",
+   "tests/test_layout_hook.py::test_a_preflight_s_reading_is_judged_as_an_open_is[queue-sqlite]",
+   "tests/test_layout_hook.py::test_a_preflight_s_reading_is_judged_as_an_open_is[zero-postgres]",
+   "tests/test_layout_hook.py::test_a_preflight_s_reading_is_judged_as_an_open_is[zero-sqlite]",
+   "tests/test_layout_hook.py::test_a_refusal_is_still_the_stores_own[queue]",
+   "tests/test_layout_hook.py::test_a_refusal_is_still_the_stores_own[zero]",
+   "tests/test_layout_hook.py::test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_exception[queue-postgres]",
+   "tests/test_layout_hook.py::test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_exception[queue-sqlite]",
+   "tests/test_layout_hook.py::test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_exception[zero-postgres]",
+   "tests/test_layout_hook.py::test_a_rows_value_is_no_parameter_and_a_read_of_a_missing_peer_is_no_exception[zero-sqlite]",
+   "tests/test_layout_hook.py::test_a_store_in_memory_is_seeded_on_its_own_connection[queue]",
+   "tests/test_layout_hook.py::test_a_store_in_memory_is_seeded_on_its_own_connection[zero]",
+   "tests/test_layout_hook.py::test_a_template_that_does_not_make_what_it_declares_stops_the_test",
+   "tests/test_layout_hook.py::test_a_test_that_needs_its_own_catalog_is_left_alone_and_still_seen[queue]",
+   "tests/test_layout_hook.py::test_a_test_that_needs_its_own_catalog_is_left_alone_and_still_seen[zero]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[queue-postgres-engine]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[queue-postgres-registry]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[queue-sqlite-engine]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[queue-sqlite-registry]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[zero-postgres-engine]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[zero-postgres-registry]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[zero-sqlite-engine]",
+   "tests/test_layout_hook.py::test_both_stores_start_on_the_template_in_either_order[zero-sqlite-registry]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Writes a template from the stores this release makes.",
+  "nodes": [
+   "tests/test_layout_hook.py::test_a_cached_dynamic_fixture_is_still_a_dependency_of_every_user",
+   "tests/test_layout_hook.py::test_a_case_that_makes_no_catalog_of_its_own_runs_on_the_template",
+   "tests/test_layout_hook.py::test_a_shared_fixture_s_children_reads_and_opens_reach_the_tests_that_use_it",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[digest]",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[format]",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[link]",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[none]",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[objects]",
+   "tests/test_layout_hook.py::test_a_template_is_the_one_its_digest_names_and_whole[store]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-accepted-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-accepted-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-accepted-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-accepted-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-refused-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-refused-nullable]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[postgres-refused-required]",
+   "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-refused-required]",
+   "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n0]",
+   "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n1]",
+   "tests/test_layout_hook.py::test_the_same_tree_writes_the_same_template"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Compares the whole catalog with the data-lifetime inventory, reviewed for this release's layout alone.",
+  "nodes": [
+   "tests/test_data_lifetime.py::test_a_new_column_fails_even_if_the_writer_pin_did_not_change[postgres]",
+   "tests/test_data_lifetime.py::test_a_new_column_fails_even_if_the_writer_pin_did_not_change[sqlite]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[postgres-order0-52-411]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[postgres-order1-28-184]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[postgres-order2-79-592]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[postgres-order3-79-592]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[sqlite-order0-52-411]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[sqlite-order1-28-184]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[sqlite-order2-79-592]",
+   "tests/test_data_lifetime.py::test_each_catalog_matches_the_inventory_in_both_directions[sqlite-order3-79-592]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects grading rounds through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_grading.py::test_retained_grade_history[postgres-encrypt]",
+   "tests/test_data_lifetime_grading.py::test_retained_grade_history[postgres-off]",
+   "tests/test_data_lifetime_grading.py::test_retained_grade_history[sqlite-encrypt]",
+   "tests/test_data_lifetime_grading.py::test_retained_grade_history[sqlite-off]",
+   "tests/test_data_lifetime_grading.py::test_retained_open_assignment[postgres]",
+   "tests/test_data_lifetime_grading.py::test_retained_open_assignment[sqlite]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[postgres-bad levels]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[postgres-bad salt]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[postgres-missing grade]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[postgres-short ledger]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[sqlite-bad levels]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[sqlite-bad salt]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[sqlite-missing grade]",
+   "tests/test_data_lifetime_grading.py::test_unreadable_grade_history_cannot_pass_after_close[sqlite-short ledger]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects sessions, tokens and addresses through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_identity.py::test_covered_access_tokens[postgres]",
+   "tests/test_data_lifetime_identity.py::test_covered_access_tokens[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_covered_bound_address[postgres]",
+   "tests/test_data_lifetime_identity.py::test_covered_bound_address[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_covered_sessions[postgres]",
+   "tests/test_data_lifetime_identity.py::test_covered_sessions[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_alerts[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_alerts[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_api_keys[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_api_keys[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_expired_token[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_expired_token[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_idle_sessions[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_idle_sessions[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_invitation_address[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_invitation_address[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_removed_membership[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_removed_membership[sqlite]",
+   "tests/test_data_lifetime_identity.py::test_retained_rotation_settings[postgres]",
+   "tests/test_data_lifetime_identity.py::test_retained_rotation_settings[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects damaged or undeclared copies through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_inspection.py::test_a_changed_staged_file_cannot_count_as_removal[postgres]",
+   "tests/test_data_lifetime_inspection.py::test_a_changed_staged_file_cannot_count_as_removal[sqlite]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[postgres-actor missing]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[postgres-body missing]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[postgres-live with stamp]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[sqlite-actor missing]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[sqlite-body missing]",
+   "tests/test_data_lifetime_inspection.py::test_an_inconsistent_note_is_not_an_erasure[sqlite-live with stamp]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[postgres-column]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[postgres-table]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[postgres-view]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[sqlite-column]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[sqlite-table]",
+   "tests/test_data_lifetime_inspection.py::test_an_undeclared_place_for_a_copy_stops_the_inspection[sqlite-view]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-array-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-array-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-context-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-context-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-missing-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-missing-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-stamp-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-stamp-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-text-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[postgres-text-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-array-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-array-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-context-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-context-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-missing-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-missing-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-stamp-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-stamp-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-text-encrypt]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_grading_item_is_not_an_erasure[sqlite-text-off]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[postgres-bad JSON]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[postgres-bad UTF-8]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[postgres-bad base64]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[postgres-missing type]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[sqlite-bad JSON]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[sqlite-bad UTF-8]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[sqlite-bad base64]",
+   "tests/test_data_lifetime_inspection.py::test_an_unreadable_inline_attachment_blocks_a_result[sqlite-missing type]",
+   "tests/test_data_lifetime_inspection.py::test_the_reader_is_one_read_only_snapshot_of_its_own[postgres]",
+   "tests/test_data_lifetime_inspection.py::test_the_reader_is_one_read_only_snapshot_of_its_own[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects SQLite's pages and a backup through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_media.py::test_retained_restore[postgres]",
+   "tests/test_data_lifetime_media.py::test_retained_restore[sqlite]",
+   "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-secure_delete]",
+   "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-stock]",
+   "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[off-secure_delete]",
+   "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[off-stock]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects what a purge keeps and removes through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_proofs.py::test_covered_cutoff[postgres-command]",
+   "tests/test_data_lifetime_proofs.py::test_covered_cutoff[postgres-schedule]",
+   "tests/test_data_lifetime_proofs.py::test_covered_cutoff[sqlite-command]",
+   "tests/test_data_lifetime_proofs.py::test_covered_cutoff[sqlite-schedule]",
+   "tests/test_data_lifetime_proofs.py::test_covered_grading[postgres-close]",
+   "tests/test_data_lifetime_proofs.py::test_covered_grading[postgres-purge]",
+   "tests/test_data_lifetime_proofs.py::test_covered_grading[sqlite-close]",
+   "tests/test_data_lifetime_proofs.py::test_covered_grading[sqlite-purge]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[postgres-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[postgres-hash]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[postgres-off]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[sqlite-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[sqlite-hash]",
+   "tests/test_data_lifetime_proofs.py::test_covered_omission[sqlite-off]",
+   "tests/test_data_lifetime_proofs.py::test_covered_source[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_covered_source[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_covered_staging[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_covered_staging[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[arguments-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[arguments-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[array-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[array-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[duplicate-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[duplicate-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[empty-name-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[empty-name-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[extra-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[extra-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[missing-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[missing-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[null-name-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[null-name-off]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[syntax-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_malformed_action_evidence_cannot_pass_as_clear[syntax-off]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[postgres-ascii-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[postgres-ascii-off]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[postgres-escaped-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[postgres-escaped-off]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[sqlite-ascii-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[sqlite-ascii-off]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[sqlite-escaped-encrypt]",
+   "tests/test_data_lifetime_proofs.py::test_retained_action_note[sqlite-escaped-off]",
+   "tests/test_data_lifetime_proofs.py::test_retained_improvement[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_retained_improvement[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_retained_legacy[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_retained_legacy[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_retained_proposal[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_retained_proposal[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_retained_registry[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_retained_registry[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_retained_younger_note[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_retained_younger_note[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_unreadable_seals_do_not_count_as_erasure[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_unreadable_seals_do_not_count_as_erasure[sqlite]",
+   "tests/test_data_lifetime_proofs.py::test_unsupported_immutable_input[postgres]",
+   "tests/test_data_lifetime_proofs.py::test_unsupported_immutable_input[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects held texts, verdicts and attachments through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_text.py::test_covered_attachment[postgres-fhir-text]",
+   "tests/test_data_lifetime_text.py::test_covered_attachment[postgres-nested-json]",
+   "tests/test_data_lifetime_text.py::test_covered_attachment[sqlite-fhir-text]",
+   "tests/test_data_lifetime_text.py::test_covered_attachment[sqlite-nested-json]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[postgres-encrypt]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[postgres-hash]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[postgres-off]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[sqlite-encrypt]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[sqlite-hash]",
+   "tests/test_data_lifetime_text.py::test_covered_hash_outputs[sqlite-off]",
+   "tests/test_data_lifetime_text.py::test_covered_held_erasure[postgres-encrypt]",
+   "tests/test_data_lifetime_text.py::test_covered_held_erasure[postgres-off]",
+   "tests/test_data_lifetime_text.py::test_covered_held_erasure[sqlite-encrypt]",
+   "tests/test_data_lifetime_text.py::test_covered_held_erasure[sqlite-off]",
+   "tests/test_data_lifetime_text.py::test_retained_feedback[postgres]",
+   "tests/test_data_lifetime_text.py::test_retained_feedback[sqlite]",
+   "tests/test_data_lifetime_text.py::test_retained_governance[postgres]",
+   "tests/test_data_lifetime_text.py::test_retained_governance[sqlite]",
+   "tests/test_data_lifetime_text.py::test_retained_verdict[postgres-encrypt]",
+   "tests/test_data_lifetime_text.py::test_retained_verdict[postgres-off]",
+   "tests/test_data_lifetime_text.py::test_retained_verdict[sqlite-encrypt]",
+   "tests/test_data_lifetime_text.py::test_retained_verdict[sqlite-off]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects uploaded datasets and evaluations through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_uploads.py::test_a_substituted_dataset_is_not_proof_of_absence[postgres-encrypt]",
+   "tests/test_data_lifetime_uploads.py::test_a_substituted_dataset_is_not_proof_of_absence[postgres-off]",
+   "tests/test_data_lifetime_uploads.py::test_a_substituted_dataset_is_not_proof_of_absence[sqlite-encrypt]",
+   "tests/test_data_lifetime_uploads.py::test_a_substituted_dataset_is_not_proof_of_absence[sqlite-off]",
+   "tests/test_data_lifetime_uploads.py::test_a_truncated_evaluation_ledger_cannot_pass_as_clear[postgres]",
+   "tests/test_data_lifetime_uploads.py::test_a_truncated_evaluation_ledger_cannot_pass_as_clear[sqlite]",
+   "tests/test_data_lifetime_uploads.py::test_covered_rejected_upload[postgres-finish]",
+   "tests/test_data_lifetime_uploads.py::test_covered_rejected_upload[postgres-next_begin]",
+   "tests/test_data_lifetime_uploads.py::test_covered_rejected_upload[sqlite-finish]",
+   "tests/test_data_lifetime_uploads.py::test_covered_rejected_upload[sqlite-next_begin]",
+   "tests/test_data_lifetime_uploads.py::test_retained_subgroup[postgres]",
+   "tests/test_data_lifetime_uploads.py::test_retained_subgroup[sqlite]",
+   "tests/test_data_lifetime_uploads.py::test_retained_uploaded_cases[postgres-encrypt]",
+   "tests/test_data_lifetime_uploads.py::test_retained_uploaded_cases[postgres-off]",
+   "tests/test_data_lifetime_uploads.py::test_retained_uploaded_cases[sqlite-encrypt]",
+   "tests/test_data_lifetime_uploads.py::test_retained_uploaded_cases[sqlite-off]",
+   "tests/test_data_lifetime_uploads.py::test_retained_withdrawal[postgres-0]",
+   "tests/test_data_lifetime_uploads.py::test_retained_withdrawal[postgres-123]",
+   "tests/test_data_lifetime_uploads.py::test_retained_withdrawal[sqlite-0]",
+   "tests/test_data_lifetime_uploads.py::test_retained_withdrawal[sqlite-123]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Checks each recorded write against the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_writes.py::test_a_brief_blob_is_found_where_it_was[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_brief_blob_is_found_where_it_was[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[postgres-encrypt]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[postgres-hash]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[postgres-off]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[sqlite-encrypt]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[sqlite-hash]",
+   "tests/test_data_lifetime_writes.py::test_a_case_and_its_notes[sqlite-off]",
+   "tests/test_data_lifetime_writes.py::test_a_grading_round[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_grading_round[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_known_value_put_past_the_sessions_in_another_row_is_missed[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_known_value_put_past_the_sessions_in_another_row_is_missed[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_late_job_write_is_found_where_it_was[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_late_job_write_is_found_where_it_was[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[postgres-replaced by the store]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[postgres-sent again]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[postgres-set on conflict]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[postgres-stored before]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[postgres-updated]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[sqlite-replaced by the store]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[sqlite-sent again]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[sqlite-set on conflict]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[sqlite-stored before]",
+   "tests/test_data_lifetime_writes.py::test_a_part_replaced_since_is_a_coverage_failure[sqlite-updated]",
+   "tests/test_data_lifetime_writes.py::test_a_statement_the_recorder_cannot_follow_stops_it[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_statement_the_recorder_cannot_follow_stops_it[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_write_past_the_sessions_is_missed_by_name[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_write_past_the_sessions_is_missed_by_name[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_a_write_that_names_no_row_explains_its_values_anywhere[postgres]",
+   "tests/test_data_lifetime_writes.py::test_a_write_that_names_no_row_explains_its_values_anywhere[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_addresses[postgres]",
+   "tests/test_data_lifetime_writes.py::test_addresses[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_an_improvement_dataset[postgres]",
+   "tests/test_data_lifetime_writes.py::test_an_improvement_dataset[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_an_opaque_field_needs_a_reason_and_is_still_searched[postgres]",
+   "tests/test_data_lifetime_writes.py::test_an_opaque_field_needs_a_reason_and_is_still_searched[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_an_uploaded_evaluation[postgres]",
+   "tests/test_data_lifetime_writes.py::test_an_uploaded_evaluation[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_content_no_reader_knows_is_a_coverage_failure[postgres-hidden child]",
+   "tests/test_data_lifetime_writes.py::test_content_no_reader_knows_is_a_coverage_failure[postgres-nested path]",
+   "tests/test_data_lifetime_writes.py::test_content_no_reader_knows_is_a_coverage_failure[sqlite-hidden child]",
+   "tests/test_data_lifetime_writes.py::test_content_no_reader_knows_is_a_coverage_failure[sqlite-nested path]",
+   "tests/test_data_lifetime_writes.py::test_held_texts_and_proposals[postgres]",
+   "tests/test_data_lifetime_writes.py::test_held_texts_and_proposals[sqlite]",
+   "tests/test_data_lifetime_writes.py::test_sessions[postgres]",
+   "tests/test_data_lifetime_writes.py::test_sessions[sqlite]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The registry runs a published agent's test set in a worker process, which opens no store.",
+  "nodes": [
+   "tests/test_registry.py::test_metadata_that_cannot_be_served_is_refused_before_it_is_stored[postgres]",
+   "tests/test_registry.py::test_metadata_that_cannot_be_served_is_refused_before_it_is_stored[sqlite]",
+   "tests/test_registry_regression.py::test_a_burst_of_publishes_is_told_to_try_again[postgres]",
+   "tests/test_registry_regression.py::test_a_burst_of_publishes_is_told_to_try_again[sqlite]",
+   "tests/test_registry_regression.py::test_a_check_that_fails_names_only_the_errors_type",
+   "tests/test_registry_regression.py::test_a_publish_is_checked_on_its_own_test_set_and_shown_as_no_ranking[postgres]",
+   "tests/test_registry_regression.py::test_a_publish_is_checked_on_its_own_test_set_and_shown_as_no_ranking[sqlite]",
+   "tests/test_registry_regression.py::test_a_release_is_checked_against_its_pre_release[postgres]",
+   "tests/test_registry_regression.py::test_a_release_is_checked_against_its_pre_release[sqlite]",
+   "tests/test_registry_regression.py::test_an_agent_without_a_test_set_says_so[postgres]",
+   "tests/test_registry_regression.py::test_an_agent_without_a_test_set_says_so[sqlite]",
+   "tests/test_registry_regression.py::test_the_baseline_is_the_newest_measured_check_recalled_or_not[postgres]",
+   "tests/test_registry_regression.py::test_the_baseline_is_the_newest_measured_check_recalled_or_not[sqlite]",
+   "tests/test_registry_regression.py::test_the_raw_check_is_never_served_beside_its_figure[postgres]",
+   "tests/test_registry_regression.py::test_the_raw_check_is_never_served_beside_its_figure[sqlite]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The registry runs a published evaluation again in a worker process, which opens no store.",
+  "nodes": [
+   "tests/test_evaluation_page.py::test_a_published_evaluation_is_read_back_verified_and_shown[postgres]",
+   "tests/test_evaluation_page.py::test_a_published_evaluation_is_read_back_verified_and_shown[sqlite]",
+   "tests/test_evaluation_page.py::test_a_record_signed_by_a_key_that_is_not_the_namespace_s_is_not_shown[postgres]",
+   "tests/test_evaluation_page.py::test_a_record_signed_by_a_key_that_is_not_the_namespace_s_is_not_shown[sqlite]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns0-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns1-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns10-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns2-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns3-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns4-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns5-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns6-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns7-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns8-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[postgres-columns9-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns0-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns1-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns10-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns2-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns3-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns4-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns5-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns6-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns7-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns8-record]",
+   "tests/test_evaluation_page.py::test_a_row_that_is_no_longer_its_record_is_not_shown[sqlite-columns9-record]",
+   "tests/test_evaluation_page.py::test_a_tampered_record_is_shown_as_not_verified_with_none_of_its_numbers[postgres]",
+   "tests/test_evaluation_page.py::test_a_tampered_record_is_shown_as_not_verified_with_none_of_its_numbers[sqlite]",
+   "tests/test_evaluation_page.py::test_evaluations_belong_to_a_version_and_a_new_version_starts_with_none[postgres]",
+   "tests/test_evaluation_page.py::test_evaluations_belong_to_a_version_and_a_new_version_starts_with_none[sqlite]",
+   "tests/test_evaluation_page.py::test_three_configurations_of_one_agent_are_published_and_compared[postgres]",
+   "tests/test_evaluation_page.py::test_three_configurations_of_one_agent_are_published_and_compared[sqlite]",
+   "tests/test_publisher_evaluations.py::test_a_local_configuration_is_re_run_and_accepted[postgres]",
+   "tests/test_publisher_evaluations.py::test_a_local_configuration_is_re_run_and_accepted[sqlite]",
+   "tests/test_publisher_evaluations.py::test_a_local_evaluation_with_one_count_changed_is_refused[postgres]",
+   "tests/test_publisher_evaluations.py::test_a_local_evaluation_with_one_count_changed_is_refused[sqlite]",
+   "tests/test_publisher_evaluations.py::test_a_token_revoked_while_its_evaluation_is_checked_stores_nothing[postgres]",
+   "tests/test_publisher_evaluations.py::test_a_token_revoked_while_its_evaluation_is_checked_stores_nothing[sqlite]",
+   "tests/test_publisher_evaluations.py::test_both_configurations_are_listed_side_by_side_in_a_fixed_order[postgres]",
+   "tests/test_publisher_evaluations.py::test_both_configurations_are_listed_side_by_side_in_a_fixed_order[sqlite]",
+   "tests/test_publisher_evaluations.py::test_superseding_keeps_both_in_the_chain[postgres]",
+   "tests/test_publisher_evaluations.py::test_superseding_keeps_both_in_the_chain[sqlite]",
+   "tests/test_publisher_evaluations.py::test_the_cli_publishes_an_evaluation_end_to_end",
+   "tests/test_publisher_evaluations.py::test_the_figures_are_the_registrys_from_the_counts[postgres]",
+   "tests/test_publisher_evaluations.py::test_the_figures_are_the_registrys_from_the_counts[sqlite]",
+   "tests/test_push_evaluate.py::test_a_run_in_which_a_provider_failed_says_on_how_many_cases[postgres]",
+   "tests/test_push_evaluate.py::test_a_run_in_which_a_provider_failed_says_on_how_many_cases[sqlite]",
+   "tests/test_push_evaluate.py::test_push_evaluate_publishes_the_version_and_every_configuration_in_one_step"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process is killed at a step of an activation, and others resume it, each on files of its own.",
+  "nodes": [
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-admit-prefix6-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-backup-prefix2-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-drain-prefix1-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-freeze-prefix0-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-isolate-repair-prefix11-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-mendari-engine-prefix3-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-mendari-registry-prefix4-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-repair-prefix12-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-restore-prefix8-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-serve-predecessor-prefix16-return]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-serve-prefix7-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-serve-repaired-prefix14-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-serve-restored-prefix10-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-verify-prefix5-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-verify-repair-prefix13-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-verify-restore-prefix9-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[after-commit-verify-return-prefix15-return]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-admit-prefix6-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-backup-prefix2-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-drain-prefix1-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-freeze-prefix0-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-isolate-repair-prefix11-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-mendari-engine-prefix3-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-mendari-registry-prefix4-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-repair-prefix12-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-restore-prefix8-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-serve-predecessor-prefix16-return]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-serve-prefix7-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-serve-repaired-prefix14-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-serve-restored-prefix10-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-verify-prefix5-activate]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-verify-repair-prefix13-repair]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-verify-restore-prefix9-restore]",
+   "tests/test_activation.py::test_abrupt_process_death_with_no_python_cleanup[before-commit-verify-return-prefix15-return]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Another process holds a lock, or stops part way through a write, on the database the test opened first.",
+  "nodes": [
+   "tests/test_bounds.py::test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound[postgres]",
+   "tests/test_bounds.py::test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound[sqlite]",
+   "tests/test_no_wait_under_lock.py::test_a_forgetting_of_nonces_stopped_after_its_opening_holds_no_row_a_delete_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_hook_reservation_holds_no_child_a_decision_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_registry_sweep_holds_no_key_a_writer_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_slices_usage_holds_no_row_a_report_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_stopped_unrecorded_decisions_usage_holds_no_row_a_record_waits_for",
+   "tests/test_no_wait_under_lock.py::test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock[hub_archives]",
+   "tests/test_no_wait_under_lock.py::test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock[store_files]",
+   "tests/test_sqlite_connections.py::test_a_database_restored_in_place_under_the_store_is_read_and_left_as_restored",
+   "tests/test_sqlite_connections.py::test_a_reader_tells_whether_another_process_has_the_file_open[pending-0.5-30.0-alone]",
+   "tests/test_sqlite_connections.py::test_a_reader_tells_whether_another_process_has_the_file_open[pending-30.0-0.2-open]",
+   "tests/test_sqlite_connections.py::test_a_reader_tells_whether_another_process_has_the_file_open[shared-30.0-5.0-open]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Two processes, as of two versions, write to the database the test opened first.",
+  "nodes": [
+   "tests/test_capability_since.py::test_two_instances_switching_versions_never_record_a_time_that_goes_back"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A worker process exits part way through a request on the database the test opened first.",
+  "nodes": [
+   "tests/test_retry_process_loss.py::test_recover_after_worker_exit[advance_job-db.commit.before]",
+   "tests/test_retry_process_loss.py::test_recover_after_worker_exit[claim_namespace-db.commit.after]",
+   "tests/test_retry_process_loss.py::test_recover_after_worker_exit[decide-db.commit.after]",
+   "tests/test_retry_runner_exit.py::test_an_interrupted_paid_job_needs_fresh_consent[pooler]",
+   "tests/test_retry_runner_exit.py::test_an_interrupted_paid_job_needs_fresh_consent[postgres]",
+   "tests/test_retry_runner_exit.py::test_an_interrupted_paid_job_needs_fresh_consent[sqlite]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A command, or a writer that then crashes, opens the database the test opened first.",
+  "nodes": [
+   "tests/test_key_canary.py::test_no_planted_secret_reaches_the_server_the_command_line_or_a_file",
+   "tests/test_replay_scan.py::test_no_socket_is_opened",
+   "tests/test_restore.py::test_a_sqlite_backup_restores_and_verifies_against_the_signed_checkpoint"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process prints the secrets it was given, and opens no store.",
+  "nodes": [
+   "tests/test_key_canary.py::test_a_leaking_child_and_a_leaking_exception_are_caught"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The MCP server runs as a command, on a database only it opens.",
+  "nodes": [
+   "tests/test_mcp.py::test_mendari_mcp_answers_every_message_whatever_one_holds"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Another process reads the pulled agents' cache or takes its lock, and opens no store.",
+  "nodes": [
+   "tests/test_registry_cache_withdrawals.py::test_a_cache_lock_timeout_cannot_leave_the_withdrawn_version_usable",
+   "tests/test_registry_cache_withdrawals.py::test_a_successful_latest_pull_holds_an_older_cached_version[postgres]",
+   "tests/test_registry_cache_withdrawals.py::test_a_successful_latest_pull_holds_an_older_cached_version[sqlite]",
+   "tests/test_registry_cache_withdrawals.py::test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent[1-file]",
+   "tests/test_registry_cache_withdrawals.py::test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent[1-sync]",
+   "tests/test_registry_cache_withdrawals.py::test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent[4-file]",
+   "tests/test_registry_cache_withdrawals.py::test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent[4-sync]",
+   "tests/test_registry_pull_log.py::test_cache_lock_is_per_version_and_process_and_independent_of_pins"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The benchmark's command refuses its arguments or its environment before it makes a store.",
+  "nodes": [
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[DATABASE_URL]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[MENDARI_AGENT_TOKEN]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[MENDARI_DATABASE_URL]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[MENDARI_PHI_KEY]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[MENDARI_TEST_DATABASE_URL]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[PGHOST]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[PGPASSWORD]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[PGSERVICE]",
+   "tests/test_bench_data.py::test_deployment_settings_are_refused_before_any_work[POSTGRES_URL]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--database-url]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--db]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--json]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--reset]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--scratch]",
+   "tests/test_bench_data.py::test_no_way_to_name_or_reset_a_database_or_overwrite_a_file[--target]",
+   "tests/test_bench_data.py::test_only_engine_exports_use_the_optional_verifier",
+   "tests/test_bench_scale.py::test_scale_entry_point_has_no_implicit_large_run",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options0-DATABASE_URL]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options1-MENDARI_DB]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options2-None]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options3-None]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options4-None]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options5-None]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options6-None]",
+   "tests/test_e7_soak_driver.py::test_the_command_refuses_before_creating_anything[options7-None]",
+   "tests/test_mixed_runner.py::test_mixed_worker_refuses_before_creating_data[incomplete]",
+   "tests/test_mixed_runner.py::test_mixed_worker_refuses_before_creating_data[inherit]",
+   "tests/test_mixed_runner.py::test_mixed_worker_refuses_before_creating_data[larger]",
+   "tests/test_mixed_runner.py::test_mixed_worker_refuses_before_creating_data[reserve]",
+   "tests/test_mixed_runner.py::test_mixed_worker_refuses_before_creating_data[target]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A benchmark's own process makes and measures stores that only such a process opens.",
+  "nodes": [
+   "tests/test_bench_chain_keyed.py::test_a_keyed_run_on_postgres_keeps_the_lock_s_one_statement",
+   "tests/test_bench_chain_keyed.py::test_a_keyed_run_on_sqlite_is_one_decision_a_key_and_none_a_replay",
+   "tests/test_bench_data.py::test_a_report_without_a_build_digest_or_a_grid_cell_is_not_complete[engine]",
+   "tests/test_bench_data.py::test_a_report_without_a_build_digest_or_a_grid_cell_is_not_complete[registry]",
+   "tests/test_bench_data.py::test_count_commits_rebuild_and_check_each_independent_copy[engine]",
+   "tests/test_bench_data.py::test_count_commits_rebuild_and_check_each_independent_copy[registry]",
+   "tests/test_bench_data.py::test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery[engine]",
+   "tests/test_bench_data.py::test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery[registry]",
+   "tests/test_bench_data.py::test_full_checks_account_for_every_note_even_after_an_interruption[engine]",
+   "tests/test_bench_data.py::test_full_checks_account_for_every_note_even_after_an_interruption[registry]",
+   "tests/test_bench_data.py::test_incomplete_reports_are_not_results[engine]",
+   "tests/test_bench_data.py::test_incomplete_reports_are_not_results[registry]",
+   "tests/test_bench_data.py::test_measurements_cannot_omit_or_contradict_the_cold_work[engine]",
+   "tests/test_bench_data.py::test_measurements_cannot_omit_or_contradict_the_cold_work[registry]",
+   "tests/test_bench_data_grid.py::test_every_cell_runs_and_reconciles_on_postgres",
+   "tests/test_bench_mounted.py::test_changing_just_the_registry_stream_stops_before_handoff",
+   "tests/test_bench_mounted.py::test_cross_backend_summary_requires_two_matching_complete_cuts",
+   "tests/test_bench_mounted.py::test_missing_or_mixed_evidence_never_passes",
+   "tests/test_bench_mounted.py::test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned",
+   "tests/test_bench_mounted.py::test_private_image_matches_an_independent_standalone_writer[engine-41]",
+   "tests/test_bench_mounted.py::test_private_image_matches_an_independent_standalone_writer[registry-4101]",
+   "tests/test_bench_mounted.py::test_real_mounted_cut_is_reproducible_in_both_opening_orders",
+   "tests/test_bench_mounted.py::test_refuse_bad_copies_before_use_and_reclaim_each_failed_worker",
+   "tests/test_bench_scale.py::test_failure_keeps_only_completed_cold_evidence_and_reclaims_every_copy",
+   "tests/test_e7_soak_driver.py::test_a_fresh_worker_measures_the_capacity_and_a_failed_one_is_no_report",
+   "tests/test_e7_soak_driver.py::test_a_worker_refuses_a_copy_changed_since_its_parent_checked_it[database]",
+   "tests/test_e7_soak_driver.py::test_a_worker_refuses_a_copy_changed_since_its_parent_checked_it[witness]",
+   "tests/test_provider_repeat_trial.py::test_repeat_trial_cli_writes_only_one_aggregate_per_shape"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The benchmark's worker process is stopped, or fails, before it makes a store.",
+  "nodes": [
+   "tests/test_bench_mounted.py::test_expired_worker_is_reaped_before_its_files_are_released",
+   "tests/test_bench_scale.py::test_a_failed_worker_reports_only_a_closed_location_and_class",
+   "tests/test_bench_scale.py::test_monitor_stops_a_private_worker_without_a_large_allocation[rss-limit]",
+   "tests/test_bench_scale.py::test_monitor_stops_a_private_worker_without_a_large_allocation[scratch-limit]",
+   "tests/test_bench_scale.py::test_monitor_stops_a_private_worker_without_a_large_allocation[worker-timeout]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A fresh interpreter shows what an import loads or sets.",
+  "nodes": [
+   "tests/test_job_claim.py::test_a_slice_s_time_follows_the_platform_s_limit_on_a_request",
+   "tests/test_layout_hook.py::test_without_its_variable_the_suite_never_loads_it_and_importing_it_changes_nothing",
+   "tests/test_lazy_imports.py::test_the_command_line_loads_what_a_command_uses_only_with_that_command[help]",
+   "tests/test_lazy_imports.py::test_the_command_line_loads_what_a_command_uses_only_with_that_command[import]",
+   "tests/test_lazy_imports.py::test_the_package_loads_none_of_its_names_until_one_is_asked_for",
+   "tests/test_lazy_imports.py::test_the_store_loads_no_provider[mendari.core.audit]",
+   "tests/test_lazy_imports.py::test_the_store_loads_no_provider[mendari.core.db]",
+   "tests/test_load_diagnostics.py::test_load_server_can_install_the_fixture_on_a_clean_interpreter",
+   "tests/test_mutation_score.py::test_property_tests_draw_fixed_examples_under_mutation_testing[False-False]",
+   "tests/test_mutation_score.py::test_property_tests_draw_fixed_examples_under_mutation_testing[False-True]",
+   "tests/test_mutation_score.py::test_property_tests_draw_fixed_examples_under_mutation_testing[True-False]",
+   "tests/test_mutation_score.py::test_property_tests_draw_fixed_examples_under_mutation_testing[True-True]",
+   "tests/test_vercel.py::test_collecting_these_tests_builds_no_app"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The Vercel entrypoint is imported in a fresh interpreter, on a database only it opens or is refused.",
+  "nodes": [
+   "tests/test_bounded_re2.py::test_a_deployment_without_bounded_agents_never_imports_re2",
+   "tests/test_hosted_data.py::test_vercels_entrypoint_is_hosted_even_without_its_system_variables"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A script of the repository runs as a command, and opens no store.",
+  "nodes": [
+   "tests/test_cds_feedback.py::test_the_override_reasons_are_published_with_displays",
+   "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing0]",
+   "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing1]",
+   "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing2]",
+   "tests/test_dco.py::test_the_command_fails_an_unsigned_commit_and_says_how_to_fix_it",
+   "tests/test_ehr_profile.py::test_the_profile_carries_no_snomed_ct",
+   "tests/test_fixture_agents.py::test_the_command_writes_where_it_is_told_the_same_on_every_run",
+   "tests/test_vendor.py::test_the_vendored_files_match_the_pin"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process of its own reads what coverage.py is set to measure, or is measured.",
+  "nodes": [
+   "tests/test_coverage_floors.py::test_a_child_given_an_environment_of_its_own_is_measured_too",
+   "tests/test_coverage_floors.py::test_a_time_bound_holds_untraced_and_not_where_coverage_measures",
+   "tests/test_coverage_floors.py::test_coverage_excludes_no_line_of_the_gate_code",
+   "tests/test_coverage_floors.py::test_coverage_s_settings_are_pinned_where_they_could_hide_code"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The E6 observer's synthetic trial is a pytest process of its own, on files only it opens.",
+  "nodes": [
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[changed reason]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[changed warning]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child node]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child omitted]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child ordinal]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child phase]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child pid]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child process]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child return]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child reused]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child role]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child ticket]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[child verification]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[controller command]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[controller process]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[different fixture]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[duplicate open]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[fixture phase]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[fixture skipped]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[fixture unobserved]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[fresh memory]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[hidden case]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[late session]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[raw open in no-db]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[run reuse]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[runner phase]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[unregistered operation]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[worker command]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[worker process]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[worker ticket]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[wrong inventory]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[wrong marker]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[wrong mode]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[wrong template]",
+   "tests/test_e6_fixture_inventory.py::test_a_green_pytest_summary_alone_cannot_account_for_the_fixture[wrong worker]",
+   "tests/test_e6_fixture_inventory.py::test_an_ordinary_template_cannot_stand_in_for_the_reviewed_addition",
+   "tests/test_e6_fixture_inventory.py::test_check_refuses_extra_artifacts_and_duplicate_evidence_fields",
+   "tests/test_e6_fixture_inventory.py::test_pytest_and_both_store_observers_saw_the_same_five_existing_tests",
+   "tests/test_e6_fixture_inventory.py::test_same_fixture_name_with_a_new_setup_dependency_is_not_silently_accepted",
+   "tests/test_e6_fixture_inventory.py::test_successful_runner_sessions_are_not_interchangeable_across_launches",
+   "tests/test_e6_fixture_inventory.py::test_the_cli_rechecks_evidence_and_never_reuses_an_output_folder",
+   "tests/test_e6_fixture_observer.py::test_a_caught_open_failure_is_still_an_attempt",
+   "tests/test_e6_fixture_observer.py::test_a_different_file_at_the_same_path_with_an_identical_catalog_is_not_a_reopen",
+   "tests/test_e6_fixture_observer.py::test_a_memory_like_file_name_remains_a_file",
+   "tests/test_e6_fixture_observer.py::test_a_raw_driver_open_is_outside_this_census",
+   "tests/test_e6_fixture_observer.py::test_abrupt_test_exit_never_reports_a_completed_no_db_case[0]",
+   "tests/test_e6_fixture_observer.py::test_abrupt_test_exit_never_reports_a_completed_no_db_case[17]",
+   "tests/test_e6_fixture_observer.py::test_an_existing_empty_file_is_not_proof_of_a_missing_file",
+   "tests/test_e6_fixture_observer.py::test_failed_fixture_reports_the_process_node_phase_and_status_only[child]",
+   "tests/test_e6_fixture_observer.py::test_failed_fixture_reports_the_process_node_phase_and_status_only[worker]",
+   "tests/test_e6_fixture_observer.py::test_hard_links_are_not_independent_sqlite_fixtures",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[child missing]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[child status]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[child swapped]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[completed child missing imports]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[extra open]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[incomplete phases]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[layout]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[missing reopen]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[no-db opened]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[omitted node]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[reordered]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[trigger]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[unattributed]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[worker status]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[wrong before]",
+   "tests/test_e6_fixture_observer.py::test_matching_totals_or_passed_phases_do_not_prove_coverage[wrong submodule]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions0]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions1]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions2]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions3]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions4]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions5]",
+   "tests/test_e6_fixture_observer.py::test_only_exact_predeclared_absent_store_exceptions_are_understood[exceptions6]",
+   "tests/test_e6_fixture_observer.py::test_real_child_import_of_identical_version_from_another_source",
+   "tests/test_e6_fixture_observer.py::test_real_open_census_includes_the_catalog_seen_before_ddl",
+   "tests/test_e6_fixture_observer.py::test_silence_is_not_a_no_database_declaration",
+   "tests/test_e6_fixture_observer.py::test_successful_child_scope_followed_by_an_abrupt_zero_exit_is_incomplete",
+   "tests/test_e6_fixture_observer.py::test_successful_uninstrumented_child_leaves_a_gap_even_if_it_used_the_file"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process replays saved decisions from documents, with no store.",
+  "nodes": [
+   "tests/test_e6_replay_trial.py::test_candidate_alone_reaches_the_saved_traversal_even_on_one_interpreter",
+   "tests/test_replay_corpus.py::test_the_corpus_holds_and_replays_with_no_historical_mismatch",
+   "tests/test_replay_documents.py::test_the_installed_reader_cannot_select_external_code_or_consult_runtime_state"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A pytest session of its own collects or runs a few of the suite's tests.",
+  "nodes": [
+   "tests/test_isolation.py::test_the_tests_reach_nothing_the_shell_names",
+   "tests/test_layout_hook.py::test_a_wrong_template_stops_the_run_before_any_test",
+   "tests/test_layout_hook.py::test_every_name_is_a_test_of_the_default_suite",
+   "tests/test_stored_contracts.py::test_a_run_that_writes_a_broken_row_fails[0]",
+   "tests/test_stored_contracts.py::test_a_run_that_writes_a_broken_row_fails[2]",
+   "tests/test_suite_parts.py::test_a_part_that_is_not_k_of_n_stops_the_run",
+   "tests/test_suite_parts.py::test_a_run_in_parts_collects_its_part_and_nothing_else",
+   "tests/test_supply_chain.py::test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship",
+   "tests/test_vercel.py::test_the_tests_never_reach_a_database_the_shell_exports"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A pytest session of its own runs a test file this test writes.",
+  "nodes": [
+   "tests/test_lock_ratchet.py::test_a_run_under_xdist_is_merged_and_held_to_its_baselines",
+   "tests/test_mutation_score.py::test_a_report_is_tied_to_its_run_of_mutmut_by_a_name_not_a_time",
+   "tests/test_mutation_score.py::test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts",
+   "tests/test_mutation_score.py::test_a_session_under_a_mutant_reports_what_pytest_says_of_it",
+   "tests/test_mutation_score.py::test_a_session_under_mutation_testing_keeps_its_temporary_files_apart[False]",
+   "tests/test_mutation_score.py::test_a_session_under_mutation_testing_keeps_its_temporary_files_apart[True]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[command]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[controller]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[exception]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[failed-command]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[masked-controller]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[masked-worker]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[neither]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[no-code]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[shutdown]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[truncated]",
+   "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[worker]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A short process of its own stands for a mutant's session, and opens no store.",
+  "nodes": [
+   "tests/test_mutation_score.py::test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started",
+   "tests/test_mutation_score.py::test_no_folder_a_session_meets_can_stop_it"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A command whose reader closes the pipe runs in a process of its own, and opens no store.",
+  "nodes": [
+   "tests/test_cli_errors.py::test_a_closed_pipe_is_not_an_error"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The action's scripts run this checkout's commands, which are given no database.",
+  "nodes": [
+   "tests/test_ci_action.py::test_a_new_agent_passes_as_scaffolded_and_with_another_provider",
+   "tests/test_ci_action.py::test_a_use_with_the_default_limits_fails_the_demo_agent_for_the_limits_alone",
+   "tests/test_ci_action.py::test_a_use_within_its_limits_passes_and_writes_the_summary_and_the_result",
+   "tests/test_ci_action.py::test_what_cannot_be_checked_fails_and_says_why",
+   "tests/test_ci_scaffold.py::test_the_action_passes_a_new_agent_with_what_its_workflow_gives",
+   "tests/test_ci_scaffold.py::test_the_guides_target_is_one_the_action_takes_and_fails_nothing",
+   "tests/test_ci_scaffold.py::test_the_summary_the_guide_shows_is_the_one_the_action_writes"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The documented script for a copy off the machine compares two files in Python, and opens no store.",
+  "nodes": [
+   "tests/test_deploy.py::test_the_documented_copy_off_the_machine_installs_nothing_it_has_not_checked",
+   "tests/test_deploy.py::test_the_documented_copy_off_the_machine_never_takes_a_rewritten_head"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process of its own stops part way through a write to a trial's file, which is no store.",
+  "nodes": [
+   "tests/test_e7_sqlite_scope.py::test_what_a_connection_bound_to_one_owner_confines[file]",
+   "tests/test_e7_sqlite_scope.py::test_what_a_connection_bound_to_one_owner_confines[pooled]",
+   "tests/test_e7_sqlite_scope.py::test_what_a_connection_bound_to_one_owner_confines[reopened]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The recovery journal's draft verifier runs alone in a fresh interpreter, and opens no store.",
+  "nodes": [
+   "tests/test_recovery_journal_format.py::test_it_runs_by_itself_and_opens_nothing"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process of its own runs out of file descriptors, and opens no store.",
+  "nodes": [
+   "tests/test_failure_sides.py::test_a_host_out_of_descriptors_is_the_deployment_s_for_real"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The delay proxy runs in a separate Python process and opens no store.",
+  "nodes": [
+   "tests/test_delay_proxy.py::test_a_turn_held_back_is_never_early[process]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The load job's own server and client run as processes, on a store only the server opens.",
+  "nodes": [
+   "tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The registry runs the agent regression check in a child for each synthetic publication.",
+  "nodes": [
+   "tests/test_contract_history.py::test_the_publication_transition_is_only_the_registry_version"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The contracts of this tree are observed in a process of its own, on stores only it opens.",
+  "nodes": [
+   "tests/test_api_compatibility.py::test_this_tree_against_the_release_has_only_reviewed_differences",
+   "tests/test_contract_history.py::test_the_local_candidate_is_a_separate_producer"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A server with its own telemetry set up runs in a process of its own, on a store only it opens.",
+  "nodes": [
+   "tests/test_telemetry_canary.py::test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The release check runs a tool, here Python, as a command.",
+  "nodes": [
+   "tests/test_verify_release.py::test_a_tool_that_is_not_installed_fails_the_check_that_needs_it"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The benchmark worker builds and verifies both stores on the supplied layout. The test opens a copy.",
+  "nodes": [
+   "tests/test_e7_mixed.py::test_a_keyed_replay_needs_the_same_live_row_and_no_second_effect[extra_decision]",
+   "tests/test_e7_mixed.py::test_a_keyed_replay_needs_the_same_live_row_and_no_second_effect[missing_header]",
+   "tests/test_e7_mixed.py::test_a_keyed_replay_needs_the_same_live_row_and_no_second_effect[rewritten_key]",
+   "tests/test_e7_mixed.py::test_a_lift_needs_a_committed_change_even_if_the_route_returns_204",
+   "tests/test_e7_mixed.py::test_a_queue_read_needs_its_own_exact_durable_audit",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[decision-recommendation-appointment]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[hold-org-e7-00]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[live-status-unready]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[proof-proof-substitute5]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[queue-org-e7-01]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[queue-recommendation-different]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[registry-name-another site]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[retry-id-a-different-id]",
+   "tests/test_e7_mixed.py::test_a_success_status_and_the_right_write_cannot_excuse_a_substitute_reply[review-reporter-someone-else]",
+   "tests/test_e7_mixed.py::test_a_valid_receipt_for_the_same_owner_but_the_wrong_decision_fails",
+   "tests/test_e7_mixed.py::test_acknowledged_feedback_must_survive_reopen",
+   "tests/test_e7_mixed.py::test_an_unrelated_commit_between_dispatches_cannot_pay_for_a_missing_read",
+   "tests/test_e7_mixed.py::test_cannot_omit_or_double_count_an_offer",
+   "tests/test_e7_mixed.py::test_chain_tampering_fails_even_away_from_the_last_row[end-engine]",
+   "tests/test_e7_mixed.py::test_chain_tampering_fails_even_away_from_the_last_row[end-registry]",
+   "tests/test_e7_mixed.py::test_chain_tampering_fails_even_away_from_the_last_row[start-engine]",
+   "tests/test_e7_mixed.py::test_chain_tampering_fails_even_away_from_the_last_row[start-registry]",
+   "tests/test_e7_mixed.py::test_mounted_control_checks_the_real_mix_and_reopens_both_chains",
+   "tests/test_e7_mixed.py::test_never_use_a_different_target_or_an_incomplete_queue_witness",
+   "tests/test_e7_mixed.py::test_preflight_refuses_an_unavailable_receipt_without_sampling_the_clock",
+   "tests/test_e7_mixed.py::test_reject_invalid_and_substituted_offers_before_a_send",
+   "tests/test_e7_mixed.py::test_wrong_owner_with_a_real_decision_and_a_valid_commit_must_fail",
+   "tests/test_e7_soak_driver.py::test_a_checkpoint_not_signed_or_not_of_the_newest_head_is_a_failed_job[stale]",
+   "tests/test_e7_soak_driver.py::test_a_checkpoint_not_signed_or_not_of_the_newest_head_is_a_failed_job[unsigned]",
+   "tests/test_e7_soak_driver.py::test_a_decision_lost_after_its_answer_fails_the_report",
+   "tests/test_e7_soak_driver.py::test_a_development_run_keeps_the_mix_the_jobs_and_both_chains",
+   "tests/test_e7_soak_driver.py::test_a_planted_read_of_another_owners_queue_fails_the_report",
+   "tests/test_e7_soak_driver.py::test_a_reservation_nobody_ends_is_an_abandoned_lease",
+   "tests/test_e7_soak_driver.py::test_a_sample_at_rest_is_clean_and_carries_the_process_own_memory",
+   "tests/test_e7_soak_driver.py::test_a_sweep_that_takes_another_input_than_the_one_due_is_a_failed_job",
+   "tests/test_e7_soak_driver.py::test_a_sweep_whose_event_names_another_decision_is_a_failed_job",
+   "tests/test_e7_soak_driver.py::test_an_event_no_log_has_signed_yet_is_backlog_until_integration",
+   "tests/test_e7_soak_driver.py::test_descriptors_far_beyond_those_at_the_start_are_a_violation",
+   "tests/test_e7_soak_driver.py::test_files_or_a_disk_past_their_limit_are_violations[limits0-scratch]",
+   "tests/test_e7_soak_driver.py::test_files_or_a_disk_past_their_limit_are_violations[limits1-disk]",
+   "tests/test_e7_soak_driver.py::test_handles_on_the_database_beyond_what_the_pools_keep_are_leaks",
+   "tests/test_e7_soak_driver.py::test_the_command_measures_then_paces_and_prints_one_report",
+   "tests/test_e7_soak_driver.py::test_the_unpaced_control_gives_an_exact_rate_and_its_own_evidence"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The MCP command writes to the prepared database. The test reads its trail.",
+  "nodes": [
+   "tests/test_mcp.py::test_mendari_mcp_runs_as_a_command"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A worker exits during a request against the prepared store. The parent checks recovery.",
+  "nodes": [
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[pooler-metered]",
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[pooler-reserved]",
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[postgres-metered]",
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[postgres-reserved]",
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[sqlite-metered]",
+   "tests/test_retry_runner_exit.py::test_a_dead_decision_keeps_its_id_and_draw_keys[sqlite-reserved]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[pooler-effect]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[pooler-receipt]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[pooler-start]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[postgres-effect]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[postgres-receipt]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[postgres-start]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[sqlite-effect]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[sqlite-receipt]",
+   "tests/test_retry_runner_exit.py::test_the_runner_cannot_start_again_and_only_reports_known_work[sqlite-start]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A server receives a stop signal while writing to the prepared store. The parent reads its record.",
+  "nodes": [
+   "tests/test_stop.py::test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_the_one_in_flight"
+  ]
+ }
+]

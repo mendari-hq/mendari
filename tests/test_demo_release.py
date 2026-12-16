@@ -12,16 +12,17 @@ from typing import Any
 import pytest
 
 from mendari import __version__
-from tests.support.older import RELEASES, child_environment, install
+from tests.support.older import LATEST, child_environment, install
 
 
 @pytest.mark.older
 def test_every_synthetic_demo_decision_matches_the_released_wheel(tmp_path: Path) -> None:
     observer = Path(__file__).parent / "support/demo_cases.py"
-    previous = install(RELEASES["0.5.0"])
+    previous = install(LATEST)
 
-    def run(python: Path, version: str) -> dict[str, Any]:
-        home = tmp_path / version
+    def run(side: str, python: Path, version: str) -> dict[str, Any]:
+        # A tree no release has raised yet is at the release's own version: named by its side.
+        home = tmp_path / side
         home.mkdir()
         observed = subprocess.run(
             [str(python), "-I", "-B", str(observer)],
@@ -38,6 +39,6 @@ def test_every_synthetic_demo_decision_matches_the_released_wheel(tmp_path: Path
         assert report["automated"] == 326 and report["wrong"] == 9
         return report
 
-    earlier = run(previous.python, previous.version)
-    current = run(Path(sys.executable), __version__)
+    earlier = run("release", previous.python, previous.version)
+    current = run("tree", Path(sys.executable), __version__)
     assert earlier["cases"] == current["cases"]

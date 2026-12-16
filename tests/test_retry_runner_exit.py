@@ -7,7 +7,7 @@ advanced, after the live conflict. The peer's receipts are in another SQLite fil
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -56,9 +56,14 @@ def charged(store: AuditStore, provider: str) -> int:
 
 @pytest.mark.parametrize("stage", ["reserved", "metered"])
 def test_a_dead_decision_keeps_its_id_and_draw_keys(
-    target: str, peer: worker.Peer, stage: str, monkeypatch: pytest.MonkeyPatch
+    target: str,
+    peer: worker.Peer,
+    stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+    prepare_child_store: Callable[[str | Path], None],
 ) -> None:
     peer.prepare_agent()
+    prepare_child_store(target)
     worker.exit_at(stage, target, peer)
     with AuditStore(target) as store:
         (before,) = rows(store)
@@ -200,9 +205,14 @@ def receipts(store: AuditStore, decision: str, action: str, start: str) -> list[
 
 @pytest.mark.parametrize("stage", ["start", "effect", "receipt"])
 def test_the_runner_cannot_start_again_and_only_reports_known_work(
-    target: str, peer: worker.Peer, stage: str, monkeypatch: pytest.MonkeyPatch
+    target: str,
+    peer: worker.Peer,
+    stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+    prepare_child_store: Callable[[str | Path], None],
 ) -> None:
     peer.prepare_agent()
+    prepare_child_store(target)
     worker.exit_at(stage, target, peer)
     with AuditStore(target) as store:
         assert decided(store) == events_of(store, "action.started") == 1

@@ -21,7 +21,7 @@ from scripts import check_contracts, verify_release
 from scripts import check_provenance as check
 
 from tests import test_verify_release
-from tests.support.older import RELEASES
+from tests.support.older import LATEST
 
 WHEEL = (check.PROVENANCE / "wheel.json").read_bytes()
 TRUSTED = (check.PROVENANCE / "trusted_root.json").read_bytes()
@@ -77,11 +77,14 @@ def test_the_committed_provenance_proves_who_published_the_pinned_wheel(
     check.verify_wheel(WHEEL, TRUSTED, RELEASE)
     assert check.main(["--offline"]) == 0
     assert "published by release.yml at its tag" in capsys.readouterr().out
-    # The same wheel the older releases install, and the policy as it is written out.
-    pinned = RELEASES[RELEASE["version"]]
-    assert (pinned.wheel, pinned.sha256) == (RELEASE["wheel"], RELEASE["sha256"])
-    assert check.IDENTITY.format(version="0.5.0") == (
-        "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.5.0"
+    # The same wheel the `older` tests install, and the policy as it is written out.
+    assert (LATEST.version, LATEST.wheel, LATEST.sha256) == (
+        RELEASE["version"],
+        RELEASE["wheel"],
+        RELEASE["sha256"],
+    )
+    assert check.IDENTITY.format(version="0.5.1") == (
+        "https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.5.1"
     )
     assert check.ISSUER == "https://token.actions.githubusercontent.com"
 
@@ -91,9 +94,9 @@ def test_another_signer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     for other in (
         identity.replace("release.yml", "ci.yml"),
         identity.replace("refs/tags/v{version}", "refs/heads/main"),
-        identity.replace("refs/tags/v{version}", "refs/tags/v0.5.1"),
+        identity.replace("refs/tags/v{version}", "refs/tags/v0.5.9"),
         identity.replace("mendari-hq/mendari", "mendari-hq/mendari-fork"),
-        identity.format(version="0.5.0") + "\n",
+        identity.format(version="0.5.1") + "\n",
     ):
         monkeypatch.setattr(check, "IDENTITY", other)
         refused(SIGNER)
@@ -103,10 +106,10 @@ def test_another_signer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_another_release_is_refused() -> None:
-    refused(SIGNER, version="0.5.1")
+    refused(SIGNER, version="0.5.9")
     refused(SIGNER, commit="0" * 40)
     refused("the wheel's provenance is of another file", sha256="0" * 64)
-    refused("the wheel's provenance is of another file", wheel="mendari-0.5.0.tar.gz")
+    refused("the wheel's provenance is of another file", wheel="mendari-0.5.1.tar.gz")
 
 
 def test_a_changed_attestation_is_refused() -> None:
@@ -219,19 +222,19 @@ def test_the_committed_files_are_held_to_their_pins(
 def test_the_contract_evidence_admits_that_folder_and_no_other(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.mkdir()
-    for path in check_contracts.RELEASE.glob("*.json"):
+    for path in check.PROVENANCE.parent.glob("*.json"):
         (release / path.name).write_bytes(path.read_bytes())
-    check_contracts.release(release)
+    check_contracts.release(RELEASE["version"], release)
     (release / "provenance").mkdir()
-    check_contracts.release(release)
+    check_contracts.release(RELEASE["version"], release)
     (release / "other").mkdir()
     with pytest.raises(ValueError, match="unexpected contract file"):
-        check_contracts.release(release)
+        check_contracts.release(RELEASE["version"], release)
     (release / "other").rmdir()
     (release / "provenance").rmdir()
     (release / "provenance").write_bytes(b"{}")
     with pytest.raises(ValueError, match="unexpected contract file"):
-        check_contracts.release(release)
+        check_contracts.release(RELEASE["version"], release)
 
 
 def verifier(
@@ -242,11 +245,11 @@ def verifier(
     def fetch(url: str, headers: object) -> verify_release.Answer:
         asked.append(url)
         assert url == (
-            "https://pypi.org/integrity/mendari/0.5.0/mendari-0.5.0-py3-none-any.whl/provenance"
+            "https://pypi.org/integrity/mendari/0.5.1/mendari-0.5.1-py3-none-any.whl/provenance"
         )
         return answer
 
-    made = verify_release.Verifier(version="0.5.0", work=tmp_path, fetch=fetch)
+    made = verify_release.Verifier(version="0.5.1", work=tmp_path, fetch=fetch)
     made.manifest = lambda image, reference: (digest, {})  # type: ignore[method-assign]
     made.index = lambda image, reference: "index"  # type: ignore[method-assign]
     return made
@@ -359,3 +362,38 @@ def test_ci_runs_the_full_check_with_the_cosign_a_release_is_signed_with() -> No
     assert len(used) == 1 and all(
         (step["uses"], step["with"]) == (used[0]["uses"], used[0]["with"]) for step in signing
     )
+
+
+def test_the_upgrade_drill_binds_the_image_to_the_release_commit_and_digest(
+    world: test_verify_release.World,
+    tmp_path: Path,
+) -> None:
+    from tests import test_upgrade_rehearsal as drill
+
+    reader = drill.verifier(tmp_path)
+    digest = test_verify_release.INDEX
+    assert reader.expected_commit == RELEASE["commit"]
+    assert drill.verified_image(reader, digest) == f"{drill.ENGINE}:v{LATEST.version}@{digest}"
+    assert [argv[1] for argv, _ in world.commands] == ["verify", "verify-attestation"]
+    world.commands.clear()
+    for wrong in ("", "latest", "sha256:" + "0" * 64):
+        with pytest.raises(verify_release.Wrong, match="digest"):
+            drill.verified_image(reader, wrong)
+    assert not world.commands
+    world.commit = "0" * 40
+    with pytest.raises(verify_release.Wrong, match="does not name commit"):
+        drill.verified_image(reader, digest)
+
+
+def test_the_published_drill_rejects_a_local_build_or_the_same_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests import test_upgrade_rehearsal as drill
+
+    monkeypatch.setattr(drill, "__version__", LATEST.version)
+    with pytest.raises(verify_release.Wrong, match="newer"):
+        drill.published_candidate(tmp_path, test_verify_release.INDEX)
+    monkeypatch.setattr(drill, "__version__", "8.9.1")
+    with pytest.raises(verify_release.Wrong, match="checked-out tag"):
+        drill.published_candidate(tmp_path, test_verify_release.INDEX)

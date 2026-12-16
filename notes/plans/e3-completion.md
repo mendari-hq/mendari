@@ -2024,6 +2024,101 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   untracked `.claude/worktrees/`); the ratchet held. The bench's baseline is not rewritten:
   the machine was never under 2 for a run (3.2 to 19 through the afternoon).
 
+### End of the offered load (2026-12-16 UTC)
+
+The [failed install run](https://github.com/mendari-hq/mendari/actions/runs/49727452454/job/153185471493)
+on `75309b44` sent 268.2 decisions/s for 60 seconds. All 4,588 successes
+were recorded. Of 11,504 refusals with retry advice, 12 took over 100 ms.
+The limit allowed 11. Eleven late replies clustered around a 154.1 ms loop
+stall at 16.98 s. The slowest took 130.2 ms, including 129.4 ms before the
+application saw the request. The loop had 23.6 ms of CPU and 2 ms waiting
+for CPU across that tick, with no measured collector pause. Its cause is
+still open. The report now includes the whole process's CPU for the worst
+ticks. Other threads can use CPU concurrently. The figure alone cannot
+establish what blocked the event loop.
+
+One late refusal was in the last second. The final loop tick was late by
+78.9, 102.3 and 60.9 ms in three successive CI runs of the same service code.
+Each idle caller closed its socket as soon as it saw the end of the schedule
+while others still timed responses. The [regression tests](../../tests/test_load_job.py)
+reproduce this ordering. Client processes now keep idle sockets until all
+callers in that stream have read their final responses. Transport failures
+still close their own connections immediately. A failed drain fails the run.
+No arrival, latency, retry, connection or isolation threshold changed.
+
+A local comparison on a shared Mac at the same offer, using disposable
+Postgres 16.16, showed a 76.3 ms late tick at the end. Delaying the report
+request by 750 ms left a 53.8 ms late tick at the original boundary.
+Delaying only client teardown by 750 ms in a separate trial removed that
+late tick. The implementation waits on completion and adds no fixed delay.
+Two runs with that change each answered all 16,092 calls in the measured
+window. They returned 9,649 and 9,680 refusals respectively, with none late.
+Both verified the chain and all successful decisions. In each run the separate
+tenant p99 check still exceeded its 20% margin. These trials show a source of
+interference at the boundary. They cannot explain the mid-run stall or
+establish a service latency guarantee.
+
+### CPU placement in the install load job (2026-12-16 UTC)
+
+Two successive commits differed only in a canonical JSON property test.
+The [first run](https://github.com/mendari-hq/mendari/actions/runs/49730867410/job/153196633286)
+met the overload limits. The [next run](https://github.com/mendari-hq/mendari/actions/runs/49737920067/job/153219568721)
+served 50.2 decisions/s and missed both limits. Of 13,079 refusals, 89 took
+over 100 ms, 88 in the first second, 87 on new connections. At the slowest
+refusal the application saw the request after 180.4 of its 181.8 ms. All
+three clients kept up with the schedule. Queue p99 reached 530.4 ms. The
+audit chain verified and every successful decision was present.
+
+The [site installation](../../docs/guides/install-at-your-site.md#before-you-start)
+specifies a Linux machine with two CPUs. For `install`, CI assigns the engine,
+Postgres and PgBouncer to the same two logical CPUs and runs the synthetic
+agent and callers on the remaining CPUs. If the runner has only two they
+share those two. The job verifies the configured database masks, reads
+back the driver's affinity and checks the server's actual affinity at every
+sample. The JSON report and summary name the CPU ids. This controls placement
+only. It cannot guarantee a dedicated host or a minimum share of CPU time.
+
+Select `runner_cpus` on a manual run of the load workflow to repeat the
+original unpinned control. A pull request cannot select this option.
+The equivalent local control is
+`python -m tests.support.load_job --part overload --part orgs --shape install --baseline tests/baselines/bench_chain_ci.json`
+on the disposable test server with `MENDARI_TEST_LOAD_CPUS` unset and no
+container CPU restrictions. The two-process shapes keep their placement.
+There is no warm-connection exception, retry, rate reduction or change to
+the service's own concurrency, admission or logging. Keep this placement
+visible when comparing reports from different revisions.
+
+The local trials used Linux arm64, Python 3.12.15, PostgreSQL 16.16 and the
+same 268.2 requests/s for 60 seconds. Reversing the two pairs of CPUs put
+the server first on 0 and 1, then on 2 and 3. The processes reported their
+actual masks. Both trials verified every successful decision. These are
+individual development measurements on a shared Mac.
+
+| CPU arrangement | Decisions/s | Late refusals | Queue p99 (ms) |
+| --- | ---: | ---: | ---: |
+| All four available to the whole job | 120.2 | 0 | 118.1 |
+| Two for the site, two for the driver | 166.4 | 0 | 72.9 |
+| Same, pairs reversed | 163.2 | 0 | 84.3 |
+| Additional 0.75 CPU quota on engine and driver together, sharing two CPUs | 92.2 | 66 | 418.9 |
+| Same quota, separate CPU pairs | 85.3 | 11 | 308.3 |
+
+Both quota trials failed the refusal limit. The split trial had 10,974
+refusals, which allowed 10 late ones. CPU starvation remains a risk.
+The two unthrottled split tests also disagreed on cross-tenant isolation.
+The smaller caller's p99 was 23.54 ms alone and 21.75 ms beside the busy
+one in the first trial, then 23.67 ms alone and 34.47 ms beside it. Keep
+the 20% target open. Do not infer a production capacity or a causal
+explanation for every prior stall from this comparison.
+
+Two more trials used the workflow's placement code and the capacity
+baseline for each route. Direct Postgres served 9,988 requests and refused
+6,104 at 268.2 offered per second. PgBouncer served 9,950 and refused
+5,457 at 256.8 offered per second. Both met the refusal limit. Queue p99
+was 84.0 and 70.7 ms respectively. The chains verified with no missing
+decisions. In the organization trials the smaller caller's p99 rose from
+22.6 to 69.2 ms directly and from 24.8 to 77.0 ms through PgBouncer.
+Both missed the separate, report-only isolation target.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch

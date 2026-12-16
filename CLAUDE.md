@@ -12,9 +12,14 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, from PyPI (cached in
+# The latest published release alone (tests/support/older.py: 0.5.1), from PyPI (cached in
 # var/older-releases), against this tree, as CI's older-releases job (ADR-0028): with
-# MENDARI_TEST_DATABASE_URL, on Postgres too.
+# MENDARI_TEST_DATABASE_URL, on Postgres too. A new release replaces it there (the rule:
+# tests/test_older_releases_rule.py). It is at this tree's marks, so nothing is fenced now: four
+# scenarios of test_older_releases.py (the engine) and one of test_older_registry.py (the registry)
+# are skipped until that store's mark rises, and then run in place of the sharing ones. No other
+# test switches: test_older_digest.py, test_layout_releases.py, test_retry_predecessor.py and the
+# site's rehearsals are written for equal marks, and whoever raises one rewrites those that fail.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
@@ -44,6 +49,11 @@ export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:5643
 uv run pytest tests/test_round_trips.py   # a request's round trips and statements under the chain's lock, direct and pooled
 MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write that baseline from a run
 MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
+# The whole suite on another layout's catalog (tests/support/layout_hook.py; --revision 0 or 1): a
+# test whose store must start empty, older, damaged or exact, or that starts a Python process, is
+# named in tests/support/layout_cohorts.json, and any other store off the template fails the run.
+uv run python -m tests.support.layout_hook --revision 1 --out /tmp/queue.json   # prints FILE#SHA256
+MENDARI_TEST_LAYOUT=FILE#SHA256 uv run pytest -n 6
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 # Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in
@@ -87,9 +97,12 @@ uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules fr
 docker compose up --build                 # HAPI FHIR + engine + worker sandbox, on the demo agent
 # The one-machine install (deploy/site), run for real with Docker: builds the image, a few minutes.
 MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
-# The upgrade from the published 0.5.1 and 0.5.0, by digest, to this tree and back, and cut at each
-# durable step (about twenty minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
+# The upgrade from the published 0.5.1, by digest, to this tree and back, and cut at each
+# durable step (several minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
 MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
+# After publication, on the new release tag, before advancing the predecessor pin.
+# Use the engine index digest (sha256:...) recorded by verify-release. Requires cosign.
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/mendari-site /mnt/jobs.sh
 # The Hub (hub/, Next.js) against a seeded local registry, as CI's hub-site job: npm ci, lint, typecheck, build, test.
 # The log's second verifier (verifiers/log), as CI's log-verifiers job: npm ci, npm run typecheck, npm test, npm run test:browser.

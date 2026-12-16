@@ -131,8 +131,9 @@ booleans in place of integers fail.
 
 A replayable member names `mendari.policy-replay/1`, `mendari.policy/1`,
 the engine release, the agent's SHA-256 digest, manifest revision `0.4`,
-arithmetic profile and branch. The bridge recognizes 0.5.1 development
-vectors. A release upgrade must explicitly retain each supported revision.
+arithmetic profile and branch. The bridge recognizes development vectors
+from 0.5.1 and 0.5.2. Neither release persists replay inputs. A release
+upgrade must explicitly retain each supported revision.
 The omission variant has only `format`, `branch` equal to `unavailable`
 and `code`. The proposed surrounding `mendari.decision-record/2` envelope
 keeps the member under `policy_replay`. The reader checks the envelope's

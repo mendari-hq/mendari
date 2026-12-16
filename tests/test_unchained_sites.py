@@ -33,7 +33,7 @@ show it as well (the server's word that the second waits for a row or a name, no
 lock).
 
 0.4.0 and 0.4.1 ran beside the releases that moved these sites out of the lock: since
-`mendari-engine/5` neither opens a database this tree does (`tests/test_older_releases.py`)."""
+`mendari-engine/5` neither opens a database this tree does (`tests/test_migrate.py`)."""
 
 from __future__ import annotations
 

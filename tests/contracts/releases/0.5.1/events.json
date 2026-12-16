@@ -1,6 +1,19 @@
 {
   "engine": {
     "catalog_sha256": "5f3119567ce92c283511dc5b80864e1a279831010fd866ef57efead8346ed206",
+    "compatible": [
+      {
+        "document": "written_rounds.report",
+        "keys": [
+          "criteria.*.clinician_agreement.kappa.interval.reason",
+          "criteria.*.judge_agreement.kappa.interval.high",
+          "criteria.*.judge_agreement.kappa.interval.low",
+          "criteria.*.judge_agreement.pass_fail_kappa.interval.high",
+          "criteria.*.judge_agreement.pass_fail_kappa.interval.low"
+        ],
+        "reason": "The published 0.5.0 writer and reader already use these fields. A bootstrap interval gives low and high when estimable, or a reason when any draw is undefined. The existing grade calculation and report format are unchanged."
+      }
+    ],
     "kinds": {
       "access.handled": [
         "handled_by",
@@ -505,7 +518,7 @@
       ]
     },
     "mark": "mendari-engine/5",
-    "pin_sha256": "486690e27f0c9309fe68755da8f15325c2e1f2f1b7ab78d30e567d84aadb5cb6",
+    "pin_sha256": "9a9b2b07b10a4b6797b39faa3867977b3dc2853d6a578841ed43e438b00a54cc",
     "values": {
       "action.proposed": {
         "disposition": [
@@ -659,7 +672,7 @@
   },
   "publication": [
     {
-      "kind": "agent.published",
+      "kind": "agent.submitted",
       "payload": {
         "agent": "mendari-test/triage",
         "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
@@ -671,14 +684,25 @@
         "row": {
           "key": "mendari-test/triage@1.0.0",
           "kind": "versions",
-          "sha256": "cc1a05e6b9dd3b41980bc4c1626ce8b405c5e8c2e3cf1b9a97a16898c850ab95"
+          "sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1"
         },
         "version": "1.0.0"
       },
       "subject": "mendari-test/triage@1.0.0"
     },
     {
-      "kind": "agent.yanked",
+      "kind": "agent.published",
+      "payload": {
+        "agent": "mendari-test/triage",
+        "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+        "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+        "source_sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1",
+        "version": "1.0.0"
+      },
+      "subject": "mendari-test/triage@1.0.0"
+    },
+    {
+      "kind": "agent.recalled",
       "payload": {
         "agent": "mendari-test/triage",
         "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
@@ -696,10 +720,20 @@
         "version": "1.0.0"
       },
       "subject": "mendari-test/triage@1.0.0"
+    },
+    {
+      "kind": "agent.yanked",
+      "payload": {
+        "agent": "mendari-test/triage",
+        "cause": "yank",
+        "source_sha256": "0304f6bf163f264cbd5b472ddf53b74b76ca66d29aee26da233a4da09fde934d",
+        "version": "1.0.0"
+      },
+      "subject": "mendari-test/triage@1.0.0"
     }
   ],
   "registry": {
-    "catalog_sha256": "de93db950b65cfb4b06b658449618ea660d25aa261e51dc99df5e2220fad8cc4",
+    "catalog_sha256": "dc0bb4b6ddf905a0bd963d92d7dbd7027d9e71b4ceb87eebfdac384c4e995ee4",
     "kinds": {
       "agent.accepted": [
         "agent",
@@ -728,15 +762,23 @@
       "agent.published": [
         "agent",
         "archive_sha256",
+        "digest",
+        "source_sha256",
+        "version"
+      ],
+      "agent.recalled": [
+        "agent",
+        "archive_sha256",
         "by",
         "digest",
         "key_id",
-        "listed",
-        "org",
+        "reason",
         "row",
         "row.key",
         "row.kind",
         "row.sha256",
+        "severity",
+        "signer",
         "version"
       ],
       "agent.reviewed": [
@@ -753,19 +795,24 @@
         "row.sha256",
         "version"
       ],
-      "agent.yanked": [
+      "agent.submitted": [
         "agent",
         "archive_sha256",
         "by",
         "digest",
         "key_id",
-        "reason",
+        "listed",
+        "org",
         "row",
         "row.key",
         "row.kind",
         "row.sha256",
-        "severity",
-        "signer",
+        "version"
+      ],
+      "agent.yanked": [
+        "agent",
+        "cause",
+        "source_sha256",
         "version"
       ],
       "evaluation.published": [
@@ -864,7 +911,6 @@
         "row.sha256"
       ],
       "report.shared": [
-        "agent",
         "body_sha256",
         "by",
         "key_id",
@@ -875,6 +921,7 @@
         "row.kind",
         "row.sha256",
         "site",
+        "site_agent",
         "ticket",
         "version"
       ],
@@ -941,7 +988,6 @@
         "site"
       ],
       "site.ticket_issued": [
-        "agent",
         "digest",
         "key_id",
         "org",
@@ -950,6 +996,7 @@
         "row.kind",
         "row.sha256",
         "site",
+        "site_agent",
         "ticket",
         "version"
       ],
@@ -1006,15 +1053,21 @@
         "token_id"
       ]
     },
-    "mark": "mendari-registry/3",
-    "pin_sha256": "4277bd85bdc17d3faf86a2e034bb19f4b5f35df4e7f4e95dd389c336f10f067d",
+    "mark": "mendari-registry/4",
+    "pin_sha256": "bf5f356c3b36c51ca197b11d4627f4033e6e40f117348260d284b80164b812ba",
     "values": {
-      "agent.yanked": {
+      "agent.recalled": {
         "severity": [
           "critical",
           "high",
           "low",
           "medium"
+        ]
+      },
+      "agent.yanked": {
+        "cause": [
+          "delete",
+          "yank"
         ]
       },
       "hub_yanks.record": {

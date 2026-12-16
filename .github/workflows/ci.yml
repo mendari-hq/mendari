@@ -149,7 +149,7 @@ jobs:
       # Postgres as the `test` job starts it; PgBouncer passes any database name on to it, so
       # each test and each benchmark setting has a database of its own behind the pooler.
       - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
-        run: |
+        run: &postgres-with-pooler |
           docker network create mendari-bench
           docker run -d --rm --name mendari-pg --network mendari-bench \
             -p 127.0.0.1:5432:5432 \
@@ -177,7 +177,7 @@ jobs:
           exit 1
       # The whole suite runs under the ratchet below, its restore tests with pg_dump: as `test`.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
-        run: |
+        run: &postgres-client-tools |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
@@ -222,6 +222,106 @@ jobs:
         run: |
           docker logs --tail 80 mendari-pg || true
           docker logs --tail 80 mendari-pgbouncer || true
+
+  # Run the additional suites only for a release, a schema change or a change to the
+  # layout harness. The ordinary test and coverage jobs above keep their own checks.
+  layout-scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.changes.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- \
+              src/mendari/__init__.py src/mendari/core/db.py src/mendari/core/preflight.py \
+              'src/mendari/core/layout*' tests/pins scripts/check_layout_suite.py \
+              scripts/previous_suite.py tests/support/previous_suite.py \
+              tests/support/layout_hook.py tests/support/layout_cohorts.json \
+              tests/support/e6_fixture_inventory.py tests/support/queue_layout.py \
+              tests/test_layout_suite.py tests/test_layout_hook.py; then
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+          else
+            code=$?
+            if [ "$code" != 1 ]; then exit "$code"; fi
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  layout-run:
+    needs: layout-scope
+    if: needs.layout-scope.outputs.required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, postgres]
+        mode: [ordinary, "0", "1"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Start the same disposable Postgres and PgBouncer as round-trips
+        if: matrix.backend == 'postgres'
+        run: *postgres-with-pooler
+      - name: Install the matching Postgres client tools
+        if: matrix.backend == 'postgres'
+        run: *postgres-client-tools
+      - run: uv sync --locked
+      - name: Check the full collection, outcomes and worker exits
+        env:
+          BACKEND: ${{ matrix.backend }}
+          MODE: ${{ matrix.mode }}
+          MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
+          MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
+        run: |
+          timeout --signal=ABRT --kill-after=1m 90m uv run --frozen python scripts/check_layout_suite.py run \
+            --backend "$BACKEND" --mode "$MODE" --out "$RUNNER_TEMP/$BACKEND-$MODE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: layout-report-${{ matrix.backend }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/${{ matrix.backend }}-${{ matrix.mode }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  layout-compare:
+    needs: [layout-scope, layout-run]
+    if: always() && github.event_name == 'pull_request' && needs.layout-scope.outputs.required != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require a successful inventory and every requested run
+        env:
+          SCOPE: ${{ needs.layout-scope.result }}
+          RUNS: ${{ needs.layout-run.result }}
+        run: test "$SCOPE" = success && test "$RUNS" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: layout-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/layout-reports
+      - name: Match every test, skip reason and declared exception across layouts
+        run: uv run --frozen python scripts/check_layout_suite.py compare "$RUNNER_TEMP/layout-reports"
 
   retries:
     # The retry contract under load (ADR-0037, phase 4; tests/support/retries_job.py): two
@@ -1340,16 +1440,15 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, installed
-    # from PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as
-    # of its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
-    # older engine mark refuses the migrated database. Neither a running writer nor a
-    # restarting one can commit to it. Release 0.5.0 shares the engine mark /5 and
-    # exercises a rolling upgrade in both directions. The registry moves to /4.
-    # Its migration preserves the old chain and fences old writers. A 0.5.0 pull
-    # still works after opening and rotating the registry log. The old site nonce
-    # overlap and the 0.3.1 digest trial still run against the compatible layouts.
-    # Each run resolves the published release pins again.
+    # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
+    # tests/support/older.py pins, 0.5.1 now), installed from PyPI (its wheel checked by that
+    # sha256, its dependencies as of its upload, wheels only), against this tree on one database,
+    # SQLite and Postgres. It is at this tree's marks (engine /5, registry /4), so both write in
+    # turn, upgrade and come back with no migration, and neither is fenced. The fence scenarios
+    # alone (four in test_older_releases.py, one in test_older_registry.py) are skipped until this
+    # tree raises that store's mark, and then run in place of the sharing ones; the job's other
+    # tests are written for equal marks, and a raise rewrites those that fail. A new release takes
+    # this one's place.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -1373,7 +1472,7 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
-      # A trial beside 0.5.0 backs its database up and restores it, as the runbook says.
+      # A trial beside the release backs its database up and restores it, as the runbook says.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
@@ -1390,7 +1489,7 @@ jobs:
           cosign-release: "v3.1.6"  # the cosign release.yml signs with
       - name: The predecessor's wheel and image were published by release.yml at the release's tag
         run: uv run --frozen python scripts/check_provenance.py --attempts 7 --wait 10
-      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
+      - name: The latest published release against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto
 
   postgres-hosted:
@@ -1398,7 +1497,7 @@ jobs:
     # and the jobs above test on. A store's catalog differs by major version: PostgreSQL 18
     # records each NOT NULL column as a constraint, and 0.5.1's layout check refused every start
     # there and nowhere CI ran. So the layout, migration, restore and Postgres backend tests, and the
-    # released versions against this tree, run here on the hosted deployment's major version,
+    # latest published release against this tree, run here on the hosted deployment's major version,
     # held to tests/baselines/postgres.json's `hosted` record (MENDARI_TEST_POSTGRES=hosted).
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1454,7 +1553,7 @@ jobs:
           tests/test_registry_migration.py tests/test_registry_upgrade_check.py
           tests/test_schema_baseline.py tests/test_writer_fence.py tests/test_backend_services.py
           tests/test_audit_store_rows.py tests/test_state_machine_postgres.py tests/test_restore.py
-      - name: The released versions against this tree, on SQLite and PostgreSQL 18
+      - name: The latest published release against this tree, on SQLite and PostgreSQL 18
         run: uv run pytest -m older -n auto
       - name: Postgres container logs on failure
         if: failure()
