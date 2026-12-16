@@ -327,6 +327,11 @@
       "fields": ["written_assignments.id", "written_assignments.user_id"],
       "scope": "A scheduled purge removed the encrypted draft. Both assignment ids and their grader links survived. The queue and round counts showed no open work. Reopening and closing refused new grades by either id"
     },
+    "expired_upload": {
+      "status": "covered",
+      "fields": ["store_uploads.id", "store_uploads.org", "store_uploads.created_by", "store_uploads.size", "store_uploads.sha256", "store_uploads.created_at", "store_upload_parts.upload_id", "store_upload_parts.n", "store_upload_parts.data"],
+      "scope": "Scheduled and command retention removed expired uploads and all their parts on a quiet store, including successive batches in different organizations. A live sibling and an owned upload survived. The latter was removed after release. Expiry uses the database clock"
+    },
     "rejected_upload": {
       "status": "covered",
       "fields": ["store_uploads.id", "store_uploads.sha256", "store_uploads.size", "store_upload_parts.upload_id", "store_upload_parts.n", "store_upload_parts.data"],
@@ -2930,10 +2935,10 @@
       "readers": "Uploader and completion worker",
       "lifetime": "upload",
       "copies": ["store_files.data", "store_datasets.data", "@worker", "@scratch"],
-      "unknowns": "Two-part archive and dataset trials include an explicit schema refusal. Incomplete upload expiry, interruptions and other refusals remain open",
+      "unknowns": "Cleanup covers expired and consumed parts and a terminal refusal. Historical backups, physical media and copies already published remain separate",
       "columns": {
-        "upload_id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
-        "n": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
+        "upload_id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload", "expired_upload"]},
+        "n": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload", "expired_upload"]},
         "data": {
           "sql": "BLOB",
           "check": "content",
@@ -2944,7 +2949,7 @@
             "archive": "May split compressed archive entries across parts",
             "dataset": "May split JSON Lines and encoded characters across parts"
           },
-          "proofs": ["staging", "rejected_upload"]
+          "proofs": ["staging", "rejected_upload", "expired_upload"]
         }
       }
     },
@@ -2957,12 +2962,12 @@
       "readers": "Uploader and completion worker",
       "lifetime": "upload",
       "copies": ["store_upload_parts.upload_id", "idempotency_keys.ids", "@api", "@worker"],
-      "unknowns": "A terminal reservation retained the upload id. Retry expiry, historical uploads and interrupted requests remain unmeasured",
+      "unknowns": "A terminal reservation retained the upload id. Retry expiry, historical upload formats and stale restores remain separate",
       "columns": {
         "id": {
           "sql": "TEXT",
           "check": "scalar",
-          "proofs": ["rejected_upload"],
+          "proofs": ["rejected_upload", "expired_upload"],
           "copies": ["store_upload_parts.upload_id", "idempotency_keys.principal", "idempotency_keys.ids", "@api", "@worker"],
           "references": {
             "store_upload_parts.upload_id": "Parent id on each indexed part",
@@ -2970,11 +2975,11 @@
             "idempotency_keys.ids": "A keyed begin or part request can retain the upload id in the caller receipt"
           }
         },
-        "org": {"sql": "TEXT", "check": "identity"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
-        "size": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
-        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
-        "created_at": {"sql": "TEXT", "check": "scalar"}
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["expired_upload"]},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["expired_upload"]},
+        "size": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload", "expired_upload"]},
+        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload", "expired_upload"]},
+        "created_at": {"sql": "TEXT", "check": "scalar", "proofs": ["expired_upload"]}
       }
     },
     "store_usage": {

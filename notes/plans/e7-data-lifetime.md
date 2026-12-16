@@ -151,8 +151,8 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**38 named observations reach 112 distinct fields in 35 tables.** The
-remaining 480 fields have inventory rules and no direct lifetime observation
+**39 named observations reach 115 distinct fields in 35 tables.** The
+remaining 477 fields have inventory rules and no direct lifetime observation
 here. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
 field. Repeated reads, multiple markers, negative controls and different
@@ -160,15 +160,15 @@ storage modes do not multiply the operation count.
 
 | Disposition | Original observations | Current observations | Original links | Current links | Original distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 6 | 13 | 16 | 35 | 12 | 27 |
+| Covered | 6 | 14 | 16 | 44 | 12 | 30 |
 | Retained | 6 | 24 | 12 | 118 | 11 | 96 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 13 | 38 | 29 | 154 | 21 | 112 |
+| Total, fields counted once | 13 | 39 | 29 | 163 | 21 | 115 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 16 fields have covered observations alone, 85 have
+In the current union 19 fields have covered observations alone, 85 have
 retained observations alone, ten have both and `decisions.record` has all
 three. The ten are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
 `memberships.pending_email`, the token's digest, client, scope and expiry in
@@ -179,12 +179,12 @@ by cleanup, such as the registry deletion reason.
 | Field check | Catalog | Original reach | Current reach | No direct witness |
 | --- | ---: | ---: | ---: | ---: |
 | Inspect content | 91 | 14 | 39 | 52 |
-| Restrict identity | 126 | 2 | 22 | 104 |
-| Check scalars | 292 | 3 | 43 | 249 |
+| Restrict identity | 126 | 2 | 24 | 102 |
+| Check scalars | 292 | 3 | 44 | 248 |
 | Check numbers | 83 | 2 | 8 | 75 |
 
 Original reach was 14 engine-only fields, four registry-only and three
-shared across 15 tables. Current reach is 99 engine-only, ten registry-only
+shared across 15 tables. Current reach is 102 engine-only, ten registry-only
 and the same three shared fields. The first 26 observation definitions
 and the path and writer pins are unchanged.
 
@@ -234,6 +234,7 @@ reopening the store. Inspections run through a separate read-only connection.
 
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
+| expired_upload | covered | Scheduled and command retention removed the expired parent, its organization, creator, timestamp, size and digest, and the indexed part bytes without a new upload. A sibling stayed readable and an active lease deferred removal until release. |
 | rejected_upload | covered | A schema refusal was recorded before cleanup. Its two indexed parts, parent id, size and digest were still present then. Explicit finish or the next upload's opening sweep removed those rows. A sibling stayed readable. The committed refusal still named the upload. |
 | uploaded_cases | retained | The parts arrived in reverse order and split a UTF-8 character. After finish, both dataset readers recovered the two cases, including a base64 attachment in the attributes and a Unicode line separator. The clear check report named both duplicate-input cases, the dataset and digest in both off and encrypt. The internal consumption principal retained the upload id. |
 | subgroup | retained | The encrypted two-case upload declared a value for the fixture's channel subgroup. After the evaluated version was withdrawn and its files purged, the first 64 characters remained in the report and ledger together with the misclassified case hash. The suffix, original case id and message appeared only in the dataset. The job still linked the version digest, dataset, header and report. |
@@ -402,9 +403,12 @@ or establish complete lineage. The proposal witness covers acceptance before
 source erasure. The action witness exercises a caller's proposal. Neither
 establishes behavior for every producer, event variant or historical body.
 The upload trials call the library's real lease, admission, refusal and
-cleanup methods. These trials exclude upload retries over HTTP, 24-hour
-expiry, interrupted leases, independent source-to-grade links and partial
-evaluation slices. A separate two-connection grading test checks the event
+cleanup methods. The expiry test backdates real uploads against the database clock.
+It checks both scheduled and manual cleanup. A [retry test](../../tests/test_outstanding.py)
+replays a completed dataset request after both parent and parts have gone.
+[Separate transaction tests](../../tests/test_unchained_sites.py) check rollback before
+commit and skipping a locked parent. Independent source-to-grade links and partial
+evaluation slices still need coverage. A separate two-connection grading test checks the event
 order during purge. A [route test](../../tests/test_written_routes.py)
 checks a retry of an already committed grade and refuses a new grade. The local registry used a
 synthetic publisher key, with its regression worker disabled.
@@ -416,6 +420,7 @@ and cross-process behavior are unverified. A restore is witnessed only as
 bringing an erased item back: nothing replays the erasure. Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
-evidence. The fields retained above are findings for a retention decision. No
-cleanup was added. No pooler, scale, release or deployment claim follows.
+evidence. The fields retained above still need a retention decision. A logical upload
+sweep establishes nothing about earlier backups or physical media. No scale,
+release or deployment claim follows.
 Rows 10, 11 and 14 of the engineering standard remain open.

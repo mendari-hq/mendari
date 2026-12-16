@@ -153,19 +153,27 @@ wait_for_engine() {
 }
 
 retention() {
-    # Two parts: the kept inputs and notes, then the store's unnamed files, which fail apart
-    # (the engine answers "store_files":"failed" when only the second did).
+    # The kept inputs and notes commit first. The file and upload sweeps fail independently.
     if ! body=$(call GET /api/internal/retention); then
         problem "retention: kept inputs past their retention were not deleted"
         return
     fi
     case $body in
-    *'"store_files":"failed"'*)
+    *'"store_files":"failed"'*|*'"store_uploads":"failed"'*)
         say "retention: kept inputs and notes past their retention were deleted"
-        problem "retention: the agent store's unnamed files were not deleted (the next run tries again)"
         ;;
     *)
         say "retention: kept inputs and notes past their retention, and unnamed store files, were deleted"
+        ;;
+    esac
+    case $body in
+    *'"store_files":"failed"'*)
+        problem "retention: the agent store's unnamed files were not deleted (the next run tries again)"
+        ;;
+    esac
+    case $body in
+    *'"store_uploads":"failed"'*)
+        problem "retention: temporary upload cleanup failed (the next run tries again)"
         ;;
     esac
 }

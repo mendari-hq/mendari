@@ -601,6 +601,16 @@ not exist and nothing is purged, checked or signed; `/api/health`
 shows `retention_days`, `retention_scheduled` and `last_purge` (the last summary, with when) to
 those who may read.
 
+The retention command and the scheduled route also clear temporary multipart
+uploads after consumption or expiry, including when no one starts another upload.
+Their 24-hour lifetime uses the database clock and is independent of `--days`.
+A live lease or row lock can defer cleanup to a later sweep. Each batch removes
+the parent and its parts together and leaves the retry receipts alone.
+The scheduled response includes `store_uploads` when a batch removed uploads
+or the cleanup failed. A failure is recorded as `partial`. The already committed
+input and note purge stands. Check the next scheduled run or rerun the command
+with the same retention period.
+
 **Erasing one decision's input.** On request, or for a case recorded by mistake:
 
 ```bash

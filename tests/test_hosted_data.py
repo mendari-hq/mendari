@@ -844,6 +844,54 @@ def test_a_scheduled_purge_whose_store_files_fail_keeps_its_purge_and_says_so(
     assert store.verify()["ok"] is True
 
 
+def test_manual_retention_reports_a_failed_upload_sweep_without_its_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    encrypt_mode(monkeypatch)
+    target = str(tmp_path / "quiet.db")
+    with AuditStore(target, phi=policy("encrypt")):
+        pass
+
+    def busy(self: AgentStore) -> int:
+        raise StoreBusy("row", SECRET)
+
+    monkeypatch.setattr(AgentStore, "purge_uploads", busy)
+    assert main(["phi", "purge", "--db", target]) == 1
+    said = capsys.readouterr()
+    assert "temporary upload cleanup failed" in said.err
+    assert "Nothing was changed" not in said.err
+    assert SECRET not in said.out + said.err
+    with AuditStore(target, phi=policy("encrypt")) as store:
+        assert store.last_purge() and store.verify()["ok"]
+
+
+@pytest.mark.parametrize("files_failed", [False, True])
+def test_upload_cleanup_failure_preserves_the_completed_retention_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files_failed: bool,
+) -> None:
+    client = cron_client(tmp_path, monkeypatch)
+
+    def busy(self: AgentStore, **_: Any) -> int:
+        raise StoreBusy("row")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentStore, "purge_uploads", busy)
+        if files_failed:
+            patch.setattr(AgentStore, "purge", busy)
+        response = client.get(
+            "/api/internal/retention", headers={"authorization": f"Bearer {CRON}"}
+        )
+    assert response.status_code == 200 and response.json()["store_uploads"] == "failed"
+    assert response.json()["store_files"] == ("failed" if files_failed else 0)
+    with AuditStore(tmp_path / "a.db", phi=policy("encrypt")) as store:
+        run = store.runs()["retention"]
+        assert run["outcome"] == "partial"
+        assert run["detail"] == ("store_files:store_uploads" if files_failed else "store_uploads")
+        assert store.last_purge() and store.verify()["ok"]
+
+
 def test_without_a_cron_secret_there_is_no_scheduled_purge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

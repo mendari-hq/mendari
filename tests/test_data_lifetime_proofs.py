@@ -716,6 +716,17 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "written_assignments.id",
             "written_assignments.user_id",
         },
+        uploads.test_covered_expired_upload.__name__: {
+            "store_uploads.id",
+            "store_uploads.org",
+            "store_uploads.created_by",
+            "store_uploads.size",
+            "store_uploads.sha256",
+            "store_uploads.created_at",
+            "store_upload_parts.upload_id",
+            "store_upload_parts.n",
+            "store_upload_parts.data",
+        },
         uploads.test_covered_rejected_upload.__name__: {
             "store_uploads.id",
             "store_uploads.sha256",

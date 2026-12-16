@@ -251,32 +251,32 @@ def test_evidence_counts_distinguish_observations_links_and_distinct_fields() ->
     data = lifetime.read()
     rules = lifetime.checked(data)
     observed = {key: rule for key, rule in rules.items() if rule.evidence}
-    assert (len(observed), len(rules) - len(observed)) == (112, 480)
+    assert (len(observed), len(rules) - len(observed)) == (115, 477)
     assert len({table for table, _ in observed}) == 35
     assert Counter(r.check for r in observed.values()) == {
         "content": 39,
-        "identity": 22,
-        "scalar": 43,
+        "identity": 24,
+        "scalar": 44,
         "number": 8,
     }
     assert Counter(tuple(r.stores) for r in observed.values()) == {
-        ("engine",): 99,
+        ("engine",): 102,
         ("registry",): 10,
         ("engine", "registry"): 3,
     }
     # A field can have several observations under one status and several statuses.
     assert Counter(o["status"] for o in data["observations"].values()) == {
-        "covered": 13,
+        "covered": 14,
         "retained": 24,
         "unsupported": 1,
     }
     assert Counter(o.status for r in observed.values() for o in r.evidence) == {
-        "covered": 35,
+        "covered": 44,
         "retained": 118,
         "unsupported": 1,
     }
     assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
-        ("covered",): 16,
+        ("covered",): 19,
         ("retained",): 85,
         ("covered", "retained"): 10,
         ("covered", "retained", "unsupported"): 1,
