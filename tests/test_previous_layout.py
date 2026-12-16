@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
-from scripts import check_contracts, check_provenance
+from scripts import check_contracts, check_layout_suite, check_provenance
 from scripts import check_previous_layout as qualification
 from scripts import previous_suite as collector
 
@@ -51,6 +52,57 @@ def test_the_signed_return_is_bound_to_the_release_and_current_writer_marks() ->
         for name in ("audit_events", "hub_events"):
             before, during, after = (step[name] for step in run["events"])
             assert 0 < before < during < after
+
+
+def test_release_controls_distinguish_a_new_catalog_from_a_broken_expansion() -> None:
+    release = collector.release()
+    folder = qualification.ROOT / "notes/plans/e6-trials" / f"released-{release['version']}"
+    controls = check_contracts.read(folder / "published-controls.json")
+    assert controls["format"] == "mendari.published-controls/1" and controls["release"] == release
+    cases = controls["cases"]
+    assert len(cases) == 6
+    digests = set()
+    for mode in ("queue", "nullable", "required"):
+        sqlite = cases[f"sqlite-{mode}"]
+        assert sqlite == cases[f"postgres-{mode}"]
+        assert collector.SHA256.fullmatch(sqlite["template_sha256"])
+        digests.add(sqlite["template_sha256"])
+        assert sqlite["registry"] == "passed"
+        assert sqlite["engine"] == ("passed" if mode == "queue" else "failed")
+        assert sqlite["mismatch"] is (mode != "queue")
+        assert sqlite["returncode"] == int(mode != "queue")
+    assert len(digests) == 3
+
+
+def test_supplemental_command_results_cannot_stand_in_for_the_full_release_suite() -> None:
+    release = collector.release()
+    folder = qualification.ROOT / "notes/plans/e6-trials" / f"released-{release['version']}"
+    required = set(check_layout_suite.SHARED_COMMANDS) | set(check_layout_suite.MOUNTED_COMMANDS)
+    for revision in (0, 1):
+        trial = check_contracts.read(folder / f"commands-layout-{revision}.json")
+        assert trial["whole"] is False and trial["problems"] == []
+        assert trial["nodes"].keys() == required
+        for fixture in trial["fixtures"].values():
+            assert not fixture["children"] and not fixture["opens"] and not fixture["catalogs"]
+        assert trial["assignments"] == dict.fromkeys(required, "subprocess")
+        assert trial["cohorts"] == {"subprocess": len(required)}
+        template = trial["template"]
+        assert template["stores"]["engine-sqlite"]["layout"] == ("1" if revision else None)
+        assert template["stores"]["registry-sqlite"]["layout"] is None
+        counts: Counter[str] = Counter()
+        opens: Counter[str] = Counter()
+        for row in trial["nodes"].values():
+            collector._check_readings(row)
+            counts.update(row["catalogs"])
+            opens.update(row["opens"])
+        assert trial["opens"] == dict(opens)
+        assert trial["prepared"] == sum(row["prepared"] for row in trial["nodes"].values())
+        collector._catalogs(trial["catalogs"], template, counts)
+        check_layout_suite.check_command_stores(trial)
+        check_layout_suite.check_mounted_workers(trial)
+        result = qualification.observations(trial)
+        assert result["child_reports"] == 8 and result["children_without_reports"] == 5
+        assert set(result["nodes_without_child_reports"]) == set(check_layout_suite.SHARED_COMMANDS)
 
 
 def test_checker_requires_the_exact_installed_queue_and_the_unchanged_registry() -> None:

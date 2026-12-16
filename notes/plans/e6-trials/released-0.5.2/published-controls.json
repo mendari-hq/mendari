@@ -1,0 +1,60 @@
+{
+  "cases": {
+    "postgres-nullable": {
+      "engine": "failed",
+      "mismatch": true,
+      "registry": "passed",
+      "returncode": 1,
+      "template_sha256": "4f8fab7ebfca27c81462f28e9a51c256f99c4a028f0dbf04c3e43661736f49b2"
+    },
+    "postgres-queue": {
+      "engine": "passed",
+      "mismatch": false,
+      "registry": "passed",
+      "returncode": 0,
+      "template_sha256": "70f56766a82eaa2816ba389d4255fb427e658456b4e093e328d77ddded60b12b"
+    },
+    "postgres-required": {
+      "engine": "failed",
+      "mismatch": true,
+      "registry": "passed",
+      "returncode": 1,
+      "template_sha256": "ff88c906a8a785009d0bc2e64c57f514a360f357858df6566e7657a13f27f6eb"
+    },
+    "sqlite-nullable": {
+      "engine": "failed",
+      "mismatch": true,
+      "registry": "passed",
+      "returncode": 1,
+      "template_sha256": "4f8fab7ebfca27c81462f28e9a51c256f99c4a028f0dbf04c3e43661736f49b2"
+    },
+    "sqlite-queue": {
+      "engine": "passed",
+      "mismatch": false,
+      "registry": "passed",
+      "returncode": 0,
+      "template_sha256": "70f56766a82eaa2816ba389d4255fb427e658456b4e093e328d77ddded60b12b"
+    },
+    "sqlite-required": {
+      "engine": "failed",
+      "mismatch": true,
+      "registry": "passed",
+      "returncode": 1,
+      "template_sha256": "ff88c906a8a785009d0bc2e64c57f514a360f357858df6566e7657a13f27f6eb"
+    }
+  },
+  "format": "mendari.published-controls/1",
+  "release": {
+    "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+    "layout_hook": true,
+    "lock_sha256": "6490875701f223729e5971e5e8b7f1e7ab157ae5cd831323cee08a5edaf9e97f",
+    "tag": "v0.5.2",
+    "tag_object": "e19864f1911423d20cd0bdadbf6e167759bb60d0",
+    "tree": "5045bac90bf902a204143736e832910832ecd60a",
+    "version": "0.5.2",
+    "writers": {
+      "engine": "mendari-engine/5",
+      "registry": "mendari-registry/4"
+    }
+  }
+}

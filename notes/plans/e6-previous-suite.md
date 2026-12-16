@@ -231,6 +231,35 @@ This verifies collection and template recognition. A future expansion must
 still run the tagged tests twice on their own stores and twice under the
 proposed template for each backend, then compare the observed results.
 
+### Published controls and supplemental command checks
+
+The [published controls](e6-trials/released-0.5.2/published-controls.json)
+ran a decision and a registry publication on each backend. With the proposed
+indexes, both passed. With either an undeclared nullable column or an
+undeclared required column, the engine refused the catalog and pytest
+exited 1. The registry still passed. This exercises the shipped reader's
+refusal. The [separate insert control](../../tests/test_layout_hook.py)
+also tests a reader that accepts an unknown column.
+
+Six additional cases ran in a disposable checkout of `78deca90` with
+its source and dependencies unchanged. The candidate supplied the five
+test files for the commands and workers in `scripts/check_layout_suite.py`,
+the checker, `tests/support/bench_mounted.py` and
+`tests/support/load_stalls.py`. The first ordinary trial used the tagged
+stall observer and missed the injected pause in the server. Five cases
+passed and the stall check failed. Adding the observer from
+[#509](https://github.com/mendari-hq/mendari/pull/509) made that pause
+visible. All six then passed on ordinary fixtures, [layout zero](e6-trials/released-0.5.2/commands-layout-0.json)
+and [layout one](e6-trials/released-0.5.2/commands-layout-1.json).
+
+In each layout run, the observer counted 16 preparations, 28 engine opens
+and 14 registry opens. Eight of 13 launches returned their own catalog
+evidence. Four commands account for the other five launches. For those
+commands the parent prepared and reopened the same file, and no child
+report is credited. [The evidence test](../../tests/test_previous_layout.py)
+requires both reports to remain marked as subsets. These cases cannot
+change the results or child counts of the original tagged suite.
+
 ### Signed image and two-store return
 
 On 16 December 2026 the [signed release](https://github.com/mendari-hq/mendari/actions/runs/49776946310)
