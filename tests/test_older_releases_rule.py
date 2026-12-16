@@ -15,8 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 
 import mendari
 from mendari.core.audit import ENGINE_SCHEMA
@@ -98,6 +100,26 @@ def test_the_job_runs_the_latest_published_release_and_no_other() -> None:
     wrong = wrong_releases(mendari.__version__, released(), list(RELEASES), unreleased=unreleased)
     assert wrong is None, wrong
     assert {LATEST.version: LATEST} == RELEASES
+
+
+@pytest.mark.parametrize("name", ["older-releases", "postgres-hosted"])
+def test_the_release_job_exercises_the_transaction_pooler(name: str) -> None:
+    """A missing pooler URL would silently skip the release's pooled retry trials."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_bytes())["jobs"]
+    job = jobs[name]
+    direct = urlsplit(job["env"]["MENDARI_TEST_DATABASE_URL"])
+    pool = urlsplit(job["env"].get("MENDARI_TEST_POOLER_URL", ""))
+    assert pool.hostname == "127.0.0.1" and pool.port != direct.port
+    assert pool.path == direct.path == "/mendari_test"
+    steps = job["steps"]
+    (suite,) = [i for i, step in enumerate(steps) if "pytest -m older" in step.get("run", "")]
+    (start,) = [step for step in steps[:suite] if "edoburu/pgbouncer:" in step.get("run", "")]
+    script = start["run"]
+    assert f"127.0.0.1:{pool.port}:5432" in script and "POOL_MODE=transaction" in script
+    assert "MENDARI_TEST_POOLER_URL" in script and "SELECT 1" in script
+    assert not start.get("continue-on-error") and not start.get("if")
+    image = re.search(r"edoburu/pgbouncer:[^\s]+@sha256:[0-9a-f]{64}", script)
+    assert image and any(image[0] in step.get("run", "") for step in jobs["round-trips"]["steps"])
 
 
 def test_a_release_added_beside_the_latest_is_refused() -> None:
