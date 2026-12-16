@@ -89,10 +89,20 @@ not read.
 Before a row reaches the reader, the scan recomputes every chain link from the
 start to the end and the SHA-256 of the stored bytes. The bytes must match
 `record_sha256` in the decision's creation event, and the event must come
-before any break in the chain. Only then does the reader check the record,
-with `authenticated: true`. Otherwise the row is `invalid`, with `evidence`
-naming the failed check: `chain`, `digest`, `missing`, `organization` or
-`size`. `authenticated` is relative to the pinned end. To anchor it
+before any break in the chain. For a replayable record, the scan also checks
+the decision and agent identifiers, original result columns, workflow links
+and shadow state. It compares held outputs and the answer's original proposals
+in order with their events up to the pinned end. The initial review state
+comes from the decision's outcome. Later requests, reviews and receipts cannot
+substitute for creation events.
+
+Each referenced note must still belong to the decision, event kind and
+organization. The scan checks the reference and ownership without opening
+the note or verifying its content. These links survive erasure. A detached
+member by itself cannot satisfy the database check. Missing or inconsistent
+source evidence makes the row `invalid` with `evidence` set to `source`.
+Other failure codes are `chain`, `digest`, `missing`, `organization` and `size`.
+`authenticated` is relative to the pinned end. To anchor it
 independently, give `--end` the head of a signed checkpoint verified with
 `mendari audit verify --against`.
 

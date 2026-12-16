@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Project a checked decision into an immutable detached replay member (ADR-0040).
 
-For the offline corpus and synthetic write trials. No database access, writer switch or
+For a live attempt or the offline corpus. No database access, writer switch or
 reconstruction from a stored /5 record. The projection is restricted metadata even though
 it omits names and text. Only the original policy operands and the final attempt's checked
 proposals and stops suffice. Observations come from that attempt, never from replay.evaluate.
@@ -10,8 +10,7 @@ proposals and stops suffice. Observations come from that attempt, never from rep
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from mendari import __version__
 from mendari.core import replay_arithmetic as math64
@@ -22,23 +21,10 @@ from mendari.core.agent import Agent
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
 from mendari.core.policy import PolicyInputs, PolicyResult, action_stops, check_of
-from mendari.core.policy_view import PolicyView
+from mendari.core.policy_view import CheckedView, PolicyView, Proposal
+from mendari.core.replay_basis import Basis as Basis
 from mendari.core.spec import AgentManifest, Outcome
 from mendari.providers.signals import KINDS
-
-
-@dataclass(frozen=True)
-class Basis:
-    """Facts the rendered result alone cannot supply. Never accept an approval identifier."""
-
-    shadow: bool
-    rejections: int = 0
-    holds: tuple[Literal["operator", "unavailable"], ...] = ()
-    origin: tuple[
-        Literal["unapproved", "unavailable", "withdrawn", "untrusted", "unknown"], ...
-    ] = ()
-    quota: bool = False
-    governance: Literal["fixed", "external", "stored"] | None = None
 
 
 def _require(condition: bool) -> None:
@@ -160,7 +146,7 @@ def _policy(
     result: DecisionResult,
     inputs: PolicyInputs,
     basis: Basis,
-    checked: Sequence[Checked],
+    checked: Sequence[Checked | CheckedView],
     trace: PolicyView,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     p = m.policy
@@ -299,7 +285,7 @@ def _policy(
 
 
 def _capture(
-    agent: Agent, result: DecisionResult, basis: Basis, checked: Sequence[Checked]
+    agent: Agent, result: DecisionResult, basis: Basis, checked: Sequence[Checked | CheckedView]
 ) -> bytes:
     m = agent.manifest
     p = m.policy
@@ -392,8 +378,48 @@ def _capture(
     return data
 
 
+def from_attempt(agent: Agent, result: DecisionResult) -> bytes:
+    """Project only this attempt, without re-reading the current stops or a mutable callback.
+
+    Names are used transiently by the policy kernel. Undeclared names have no position and
+    never enter the private snapshot or the wire representation.
+    """
+    saved = result._replay
+    if saved is None:
+        return _unavailable("no_basis")
+    if saved.checks is None or len(saved.checks) != len(result.actions or ()):
+        return _unavailable("bounds")
+    checked = []
+    names = tuple(agent.manifest.actions)
+    for check, act in zip(saved.checks, result.actions or (), strict=True):
+        index = check.position
+        if index is None:
+            if check.declared is not None or act.declared:
+                return _unavailable("bounds")
+        elif (
+            not 0 <= index < len(names)
+            or names[index] != act.name
+            or check.declared is None
+            or check.declared.effect != act.effect
+            or check.declared.free_text != act.free_text
+        ):
+            return _unavailable("bounds")
+        checked.append(
+            CheckedView(Proposal(act.name, check.disputed), check.declared, check.refusal)
+        )
+    return capture(agent, result, basis=saved.basis, checked=checked)
+
+
+def _unavailable(code: str) -> bytes:
+    return canonical({"format": wire.FORMAT, "branch": "unavailable", "code": code}).encode()
+
+
 def capture(
-    agent: Agent, result: DecisionResult, *, basis: Basis | None, checked: Sequence[Checked]
+    agent: Agent,
+    result: DecisionResult,
+    *,
+    basis: Basis | None,
+    checked: Sequence[Checked | CheckedView],
 ) -> bytes:
     """Project the original in-memory decision. Never include a failed input in the omission."""
     if basis is None:
@@ -403,4 +429,4 @@ def capture(
             return _capture(agent, result, basis, checked)
         except (ValueError, KeyError, IndexError, TypeError, OverflowError, RecursionError):
             code = "bounds"
-    return canonical({"format": wire.FORMAT, "branch": "unavailable", "code": code}).encode()
+    return _unavailable(code)

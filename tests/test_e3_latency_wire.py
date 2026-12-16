@@ -131,6 +131,61 @@ def test_opening_statements_skip_statement_analysis_and_still_count_opening_rows
     assert session.shapes == {} and session.parameters == 0 and session.param_bytes == 0
 
 
+def test_repeated_sql_keeps_separate_parameters_rows_and_cursor_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Cursor:
+        pass
+
+    counter = trips.RoundTrips()
+    conn, first, second = object(), Cursor(), Cursor()
+    session = counter._ask(trips.EXCLUSIVE, exclusive=True)
+    counter._enter(session, conn)
+    sql = "UPDATE examples SET label = %s WHERE kind = 'synthetic-literal' RETURNING id"
+    analyzed = []
+    shape = trips.shape
+
+    def counted(text: str) -> str:
+        analyzed.append(text)
+        return shape(text)
+
+    monkeypatch.setattr(trips, "shape", counted)
+    counter._executed(conn, first, sql, ("x",))
+    counter._executed(conn, second, sql, ("longer",))
+    counter._fetched(second, 2)
+    counter._fetched(first, 1)
+    assert session.shapes == {"UPDATE examples": 2}
+    assert (session.parameters, session.most_parameters, session.param_bytes, session.rows) == (
+        2,
+        1,
+        7,
+        3,
+    )
+    left, right = (counter._cursors[c][1] for c in (first, second))
+    assert left is not None and right is not None and (left.rows, right.rows) == (1, 2)
+    assert analyzed == [sql]
+    assert "synthetic-literal" not in repr(counter._forms)
+    assert "longer" not in repr(counter._forms)
+
+
+def test_sql_analysis_is_bounded_and_keeps_every_write_to_the_same_table() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    counter = trips.RoundTrips()
+    sql = "WITH a AS (INSERT INTO t VALUES (1) RETURNING x) UPDATE t SET x=2"
+    text = [sql, "SELECT 1", *[f"SELECT x FROM t{i}" for i in range(400)], sql]
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        observed = list(workers.map(counter._form, text))
+    assert observed == [(trips.shape(q), trips.written(q)) for q in text]
+    assert observed[-1][1] == ("INSERT t", "UPDATE t")
+    assert 0 < len(counter._forms) <= 256
+    assert all(isinstance(key, bytes) and len(key) == 32 for key in counter._forms)
+    before = dict(counter._forms)
+    oversized = "SELECT n FROM huge " + " " * 65536
+    assert counter._form(oversized) == (trips.shape(oversized), trips.written(oversized))
+    assert counter._forms == before
+
+
 def test_a_read_only_opening_with_commit_is_one_complete_read_turn() -> None:
     import base64
 

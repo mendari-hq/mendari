@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -24,7 +25,7 @@ from typing import Any
 
 from mendari.core.audit._base import _Base
 from mendari.core.audit._chain import _chain_hash
-from mendari.core.audit._schema import GENESIS
+from mendari.core.audit._schema import _REVIEWABLE, GENESIS
 from mendari.core.audit._verify import _chain_pages
 from mendari.core.canonical import canonical
 from mendari.core.db import SCHEMA_ROW, _busy, _unanswered
@@ -43,8 +44,8 @@ PAGE_BYTES = 8 * MAX_BYTES
 # reader's own bound) is never read.
 CHUNK_BYTES = MAX_BYTES
 
-# Why a row's bytes never reached the reader: closed codes only.
-EVIDENCE = ("chain", "digest", "missing", "organization", "size")
+# Why a row's evidence could not be confirmed: closed codes only.
+EVIDENCE = ("chain", "digest", "missing", "organization", "size", "source")
 
 _SIZE = {
     "sqlite": "length(CAST(d.record AS BLOB))",
@@ -279,7 +280,7 @@ def _rows(db: _Session, org: str | None, after: int, end: int | None) -> Iterato
                 break
             after = int(row["seq"])
             if org is None or org in (row["org"], _payload_org(row["payload"])):
-                yield row
+                yield {**row, "end_seq": end}
         if not full:
             return
 
@@ -316,7 +317,154 @@ def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate
     if data is None or not isinstance(chained, str) or digest != chained:
         return ScanRow(decision, invalid, "digest")
     report = replay.document(data, candidate=candidate)
+    if report.status in ("same", "changed", "no_policy") and not _original(db, row, data, broken):
+        return ScanRow(decision, invalid, "source")
     return ScanRow(decision, replace(report, authenticated=True))
+
+
+def _original(db: _Session, row: Mapping[str, Any], data: bytes, broken: int | None) -> bool:
+    """A detached member alone cannot authenticate a database row. The reader has checked
+    the record and member against one another. Compare their common fields with the immutable
+    columns and creation-time events in the same pinned snapshot, never today's review.
+    """
+    from mendari.core.replay_wire import RECORD
+
+    record = json.loads(data)
+    if record.get("record_format") != RECORD or record["id"] != row["decision_id"]:
+        return False
+    found = db.one(
+        "SELECT created_at, agent_id, agent_version, agent_digest, outcome, priority, "
+        "recommendation, confidence, refused, provider_errors, held_from, workflow_run_id, "
+        "after_ids FROM decisions WHERE id = ? AND org = ?",
+        (row["decision_id"], row["org"]),
+    )
+    if found is None:
+        return False
+    member = record["policy_replay"]
+    agent, link = record["agent"], record.get("workflow_run")
+    review = "pending" if found["outcome"] in _REVIEWABLE else "not_required"
+    if (
+        any(found[k] != record[k] for k in ("created_at", "outcome", "priority", "recommendation"))
+        or any(found[f"agent_{k}"] != agent[k] for k in ("id", "version", "digest"))
+        or (found["confidence"] is not None and type(found["confidence"]) not in (int, float))
+        or (None if found["confidence"] is None else round(found["confidence"], 6))
+        != record["confidence"]
+        or found["refused"] != int(bool(member["facts"]["rejections"]))
+        or found["provider_errors"] != len(record["errors"])
+        or found["held_from"] != record.get("shadow", {}).get("held_from")
+        or found["workflow_run_id"] != (link["id"] if link else None)
+        or found["after_ids"] != (canonical(link["after"]) if link else None)
+        or member["observed"]["review"] != review
+    ):
+        return False
+    return _original_events(db, row, record, broken)
+
+
+def _events(db: _Session, row: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Bound both the number of events and the size of each payload read in a page."""
+    size = "octet_length(payload)" if db.kind == "postgres" else "length(CAST(payload AS BLOB))"
+    limit = max(1, min(PAGE_ROWS, PAGE_BYTES // MAX_BYTES))
+    after = 0
+    while True:
+        page = db.all(
+            f"SELECT seq, event, CASE WHEN {size} <= ? THEN payload END AS payload "
+            "FROM audit_events WHERE decision_id = ? AND seq > ? AND seq <= ? "
+            "AND event IN ('decision.created', 'action.proposed', 'output.held') "
+            "ORDER BY seq LIMIT ?",
+            (MAX_BYTES, row["decision_id"], after, row["end_seq"], limit),
+        )
+        yield from page
+        if len(page) < limit:
+            return
+        after = int(page[-1]["seq"])
+
+
+def _original_events(
+    db: _Session, row: Mapping[str, Any], record: Mapping[str, Any], broken: int | None
+) -> bool:
+    """Outputs first in name order, then the answer's proposals in their original order.
+    Later request proposals, resolutions and starts do not describe this decision's creation.
+    """
+    from mendari.core.workflow_runs import DECISION_ID
+
+    member = record["policy_replay"]
+    held = sorted(k for k, v in record.get("written", {}).items() if v["state"] == "held")
+    actions = member["observed"]["actions"] or []
+    proposals = (member["facts"]["evaluation"] or {}).get("proposals", [])
+    if len(actions) != len(proposals):
+        return False
+    outputs = proposed = 0
+    notes: dict[str, str] = {}
+    ids: set[str] = set()
+    for event in _events(db, row):
+        if broken is not None and event["seq"] >= broken:
+            return False
+        kind = event["event"]
+        if kind == "decision.created":
+            if event["seq"] != row["seq"]:
+                return False
+            continue
+        try:
+            detail = json.loads(event["payload"])
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if (
+            not isinstance(detail, dict)
+            or detail.get("org") != row["org"]
+            or event["seq"] <= row["seq"]
+        ):
+            return False
+        if kind == "output.held":
+            if proposed or outputs >= len(held) or detail.get("output") != held[outputs]:
+                return False
+            outputs += 1
+        else:
+            if detail.get("source") == "request":
+                if proposed != len(actions) or outputs != len(held):
+                    return False
+                continue
+            if outputs != len(held) or proposed >= len(actions):
+                return False
+            action, proposal = actions[proposed], proposals[proposed]
+            identity = detail.get("action_id")
+            if (
+                detail.get("source") != "answer"
+                or not isinstance(identity, str)
+                or not DECISION_ID.fullmatch(identity)
+                or identity in ids
+                or any(detail.get(k) != action[k] for k in ("disposition", "reason"))
+                or detail.get("effect") != proposal["effect"]
+                or detail.get("free_text", False) is not proposal["free_text"]
+                or (detail.get("name") is None) != (proposal["action"] is None)
+            ):
+                return False
+            ids.add(identity)
+            proposed += 1
+        reference = detail.get("note_ref")
+        if reference is not None:
+            if not isinstance(reference, dict) or set(reference) != {"id", "sha256"}:
+                return False
+            note, commitment = reference["id"], reference["sha256"]
+            if (
+                not isinstance(note, str)
+                or not DECISION_ID.fullmatch(note)
+                or note in notes
+                or not isinstance(commitment, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", commitment)
+            ):
+                return False
+            notes[note] = kind
+    if outputs != len(held) or proposed != len(actions):
+        return False
+    if not notes:
+        return True
+    # At most 8 held outputs and 512 proposals. Erasure keeps these links. No body is read.
+    marks = ", ".join("?" for _ in notes)
+    linked = db.all(
+        f"SELECT id, event FROM notes WHERE decision_id = ? AND org = ? AND id IN ({marks})",
+        (row["decision_id"], row["org"], *notes),
+    )
+    return {item["id"]: item["event"] for item in linked} == notes
 
 
 def _record_bytes(db: _Session, decision: str, size: int) -> tuple[bytes | None, str]:
