@@ -20,6 +20,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   deletion. This clears freed page space regardless of the SQLite build default.
   Old pages can remain in the database or write-ahead log until a checkpoint.
   Earlier backups and copies keep their own contents.
+- **SQLite rotation checks.** Qualify the note's row identifier in a batched
+  lookup. On SQLite 3.40.1 the unqualified name made the survey fail before
+  it could report whether rotation was complete.
 
 ## 0.5.2
 
