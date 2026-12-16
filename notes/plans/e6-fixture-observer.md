@@ -208,6 +208,40 @@ the observed marks and the digests of the writer triggers. Repeated runs must
 agree on the assignment of each test, its declared exceptions and its outcome.
 Matching totals alone cannot establish this.
 
+### Candidate checks in CI
+
+On a pull request that changes the release version, database layout or layout
+harness, `layout-scope` selects six full runs. For SQLite alone and for SQLite
+with PostgreSQL and PgBouncer, `layout-run` uses ordinary fixtures, a revision
+zero template and a revision one template with the queue indexes. The PostgreSQL
+jobs enforce the lock limits and require the pooled migration test to pass.
+
+Each runner records its collection before starting any worker. It checks every
+worker exit and reconciles the raw layout report before uploading a summary.
+The raw reports stay in temporary directories. The job `layout-compare` requires
+all six summaries for the same commit and test inventory. On each database it
+compares every test's phases and skip reasons by digest. The two template runs
+must also agree on which tests used each fixture class.
+
+To reproduce this from a clean checkout, set the two loopback URLs described
+in `CLAUDE.md` for the disposable test database and its pooler. Each run gets a
+fresh output file outside the checkout.
+
+```sh
+set -eu
+out=$(mktemp -d)
+for backend in sqlite postgres; do
+  for mode in ordinary 0 1; do
+    uv run --frozen python scripts/check_layout_suite.py run \
+      --backend "$backend" --mode "$mode" --out "$out/$backend-$mode.json"
+  done
+done
+uv run --frozen python scripts/check_layout_suite.py compare "$out"
+```
+
+This comparison exercises the candidate. Only the [tagged predecessor
+collector](e6-previous-suite.md) can establish what a published version did.
+
 ## Next integration steps
 
 1. Ship the inert observer API, approved fixture inventory and child entry points

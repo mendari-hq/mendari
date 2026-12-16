@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,9 @@ from tests.support import layout_hook, older, previous_suite  # noqa: E402
 
 Document = dict[str, Any]
 SHA256 = re.compile(r"[a-f0-9]{64}")
+LOCAL_DATABASE = re.compile(
+    r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test"
+)
 
 
 def release() -> Document:
@@ -317,9 +321,7 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
     if postgres:
         # Never opt in via inheritance alone. No host overrides or connection options.
         url = os.environ.get("MENDARI_TEST_DATABASE_URL", "")
-        if not re.fullmatch(
-            r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test", url
-        ):
+        if not LOCAL_DATABASE.fullmatch(url):
             raise ValueError("supply the dedicated loopback mendari_test URL for --postgres")
         env["MENDARI_TEST_DATABASE_URL"] = url
     return env
@@ -368,8 +370,12 @@ def _check_session(session: Document) -> None:
 
 
 def check_inventory(reference: Document, modules: list[str]) -> None:
+    check_collection(reference, modules, release())
+
+
+def check_collection(reference: Document, modules: list[str], pinned: Document) -> None:
+    """Check a default collection against the expected source and tracked modules."""
     _check_session(reference)
-    pinned = release()
     source, collection = reference["source"], reference["collection"]
     if (
         reference["reports"]
@@ -510,13 +516,34 @@ def _run(
     collect: bool = False,
     layout: str = "",
 ) -> Document:
+    return observe_session(
+        root,
+        out,
+        workers,
+        lambda folder: environment(root, folder, postgres=postgres),
+        collect=collect,
+        layout=layout,
+    )
+
+
+def observe_session(
+    root: Path,
+    out: Path,
+    workers: int,
+    settings: Callable[[Path], dict[str, str]],
+    *,
+    collect: bool = False,
+    layout: str = "",
+    show_output: bool = False,
+) -> Document:
+    """Run the same observer for a tagged suite and for candidate CI, with separate settings."""
     print(f"Observing {out.name}", flush=True)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
         observer = folder / "_previous_suite_observer.py"
         shutil.copyfile(previous_suite.__file__, observer)
         args = ["--collect-only", "-n0"] if collect else [f"-n{workers}"]
-        env = environment(root, folder, postgres=postgres)
+        env = settings(folder)
         if layout:
             env[layout_hook.ENV] = layout
             env[layout_hook.REPORT] = str(folder / "layout.json")
@@ -524,8 +551,8 @@ def _run(
             [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
             cwd=root,
             env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=None if show_output else subprocess.DEVNULL,
+            stderr=None if show_output else subprocess.DEVNULL,
             timeout=4 * 60 * 60,
         )
         path = folder / "report.json"

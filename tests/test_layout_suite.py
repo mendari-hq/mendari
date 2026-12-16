@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Candidate layout evidence is complete, comparable and separate from tag evidence."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from scripts import check_layout_suite as matrix
+from scripts import previous_suite as collector
+
+from tests import test_previous_suite as sample
+
+SHA = "1" * 40
+
+
+def test_the_summary_reconciles_real_phases_and_rejects_failed_exits() -> None:
+    reference = sample.session(collect=True)
+    run = sample.on_the_template()
+    run["warnings"] = []
+    result = matrix.summarize(reference, run, 0, sample.LAYOUT)
+    assert result["passed"] == result["skipped"] == 1
+    assert result["layout"]["prepared"] == result["layout"]["opens"] == 2
+    assert sample.FIRST not in json.dumps(result)
+    invalid: list[dict[str, Any]] = [
+        {"controller_returncode": -9},
+        {"warnings": [sample.WARNING]},
+        {"layout": {}},
+    ]
+    for bad in invalid:
+        with pytest.raises(ValueError):
+            matrix.summarize(reference, {**run, **bad}, 0, sample.LAYOUT)
+    with pytest.raises(ValueError):
+        matrix.summarize(reference, run, 0, None)
+    run["layout"]["nodes"][sample.FIRST]["opens"] = {}
+    with pytest.raises(ValueError):
+        matrix.summarize(reference, run, 0, sample.LAYOUT)
+
+
+def summaries() -> dict[str, dict[str, Any]]:
+    entries = {}
+    for backend in ("sqlite", "postgres"):
+        for mode in ("ordinary", "0", "1"):
+            run = sample.session() if mode == "ordinary" else sample.on_the_template()
+            run["warnings"] = []
+            layout = None if mode == "ordinary" else sample.LAYOUT
+            row = matrix.summarize(sample.session(collect=True), run, 0, layout)
+            if layout:
+                row["layout"]["template_sha256"] = ("a" if mode == "0" else "b") * 64
+            entries[f"{backend}-{mode}"] = {
+                **row,
+                "commit": SHA,
+                "backend": backend,
+                "mode": mode,
+            }
+    return entries
+
+
+def test_postgres_requires_a_passing_pooled_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    reference, run = sample.session(collect=True), sample.session()
+    for observed in (reference, run):
+        observed["source"]["postgres_configured"] = True
+        observed["warnings"] = []
+    for absent_or_skipped in (sample.OTHER, sample.SECOND):
+        monkeypatch.setattr(matrix, "POOLER_CASE", absent_or_skipped)
+        with pytest.raises(ValueError, match="pooled migration"):
+            matrix.summarize(reference, run, 0, None)
+    monkeypatch.setattr(matrix, "POOLER_CASE", sample.FIRST)
+    assert matrix.summarize(reference, run, 0, None)["passed"] == 1
+
+
+def test_each_backend_compares_every_outcome_including_why_a_test_skipped(tmp_path: Path) -> None:
+    reports = summaries()
+    for key, report in reports.items():
+        if key.startswith("postgres-"):
+            report["results_sha256"] = "c" * 64
+        (tmp_path / f"{key}.json").write_text(json.dumps(report))
+    matrix.compare(tmp_path, SHA)
+    for key in reports:
+        path = tmp_path / f"{key}.json"
+        path.unlink()
+        with pytest.raises(ValueError):
+            matrix.compare(tmp_path, SHA)
+        path.write_text(json.dumps(reports[key]))
+    with pytest.raises(ValueError):
+        matrix.compare(tmp_path, "2" * 40)
+    path = tmp_path / "postgres-1.json"
+    for field, value in [
+        ("backend", "sqlite"),
+        ("mode", "0"),
+        ("selected", 0),
+        ("skipped", False),
+        ("results_sha256", "d" * 64),
+        ("collection_sha256", "e" * 64),
+        ("source_sha256", "f" * 64),
+        ("layout", None),
+    ]:
+        path.write_text(json.dumps({**reports["postgres-1"], field: value}))
+        with pytest.raises(ValueError):
+            matrix.compare(tmp_path, SHA)
+    for field, value in [
+        ("template_sha256", "a" * 64),
+        ("assignments_sha256", "a" * 64),
+        ("declarations_sha256", "a" * 64),
+        ("prepared", 0),
+        ("opens", True),
+    ]:
+        bad = deepcopy(reports["postgres-1"])
+        bad["layout"][field] = value
+        path.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            matrix.compare(tmp_path, SHA)
+
+
+def test_the_candidate_uses_only_disposable_databases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    direct = "postgresql://postgres:test@127.0.0.1:5432/mendari_test"
+    pool = direct.replace(":5432/", ":6432/")
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", direct)
+    monkeypatch.setenv("MENDARI_TEST_POOLER_URL", pool)
+    clean = collector.environment(matrix.ROOT, tmp_path, postgres=True)
+    assert "MENDARI_TEST_POOLER_URL" not in clean and "MENDARI_LOCK_RATCHET" not in clean
+    configured = matrix.environment(tmp_path, postgres=True)
+    assert configured["MENDARI_TEST_POOLER_URL"] == pool
+    assert configured["MENDARI_LOCK_RATCHET"] == "check"
+    assert "MENDARI_TEST_DATABASE_URL" not in matrix.environment(tmp_path, postgres=False)
+    for value in (
+        "",
+        direct,
+        pool + "?options=unsafe",
+        pool.replace("127.0.0.1", "elsewhere.invalid"),
+    ):
+        monkeypatch.setenv("MENDARI_TEST_POOLER_URL", value)
+        with pytest.raises(ValueError):
+            matrix.environment(tmp_path, postgres=True)
+
+
+def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
+    jobs = yaml.safe_load((matrix.ROOT / ".github/workflows/ci.yml").read_bytes())["jobs"]
+    job = jobs["layout-run"]
+    assert job["strategy"]["fail-fast"] is False
+    assert job["strategy"]["matrix"] == {
+        "backend": ["sqlite", "postgres"],
+        "mode": ["ordinary", "0", "1"],
+    }
+    assert job["needs"] == "layout-scope"
+    assert "layout-scope.outputs" in job["if"]
+    (upload,) = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["path"].endswith(".json") and "*" not in upload["with"]["path"]
+    assert all(not s.get("continue-on-error") for s in job["steps"])
+    existing = {step.get("run") for step in jobs["round-trips"]["steps"]}
+    database = [
+        step["run"] for step in job["steps"] if step.get("if") == "matrix.backend == 'postgres'"
+    ]
+    assert len(database) == 2 and all(script in existing for script in database)
+    assert any("pgbouncer:" in script and "pg_isready" in script for script in database)
+    assert any("pg_dump" in script for script in database)
+    steps = jobs["layout-compare"]["steps"]
+    assert "layout-run" in jobs["layout-compare"]["needs"]
+    assert any("check_layout_suite.py compare" in step.get("run", "") for step in steps)
+    scope = jobs["layout-scope"]
+    assert scope["if"] == "github.event_name == 'pull_request'"
+    script = "\n".join(step.get("run", "") for step in scope["steps"])
+    for path in (
+        "src/mendari/__init__.py",
+        "tests/support/layout_hook.py",
+        "tests/support/layout_cohorts.json",
+    ):
+        assert path in script

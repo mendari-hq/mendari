@@ -149,7 +149,7 @@ jobs:
       # Postgres as the `test` job starts it; PgBouncer passes any database name on to it, so
       # each test and each benchmark setting has a database of its own behind the pooler.
       - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
-        run: |
+        run: &postgres-with-pooler |
           docker network create mendari-bench
           docker run -d --rm --name mendari-pg --network mendari-bench \
             -p 127.0.0.1:5432:5432 \
@@ -177,7 +177,7 @@ jobs:
           exit 1
       # The whole suite runs under the ratchet below, its restore tests with pg_dump: as `test`.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
-        run: |
+        run: &postgres-client-tools |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
@@ -222,6 +222,106 @@ jobs:
         run: |
           docker logs --tail 80 mendari-pg || true
           docker logs --tail 80 mendari-pgbouncer || true
+
+  # Run the additional suites only for a release, a schema change or a change to the
+  # layout harness. The ordinary test and coverage jobs above keep their own checks.
+  layout-scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.changes.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- \
+              src/mendari/__init__.py src/mendari/core/db.py src/mendari/core/preflight.py \
+              'src/mendari/core/layout*' tests/pins scripts/check_layout_suite.py \
+              scripts/previous_suite.py tests/support/previous_suite.py \
+              tests/support/layout_hook.py tests/support/layout_cohorts.json \
+              tests/support/e6_fixture_inventory.py tests/support/queue_layout.py \
+              tests/test_layout_suite.py tests/test_layout_hook.py; then
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+          else
+            code=$?
+            if [ "$code" != 1 ]; then exit "$code"; fi
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  layout-run:
+    needs: layout-scope
+    if: needs.layout-scope.outputs.required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, postgres]
+        mode: [ordinary, "0", "1"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Start the same disposable Postgres and PgBouncer as round-trips
+        if: matrix.backend == 'postgres'
+        run: *postgres-with-pooler
+      - name: Install the matching Postgres client tools
+        if: matrix.backend == 'postgres'
+        run: *postgres-client-tools
+      - run: uv sync --locked
+      - name: Check the full collection, outcomes and worker exits
+        env:
+          BACKEND: ${{ matrix.backend }}
+          MODE: ${{ matrix.mode }}
+          MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
+          MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
+        run: |
+          timeout --signal=ABRT --kill-after=1m 90m uv run --frozen python scripts/check_layout_suite.py run \
+            --backend "$BACKEND" --mode "$MODE" --out "$RUNNER_TEMP/$BACKEND-$MODE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: layout-report-${{ matrix.backend }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/${{ matrix.backend }}-${{ matrix.mode }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  layout-compare:
+    needs: [layout-scope, layout-run]
+    if: always() && github.event_name == 'pull_request' && needs.layout-scope.outputs.required != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require a successful inventory and every requested run
+        env:
+          SCOPE: ${{ needs.layout-scope.result }}
+          RUNS: ${{ needs.layout-run.result }}
+        run: test "$SCOPE" = success && test "$RUNS" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: layout-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/layout-reports
+      - name: Match every test, skip reason and declared exception across layouts
+        run: uv run --frozen python scripts/check_layout_suite.py compare "$RUNNER_TEMP/layout-reports"
 
   retries:
     # The retry contract under load (ADR-0037, phase 4; tests/support/retries_job.py): two
