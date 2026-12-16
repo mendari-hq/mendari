@@ -20,20 +20,26 @@ from mendari.core import canonical as core
 from mendari.core.audit import AuditStore
 from mendari.sandbox import demo
 
-well_formed = st.text()  # no lone surrogate: JSON text cannot carry one as UTF-8
-values = st.recursive(
-    st.none()
-    | st.booleans()
-    | st.integers()
-    | st.floats(allow_nan=False, allow_infinity=False)
-    | well_formed,
-    lambda inner: st.lists(inner) | st.dictionaries(well_formed, inner),
-)
+
+def _values() -> st.SearchStrategy[Any]:
+    # Limit the size of each draw up front. With unbounded branches, st.recursive
+    # can discard a nearly complete tree and start over many times on one example.
+    text = st.text(max_size=32)  # no lone surrogate in UTF-8
+    value = st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.floats(allow_nan=False, allow_infinity=False),
+        text,
+    )
+    for _ in range(4):  # at most 3**4 leaves
+        value = st.one_of(
+            value, st.lists(value, max_size=3), st.dictionaries(text, value, max_size=3)
+        )
+    return value
 
 
-@given(values)
-def test_the_canonical_text_is_core_canonical_s(value: Any) -> None:
-    """However the text was laid out, its keys ordered and its characters escaped."""
+def _check_encodings(value: Any) -> None:
     expected = core.canonical(value)
     for text in (
         expected,
@@ -42,6 +48,23 @@ def test_the_canonical_text_is_core_canonical_s(value: Any) -> None:
         json.dumps(value, ensure_ascii=False, separators=(" ,\t", "\r\n:")),
     ):
         assert lf.canonical(text.encode()) == expected
+
+
+@given(_values())
+def test_the_canonical_text_is_core_canonical_s(value: Any) -> None:
+    """However the text was laid out, its keys ordered and its characters escaped."""
+    _check_encodings(value)
+
+
+def test_wide_deep_and_long_values_match_in_every_encoding() -> None:
+    """Exercise the shapes beyond the random generator on every run."""
+    _check_encodings({str(n): [n, -0.0, None, False] for n in reversed(range(128))})
+    _check_encodings([{"n": n, "value": 10**100 + n} for n in range(128)])
+    _check_encodings({"😀" * 128: '\n"\\\t\0\u2028\uffff' * 512})
+    nested: Any = "leaf"
+    for depth in range(lf.MAX_DEPTH):
+        nested = [nested] if depth % 2 else {"x": nested}
+    _check_encodings(nested)
 
 
 @given(st.from_regex(r"\A-?(?:0|[1-9][0-9]{0,30})(?:\.[0-9]{1,20})?(?:[eE][-+]?[0-9]{1,5})?\Z"))
