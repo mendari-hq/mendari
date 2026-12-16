@@ -8,7 +8,7 @@ test sessions (`cache_dir`: `var/older-releases`, or `MENDARI_OLDER_CACHE`), and
 still imports as that release. The install is repeatable: the release's own wheel is downloaded
 from PyPI and checked against the sha256 pinned here before anything is installed, and its
 dependencies are resolved as of the moment that wheel was uploaded (uv's `--exclude-newer`), from
-PyPI, from wheels only: a dependency released later never changes what "0.5.1" means. The next
+PyPI, from wheels only: a dependency released later never changes what "0.5.2" means. The next
 release published replaces it (`tests/test_older_releases_rule.py`).
 
 **An older engine** (`OlderEngine`) runs in that environment's Python, as a long-lived child the
@@ -88,13 +88,13 @@ class Release:
 # The latest published release, alone (the owner's decision of 2026-12-15, ADR-0028's note): the
 # next one published replaces it here. `tests/test_older_releases_rule.py` holds the rule.
 LATEST = Release(
-    version="0.5.1",
-    wheel="mendari-0.5.1-py3-none-any.whl",
-    url="https://files.pythonhosted.org/packages/d3/66/"
-    "0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/"
-    "mendari-0.5.1-py3-none-any.whl",
-    sha256="04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
-    uploaded="2026-12-14T08:51:44Z",
+    version="0.5.2",
+    wheel="mendari-0.5.2-py3-none-any.whl",
+    url="https://files.pythonhosted.org/packages/ae/dc/"
+    "f82d23fcfff3ccf5fef41012ef76db6d2781701b2355d541baea56326df9/"
+    "mendari-0.5.2-py3-none-any.whl",
+    sha256="7605e75b6edeca2400d132834142253286adaf1797a0a6c86e7244a92896f809",
+    uploaded="2026-12-16T12:17:37.729832Z",
     mark="mendari-engine/5",
 )
 # The registry store's mark the same release writes, replaced with it, and checked against the

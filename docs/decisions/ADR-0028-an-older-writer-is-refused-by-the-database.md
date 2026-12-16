@@ -176,6 +176,10 @@ as they were.
    and run once its mark rises. The job's other tests are written for equal marks: a change that
    raises one rewrites those that fail.
 
+   *Baseline update, 2026-12-16.* The sole pin is now 0.5.2. It retains engine
+   `/5` and registry `/4`. Results from earlier release checks remain historical
+   evidence. The suite installs only the current pin.
+
 6. **The mark moves with what a writer writes.** A test pins, for each mark (`tests/pins/`):
    the schema; the kinds of chained event and the keys of each kind's payload; the keys of the
    documents a reader concludes from beside the chain; and the values of the closed

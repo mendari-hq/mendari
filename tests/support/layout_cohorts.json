@@ -562,7 +562,8 @@
    "tests/test_layout_hook.py::test_only_a_column_a_writer_must_fill_breaks_an_insert[sqlite-refused-required]",
    "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n0]",
    "tests/test_layout_hook.py::test_ordinary_tests_pass_on_a_template[-n1]",
-   "tests/test_layout_hook.py::test_the_same_tree_writes_the_same_template"
+   "tests/test_layout_hook.py::test_the_same_tree_writes_the_same_template",
+   "tests/test_previous_suite.py::test_a_template_requires_the_releases_own_hook"
   ]
  },
  {

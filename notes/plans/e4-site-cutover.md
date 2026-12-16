@@ -49,6 +49,31 @@ MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" \
   uv run --frozen pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 ```
 
+### Published 0.5.2 images
+
+On 16 December 2026 the four tests passed in 294.82 seconds on an arm64
+Mac with a disposable Compose project and synthetic work. The checkout
+was the unmodified `v0.5.2` tag. Cosign 3.1.6 checked both engine indexes
+against their own release workflows, tags and commits before the upgrade.
+
+| Signed engine | Commit | Index digest |
+| --- | --- | --- |
+| [0.5.1](https://github.com/mendari-hq/mendari/actions/runs/49236445154) | `f5a3b8fc` | `sha256:3e33b983f935531764ea5adf800a4f71a4d71e96b7272d851e9c45c6ab3709f0` |
+| [0.5.2](https://github.com/mendari-hq/mendari/actions/runs/49776946310) | `78deca90` | `sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5` |
+
+The upgrade interrupted access for 2.9 seconds and rollback for 3.7 seconds
+on this machine. The trail verified at 60 events after the upgrade and
+111 after rollback. The held state, work from both engines, pending reviews
+and keyed replies survived. The site refused a chained write from an older
+writer. Both published engines use `/5`.
+
+A fresh site recovered after cuts before and after backup, before and
+after recording the new image, after recording rollback and after requesting
+startup. Its trail verified at 88 events. These tests covered an engine site
+without a registry. The database needed no migration or restore. To reproduce
+this specific two-image test, use the tag's original pin and supply the
+0.5.2 index above. The development branch now starts from 0.5.2.
+
 ### Local 0.5.2 candidate
 
 On 2026-12-16 UTC the four tests passed in 318 seconds on an arm64 Mac.
@@ -72,8 +97,8 @@ store, migration or restore, and used a local candidate image.
 wrapper with Docker from the published images to this tree's build and back.
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14
 (US Eastern), one arm64 Mac under other load, synthetic work, all five tests
-passed in 18.6 minutes. Since 2026-12-15 the file starts from 0.5.1 alone: the 0.5.0 rows below
-are a record, and nothing repeats them.
+passed in 18.6 minutes. The rehearsal now starts from the sole published
+baseline. The results for the earlier releases below are historical.
 
 | Image | Digest |
 |---|---|

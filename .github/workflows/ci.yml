@@ -1441,7 +1441,7 @@ jobs:
 
   older-releases:
     # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
-    # tests/support/older.py pins, 0.5.1 now), installed from PyPI (its wheel checked by that
+    # tests/support/older.py pins, 0.5.2 now), installed from PyPI (its wheel checked by that
     # sha256, its dependencies as of its upload, wheels only), against this tree on one database,
     # SQLite and Postgres. It is at this tree's marks (engine /5, registry /4), so both write in
     # turn, upgrade and come back with no migration, and neither is fenced. The fence scenarios

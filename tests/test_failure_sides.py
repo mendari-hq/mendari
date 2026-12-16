@@ -189,27 +189,29 @@ def test_every_exception_httpx_raises_is_placed_on_one_side() -> None:
 
 
 @pytest.mark.parametrize(
-    ("number", "side"),
+    ("symbol", "side"),
     [
-        (errno.EMFILE, DEPLOYMENT),  # this process's descriptors
-        (errno.ENFILE, DEPLOYMENT),  # the host's
-        (errno.ENOBUFS, DEPLOYMENT),
-        (errno.ENOMEM, DEPLOYMENT),
-        (errno.EAGAIN, DEPLOYMENT),  # a lookup's thread not started (Mendari raises it)
+        ("EMFILE", DEPLOYMENT),  # this process's descriptors
+        ("ENFILE", DEPLOYMENT),  # the host's
+        ("ENOBUFS", DEPLOYMENT),
+        ("ENOMEM", DEPLOYMENT),
+        ("EAGAIN", DEPLOYMENT),  # a lookup's thread not started (Mendari raises it)
         # A connect to any IPv6 address where IPv6 is switched off, as well as no local port
         # left: the address is the service's DNS's choice (re-check 4, R4-1).
-        (errno.EADDRNOTAVAIL, AGENT),
-        (errno.EAFNOSUPPORT, AGENT),
-        (errno.ECONNREFUSED, AGENT),
-        (errno.ECONNRESET, AGENT),
-        (errno.EHOSTUNREACH, AGENT),
-        (errno.ENETUNREACH, AGENT),
-        (errno.ETIMEDOUT, AGENT),
+        ("EADDRNOTAVAIL", AGENT),
+        ("EAFNOSUPPORT", AGENT),
+        ("ECONNREFUSED", AGENT),
+        ("ECONNRESET", AGENT),
+        ("EHOSTUNREACH", AGENT),
+        ("ENETUNREACH", AGENT),
+        ("ETIMEDOUT", AGENT),
     ],
 )
 def test_a_connection_s_failure_is_the_deployment_s_where_its_own_host_refused_it(
-    number: int, side: str
+    symbol: str, side: str
 ) -> None:
+    # Collect the same node IDs on Linux and macOS while raising the native error.
+    number: int = getattr(errno, symbol)
     for kind in (httpx.ConnectError, httpx.ReadError, httpx.WriteError):
         found, code = side_of(caused(kind, OSError(number, "zq")))
         assert found == side, (kind, errno.errorcode[number])

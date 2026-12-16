@@ -2,9 +2,9 @@
 """Observe two offline runs of the previous tag's default suite, on the stores it makes itself
 or, with `--layout`, on a template of the next release's catalog.
 
-A template is accepted only where the tag itself ships the hook that uses one
-(`tests/support/layout_hook.py`): nothing here hooks a release that has none, and 0.5.0 and
-0.5.1 have none. Without a template the summary makes no layout claim."""
+The tag must ship its own tests/support/layout_hook.py to use a template.
+Version 0.5.2 is the first release with that hook. Without a template the
+summary makes no layout claim."""
 
 from __future__ import annotations
 

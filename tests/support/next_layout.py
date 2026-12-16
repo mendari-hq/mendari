@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """A test-only SQLite template hook and catalog census. Inert unless explicitly loaded.
 
-The latest release, 0.5.1, has this module and no hook for a whole suite. The two named tests can
-still be observed: after the release's own db_target fixture has returned a private path, supply
-an unchanged empty store at that path. Nothing replaces a fixture, assertion, store, policy or
-writer fence. The bad template is a separate trial: a release that checks its layout, as 0.5.1
-does, refuses it at the open. This is not expanded-layout suite coverage.
+This adapter runs two named tests independently of the whole-suite hook in 0.5.2.
+After the release's db_target fixture returns a private path, supply an unchanged empty
+store at that path. Nothing replaces a fixture, assertion, store, policy or writer fence.
+In the separate control, the release must refuse the broken layout at open. The full
+suite has its own collector in scripts/previous_suite.py.
 """
 
 from __future__ import annotations

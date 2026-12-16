@@ -27,19 +27,30 @@ lists the acceptance checks. A release proves only the work its checks cover.
   cannot run on the expanded layout: the whole-suite hook needs a later release before any `/6`
   writer (ADR-0040, "Proof and rollback"). What the hosted service runs was not checked
   for this entry. The section below describes the work as it stood before that release.
-- Since 2026-12-15 the tree is tested against the latest published release alone, 0.5.1, and the
-  next release replaces it (ADR-0028's note). Upgrades from earlier releases are no longer tested.
-  0.5.1 writes this tree's marks, so until one rises the fence is proven with stores made by hand
-  and no released older engine. The runs named below against 0.5.0 and earlier stand as records of
-  their revisions, and no job repeats them.
+- [0.5.2](https://github.com/mendari-hq/mendari/actions/runs/49776946310)
+  shipped from `v0.5.2` on `78deca90`. All 13 public checks passed in the
+  release job on AMD64 and independently on ARM64. Both distributions matched
+  the rehearsal and the local builds of the tagged commit. The signed engine
+  and source indexes each named that tag, commit and publication run.
+- The only release installed by the compatibility tests is 0.5.2. The next
+  published release replaces it under ADR-0028. Until either writer mark
+  rises, the fence is tested with stores created by hand. Earlier runs remain
+  historical observations.
 
-## 0.5.2 release candidate
+## 0.5.2 qualification
 
 The 0.5.2 release keeps the research preview status and the two existing
 writer marks. No upgrade activates the queue indexes or enables a new writer.
 The [strict 0.5.1 runs](e6-previous-suite.md#version-051) used the original tag
-without adding a hook. The [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook)
-belongs to the candidate and can support the next release once this one ships.
+without adding a hook. Version 0.5.2 ships its own
+[whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook).
+The [signed upgrade and rollback](e4-site-cutover.md#published-052-images)
+passed, including recovery after six interruptions. After the baseline
+switch, the new tag and two fresh observations of its PyPI wheel agreed on
+all four contract surfaces. No version transition exception remains.
+The 0.5.2 compatibility suite passed 70 cases and skipped ten cases for
+different writer marks. Six replay runs across three Python versions and
+two hash seeds reproduced the expected results on 1,222 projections each.
 
 Checks at `69f226b9` on 2026-12-16 UTC used disposable stores and synthetic cases.
 
@@ -58,6 +69,16 @@ Checks at `69f226b9` on 2026-12-16 UTC used disposable stores and synthetic case
   Ten cross-mark cases skipped because the two versions write identical marks.
   The [local site rehearsal](e4-site-cutover.md#local-052-candidate) passed in
   both directions and after six interruptions.
+
+On 16 December 2026, [Wave 7](https://github.com/mendari-hq/mendari/pull/503)
+passed all 59 checks. The [six database runs](e6-fixture-observer.md#candidate-results-for-052)
+matched across the three layouts on each backend. The annotated tag
+`v0.5.2` points at merge `78deca90` with the tested tree.
+The [release rehearsal](https://github.com/mendari-hq/mendari/actions/runs/49760580482)
+built the package, checked the two image architectures and assembled the
+corresponding source. Publishing was disabled. The wheel and source archive
+matched independent local builds of the tag byte for byte. The clean
+first-use check took 15 seconds on the runner and 22 seconds locally.
 
 ### Public registry observations
 
