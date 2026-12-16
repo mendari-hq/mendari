@@ -203,6 +203,25 @@ The tests' passing run is on a virtual clock that stands still during a
 request, where neither lag nor latency can fail. It shows the mix, the jobs'
 durable effects, the samples and the command's two stages, and no speed.
 
+### Two five-minute checks on the same revision
+
+On 2026-12-16 UTC, `23e05b85` ran with seed 41 and the limits in the
+example above, first with jobs enabled and then with `--jobs off`. Each
+run on the shared development machine answered and reconciled all 300
+scheduled calls. Each had 180 decisions, 45 queue reads, 30 reviews and
+15 calls apiece for retries, proofs and registry work. Neither missed an
+offer or recorded a refusal.
+
+| Scheduled jobs | Final engine events | Final registry events | Audited input reads |
+| --- | ---: | ---: | ---: |
+| Integration each minute, one retention pass and one checkpoint | 2,230 | 215 | 1,704 |
+| None during the five minutes | 2,340 | 215 | 1,848 |
+
+The fixture capped both runs at one offer per second. They exercised
+the accounting and the final checks after reopening each store. They
+cannot establish a throughput ceiling or the cost of maintenance on a
+populated service.
+
 ## Evidence still needed
 
 The tests use compressed virtual time (`control_minutes` in multiples
