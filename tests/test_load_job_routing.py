@@ -629,8 +629,11 @@ def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
     monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "unused")
     path = tmp_path / "failed.json"
     summary = tmp_path / "failed.md"
+    tree = tmp_path / "private" / "checkout"
     result = job.main(
         [
+            "--tree",
+            str(tree),
             "--part",
             "orgs",
             "--shape",
@@ -646,7 +649,15 @@ def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
         ]
     )
     body = json.loads(path.read_text())
-    assert result == 1 and "private" not in path.read_text() + summary.read_text()
+    assert result == 1
+    # The report names the checkout, which can live under /private on macOS.
+    # Exclude only its exact, expected occurrence in each output.
+    location = str(tree.resolve())
+    assert body.pop("tree") == location
+    heading = f"tree `{location}`, capacity from"
+    text = summary.read_text()
+    assert text.count(heading) == 1
+    assert "private" not in json.dumps(body) + text.replace(heading, "", 1)
     assert "priming" in body["failures"][0] and "FAILED" in summary.read_text()
     assert body["parts"]["orgs"]["diagnostics"]["aborted"] == "priming"
     assert body["parts"]["orgs"]["diagnostics"]["mirrored"]
