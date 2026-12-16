@@ -6,10 +6,13 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +20,12 @@ import pytest
 from scripts import check_contracts as check
 from scripts import contract_snapshot as snapshot
 
+from mendari import __version__
+from mendari.core import clock, ids
 from mendari.core.audit import ENGINE_SCHEMA
+from mendari.hub import registry
 from mendari.hub.registry import REGISTRY_SCHEMA
+from tests.support import contract_probe
 from tests.support.http_inclusion import fold
 from tests.support.older import RELEASES
 
@@ -184,8 +191,7 @@ def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
 def test_a_file_of_reviewed_differences_is_bound_by_its_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """This tree has none from 0.5.1. The next difference is read from a pinned file."""
-    assert check.transitions(VERSION) == []
+    """A reviewed difference is read from a pinned file."""
     _, changes = moved(check.release(VERSION))
     path = tmp_path / "changes.json"
     path.write_bytes(snapshot.encode(changes))
@@ -197,6 +203,46 @@ def test_a_file_of_reviewed_differences_is_bound_by_its_digest(
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(ValueError):
         check.transitions(VERSION)
+
+
+def test_the_publication_transition_is_only_the_registry_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recreate both row digests by changing only the version in the registry metadata."""
+    observed = []
+    metadata = []
+    for version in (VERSION, __version__):
+        target = tmp_path / f"{version}.db"
+        with (
+            monkeypatch.context() as patch,
+            ids.seeded(700),
+            clock.override(
+                utc=lambda: datetime(2026, 12, 12, tzinfo=UTC),
+                monotonic=lambda: 0.0,
+                chain_uses_clock=True,
+                process_wide=True,
+            ),
+        ):
+            patch.setattr(registry, "__version__", version)
+            # The isolated contract probe runs the registry's default regression check.
+            patch.delenv("MENDARI_REGISTRY_REGRESSION", raising=False)
+            observed.append(contract_probe._publication(target))
+        with closing(sqlite3.connect(target)) as db:
+            (row,) = db.execute("SELECT metadata FROM hub_versions").fetchall()
+            metadata.append(json.loads(row[0]))
+    before, after = observed
+    assert before == check.release(VERSION)["events"]["publication"]
+    assert metadata[0]["engine_release"] == VERSION
+    assert metadata[1] == {**metadata[0], "engine_release": __version__}
+    expected = deepcopy(before)
+    digest = after[0]["payload"]["row"]["sha256"]
+    assert digest != before[0]["payload"]["row"]["sha256"]
+    expected[0]["payload"]["row"]["sha256"] = expected[1]["payload"]["source_sha256"] = digest
+    assert after == expected
+    (review,) = check.transitions(VERSION)
+    assert review["fields"] == [
+        {"path": ["events", "publication"], "before": before, "after": after}
+    ]
 
 
 def test_the_template_trial_ran_on_the_release_with_its_own_refusal() -> None:

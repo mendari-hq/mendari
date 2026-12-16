@@ -129,8 +129,12 @@ four released files. Never regenerate over a released baseline. The predecessor
 observations remain unchanged. A reviewed difference is a file of its own, its digest
 pinned in the baseline's `transitions`. Each field in it has an exact path and before and
 after values, with an absent side for an addition or removal, under a reason. Duplicate,
-wildcard, stale and unclassified differences fail. Against 0.5.1 there is none: its
-decisions, events, agent protocol and HTTP observations are the candidate's, byte for byte.
+wildcard, stale and unclassified differences fail. The [0.5.2 publication
+transition](publication-0.5.2.json) pins one four-event sequence. Changing
+`engine_release` in the registry's metadata changes the version row digest and
+the published statement's reference to it. The test reproduces both digests
+by changing that one field. The agent archive, withdrawal, decisions, agent
+protocol and HTTP observations match 0.5.1 byte for byte.
 The engine /5 pin's metadata also lists five interval fields already understood by 0.5.1.
 The observation requires their exact declaration and the pin's digest. The physical
 catalog, event payloads and value sets must match the predecessor. A changed constraint or

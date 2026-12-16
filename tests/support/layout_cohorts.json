@@ -1366,6 +1366,13 @@
  },
  {
   "cohort": "subprocess",
+  "reason": "The registry runs the agent regression check in a child for each synthetic publication.",
+  "nodes": [
+   "tests/test_contract_history.py::test_the_publication_transition_is_only_the_registry_version"
+  ]
+ },
+ {
+  "cohort": "subprocess",
   "reason": "The contracts of this tree are observed in a process of its own, on stores only it opens.",
   "nodes": [
    "tests/test_api_compatibility.py::test_this_tree_against_the_release_has_only_reviewed_differences",
