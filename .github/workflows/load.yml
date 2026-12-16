@@ -42,6 +42,10 @@ on:
         description: "The load job through PgBouncer (transaction mode)"
         type: boolean
         default: false
+      runner_cpus:
+        description: Compare the install on all available runner CPUs without placement
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +58,7 @@ jobs:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
       MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@localhost:6432/mendari_test
       LOAD_SHAPE: ${{ inputs.shape }}
+      LOAD_RUNNER_CPUS: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_cpus && 'yes' || '' }}
       LOAD_POOLER: ${{ inputs.pooler && 'yes' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -99,10 +104,20 @@ jobs:
           exit 1
       - run: uv sync --locked
       - name: Twice the capacity for 60 s, then one organization against another
-        run: >-
-          uv run python -m tests.support.load_job --part overload --part orgs
-          --shape "$LOAD_SHAPE" ${LOAD_POOLER:+--pooler}
-          --json load.json --summary "$GITHUB_STEP_SUMMARY"
+        run: |
+          # Reproduce the two-CPU machine in docs/guides/install-at-your-site.md.
+          # Keep the same baseline, offered rate, cold connections and latency budgets.
+          if [ "$LOAD_SHAPE" = install ] && [ -z "$LOAD_RUNNER_CPUS" ]; then
+            cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
+            docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
+            for service in mendari-pg mendari-pgbouncer; do
+              test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
+            done
+            export MENDARI_TEST_LOAD_CPUS="$cpus"
+          fi
+          uv run python -m tests.support.load_job --part overload --part orgs \
+            --shape "$LOAD_SHAPE" ${LOAD_POOLER:+--pooler} \
+            --json load.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -6,6 +6,7 @@ no server and no database, only what the job reads from them."""
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.support import load_job
 from tests.support.load_job import (
@@ -372,6 +374,136 @@ def test_the_locks_share_of_each_second_is_what_the_holds_covered() -> None:
     assert lock_share_by_second(holds, 10.0, 3) == [0.85, 0.5, 0.1]
     assert lock_share_by_second([(10.0, 14.0)], 10.0, 2) == [1.0, 1.0]
     assert lock_share_by_second([], 10.0, 0.5) == [0.0]
+
+
+def test_install_load_uses_two_allowed_cpus_and_checks_the_whole_mask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allowed = {0: {11, 3, 7, 12}, 321: {3, 7}}
+    monkeypatch.setattr(os, "sched_getaffinity", allowed.__getitem__, raising=False)
+    monkeypatch.delenv("MENDARI_TEST_LOAD_CPUS", raising=False)
+    assert load_job.install_cpus() == "3,7"
+    assert load_job.checked_cpus() is None
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "3,7")
+    with pytest.raises(RuntimeError, match="affinity"):
+        load_job.checked_cpus()  # the server inherited the entire runner
+    allowed[0] = {7, 3}
+    assert load_job.checked_cpus() == [3, 7]
+    assert load_job.checked_cpus(321) == [3, 7]
+    allowed[321] = {3, 11}
+    with pytest.raises(RuntimeError, match="affinity"):
+        load_job.checked_cpus(321)
+    allowed[0] = {3}
+    with pytest.raises(RuntimeError, match="two CPUs"):
+        load_job.install_cpus()
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "3")
+    with pytest.raises(RuntimeError, match="affinity"):
+        load_job.checked_cpus()
+
+
+@pytest.mark.parametrize(
+    "available,driver", [([3, 7, 11, 12], [11, 12]), ([3, 7, 9], [9]), ([3, 7], [3, 7])]
+)
+def test_install_placement_separates_load_clients_and_restores_the_driver_on_abort(
+    available: list[int], driver: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    masks = {0: set(available)}
+    monkeypatch.setattr(os, "sched_getaffinity", masks.__getitem__, raising=False)
+    monkeypatch.setattr(
+        os, "sched_setaffinity", lambda pid, mask: masks.update({pid: set(mask)}), raising=False
+    )
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "3,7")
+    with (
+        pytest.raises(ValueError, match="experiment interrupted"),
+        load_job.placement("install") as cpus,
+    ):
+        assert cpus == {"site": [3, 7], "driver": driver}
+        assert masks[0] == set(driver)
+        raise ValueError("experiment interrupted")
+    assert masks[0] == set(available)
+    with pytest.raises(RuntimeError, match="affinity"), load_job.placement("two"):
+        pytest.fail("the other load shapes must keep their own configuration")
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "3,9")
+    with pytest.raises(RuntimeError, match="affinity"), load_job.placement("install"):
+        pytest.fail("the server selection must match the database")
+    assert masks[0] == set(available)
+
+
+def test_unbound_runs_need_no_linux_affinity_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MENDARI_TEST_LOAD_CPUS", raising=False)
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    with load_job.placement("install") as cpus:
+        assert cpus is None
+    with pytest.raises(RuntimeError, match="Linux"):
+        load_job.install_cpus()
+
+
+def test_incomplete_driver_binding_never_counts_as_a_site_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "1,2")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {1, 2, 8, 9}, raising=False)
+    monkeypatch.setattr(os, "sched_setaffinity", lambda pid, cpus: None, raising=False)
+    with pytest.raises(RuntimeError, match="driver CPU affinity"), load_job.placement("install"):
+        pytest.fail("a request to restrict a driver is not proof of placement")
+
+
+def test_install_report_prints_verified_placement_even_if_the_run_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allowed = {0: {1, 2, 8, 9}, 123: {1, 2}}
+    monkeypatch.setattr(os, "sched_getaffinity", allowed.__getitem__, raising=False)
+    monkeypatch.setattr(
+        os, "sched_setaffinity", lambda pid, cpus: allowed.update({pid: set(cpus)}), raising=False
+    )
+    monkeypatch.setenv("MENDARI_TEST_LOAD_CPUS", "1,2")
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "unused")
+    monkeypatch.setattr(load_job, "_commit", lambda _: "unit")
+
+    class Server:
+        pid = 123
+
+    def measured(*args: Any) -> dict[str, Any]:
+        assert allowed[0] == {8, 9}
+        job = load_job.Run(ROOT, "", "", "test", {}, tmp_path)
+        servers: Any = [Server()]
+        job.processes = servers
+        assert job.take() == []
+        allowed[123] = {1, 2, 8, 9}
+        with pytest.raises(RuntimeError, match="server CPU affinity"):
+            job.take()
+        return {"shape": "install", "target": "direct", "failures": ["deliberate refusal"]}
+
+    monkeypatch.setattr(load_job, "overload", measured)
+    report = tmp_path / "result.json"
+    assert load_job.main(["--part", "overload", "--json", str(report)]) == 1
+    saved = json.loads(report.read_text())
+    assert saved["cpu_affinity"] == {"site": [1, 2], "driver": [8, 9]}
+    assert saved["failures"] == ["overload: deliberate refusal"]
+    assert allowed[0] == {1, 2, 8, 9}
+
+
+def test_install_workflow_binds_the_database_and_server_to_the_same_pair() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/load.yml").read_text())
+    (script,) = [
+        step["run"]
+        for step in workflow["jobs"]["load"]["steps"]
+        if "--part overload" in step.get("run", "")
+    ]
+    triggers = workflow.get("on", workflow.get(True))
+    assert "runner_cpus" not in triggers["workflow_call"]["inputs"]
+    assert triggers["workflow_dispatch"]["inputs"]["runner_cpus"]["default"] is False
+    control = workflow["jobs"]["load"]["env"]["LOAD_RUNNER_CPUS"]
+    assert "github.event_name == 'workflow_dispatch' && inputs.runner_cpus" in control
+    assert 'if [ "$LOAD_SHAPE" = install ] && [ -z "$LOAD_RUNNER_CPUS" ]' in script
+    assert "install_cpus()" in script
+    assert 'docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer' in script
+    assert 'export MENDARI_TEST_LOAD_CPUS="$cpus"' in script
+    assert "docker inspect" in script and ".HostConfig.CpusetCpus" in script
+    assert script.index("docker update") < script.index("--part overload")
+    assert "--part overload --part orgs" in script and "--factor" not in script
+    assert "--setting" not in script and "--seconds" not in script
 
 
 def test_the_capacity_is_the_benchs_row_for_the_shape() -> None:
