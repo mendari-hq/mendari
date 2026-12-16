@@ -179,6 +179,13 @@
   ]
  },
  {
+  "cohort": "historical-mark",
+  "reason": "Makes the registry at an earlier mark, and migrates it through a pooler and its direct connection.",
+  "nodes": [
+   "tests/test_migration_preflight.py::test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
+  ]
+ },
+ {
   "cohort": "broken-catalog",
   "reason": "Opens a database that holds another application's tables.",
   "nodes": [
