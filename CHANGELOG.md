@@ -16,6 +16,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay
   at engine `/5` and registry `/4`.
+- **SQLite file erasure.** Each new file writer now requires full SQLite secure
+  deletion. This clears freed page space regardless of the SQLite build default.
+  Old pages can remain in the database or write-ahead log until a checkpoint.
+  Earlier backups and copies keep their own contents.
 
 ## 0.5.2
 
