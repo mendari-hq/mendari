@@ -620,9 +620,11 @@ def _text(path: Path, size: int = 1 << 20) -> str:
 
 def _unreadable(error: BaseException | None) -> bool:
     """Whether SQLite read the file and said it is damaged, or no database."""
-    while error is not None:
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
         code = getattr(error, "sqlite_errorcode", None)
-        if code is not None and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if isinstance(code, int) and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             return True
         error = error.__cause__ or error.__context__
     return False

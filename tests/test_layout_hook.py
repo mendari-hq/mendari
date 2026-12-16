@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -214,6 +215,20 @@ def test_a_refusal_is_still_the_stores_own(on: hook.Hook, tmp_path: Path) -> Non
     assert not (tmp_path / "missing.db").exists()
 
 
+def test_a_repeated_exception_does_not_leave_the_observer_walking_in_circles() -> None:
+    class Repeated(Exception):
+        seen = False
+
+        @property
+        def sqlite_errorcode(self) -> None:
+            assert not self.seen, "the classifier revisited an exception"
+            self.seen = True
+
+    error = Repeated()
+    error.__cause__ = error
+    assert not hook._unreadable(error)
+
+
 def test_a_file_that_is_no_database_is_not_taken_for_one_nothing_read(
     on: hook.Hook, tmp_path: Path
 ) -> None:
@@ -239,7 +254,8 @@ def test_a_file_that_is_no_database_is_not_taken_for_one_nothing_read(
         AuditStore(tmp_path / "missing.db", read_only=True)
     with closing(sqlite3.connect(held, isolation_level=None)) as holder:
         holder.execute("BEGIN EXCLUSIVE")
-        with pytest.raises(MendariError):
+        # Exercise a genuine refusal without spending the full minute allowed for migrations.
+        with db.within(time.monotonic() + 2), pytest.raises(MendariError):
             AuditStore(held)
         holder.execute("ROLLBACK")
     assert on.nodes["neither"]["opens"] == {"sqlite engine unreached": 2}
