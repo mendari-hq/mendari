@@ -431,14 +431,16 @@ jobs:
     # slower. In run 49153327278 two of three parts reached the 30-minute limit at
     # 95% and 94%. Split each old partition in two. CRC32 modulo six keeps files
     # together and each goes to exactly one half of its former partition.
-    # Maintain the same job timeout and combine every part before checking floors.
+    # In 49912502783 part 3 passed 6,042 tests in 29m25s. Setup consumed
+    # the time needed for upload. Keep 30 minutes for the measured step
+    # and reserve five more for setup and saving its required data.
     # No test holds a bound of time under the tracer (tests/support/timing.py).
     # The browser suite is not measured: it reaches 2 statements and 3 branches the rest does
     # not, for 4.7 minutes more, and its value is the console's JavaScript, which coverage.py
     # does not see. Its parts are held by the job `coverage`, which fails when one did not
     # succeed.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -489,6 +491,7 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - run: uv sync --locked
       - name: Part ${{ matrix.part }} of the suite, under coverage.py
+        timeout-minutes: 30
         env:
           PART: ${{ matrix.part }}
         run: uv run coverage run -m pytest -n auto --suite-part "$PART/$PARTS"

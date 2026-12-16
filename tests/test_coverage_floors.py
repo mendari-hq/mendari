@@ -3730,13 +3730,19 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     limit = "timeout --signal=ABRT --kill-after=1m 75m "  # tests/test_how_the_suite_runs.py
     assert plain in [str(step.get("run")).removeprefix(limit) for step in test["steps"]]
     measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
-    assert measured in [step.get("run") for step in run["steps"]]
+    (trace,) = [step for step in run["steps"] if step.get("run") == measured]
+    # Setup and the mandatory artifact upload must not consume the tracer's budget.
+    assert trace["timeout-minutes"] == 30
+    assert run["timeout-minutes"] == trace["timeout-minutes"] + 5
+    assert not trace.get("continue-on-error") and "if" not in trace
     database = run["env"]["MENDARI_TEST_DATABASE_URL"]
     assert f"'{database}'" in test["env"]["MENDARI_TEST_DATABASE_URL"]
     assert run["env"]["MENDARI_LOCK_RATCHET"] == "check"
     assert "'check'" in test["env"]["MENDARI_LOCK_RATCHET"]
     kept = [step for step in run["steps"] if "upload-artifact" in step.get("uses", "")]
     assert [step["with"]["name"] for step in kept] == ["coverage-data-${{ matrix.part }}"]
+    assert kept[0]["with"]["if-no-files-found"] == "error"
+    assert not kept[0].get("continue-on-error") and "if" not in kept[0]
     combine = jobs["coverage"]
     assert combine["needs"] == "coverage-run"
     (fetched,) = [step for step in combine["steps"] if "download-artifact" in step.get("uses", "")]
