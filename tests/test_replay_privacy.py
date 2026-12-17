@@ -7,11 +7,13 @@ placed everywhere a decision can carry text: the input, an answer's evidence, a 
 an action's arguments, an action no manifest declares, the hold's and the origin's reasons, the
 governance reference and approver, a provider's error, a limitation, a code system translated, a
 key that could not be read and a refusal. Each branch is recorded: the policy's, a refused
-input, an unreadable one, a decision rebuilt under a hold that moved, and one whose member could
-not be made (`unavailable`). The member's raw bytes are read from the database, and again after
-erasure, purge and the retirement of a key: no canary is in them, and no identifier but the
-agent's digest (no decision's, upstream's, approval's or action's id), nor in a log line or a
-count when capture fails.
+input, an unreadable one, one decided while a hold was set (which moves no stop of a decision
+that waits for a person: a member rebuilt under a moved stop is `tests/test_replay_capture.py`'s),
+and one whose member could not be made (`unavailable`). The member's raw bytes are read from the
+database, and again after erasure, purge and the retirement of a key (a store opened without
+it): no canary is in them, in their bytes or in any string they decode to, and no identifier but
+the agent's digest (no decision's, upstream's, approval's or action's id), nor in a log line, a
+count or a metric's measurement when capture fails.
 
 The member is not free of information. It keeps every score whole, where the record rounds to
 six places: a number an agent's service placed past the sixth decimal stays, and no erasure
@@ -42,6 +44,7 @@ from mendari.errors import ProviderError
 from mendari.providers import PROVIDER_TYPES, Provider, ProviderOutput
 from mendari.providers.signals import KINDS, Cap, Signals
 from tests.conftest import DEMO_AGENT_DIR, INPUT_HASH_KEY
+from tests.support.otel_capture import Capture
 from tests.test_held_texts import MODES
 from tests.test_stops_moved import ORG, in_flight
 
@@ -121,11 +124,27 @@ def identifiers(kept: list[Kept], approval: str) -> set[str]:
     return found
 
 
+def strings(value: Any) -> Iterator[str]:
+    """Every string a decoded document holds, its keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, held in value.items():
+            yield key
+            yield from strings(held)
+    elif isinstance(value, list):
+        for held in value:
+            yield from strings(held)
+
+
 def clean(data: bytes, ids: set[str]) -> None:
-    assert CANARY.encode() not in data and b"CANARY" not in data
-    for name in ids:
-        assert name.encode() not in data, name
-        assert name.encode()[:8] not in data, name  # nor a prefix that would tell it
+    """Neither in the bytes nor in what they decode to (a `\\u` escape would hide a word from
+    the bytes alone)."""
+    decoded = list(strings(json.loads(data)))
+    for text in (data.decode(), *decoded):
+        assert CANARY not in text and "CANARY" not in text, text
+        for name in ids:
+            assert name not in text and name[:8] not in text, name  # nor a telling prefix
 
 
 @pytest.fixture(params=list(MODES))
@@ -134,8 +153,18 @@ def mode(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture
+def listener() -> Capture:
+    """A deployment's own meter provider, while capture fails."""
+    return Capture()
+
+
+@pytest.fixture
 def recorded(
-    db_target: str, mode: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    db_target: str,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    listener: Capture,
 ) -> Iterator[tuple[AuditStore, list[Kept], str]]:
     """One decision of each branch, recorded by `decide` into a real store in `mode`."""
     agent = _agent()
@@ -185,7 +214,7 @@ def recorded(
             )
 
         with in_flight(hold):
-            decide("rebuilt")
+            decide("hold_in_flight")
 
         def origin(_self: Decision, sources: list[str]) -> list[str]:
             sources.append("unknown")
@@ -197,7 +226,10 @@ def recorded(
         def broken(*_: Any) -> Any:
             raise RuntimeError(f"{CANARY} {first.id}")
 
-        with caplog.at_level(logging.DEBUG):
+        with (
+            caplog.at_level(logging.DEBUG),
+            telemetry.override(meter_provider=listener.meter_provider),
+        ):
             monkeypatch.setattr(replay_capture, "_caps", broken)
             decide("unavailable")
             monkeypatch.undo()
@@ -208,24 +240,27 @@ def recorded(
 
 
 def test_no_canary_and_no_identifier_is_in_a_stored_member(
-    recorded: tuple[AuditStore, list[Kept], str], mode: str, caplog: pytest.LogCaptureFixture
+    recorded: tuple[AuditStore, list[Kept], str],
+    mode: str,
+    caplog: pytest.LogCaptureFixture,
+    listener: Capture,
 ) -> None:
     _, kept, approval = recorded
     ids = identifiers(kept, approval)
     assert {each.branch for each in kept} == {
-        "policy", "refused", "unreadable", "failed", "rebuilt", "origin", "unavailable"
+        "policy", "refused", "unreadable", "failed", "hold_in_flight", "origin", "unavailable"
     }  # fmt: skip
     for each in kept:
         clean(each.member, ids)
         status = replay.document(each.member).status
         expected = {"refused": "no_policy", "unreadable": "no_policy", "unavailable": "unavailable"}
         assert status == expected.get(each.branch, "same"), each.branch
-    # The hold made while `rebuilt` was in flight moves no stop of a decision that already waits
-    # for a person (its stops are read again only where it automates; a rebuild's member is
-    # `tests/test_replay_capture.py`'s): it keeps the facts it was decided on, and the next
+    # The hold made while `hold_in_flight` was decided moves no stop of a decision that already
+    # waits for a person (its stops are read again only where it automates; a rebuild's member
+    # is `tests/test_replay_capture.py`'s): it keeps the facts it was decided on, and the next
     # decision has the hold, as a kind, without its reason.
-    rebuilt = next(each for each in kept if each.branch == "rebuilt")
-    view = replay_wire.read(rebuilt.member).facts.evaluation
+    in_flight_then = next(each for each in kept if each.branch == "hold_in_flight")
+    view = replay_wire.read(in_flight_then.member).facts.evaluation
     assert view is not None and view.holds == []
     after = next(each for each in kept if each.branch == "origin")
     view = replay_wire.read(after.member).facts.evaluation
@@ -238,6 +273,12 @@ def test_no_canary_and_no_identifier_is_in_a_stored_member(
         assert CANARY not in line
         assert not any(name in line for name in ids), line
     assert set(telemetry.replay_tally()["omitted"]) <= set(replay_capture.CAUSES)
+    # A deployment's meter provider is given the cause, and nothing of the decision.
+    counted = listener.measured(telemetry.REPLAY_UNAVAILABLE)
+    assert [m.attributes for m in counted] == [{telemetry.REPLAY_CAUSE: "internal"}]
+    for measurement in listener.measurements:
+        for value in measurement.attributes.values():
+            assert CANARY not in str(value) and not any(name in str(value) for name in ids)
 
 
 def test_a_member_outlasts_erasure_purge_and_a_key_s_retirement(
@@ -259,6 +300,11 @@ def test_a_member_outlasts_erasure_purge_and_a_key_s_retirement(
         with AuditStore(db_target, phi=ring) as rotated:
             rotated.rotate_phi(to=key_id(NEW_KEY))
             assert members(rotated) == before
+        # The old key retired: a store opened without it reads the same members.
+        retired = PhiPolicy(mode="encrypt", key=NEW_KEY, hash_key=INPUT_HASH_KEY)
+        with AuditStore(db_target, phi=retired) as without:
+            assert members(without) == before
+            assert without.verify()["ok"]
     for data in before.values():
         clean(data, ids)
     assert store.verify()["ok"]
