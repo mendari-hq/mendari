@@ -140,7 +140,8 @@ This tree's pin adds the four fields of a version's findings (`store_versions.va
 0.5.2 already writes and reads too: a reviewed difference, `version-findings-pin.json`. The
 other, `engine-6-record.json`, is mendari-engine/6: each case's record is
 `mendari.decision-record/2`, with its replay member (`policy_replay`) and its format, and its
-`decision.created` chains that record's digest; the engine's mark, catalog and pin are /6's.
+`decision.created` chains that record's digest; the engine's mark, catalog and pin are /6's,
+and its value sets gain the four the record's format and its member's take.
 The observation requires their exact declaration and the pin's digest. The physical
 catalog, event payloads and value sets must match the predecessor. A changed constraint or
 unknown keyword also changes its operation digest. Phase 0 makes no inference that an

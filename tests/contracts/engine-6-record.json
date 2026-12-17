@@ -955,15 +955,67 @@
         ]
       },
       {
-        "after": "a91266ce248442ba3eeff365ebf317c4037b2b8b659847f72055316ffc7e058f",
+        "after": "46cb68b7b53e16867f2e86f22bfa8fcbc009a7db42012290e8cd3c9ac482a2d2",
         "before": "9a9b2b07b10a4b6797b39faa3867977b3dc2853d6a578841ed43e438b00a54cc",
         "path": [
           "events",
           "engine",
           "pin_sha256"
         ]
+      },
+      {
+        "after": [
+          "policy",
+          "refused",
+          "unavailable",
+          "unreadable"
+        ],
+        "path": [
+          "events",
+          "engine",
+          "values",
+          "decisions.record",
+          "policy_replay.branch"
+        ]
+      },
+      {
+        "after": [
+          "bounds",
+          "no_basis"
+        ],
+        "path": [
+          "events",
+          "engine",
+          "values",
+          "decisions.record",
+          "policy_replay.code"
+        ]
+      },
+      {
+        "after": [
+          "mendari.policy-replay/1"
+        ],
+        "path": [
+          "events",
+          "engine",
+          "values",
+          "decisions.record",
+          "policy_replay.format"
+        ]
+      },
+      {
+        "after": [
+          "mendari.decision-record/2"
+        ],
+        "path": [
+          "events",
+          "engine",
+          "values",
+          "decisions.record",
+          "record_format"
+        ]
       }
     ],
-    "reason": "mendari-engine/6 (notes/plans/e6-engine-6.md, batch 4): a decision's record is mendari.decision-record/2 and keeps its replay member whole as `policy_replay`, so each case's record gains `policy_replay` and `record_format`, and its `decision.created` chains the new record's digest (nothing else of an event changes). The engine's mark is /6: its catalog gains the pending queue's two indexes, and its fence names 6; its pin is tests/pins/mendari-engine-6.json, which also carries the /5 pin's reviewed findings."
+    "reason": "mendari-engine/6 (notes/plans/e6-engine-6.md, batch 4): a decision's record is mendari.decision-record/2 and keeps its replay member whole as `policy_replay`, so each case's record gains `policy_replay` and `record_format`, and its `decision.created` chains the new record's digest (nothing else of an event changes). The engine's mark is /6: its catalog gains the pending queue's two indexes, and its fence names 6; its pin is tests/pins/mendari-engine-6.json, which also carries the /5 pin's reviewed findings and pins the values a record's `record_format` and its member's `format`, `branch` and `code` take."
   }
 ]
