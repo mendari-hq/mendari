@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -947,13 +948,21 @@ def _with_member(record: dict[str, Any], replay: bytes | None) -> dict[str, Any]
     return record
 
 
+# A surrogate escaped alone in canonical JSON (which writes each character past the BMP as an
+# escaped pair, in lowercase): a high one not followed by a low one, or a low one not after a high.
+_LONE_SURROGATE = re.compile(
+    r"\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}"
+)
+
+
 def _outside(text: str) -> bool:
     """Whether a reader of replay members cannot hold this record whole (`replay_wire.bounds`'s
     `Outside`, or past `MAX_RECORD`): its member is kept, but a scan reports it `unavailable`
     with the evidence `envelope`. Only a record past 2,000,000 characters can hold more values
-    than the reader's, and only one holding an escaped surrogate a lone one: other records are
-    not read again (an input nests 64 deep at most, so a record 65)."""
-    if len(text) <= 2_000_000 and "\\ud" not in text:
+    than the reader's, and only one holding a lone surrogate (not a pair, a patient's emoji) one
+    the reader refuses: other records are not read again (an input nests 64 deep at most, so a
+    record 65)."""
+    if len(text) <= 2_000_000 and ("\\ud" not in text or not _LONE_SURROGATE.search(text)):
         return False
     from mendari.core import replay_wire  # here: only a record this large or escaped needs it
 

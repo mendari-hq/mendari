@@ -173,6 +173,25 @@ def test_a_cause_outside_the_closed_list_is_counted_as_internal() -> None:
     assert said == [{telemetry.REPLAY_CAUSE: "internal"}]
 
 
+def test_only_a_lone_surrogate_or_a_long_record_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer reads a record again for the reader's limits only where it can be past them
+    (`_decisions._outside`): longer than 2,000,000 characters, or holding a lone surrogate. A
+    pair, as any character past the BMP is escaped (a patient's emoji), is one length test."""
+    from mendari.core.audit import _decisions
+
+    def refused(text: str, *, member: bool) -> bool:
+        raise replay_wire.Outside("read again")
+
+    monkeypatch.setattr(replay_wire, "bounds", refused)
+    pair = canonical({"body": "\U0001f48a refill"})
+    assert "\\ud83d\\udc8a" in pair
+    assert not _decisions._outside(pair)
+    for lone in ('{"body":"\\ud83d"}', '{"body":"\\udc8a"}', '{"body":"\\udc8a\\ud83d"}'):
+        assert _decisions._outside(lone), lone
+
+
 def _too_small(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(replay_wire, "MAX_BYTES", 64)
 
