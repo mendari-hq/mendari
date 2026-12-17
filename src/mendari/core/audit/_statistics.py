@@ -20,10 +20,13 @@ from mendari.core.spec import Outcome
 # that would have been automated but for a hold.
 _SHADOW = ("shadow mode:", "shadow pilot:")
 _ON_HOLD = "automation is on hold:"
-# An escape that can write a character of those phrases (each is ASCII from the space to `z`).
-# The store writes canonical JSON, which escapes none of them: a text with no phrase and no such
-# escape holds no reason the summary counts, and is not parsed.
-_ESCAPED = re.compile(r"\\u00[2-7]")
+# Where a text can hold a phrase it does not write out: an escape of a character of a phrase
+# (each is ASCII from the space to `z`), or one of a character that `str` writes, in a reason
+# that is not text, as an escape ending in `a` (`\x9a`, `\u200a`), which `utomation` may follow.
+# Such a character the text holds as itself is not ASCII. The store writes canonical JSON in
+# ASCII, which escapes no character of a phrase: an ASCII text with no phrase and no such escape
+# holds no reason the summary counts, and is not parsed.
+_ESCAPED = re.compile(r"\\u(?:00[2-7]|[0-9a-fA-F]{3}[aA])")
 
 
 def _reasons(text: Any) -> list[str]:
@@ -31,6 +34,7 @@ def _reasons(text: Any) -> list[str]:
     object, or whose text cannot hold a phrase it looks for."""
     if (
         isinstance(text, str)
+        and text.isascii()
         and not any(phrase in text for phrase in (*_SHADOW, _ON_HOLD))
         and not _ESCAPED.search(text)
     ):
