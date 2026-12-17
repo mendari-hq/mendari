@@ -465,6 +465,125 @@ the other three stages after it. The index decision does not depend on it.
 `--smoke N` makes the same stages at N events with a few samples, on any machine. Its report says
 `"evidence": false`, judges nothing, and proves only that the tool runs.
 
+#### Batch 0's results, measured 2026-12-17
+
+**The run.** One run of the one command, all four stages, commit `2479c05b` (main after #522;
+the tool and its limits as #519 left them), from a clean worktree, 10:13 to 11:18 EST. Machine:
+Apple M2 Pro, 10 cores, 16 GiB, macOS 27.4 (arm64), Python 3.12.12, SQLite 3.50.4, the tool's
+own Postgres 16.16 container (the installs' pinned image), 119 GiB free at the start (the tool's
+peak scratch 6.7 GiB). Exit 1: 74 figures hold, 11 do not. No limit was moved and no stage was
+taken again: the report shows no busy stage (the `--repeats` condition), so the one run decides.
+
+**The load.** The run waited until `--check-machine` said ready (4 minutes of waiting at 2.7 to
+3.3). At each stage's end, one and five minutes: start 2.3/2.9, capture 2.5/2.9, reads SQLite
+3.0/3.0, reads Postgres 5.8/5.4, indexes SQLite 1.7/2.7, indexes Postgres 2.7/3.0, rates 4.1/4.1;
+the tool's `_quiet` held each stage until the load its last one left had fallen. Sampled each
+minute from 10:39 (40 samples, one-minute load 1.9 to 7.6, mean 4.3): the busy processes were the
+run's own (its Python workers, Docker's virtual machine), except macOS's XProtect scanner at about
+one core from 10:44 to 10:57, during the automated rates runs, which are interleaved plain and
+indexed and all held. Nothing was sampled between 10:15 and 10:38 (reads), beyond the stage loads
+above. No pytest, build or other Docker work ran.
+
+**Raw outputs,** untracked, in the main checkout's
+`var/qualification/foundation-20261216/engine-6-batch0/`: `engine-6-evidence.json` (sha256
+`85abcc14dab5c0b230f88b36f6bea5a5d5fadaffb3a707ccefe51ee11371f6cd`), its stdout and stderr,
+`machine-wait.log`, `processes-at-start.txt`, `load-samples.log`, and the separate
+`bench_chain.py --check` below (`bench-chain-check.json`, sha256
+`7aadd487f843c46e64dc46f225bc6780035ddd0d99a615e788aed1cd85b46728`, its log and its machine log).
+
+**Capture** (2,000 samples, the largest 40):
+
+| Figure | Measured | Limit | |
+|---|---:|---:|---|
+| capture.demo p50 | 0.336 ms | 0.25 | **over** |
+| capture.demo p95 | 0.444 ms | 0.5 | holds |
+| capture.many p50 | 4.654 ms | 2.5 | **over** |
+| capture.many p95 | 5.091 ms | 5 | **over** |
+| capture.largest p95 | 166.8 ms | 500 | holds |
+
+Largest member 842,166 bytes (record 349,929); the 255-label member 32,830 (record 6,140); the
+demo's 2,046 (record 1,476). As written above: these limits stay, and **batch 4 does not start**
+until capture is made cheaper and this stage passes at the new commit.
+
+**Reads and locks,** 100,000 events, `/5`-shaped against `/6`-shaped (p50, ms):
+
+| Read | SQLite /5 to /6 | Postgres /5 to /6 | Extra bytes a record | Result |
+|---|---|---|---:|---|
+| 500-row page | 33.7 to 60.9 (rise 27.2) | 94.3 to 132.8 (rise 38.4) | 2,141.5 | **over** both (rise limit 25 ms); p95 77.3 and 156.7 hold (500) |
+| stats | 201.9 to 242.4 (+20.0%) | 135.1 to 140.7 (+4.1%) | 0 | holds (0.25) |
+| summary | 385.5 to 945.9 (+145%) | 502.9 to 1,349.2 (+168%) | 1,845.0 | **over** both (0.5); p95 972 and 1,464 hold (2,000) |
+| workflow, first | 2.05 to 2.33 | 3.28 to 3.19 | 1,886 | holds |
+| workflow, last (199 links) | 2.04 to 2.31 | 3.24 to 3.27 | 11,886 (allowed 13,448) | holds |
+| audit verify | 4,062 to 6,126 (+50.8%) | 4,915 to 7,855 (+59.8%) | 1,835.8 | **over** both (0.25); p50 holds (30,000) |
+
+Every read's bytes a record hold (2,304); `stats` fetches none. Every lock holds on both
+backends: the largest p50 rise is a start on Postgres, 1.128 to 1.302 ms (allowed 0.2), and the
+largest p95 rise a review on Postgres, 0.150 ms (allowed 1). Six reads are over: the page,
+summary and verify, on each backend. By section 5, where a figure passes its limit, the sessions
+that read it select only the columns they use; the summary and verify rises are of bytes those
+reads parse and hash, so narrowing may not reach them, and their limits stay open until a later
+batch measures again. No limit is moved.
+
+**The two queue indexes,** 1M `/6`-shaped events, 89,430 waiting:
+
+| Figure | SQLite | Postgres | Limit | |
+|---|---:|---:|---:|---|
+| both builds, slowest of three | 5.30 s | 0.80 s | 120 | holds |
+| bytes a pending decision | 199.0 | 248.3 | 400 | holds |
+| 500-row page p50, plain to indexed | 36.0 to 34.2 (rise -1.7) | 333.8 to 48.9 (rise -285.0) | 25 | holds |
+| 500-row page p95, indexed | 50.6 ms | 69.6 ms | 500 | holds |
+| same page, rows and content | yes | yes | | holds |
+| pending insert's lock, p50 rise | -0.25 ms | **1.43 ms** (2.00 to 3.42) | 0.2 | **over** on Postgres |
+| pending insert's lock, p95 rise | -0.62 ms | **1.75 ms** (3.12 to 4.88) | 1 | **over** on Postgres |
+| longest ids, Postgres | | inserted and found | | holds |
+
+The longest ids: an organization of 255 bytes, an agent id of 2,662 characters (the longest `/5`
+takes beside it), a 36-character decision id, all random, inserted with both indexes and found.
+Index sizes at 1M events: SQLite 7.5 and 10.3 MB, Postgres 9.4 and 12.8 MB.
+
+**Decisions a second** (`scripts/bench_chain.py`, six runs of each layout, interleaved, 8 s a
+line), indexed against plain beside it:
+
+| Line | Automated: plain, indexed, fall | Allowed | Waiting (1M events): plain, indexed, fall | Allowed |
+|---|---|---:|---|---:|
+| 0 ms, 1 proc, 8 callers | 174.2, 176.5, -1.3% | 5% | 178.6, 180.2, -0.9% | 5% |
+| 0 ms, 1 proc, 28 callers | 166.2, 168.9, -1.6% | 5% | 167.1, 166.0, 0.6% | 5% |
+| 0 ms, 2 proc, 8 callers | 336.5, 341.1, -1.4% | 5% | 321.4, 320.8, 0.2% | 5% |
+| 0 ms, 1 proc, 1 caller | 111.0, 114.8, -3.5% | reported | 92.8, 92.0, 0.8% | reported |
+| 1 ms, 1 proc, 8 callers | 192.3, 193.0, -0.4% | 9% | | |
+| 1 ms, 2 proc, 8 callers | 279.0, 280.8, -0.6% | 11% | | |
+| 1 ms, 1 proc, 1 caller | 32.7, 32.4, 0.9% | reported | | |
+| 5 ms, 1 proc, 1 caller | 11.04, 11.12, -0.8% | 12% | | |
+| 5 ms, 1 proc, 8 callers | 86.0, 86.4, -0.5% | 6% | | |
+| 5 ms, 2 proc, 8 callers | 99.97, 100.03, -0.1% | 5% | | |
+
+Every held line holds, both `rates.fall` and `rates.waiting_fall`. After each waiting run both
+indexes held every waiting decision (the tool's `pgstattuple` count); after each automated run
+both were empty. Pooled rows are not part of these limits. Separately, the plain tree was held to
+`tests/baselines/bench_chain.json` with `--check` on Mendari's Postgres 16.16 test server and its
+PgBouncer (three runs, 11:20 to 11:30 EST, load 1.4 to 3.6 at the start and end, no other work):
+**it holds**, every line direct and pooled; round trips for a decision fell from 19 to 13 against
+that baseline, which `--check` reports and which was not rewritten here.
+
+**The decision: keep both indexes.** The rule above lists four conditions, and each holds:
+decisions a second within the benchmark's tolerance (automated and waiting), both builds under
+120 s on each backend (5.30 and 0.80 s), the longest ids insert on Postgres, and the 500-row page
+passes its limits (p95 50.6 and 69.6 ms, rises -1.7 and -285 ms, the same page). So `/6`
+revision 0 carries both, as section 1 says; no revision 1 is declared for them.
+
+**Over a limit, outside that rule:** the pending insert's lock hold on Postgres rose 1.43 ms at
+p50 and 1.75 ms at p95, against an allowed 0.2 and 1. The rule does not list it as a condition,
+so it does not change the decision as written; but section 1's row says "if batch 0 passes its
+limits", which, read whole, it does not. That reading, and whether this figure stops the indexes,
+is the owner's, with the figures, before batch 4. The rates that wait, which include this hold
+in every decision, did not fall.
+
+**Not measured:** Postgres 18 (the tool runs only the installs' pinned Postgres 16 image,
+`tests/baselines/postgres.json`, and the limits name no other server; running it on 18 needs a
+change to the tool, which was not made); a pooler for the reads, locks and indexes, as written
+above; first reads after a restart. Batch 0's 0.5.2-suite part and the A40 amendment are not part
+of this run.
+
 ### Batch 1. Every reader accepts a `/2` record
 - **Tests first:** `tests/test_replay_surfaces.py`, with records built by hand. JSON, FHIR,
   CDS, retry, export, statistics and the improvement dataset are identical with and without
