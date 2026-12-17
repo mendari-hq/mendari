@@ -7,6 +7,7 @@ imported, so that the job can run this tree's code or an older commit's (a workt
 same driver.
 
     python -P tests/support/load_server.py TREE serve PORT DATABASE CONTROL_PORT AUTHKEY LOG
+    python -P tests/support/load_server.py TREE serve-log-line|serve-log-turn PORT ... (as serve)
     python -P tests/support/load_server.py TREE setup DATABASE SPEC_JSON
     python -P tests/support/load_server.py TREE check DATABASE
 
@@ -19,6 +20,10 @@ one-off read make theirs outside any pool), and each pool's own figures (`psycop
 `get_stats()`), and **every stall** of its garbage collector and its event loop
 (`load_stalls.py`). The driver asks for them over a local connection (`multiprocessing`'s, with a
 key of its own), and each answer is what happened since the last.
+
+**The paired trial's two arms** (`serve-log-line`, `serve-log-turn`; `late_refusal_pairs.py`) are
+`serve-sessions` with the security log's writes counted: `turn` writes it as `mendari serve` does,
+once for each turn of the loop, `line` each line at once. No setting of the product's does it.
 
 Synthetic data only."""
 
@@ -215,6 +220,44 @@ def _watch() -> Any:
     return watch
 
 
+class Counted:
+    """A server's stdout, with the writes and the lines that went to it counted."""
+
+    def __init__(self, stdout: Any) -> None:
+        self.stdout = stdout
+        self.writes = self.lines = 0
+
+    def write(self, text: str) -> int:
+        self.writes += 1
+        self.lines += text.count("\n")
+        return int(self.stdout.write(text))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stdout, name)
+
+    def take(self) -> dict[str, int]:
+        taken = {"writes": self.writes, "lines": self.lines}
+        self.writes = self.lines = 0
+        return taken
+
+
+def _log_by(arm: str) -> Callable[[], dict[str, Any]]:
+    """Have this process's server write its security log by `line` or by `turn`; what it did since
+    the last asked, as the log's own handler says it."""
+    from mendari.server import security_log
+
+    counted = Counted(sys.stdout)
+    sys.stdout = counted
+    if arm == "line":
+        security_log.one_write_a_turn = lambda loop: None
+
+    def take() -> dict[str, Any]:
+        (handler,) = security_log.logger.handlers
+        return {"by_turns": getattr(handler, "turns", None) is not None, **counted.take()}
+
+    return take
+
+
 def serve(
     port: str,
     database: str,
@@ -224,6 +267,7 @@ def serve(
     observe: str = "",
     *,
     lightweight: bool = False,
+    log_by: str = "",
 ) -> None:
     """One server, as `mendari serve` runs it, counted from inside; it answers the driver's
     `take` with what it counted since the last."""
@@ -242,6 +286,7 @@ def serve(
     sessions = Sessions(counter)
     trial = {"limits": _observe(observe)} if observe else {}
     watch = None if observe else _watch()  # a trial times its own requests
+    log_taken = _log_by(log_by) if log_by else None
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 
     def answer() -> None:
@@ -251,6 +296,7 @@ def serve(
             except (EOFError, OSError):
                 return
             stalls = {} if watch is None else {"stalls": watch.take()}
+            written = {} if log_taken is None else {"log": log_taken()}
             control.send(
                 {
                     "sessions": sessions.take(),
@@ -259,6 +305,7 @@ def serve(
                     "lock_waits_apart": lock_waits_apart,
                     **trial,
                     **stalls,
+                    **written,
                 }
             )
 
@@ -342,6 +389,8 @@ def main(argv: list[str]) -> None:
         serve(*rest)
     elif command == "serve-sessions":
         serve(*rest, lightweight=True)
+    elif command in ("serve-log-line", "serve-log-turn"):
+        serve(*rest, lightweight=True, log_by=command.removeprefix("serve-log-"))
     elif command == "setup":
         setup(*rest)
     elif command == "check":

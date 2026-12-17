@@ -30,7 +30,8 @@ is false for a `--tree` whose counter cannot time a pipelined opening.
 `--move-callers` is one fixed experiment on that run, never the ordinary job: at 30 s the same
 schedule passes to callers that have never connected, and the report compares the two windows
 (`tests/support/late_refusal.py`). It judges nothing: what the job would have failed is under
-`unjudged`, and the exit status is 0.
+`unjudged`, and the exit status is 0. With `--log-writes line` or `turn` it is one run of a pair
+that compares two ways to write the security log (`tests/support/late_refusal_pairs.py`).
 
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
@@ -600,6 +601,7 @@ class Run:
     trial: Trial | None = None
     stop_confirmed: bool = False
     lightweight: bool = False
+    log_by: str | None = None  # the paired trial's arm
 
     def take(self) -> list[dict[str, Any]]:
         if SITE_CPUS in os.environ:
@@ -664,6 +666,8 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     DECIDE,
                     *(("--lightweight",) if run.lightweight else ()),
                 ]
+            elif run.log_by:
+                command = _tree_command(run.tree, f"serve-log-{run.log_by}")
             elif run.lightweight:
                 command = _tree_command(run.tree, "serve-sessions")
             if SITE_CPUS in os.environ:
@@ -1552,6 +1556,7 @@ def overload(
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
         run.diagnostics = getattr(args, "diagnostics", None)
         run.lightweight = time_sessions_only(getattr(args, "compared", False), run.diagnostics)
+        run.log_by = getattr(args, "log_writes", None)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [LOAD_ORG], "people": PROBES_ORG})
         )
@@ -1634,7 +1639,7 @@ def overload(
 
         assert idled is not None
         found["unjudged"], found["failures"] = found["failures"], []
-        found["late_refusal_trial"] = windows_found(
+        windows = windows_found(
             answers,
             [server["stalls"] for server in taken],
             stream.stalls,
@@ -1643,6 +1648,13 @@ def overload(
             offered,
             statistics.median(found["stalls"]["server_loop_by_second"]["late_ms"]),
         )
+        if run.log_by is None:
+            found["late_refusal_trial"] = windows
+        else:
+            from tests.support.late_refusal_pairs import PART, run_found
+
+            wrote = [server["log"] for server in taken]
+            found[PART] = run_found(windows, found, answers, run.log_by, began, wrote)
     if run.diagnostics:
         _diagnose(
             found,
@@ -1976,7 +1988,7 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
     if cpus := report.get("cpu_affinity"):
         lines += [f"CPU affinity for the site {cpus['site']} and driver {cpus['driver']}", ""]
     for name, found in report["parts"].items():
-        moved = found.get("late_refusal_trial")
+        moved = found.get("late_refusal_trial") or found.get("late_refusal_pair")
         verdict = "not judged" if moved else "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
         lines.append("")
@@ -1996,7 +2008,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
                 {
                     k: v
                     for k, v in found.items()
-                    if k not in ("connections", "diagnostics", "stalls", "late_refusal_trial")
+                    if k not in ("connections", "diagnostics", "stalls")
+                    and not k.startswith("late_refusal_")
                 },
                 indent=1,
             )[:6000]
@@ -2051,10 +2064,18 @@ def main(argv: list[str] | None = None) -> int:
         help="the late refusal experiment, reported and not judged: at 30 s of the overload the "
         "same rate passes to callers that have never connected (needs --part overload alone)",
     )
+    parser.add_argument(
+        "--log-writes",
+        choices=("line", "turn"),
+        help="one run of the late refusal pairs, with --move-callers: the security log written "
+        "a line at a time, or once for each turn of the server's loop as it ships",
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
     args.trial = None
+    if args.log_writes and not args.move_callers:
+        parser.error("--log-writes is an arm of the late refusal pairs: it needs --move-callers")
     if args.routing or args.mirror or args.observe or args.score or args.wire or args.lightweight:
         if args.diagnostics:
             parser.error("use --diagnostics alone for the original trial")

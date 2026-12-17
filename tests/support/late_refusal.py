@@ -11,6 +11,10 @@ are full and the pools are grown, so only the connections are new. `windows_foun
 windows; `reading` says what one run shows and `verdict` what all of them do. The rule was written
 before any run, reports and judges nothing, and changes only with `RULE`.
 
+**The trial is over and its verdict, undecided, is final** (the note's "What the forty runs
+said"). The command still reads its forty reports, and no dispatch makes more: CI's job now runs
+the pairs of `late_refusal_pairs.py`, under a rule and a title of their own.
+
 **A run** is read only if it is slow: its median second has `SLOW_MS` or more of event loop
 lateness, the level of the three failed CI runs the note reads. A slow run votes:
 
@@ -61,8 +65,8 @@ from tests.support import load_job as job
 from tests.support.load_stalls import Span, Watched, attribute, overlap
 
 RULE = "mendari-late-refusal/2"
-# The title of a dispatch of the trial (`run-name` in load.yml), and the variable its job names
-# its repeat in.
+# The title its dispatches had (`run-name` in load.yml, until it was over), and the variable the
+# job names its repeat in.
 TITLE = "load: late refusal trial"
 REPEAT = "MENDARI_LATE_REFUSAL_REPEAT"
 SECONDS = 60.0
@@ -333,33 +337,38 @@ class Report:
     commit: str
     baseline: str
     found: dict[str, Any]
+    arm: str = ""  # which of a pair's (`late_refusal_pairs.py`)
 
 
-def reports(folders: Sequence[Path]) -> list[Report]:
-    """Every report under `folders`, in order: of this rule, one commit and one baseline, each
+def reports(
+    folders: Sequence[Path], part: str = "late_refusal_trial", rule: str = RULE
+) -> list[Report]:
+    """Every report under `folders`, in order: of `rule`, one commit and one baseline, each
     made by a dispatch and none given twice."""
-    kept: dict[tuple[int, int, int], Report] = {}
+    kept: dict[tuple[int, int, int, str], Report] = {}
     for path in sorted(each for folder in folders for each in folder.rglob("*.json")):
         report = json.loads(path.read_bytes())
         parts = report.get("parts", {}) if isinstance(report, dict) else {}
-        found = parts.get("overload", {}).get("late_refusal_trial", {})
-        if found.get("rule") != RULE:
-            raise SystemExit(f"{path} is no report of the rule {RULE}")
+        found = parts.get("overload", {}).get(part, {})
+        if found.get("rule") != rule:
+            raise SystemExit(f"{path} is no report of the rule {rule}")
         if not (of := found["dispatch"]):
             raise SystemExit(f"{path} was made outside a dispatch: it is no run of the trial")
         if not 1 <= of["repeat"] <= RUNS_A_DISPATCH:
             raise SystemExit(f"{path} is repeat {of['repeat']}, of {RUNS_A_DISPATCH}")
-        name = (of["run_id"], of["attempt"], of["repeat"])
-        if name in kept:
+        name, arm = (of["run_id"], of["attempt"], of["repeat"]), found.get("arm", "")
+        if (*name, arm) in kept:
             raise SystemExit(f"{path} is a report given twice")
-        kept[name] = Report(*name, report["commit"], report["baseline"], found)
+        kept[*name, arm] = Report(*name, report["commit"], report["baseline"], found, arm)
     of_one = {(each.commit, each.baseline) for each in kept.values()}
     if len(of_one) > 1:
         raise SystemExit(f"the reports are not of one commit and one baseline: {sorted(of_one)}")
     return [kept[name] for name in sorted(kept)]
 
 
-def dispatches(listing: Path, given: Sequence[Report]) -> tuple[list[int], list[int]]:
+def dispatches(
+    listing: Path, given: Sequence[Report], title: str = TITLE
+) -> tuple[list[int], list[int]]:
     """From GitHub's listing, the trial's dispatches at the reports' commit, in the order they
     were made, and the numbers of those at other commits."""
     if not given or not given[0].commit:
@@ -367,7 +376,7 @@ def dispatches(listing: Path, given: Sequence[Report]) -> tuple[list[int], list[
     listed = [
         each
         for each in json.loads(listing.read_bytes())
-        if each["displayTitle"] == TITLE and each["event"] == "workflow_dispatch"
+        if each["displayTitle"] == title and each["event"] == "workflow_dispatch"
     ]
     here, others = [], []
     for each in sorted(listed, key=lambda each: each["number"]):
@@ -427,8 +436,8 @@ def lines(
     return out
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+def parsed(description: str, argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=description.split("\n\n")[0])
     parser.add_argument("folders", nargs="+", type=Path, help="where the reports were put")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument(
@@ -438,21 +447,35 @@ def main(argv: list[str] | None = None) -> int:
         "--this-dispatch", action="store_true", help="one dispatch by itself, as its own job does"
     )
     parser.add_argument("--summary", type=Path)
-    args = parser.parse_args(argv)
-    given = reports(args.folders)
-    others: list[int] = []
+    return parser.parse_args(argv)
+
+
+def asked(
+    args: argparse.Namespace, given: Sequence[Report], title: str
+) -> tuple[list[int], list[int]]:
+    """The dispatches to read, in order, and the numbers of those at other commits."""
     if args.dispatches:
-        made, others = dispatches(args.dispatches, given)
-    else:
-        # With no report at all the dispatch is still one, of ten lost runs.
-        made = sorted({each.run_id for each in given}) or [0]
-        if len(made) > 1:
-            raise SystemExit(f"the reports are not one dispatch's: {made}")
-    said = "\n".join(lines(given, made, others, args.this_dispatch)) + "\n"
+        return dispatches(args.dispatches, given, title)
+    # With no report at all the dispatch is still one, of ten lost runs.
+    made = sorted({each.run_id for each in given}) or [0]
+    if len(made) > 1:
+        raise SystemExit(f"the reports are not one dispatch's: {made}")
+    return made, []
+
+
+def say(markdown: Sequence[str], summary: Path | None) -> None:
+    said = "\n".join(markdown) + "\n"
     print(said, flush=True)
-    if args.summary:
-        with args.summary.open("a", encoding="utf-8") as out:
+    if summary:
+        with summary.open("a", encoding="utf-8") as out:
             out.write(said)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parsed(__doc__ or "", argv)
+    given = reports(args.folders)
+    made, others = asked(args, given, TITLE)
+    say(lines(given, made, others, args.this_dispatch), args.summary)
     return 0
 
 

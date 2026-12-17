@@ -208,14 +208,20 @@ def test_timed_overload_uses_the_same_server_and_preserves_the_full_diagnostic_m
     ]
     observed = []
 
-    def serve(*args: str, lightweight: bool = False) -> None:
-        observed.append((args, lightweight))
+    def serve(*args: str, lightweight: bool = False, log_by: str = "") -> None:
+        observed.append((args, lightweight, log_by))
 
     monkeypatch.setattr(load_server, "_tree", lambda _: None)
     monkeypatch.setattr(load_server, "serve", serve)
-    for command in ("serve", "serve-sessions"):
+    for command in ("serve", "serve-sessions", "serve-log-line", "serve-log-turn"):
         load_server.main([str(ROOT), command, "port", "database"])
-    assert observed == [(("port", "database"), False), (("port", "database"), True)]
+    asked = ("port", "database")
+    assert observed == [
+        (asked, False, ""),
+        (asked, True, ""),
+        (asked, True, "line"),
+        (asked, True, "turn"),
+    ]
 
 
 def test_a_hold_begins_at_the_server_s_grant_and_keeps_the_opening_s_reads() -> None:

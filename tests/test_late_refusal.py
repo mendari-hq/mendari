@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from tests.support import late_refusal as trial
+from tests.support import late_refusal_pairs as pairs
 from tests.support import load_job as job
 from tests.support.load_job import ROOT, Answer
 from tests.test_load_stalls import refusal, watched
@@ -523,7 +524,7 @@ def test_no_caller_takes_a_second_offer_while_another_of_its_set_has_had_none() 
 
 
 def _overload(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **asked: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Found | None = None, **asked: Any
 ) -> tuple[Found, dict[str, Any], tuple[Any, ...]]:
     """The overload part over stand-ins for its processes, and what it asked of the stream."""
     made: dict[str, Any] = {}
@@ -550,6 +551,7 @@ def _overload(
                 "sessions": {"queued": [0.0], "held": [(0.0, 0.1, "unit")]},
                 "connections": {"most_total": 0, "most": {}, "pools": {}},
                 "stalls": watched(),
+                **({"log": log} if log else {}),
             }
         ]
 
@@ -624,6 +626,7 @@ def test_the_mode_moves_the_stream_at_thirty_seconds_and_judges_nothing(
         ["--part", "overload", "--setting", "MENDARI_MAX_DECISIONS=12"],
         ["--part", "overload", "--tree", str(ROOT)],
         ["--part", "overload", "--diagnostics"],
+        ["--part", "orgs", "--log-writes", "turn"],
     ],
 )
 def test_the_mode_is_one_fixed_experiment(
@@ -650,11 +653,13 @@ def test_the_experiment_runs_by_hand_only_and_leaves_the_ordinary_job_alone() ->
     triggers = workflow["on"] if "on" in workflow else workflow[True]
     assert "late_refusal" not in triggers["workflow_call"]["inputs"]
     assert triggers["workflow_dispatch"]["inputs"]["late_refusal"]["default"] is False
-    # The title the listing of every dispatch is read by: no dispatch of it can be left out.
+    # The title the listing of every dispatch is read by: no dispatch of it can be left out, and
+    # none is the first trial's, which is over.
     assert workflow["run-name"] == (
         "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal"
-        f" && '{trial.TITLE}' || 'load' }}}}"
+        f" && '{pairs.TITLE}' || 'load' }}}}"
     )
+    assert trial.TITLE not in str(workflow)
     load, repeats, verdict = (
         workflow["jobs"][name] for name in ("load", "late-refusal", "late-refusal-verdict")
     )
@@ -666,14 +671,14 @@ def test_the_experiment_runs_by_hand_only_and_leaves_the_ordinary_job_alone() ->
     assert "permissions" not in repeats and "permissions" not in verdict
 
 
-def test_every_repeat_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read() -> None:
+def test_every_pair_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read() -> None:
     jobs = _workflow()["jobs"]
     load, repeats, verdict = (
         jobs[name]["steps"] for name in ("load", "late-refusal", "late-refusal-verdict")
     )
     matrix = jobs["late-refusal"]["strategy"]
     assert jobs["late-refusal"]["env"][trial.REPEAT] == "${{ matrix.repeat }}"
-    assert matrix["matrix"] == {"repeat": list(range(1, trial.RUNS_A_DISPATCH + 1))}
+    assert matrix["matrix"] == {"repeat": list(range(1, pairs.PAIRS_A_DISPATCH + 1))}
     assert matrix["fail-fast"] is False  # no run is dropped for what another did
     ordinary = [i for i, step in enumerate(load) if "--part overload" in step.get("run", "")]
     (at,) = ordinary
@@ -683,9 +688,15 @@ def test_every_repeat_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read
     for line in placement.splitlines():
         assert line.strip() in script, line
     assert "--part overload --move-callers" in script and "--baseline" not in script
+    # Both arms on this runner, in the order the rule holds the pair to.
+    assert "late_refusal_pairs as pairs; print(*pairs.order(int(os.environ" in script
+    assert "for arm in $arms; do" in script and script.count("--part overload") == 1
+    assert '--log-writes "$arm" --json "late-refusal-$arm.json"' in script
     (kept,) = [step for step in repeats if "upload-artifact" in step.get("uses", "")]
     assert kept["if"] == "always()"
     assert kept["with"]["name"] == "late-refusal-${{ github.run_attempt }}-${{ matrix.repeat }}"
+    assert kept["with"]["path"] == "late-refusal-*.json"
     (fetched,) = [step for step in verdict if "download-artifact" in step.get("uses", "")]
     assert fetched["with"]["pattern"] == "late-refusal-*"
+    assert "late_refusal_pairs late-refusal-reports" in verdict[-1]["run"]
     assert "--this-dispatch" in verdict[-1]["run"]

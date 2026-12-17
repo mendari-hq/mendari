@@ -433,32 +433,18 @@ four agreeing) comes up 19% of the time. Say the count of votes with the verdict
 | Something due every 30 s | None found in the served code. The time is fixed, so one in the runner would not show. |
 | The order | The moved window is always second, in a process that has served for 30 s. That warmth is part of what "the start" means here. |
 
-#### To run it
+#### To read it again
 
-On CI's runners, by hand (nothing starts it otherwise), from a branch that has been pushed:
-
-```sh
-gh workflow run load.yml --ref BRANCH -f late_refusal=true
-```
-
-The ordinary job runs beside it, unchanged. Ten repeats run on ten runners, each keeping its
-report as `late-refusal-1-1` to `late-refusal-1-10` (the attempt, then the repeat), and a last job
-reads that dispatch alone, by the rule, into the run's summary. Its token only reads the
-repository. If the trial was dispatched before at the same commit, only all of its dispatches
-together give a verdict:
+Its forty reports can be read again by the command that gave the verdict, from GitHub's artifacts
+while they last. Nothing makes more of them: the workflow's `late_refusal` input now runs
+[the paired trial](#the-paired-trial), under a title and a rule of its own, and neither command
+takes the other's reports.
 
 ```sh
 gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
   --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
 gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID   # for each of them
 uv run python -m tests.support.late_refusal reports --dispatches dispatches.json
-```
-
-One run on a Mac, against the disposable Postgres above, says only that the code works:
-
-```sh
-uv run python -m tests.support.load_job --part overload --move-callers \
-  --baseline tests/baselines/bench_chain_ci.json --json var/late-refusal.json
 ```
 
 ### What the forty runs said
@@ -520,3 +506,102 @@ rule written before, so it can choose what to measure next and settle nothing.
 2. The single 336 ms stop.
 3. Requirement 5 itself. On a quarter of these runners the ordinary job would have failed. The
    100 ms limit and the job's checks stand as they are.
+
+### The log written once a turn
+
+The reports above record no call of the loop's, so they cannot say what it waits for. A separate
+count on the real server, under the job's own load on a busy Mac, can say what a refusal does.
+These are counts, not times, and from one kind of machine. They are exploratory.
+
+- A refusal on an open connection made five calls that let another thread take the interpreter's
+  lock: one read, two sends, and **two writes of the security log** (`decide.shed` and the access
+  line). Of the calls that did lose it under load, the log's flush was behind only `select`:
+  24% of flushes lost it.
+- A turn of the loop runs everything that was ready, so each of those waits is every request's in
+  that turn. A late refusal had about three to six times as many requests run during its wait as a
+  quick one.
+
+That supports one change that stands by itself: `mendari serve` now writes the lines of one turn
+together (`server/security_log.py`, `one_write_a_turn`). Ten decisions shed in one turn are one
+write, where they were twenty (`tests/test_log_turns.py`). In one pair of runs on the same Mac the
+server made 12,840 writes for 30,137 lines, against 30,324 for 30,324. Its answers, the lines
+and their order are the same. The cost: a process killed outright can lose its last turn's lines.
+
+**It is not shown to be the cause, or a cure.** The log's two writes are part of what a refusal
+waits for. The wait for a processor, the sends and a new connection's five turns stay. In the
+count above the loop lost the lock less in the log and more in `select`, so some of the wait moves.
+
+Not done, each for its own decision: one send for a refusal's head and body (it needs a change
+inside uvicorn's protocol class), and a cheaper accept.
+
+### The paired trial
+
+Does writing the log once a turn make late refusals fewer, with no fewer decisions accepted? Two
+runs of the same experiment (`--move-callers`), one after the other on **one** runner: `turn`, the
+server as it ships, and `line`, the same server with each line written at once. The harness makes
+`line` by undoing the change inside the server's process: the product has no setting for it, and
+each server reports how it wrote. Odd repeats run `line` first, even ones `turn`.
+
+The rule is `mendari-late-refusal-pairs/1` (`tests/support/late_refusal_pairs.py`). It and its
+stopping rule were written and tested before any run on CI, and the command enforces both.
+
+| A pair | When | Counts |
+|---|---|---|
+| **telling** | The ordinary job would have failed either run for its late refusals | A vote: `fewer` if `turn`'s share of late refusals is at most half of `line`'s, `more` the other way round, else `alike` |
+| quiet | It would have passed both | For accepted decisions only |
+| spoiled | The harness did not do what it says, the order or the processor was not one pair's, or a run failed anything else the job holds | Against every conclusion |
+| lost | Either report is missing, or the repeat was run again | Against every conclusion |
+
+All late refusals count, on new connections or open, in any second. Nothing is asked of how slow the
+runner was: the first trial's 480 ms left out most of the runs that missed.
+
+**When it stops.** Ten pairs make a dispatch. Dispatch again, at the same commit, until **fifteen**
+pairs were telling or **sixty** were made. That counts the pairs with a late run and never says
+which run it was. A dispatch made after that is listed and not read. At the first trial's rate, a
+quarter of runs failing, about a quarter to four tenths of pairs would be telling.
+
+**What it says.** A count of pairs shows something when a fair coin would give as many or more at
+most 2.5% of the time: 12 of 15, 15 of 20, 39 of 60.
+
+| Verdict | Needs |
+|---|---|
+| **helps** | `fewer` shown among the telling pairs, and `turn` accepting over 98% of `line`'s decisions shown among all pairs and true of over half of the telling ones, and nothing of the next row |
+| **hurts** | `more` shown, or `turn` accepting less than `line`, by however little, shown among all pairs |
+| **undecided** | Anything else |
+
+So a fall in accepted decisions a second stops it from ever helping: one seen in most pairs is
+`hurts`, and one that could be over 2% leaves it undecided. The 2% is there because no number of
+pairs can show that two rates are equal.
+
+`helps` would say late refusals were at least halved in most telling pairs. It would not say
+requirement 5 holds. The command also says how many runs of each arm the job would have failed, and
+only none, over enough runs, would be that.
+
+**No run of it has been made on CI.** Two pairs on a busy Mac, one of each order, show that the
+harness and the command work, and nothing else. In the first, `turn` had more late refusals (176
+against 30) and failed two probes, which spoils the pair. In the second it had none against 37.
+That machine's load changes from minute to minute, so neither is evidence.
+
+To run it, by hand, from a branch that has been pushed (about 5 minutes; the ordinary job runs
+beside it, unchanged):
+
+```sh
+gh workflow run load.yml --ref BRANCH -f late_refusal=true
+```
+
+Each repeat keeps its pair as `late-refusal-1-1` to `late-refusal-1-10` (the attempt, then the
+repeat), and a last job reads that dispatch alone. All of them together give the verdict:
+
+```sh
+gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
+  --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
+gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID   # for each of them
+uv run python -m tests.support.late_refusal_pairs reports --dispatches dispatches.json
+```
+
+One run of an arm on a Mac, against the disposable Postgres above, says only that the code works:
+
+```sh
+uv run python -m tests.support.load_job --part overload --move-callers --log-writes turn \
+  --baseline tests/baselines/bench_chain_ci.json --json var/late-refusal-turn.json
+```

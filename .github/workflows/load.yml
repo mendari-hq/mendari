@@ -1,6 +1,6 @@
 name: load
-# tests/support/late_refusal.py finds every dispatch of its trial by this title.
-run-name: "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal && 'load: late refusal trial' || 'load' }}"
+# tests/support/late_refusal_pairs.py finds every dispatch of its trial by this title.
+run-name: "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal && 'load: late refusal pairs' || 'load' }}"
 
 # Statement 5 of the engineering standard under load (docs/engineering-standard.md; E3's batch
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the
@@ -23,10 +23,12 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal &
 # 1 or 5 ms away over two processes) or through PgBouncer, with nothing else of ci.yml. Not a
 # required check.
 #
-# By hand with `late_refusal`, ten more runs of the overload part beside the ordinary job, each on
-# a runner of its own, at the install's shape straight to Postgres whatever the other inputs say:
-# at 30 s the same rate passes to callers that have never connected. Reported and never judged,
-# read by a rule written before any run (tests/support/late_refusal.py; notes/plans/e3-trials/
+# By hand with `late_refusal`, ten pairs of runs of the overload part beside the ordinary job, each
+# pair on a runner of its own, at the install's shape straight to Postgres whatever the other
+# inputs say: the server as it ships, which writes its security log once for each turn of its loop,
+# and the same with each line written at once, the first of the two alternating. In each run, at
+# 30 s the same rate passes to callers that have never connected. Reported and never judged, read
+# by a rule written before any run (tests/support/late_refusal_pairs.py; notes/plans/e3-trials/
 # load-diagnostics.md). Do not run a lost repeat again: the rule counts it as lost all the same.
 on:
   workflow_call:
@@ -55,7 +57,7 @@ on:
         type: boolean
         default: false
       late_refusal:
-        description: Ten runs of the late refusal experiment beside the job (reported, not judged)
+        description: Ten pairs of the late refusal experiment beside the job (reported, not judged)
         type: boolean
         default: false
 
@@ -198,7 +200,7 @@ jobs:
           docker logs mendari-pgbouncer
           exit 1
       - run: uv sync --locked
-      - name: Twice the capacity for 60 s, from new callers after 30 s
+      - name: Twice the capacity for 60 s from new callers after 30 s, with each way to write the log
         run: |
           cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
           docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
@@ -206,15 +208,18 @@ jobs:
             test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
           done
           export MENDARI_TEST_LOAD_CPUS="$cpus"
-          uv run python -m tests.support.load_job --part overload --move-callers \
-            --json late-refusal.json --summary "$GITHUB_STEP_SUMMARY"
+          arms=$(uv run --frozen python -c 'import os; from tests.support import late_refusal_pairs as pairs; print(*pairs.order(int(os.environ["MENDARI_LATE_REFUSAL_REPEAT"])))')
+          for arm in $arms; do
+            uv run python -m tests.support.load_job --part overload --move-callers \
+              --log-writes "$arm" --json "late-refusal-$arm.json" --summary "$GITHUB_STEP_SUMMARY"
+          done
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           # The attempt too: a repeat run again never replaces the report of its first.
           name: late-refusal-${{ github.run_attempt }}-${{ matrix.repeat }}
-          path: late-refusal.json
+          path: late-refusal-*.json
           if-no-files-found: ignore
       - name: Container logs on failure
         if: failure()
@@ -240,8 +245,8 @@ jobs:
         with:
           pattern: late-refusal-*
           path: late-refusal-reports
-      - name: Read the ten runs by the rule
+      - name: Read the ten pairs by the rule
         run: |
           mkdir -p late-refusal-reports
-          uv run --frozen python -m tests.support.late_refusal late-refusal-reports \
+          uv run --frozen python -m tests.support.late_refusal_pairs late-refusal-reports \
             --this-dispatch --summary "$GITHUB_STEP_SUMMARY"
