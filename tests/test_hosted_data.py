@@ -808,6 +808,7 @@ def test_the_scheduled_purge_runs_with_the_cron_secret_only(
         "notes": 0,
         "source": "schedule",
         "store_files": 0,  # the agent store's files no version names (ADR-0038, point 6)
+        "wal": "truncated",  # SQLite: the log folded in and cut, no reader in the way
     }
     purged, kept = store.get(old.id, reader="Nurse Kim"), store.get(new.id, reader="Nurse Kim")
     assert purged is not None and purged["record"]["input"] is None

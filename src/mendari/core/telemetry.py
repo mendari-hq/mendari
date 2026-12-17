@@ -44,8 +44,10 @@ the kind); `mendari.decide.shed`, work that calls a model refused for want of a 
 `mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
 (the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
-by its site); and `mendari.idempotency.requests`, each request sent with an idempotency key, by
-what became of the key (ADR-0037, never the key).
+by its site); `mendari.idempotency.requests`, each request sent with an idempotency key, by
+what became of the key (ADR-0037, never the key); and `mendari.store.wal_truncations`, each
+attempt to truncate a SQLite store's write-ahead log after an erasure or a purge (`truncated`
+or `incomplete`).
 No metric names an organization. A metric names an agent by its id for the first
 `MAX_METRIC_AGENTS` agents a listener hears of; any after is `other`, its slot and variant with
 it, so the series a deployment keeps are bounded whatever it is asked to decide with.
@@ -159,6 +161,7 @@ PROVIDER_EVENT: Final = "mendari.provider.event"
 STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
+WAL_OUTCOME: Final = "mendari.wal.outcome"
 ERROR_TYPE: Final = "mendari.error.type"
 
 # Every name a span's attribute may have.
@@ -204,6 +207,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         STORE_WAIT,
         SHED_REASON,
         IDEMPOTENCY_STATE,
+        WAL_OUTCOME,
     }
 )
 
@@ -258,6 +262,7 @@ DB_LOCK_HELD: Final = "mendari.db.lock_held_ms"
 DECISION_REBUILT: Final = "mendari.decision.rebuilt"
 LOCK_BYTES_OVER: Final = "mendari.lock.bytes_over"
 IDEMPOTENCY_REQUESTS: Final = "mendari.idempotency.requests"
+WAL_TRUNCATIONS: Final = "mendari.store.wal_truncations"
 _OF_A_REQUEST: Final = frozenset({HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS_CLASS})
 METRICS: Final = (
     Metric(HTTP_REQUESTS, "counter", "{request}", "Requests answered.", _OF_A_REQUEST),
@@ -357,6 +362,14 @@ METRICS: Final = (
         "Requests sent with an idempotency key, by what became of the key (ADR-0037): `new`, "
         "`replayed`, `conflict`, `mismatch`, `takeover`, `released` or `erased`. Never the key.",
         frozenset({IDEMPOTENCY_STATE}),
+    ),
+    Metric(
+        WAL_TRUNCATIONS,
+        "counter",
+        "{attempt}",
+        "Attempts to fold a SQLite store's write-ahead log into its file and truncate it, after "
+        "an erasure or a purge: `truncated`, or `incomplete` where a reader or a writer kept it.",
+        frozenset({WAL_OUTCOME}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
@@ -983,6 +996,14 @@ def count_bytes_over(kind: str) -> None:
     meters = _heard()[1]
     if meters is not None:
         meters.count(LOCK_BYTES_OVER, {DB_KIND: kind})
+
+
+def count_wal_truncation(truncated: bool) -> None:
+    """An attempt to fold a SQLite store's write-ahead log into its file and truncate it
+    (`core/db.py` `truncate_wal`): whether it did, or a reader or a writer kept it."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(WAL_TRUNCATIONS, {WAL_OUTCOME: "truncated" if truncated else "incomplete"})
 
 
 def count_idempotency(state: str) -> None:

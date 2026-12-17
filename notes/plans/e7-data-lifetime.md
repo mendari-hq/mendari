@@ -346,10 +346,22 @@ now reproduce the right column. An ignored setting stops the writer. A read-only
 store can still verify the file. See also
 [`test_sqlite_connections.py`](../../tests/test_sqlite_connections.py).
 
-The witness remains **retained**. An erasure does not force a checkpoint. Earlier
-main-file pages and WAL frames can survive until the checkpoint and truncation.
-The tests inspect two fixtures and impose no bound on the delay. They do not
-cover media, snapshots, older backups or pages written by an earlier release.
+The witness remains **retained**. Since 2026-12-17 every erasure (an input, a note, a
+grading round's close) tries `PRAGMA wal_checkpoint(TRUNCATE)` with a busy timeout of 0,
+so it never waits for another connection, and counts the attempt
+(`mendari.store.wal_truncations`: `truncated` or `incomplete`). With no reader in the
+way, the erased text is in neither file when the erasure answers. A reader holding a
+snapshot keeps the frames: the erasure still answers at once and counts `incomplete`,
+and `mendari phi purge` (and the scheduled purge, where a SQLite server is asked for it)
+waits for readers up to the lock's bound, exits 1 (`wal: incomplete`, a partial run)
+when they still hold it, and truncates once they are gone
+(`test_an_erasure_truncates_the_log`, `test_a_reader_s_snapshot_never_stalls_an_erasure`,
+`test_the_scheduled_purge_truncates_a_sqlite_log`). Nothing schedules a purge on SQLite,
+so the bound there is the next `mendari phi purge` or the store's last close. A file
+written before writers required `secure_delete` is compacted once with
+`mendari phi purge --compact` (`VACUUM`, then the truncation;
+`test_compact_clears_free_pages_written_before_secure_delete`). Postgres keeps its own
+log: nothing changes there. The tests do not cover media, snapshots or older backups.
 
 ### Observations added on 2026-12-16
 

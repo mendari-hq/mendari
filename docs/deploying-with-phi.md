@@ -553,6 +553,28 @@ temporary rows. A row another transaction holds, such as one a sign-in is
 removing, is passed over and left to a later run. An interrupted cleanup can
 be retried. This does not remove copies in backups or on a client.
 
+**The write-ahead log, on SQLite.** A SQLite store appends every change to its `-wal` file, so
+the frame that brought a text in outlives the text's erasure until the log is folded into the
+file and truncated. Every erasure (`mendari phi erase`, `mendari notes erase`,
+`POST /api/audit/{decision_id}/erase`, a grading round's close) then tries a truncating
+checkpoint at once, without waiting for anyone: a reader in the middle of a read, or another
+writer, keeps it from completing, and the erasure answers as it always does. Each attempt is
+counted (`mendari.store.wal_truncations`, `truncated` or `incomplete`; the commands also say it).
+`mendari phi purge`, and the scheduled purge where a SQLite server is asked for it, wait for the
+readers (up to `MENDARI_DB_LOCK_WAIT_S`) and say when the log still could not be truncated (the
+command exits 1, the route answers `wal: incomplete` and records the run as partial). Nothing
+schedules a purge on SQLite (the scheduled routes run on Vercel and the one-machine install,
+both Postgres), so on SQLite an erased text's frames last until the erasure's own attempt
+completes, or else until the next `mendari phi purge` or the store's last close (which folds the
+log in and deletes it). Postgres keeps and recycles its own write-ahead log as the installation
+sets it: the engine truncates nothing there.
+
+A SQLite file written before writers required `secure_delete` (or by another tool) can still
+hold erased text in its free pages, which no later write overwrites. Compact it once:
+`mendari phi purge --db var/mendari.db --compact` rebuilds the file (`VACUUM`, which needs room
+for a second copy of it and waits for the write lock) and truncates the log after it. Postgres
+frees its own pages; the flag is refused there.
+
 **Checkpoints.** Schedule `mendari audit checkpoint --db "$DATABASE_URL"` daily too, after the
 purge (the `deploy/` templates do). It verifies the chain from its last checkpoint (the whole of
 it, the first time) and, when it holds, records the head as the next checkpoint, one row outside
@@ -1508,9 +1530,11 @@ the process's before the server starts, as your SDK's documentation says
   `mendari.decide.shed` (work that calls a model refused for want of a slot);
   `mendari.decision.rebuilt` (a decision rebuilt because a hold, its registry approval or its
   risk approval changed while it was made, by the database's kind,
-  [ADR-0037](decisions/ADR-0037-the-retry-contract.md)); and `mendari.lock.bytes_over` (a
+  [ADR-0037](decisions/ADR-0037-the-retry-contract.md)); `mendari.lock.bytes_over` (a
   list of writes sent under the audit chain's lock past its bound in bytes, by the database's
-  kind: an invariant broken, which the engine's log names by its site and should never count).
+  kind: an invariant broken, which the engine's log names by its site and should never count);
+  and `mendari.store.wal_truncations` (each attempt to truncate a SQLite store's write-ahead
+  log after an erasure or a purge, `truncated` or `incomplete`).
   Each access line
   of the security log also says what its request waited for that lock and held it
   (`lock_wait_ms`, `lock_held_ms`), which needs no SDK.

@@ -85,6 +85,7 @@ class _Retention(_Replays):
             chained = self._bound(payload, row["org"])
             self._append(db, row["decision_id"], "note.erased", chained)
             db.commit_with([erased], "")
+        self._db.truncate_wal(wait=False)
         return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
 
     def purge_notes(self, older_than_days: int, *, _at: datetime | None = None) -> int:
@@ -199,6 +200,7 @@ class _Retention(_Replays):
                 writes.append(Update("notes", ("id",), _ERASED, rows, when=when))
             db.commit_with(writes, "")
             self.key_settled(db, claim, answered)
+        self._db.truncate_wal(wait=False)
         return {
             "decision_id": decision_id,
             "input": kept is not None,
@@ -208,12 +210,31 @@ class _Retention(_Replays):
             "still_in_chain": in_chain,
         }
 
+    def truncate_wal(self, *, wait: bool) -> bool | None:
+        """Fold a SQLite store's write-ahead log into its file and cut it to nothing, so that
+        the frames that brought in what an erasure removed leave the disk (`core/db.py`
+        `truncate_wal`): True when it did, False when a reader or a writer kept it, None on
+        Postgres (whose log is the installation's). Every erasure tries it without waiting
+        (`erase_input`, `erase_note`, a grading round's close); `mendari phi purge` and the
+        scheduled purge wait for it, and say when it still could not complete. Nothing schedules
+        a purge on SQLite: there, what bounds the frames' life is the next purge, or the store's
+        last close, which folds the log and deletes it."""
+        return self._db.truncate_wal(wait=wait)
+
+    def compact(self) -> bool:
+        """Rebuild a SQLite store's file (`VACUUM`), then truncate its log, waiting: whether that
+        completed (`mendari phi purge --compact`). Once, for a file written before writers
+        required `secure_delete`, whose free pages can still hold what was erased. Refused on
+        Postgres."""
+        return self._db.compact()
+
     def purge(
         self, older_than_days: int, *, source: Literal["schedule", "command"]
     ) -> dict[str, Any]:
         """Retention (`mendari phi purge`, the scheduled purge): delete kept inputs and erase
         notes older than N days (0: all of them), each deletion chained, then chain a summary
-        (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
+        (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back. Its callers
+        then truncate a SQLite store's log (`truncate_wal`), which the summary does not chain."""
         at = clock.utc_now()
         inputs = self.purge_inputs(older_than_days, _at=at)
         notes = self.purge_notes(older_than_days, _at=at)
