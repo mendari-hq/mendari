@@ -116,6 +116,7 @@ class Physical:
 
     def __init__(self, path: str, variant: Variant, content: bytes | None = None) -> None:
         self.variant = variant
+        self.denials = 0
         self.scope: str | None = None
         self._table: str | None = None  # the running template's
         self._reads: frozenset[str] = frozenset()
@@ -191,7 +192,10 @@ class Physical:
             allowed = db == "main" and source is None and one is not None and one == self._table
         elif action == sqlite3.SQLITE_TRANSACTION:
             allowed = self._transaction
-        return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
+        if not allowed:
+            self.denials += 1
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
 
     def renew(self) -> None:
         """Install the authorizer again. It is asked when a statement is prepared, and the driver

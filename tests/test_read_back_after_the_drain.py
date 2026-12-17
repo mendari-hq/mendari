@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any
@@ -60,33 +59,56 @@ def serving_again(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def test_reads_back_past_the_drain_answer_as_while_serving(db_target: str) -> None:
     """Re-check 2's reproduction, kept: sixteen read-backs at once, ten times, once the drain
     has ended. 120 of 160 were refused for want of a free connection (four readers, a
-    millisecond each to wait for one); every one answers now, as while serving."""
+    millisecond each to wait for one); every one answers now, as while serving.
+
+    A first try is promised `FIRST_TRY_S`, not an answer from a database that stopped for longer
+    (a runner that paused its server once refused ten reads of one wave, after their 2 s). So a
+    refusal fails the test unless its read was given that time, and a wave that refused one is
+    run again, three more at most: ten waves must answer whole."""
     with AuditStore(db_target) as store:
         decision = Decision(resolve_agent(str(TRIAGE_DIR)), store=store)
         ids = [decision.decide({"message": {"body": f"refill {n}"}}).id for n in range(8)]
-        said: Counter[str] = Counter()
         lock = threading.Lock()
 
-        def one(n: int, barrier: threading.Barrier) -> None:
-            barrier.wait()
-            try:
-                found = read_back(lambda: store.get(ids[n % len(ids)]))
-                key = "answered" if found is not None else "none"
-            except StoreBusy as busy:
-                key = f"StoreBusy({busy.wait})"
-            with lock:
-                said[key] += 1
-
-        for _ in range(10):
-            deadline.stop_by(time.monotonic() - 0.01)  # the drain ended a moment ago
+        def wave() -> list[tuple[str, float]]:
+            """What each of sixteen reads at once was told, and after how many seconds."""
+            said: list[tuple[str, float]] = []
             barrier = threading.Barrier(16)
-            threads = [threading.Thread(target=one, args=(n, barrier)) for n in range(16)]
+
+            def one(n: int) -> None:
+                barrier.wait()
+                began = time.monotonic()
+                try:
+                    found = read_back(lambda: store.get(ids[n % len(ids)]))
+                    key = "answered" if found is not None else "none"
+                except StoreBusy as busy:
+                    key = f"StoreBusy({busy.wait})"
+                with lock:
+                    said.append((key, time.monotonic() - began))
+
+            deadline.stop_by(time.monotonic() - 0.01)  # the drain ended a moment ago
+            threads = [threading.Thread(target=one, args=(n,)) for n in range(16)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(30)
             deadline._STOP = None
-    assert said == {"answered": 160}, said
+            return said
+
+        whole = 0
+        refused: list[tuple[str, float]] = []
+        for _ in range(13):
+            said = wave()
+            assert len(said) == 16, said
+            assert "none" not in [key for key, _ in said], said
+            late = [(key, seconds) for key, seconds in said if key != "answered"]
+            # A bound is sent in whole milliseconds, rounded: one may end half of one early.
+            assert all(seconds >= FIRST_TRY_S - 0.001 for _, seconds in late), late
+            refused += late
+            whole += not late
+            if whole == 10:
+                break
+    assert whole == 10, (whole, refused)
 
 
 def lend_every_reader(store: AuditStore, seconds: float) -> None:

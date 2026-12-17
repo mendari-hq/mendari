@@ -283,7 +283,9 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | sqlite_pages | retained | SQLite alone. See below. |
 | restore | retained | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy or beside it said the item was erased. Erasing again in the copy removed both. There is no independent denial replay. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
 
-After an erasure no row holds the text. The SQLite files still can.
+After an erasure no row holds the text. The SQLite files still can. The original
+trial measured the following two connection defaults before writers set their
+own deletion mode.
 
 | Where, after the erasure | secure_delete off | secure_delete on |
 | --- | --- | --- |
@@ -291,10 +293,16 @@ After an erasure no row holds the text. The SQLite files still can.
 | Main file, after the checkpoint and the last close | The first characters of the note or of its seal. Under `encrypt` the deleted input's seal whole, which the key still opens | Neither |
 | Log, when the note had not been folded in | The whole note or its seal until a checkpoint. The last close makes one and deletes the file | The same |
 
-The product sets neither `secure_delete` nor a checkpoint of its own at erasure, so
-which column applies is the SQLite build's choice. How much of a freed page survives
-depends on what is written there next: these are the bytes two small fixtures left, not
-a bound. What the file system or the disk keeps was not looked at.
+File writers now request and check `PRAGMA secure_delete=ON` on each connection.
+The same four trials (plain and encrypted, each starting with both defaults)
+now reproduce the right column. An ignored setting stops the writer. A read-only
+store can still verify the file. See also
+[`test_sqlite_connections.py`](../../tests/test_sqlite_connections.py).
+
+The witness remains **retained**. An erasure does not force a checkpoint. Earlier
+main-file pages and WAL frames can survive until the checkpoint and truncation.
+The tests inspect two fixtures and impose no bound on the delay. They do not
+cover media, snapshots, older backups or pages written by an earlier release.
 
 ### Every value a store sends
 

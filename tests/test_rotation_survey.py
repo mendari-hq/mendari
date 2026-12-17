@@ -497,6 +497,9 @@ def test_analyzed_catalog_still_seeks_to_each_requested_event_and_note(
 
         def watch(db: SqliteSession, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
             if "ORDER BY" not in sql and ("audit_events" in sql or "notes" in sql):
+                if " AS place" in sql:
+                    # Even a join to a single VALUES column hides a bare rowid on SQLite 3.40.
+                    assert "notes.rowid AS place" in sql
                 plan = original(db, "EXPLAIN QUERY PLAN " + sql, params)
                 plans.append([entry["detail"] for entry in plan])
             return original(db, sql, params)
