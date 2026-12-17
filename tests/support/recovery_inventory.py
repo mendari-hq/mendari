@@ -998,6 +998,8 @@ _add(
     excluded(OUTSIDE),
     """
     site POST /api/internal/log/export
+    site archive-off
+    site archive-on
     site backup
     site daily
     site log
@@ -1011,6 +1013,7 @@ _add(
     """
     site drop
     site restore-into
+    site seed
     site swap
     """,
 )

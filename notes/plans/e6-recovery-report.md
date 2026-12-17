@@ -1,7 +1,9 @@
 # E6 recovery drill report, a draft
 
-**Statement 9 remains open.** No drill has run and no keeper, journal or restore command
-exists. This drafts `mendari.recovery-report/1` and the judge that reads it,
+**Statement 9 remains open.** No keeper or journal exists. The one-machine install's drill
+(`tests/test_recovery_drill.py`) writes this report and is judged by it, on a development
+machine; what it shows and what it fails are in
+[phase 5 of the E6 plan](e6-replay-upgrades-recovery.md#what-one-machine-has-now-2026-12-16). This drafts `mendari.recovery-report/1` and the judge that reads it,
 `scripts/check_recovery_report.py`, from
 [phase 7 of the E6 plan](e6-replay-upgrades-recovery.md). It stays here, outside
 `docs/spec`, while [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
@@ -20,7 +22,7 @@ is in milliseconds. The judge reads at most 1 MiB of a report and 64 MiB of a wi
 | `deployment` | The random id the deployment was enrolled under, 32 hexadecimal characters |
 | `profile` | `site`, `hosted` or `sqlite` |
 | `mode` | `local` (stores on one machine), `simulated` (a stand-in for a provider) or `live` |
-| `release`, `package`, `image` | The version, and the digests of its wheel and of the image drilled |
+| `release`, `package`, `image` | The version drilled (a tree between releases adds the commit it was built from: `0.5.2+g53635273a1b2`), and the digests of its wheel and of the image drilled |
 | `database` | `kind` (`postgres` or `sqlite`), and its version `before` and `after` |
 | `registry` | Whether the deployment has a registry, whose two probes are then needed |
 | `fixture` | `events`, `organizations` and the `seed` they were made from |
@@ -57,7 +59,7 @@ there is a registry.
 |---|---|---|
 | `kind`, `load_started_ms`, `fault_ms` | The controller | The trial, the start of its load and its fault |
 | `acknowledged` | The load's driver | `[id, sent, acknowledged, digest]` for each successful decision, the late ones included. A request answered again on a retry is listed once: when it was first sent, and its first success |
-| `restored` | The verifier | `[id, digest]` for each decision the restored, verified database holds, without the probes' own |
+| `restored` | The verifier | `[id, digest]` for each decision the restored, verified database holds, without the probes' and the controller's own, nor those there before the load |
 | `heartbeats` | The controller | The time each was sent to the database, oldest first |
 | `heartbeats_restored` | The verifier | The positions in `heartbeats` the restored database holds |
 | `probes_ms` | The controller | `[code, time]` for each probe |

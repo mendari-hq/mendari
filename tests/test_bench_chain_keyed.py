@@ -70,7 +70,12 @@ def test_a_keyed_run_on_sqlite_is_one_decision_a_key_and_none_a_replay(tmp_path:
     assert (row["target"], row["delay_ms"], row["processes"]) == ("sqlite", 0.0, 1)
     keyed = check_keyed(row, 4)
     stored = keyed["storage"]["bytes_per_request"]
-    assert stored is None or stored > 0  # a SQLite built without `dbstat` cannot say
+    assert stored is None or stored >= 0  # a SQLite built without `dbstat` cannot say
+    # Each key table and index starts with one page of SQLite's 4,096 bytes, nearly all free: a
+    # slow run's dozen keys fit in it and add no page (12 of 306 bytes: 0.0 on CI). Past one
+    # page of key rows, the table must take another.
+    if stored is not None and keyed["storage"]["requests"] * keyed["storage"]["row_bytes"] > 4096:
+        assert stored > 0
     # What the counter around Postgres reads is in no figure of a file.
     assert "round_trips" not in row and "round_trips" not in keyed
     for figures in (row["callers"]["2"], keyed["callers"]["2"]):

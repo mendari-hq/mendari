@@ -21,6 +21,7 @@ import upgrade as site
 from upgrade import Refused
 
 PENDING = site.BACKUPS / ".restore-pending"
+RECOVERY = site.BACKUPS / ".recover-pending"
 HASH = r"[0-9a-f]{64}"
 IMAGE = (
     rf"(?:[a-zA-Z0-9][a-zA-Z0-9:./_-]{{0,500}}@sha256:{HASH}|mendari-engine:site-[0-9a-f]{{12}})"
@@ -610,8 +611,131 @@ def backup_digest(name: str, reader: str) -> str:
     return checksum
 
 
+# -- a recovery from the continuous archive (`mendari-site recover`) ---------------------------
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """The archive's copies a recovery puts back, bound before anything is replaced: `tail`, all
+    the archive held, which stands for a database that was `lost`, and `chosen`, what is restored
+    over it. With the database still there (`live`) both name the one copy."""
+
+    mode: str
+    tail: str
+    tail_sha256: str
+    chosen: str
+    chosen_sha256: str
+
+    @property
+    def line(self) -> str:
+        return "site-recover/1 " + " ".join(vars(self).values())
+
+    def check(self) -> None:
+        checked(self.mode, "live|lost")
+        for name, sha256 in (
+            (self.tail, self.tail_sha256),
+            (self.chosen, self.chosen_sha256),
+        ):
+            require(
+                site.digest(site.BACKUPS / checked(name, BACKUP), saving=False) == sha256,
+                "the archive's copy changed",
+            )
+
+    @classmethod
+    def read(cls) -> Recovery:
+        raw = site.read_record(RECOVERY)
+        found = cls(*raw.decode("ascii").split()[1:])
+        require(raw == (found.line + "\n").encode(), "invalid recovery record")
+        found.check()
+        return found
+
+    @property
+    def restored(self) -> bool:
+        """Whether the restore it runs has ended: its receipt says so, and none is pending."""
+        if os.path.lexists(PENDING):
+            return False
+        for receipt in site.BACKUPS.glob(".restore-*.json"):
+            found = json.loads(site.read_record(receipt))
+            plan = found["plan"]
+            same = (plan["name"], plan["sha256"]) == (self.chosen, self.chosen_sha256)
+            if same and found["status"] == "verified":
+                return True
+        return False
+
+
+def new_password() -> None:
+    """Another password for the database, in .env alone: every other line as it was."""
+    path = site.SITE / ".env"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    from mendari.install import parse
+
+    held = [n for n, line in enumerate(lines) if line.startswith("POSTGRES_PASSWORD=")]
+    # And no other line Compose reads as it (`export POSTGRES_PASSWORD=`, one indented), which
+    # would keep the engine on a password the database no longer has.
+    named = [n for n, line in enumerate(lines) if "POSTGRES_PASSWORD" in parse(line)]
+    require(len(held) == 1 and named == held, "no single database password in .env")
+    lines[held[0]] = f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n"
+    site.publish(path, "".join(lines).encode(), replace=True)
+
+
+def begin_recovery(mode: str, tail: str, chosen: str) -> None:
+    require(not os.path.lexists(PENDING), "a restore is pending")
+    values = site.file_settings()
+    if mode == "lost":
+        # A registry that could sign may have signed after the archive's last moment, and
+        # nothing is left to ask. With a database still there the restore asks it.
+        signers = ("LOG_KEY", "LOG_NEXT_KEY", "SIGNING_KEY")
+        require(
+            not any(values.get("MENDARI_REGISTRY_" + name, "").strip() for name in signers),
+            "this registry signs, and its last statements cannot be read from a lost database; "
+            "preserve the archive and repair forward",
+        )
+    names = [checked(name, STAMP + r"\.dump") for name in (tail, chosen)]
+    sums = [site.digest(site.BACKUPS / name, saving=True) for name in names]
+    recovery = Recovery(mode, names[0], sums[0], names[1], sums[1])
+    recovery.check()
+    if mode == "lost":
+        # Before the new server is made, which takes it. Cut after this and before the record,
+        # it is only changed again.
+        new_password()
+    site.publish(RECOVERY, (recovery.line + "\n").encode())
+
+
+def recover(action: str, *args: str) -> None:
+    if action == "recover-begin":
+        begin_recovery(*args)
+    elif action == "recover-load":
+        found = Recovery.read()
+        site.sync(site.SITE / ".env")
+        site.sync(site.SITE)
+        state = "restored" if found.restored else "open"
+        print("site-recover/1", found.mode, found.tail, found.chosen, state)
+        return
+    elif action == "recover-password":
+        # Another password, in .env alone: the site script sets it in the server through the
+        # database's own psql, so that no process here shows it or takes it as an argument. Cut in
+        # between, the recovery's record has the resumed command do both again.
+        require(Recovery.read().mode == "live", "no recovery over a live database")
+        new_password()
+    elif action in ("recover-finish", "recover-withdraw"):
+        found = Recovery.read()
+        finished = found.restored
+        require(
+            finished if action == "recover-finish" else found.mode == "live" and not finished,
+            "the recovery has not ended",
+        )
+        require(not os.path.lexists(PENDING), "a restore is pending")
+        RECOVERY.unlink()
+        site.sync(site.BACKUPS)
+    else:
+        raise Refused("unknown recovery operation")
+    print("site-restore/1", action)
+
+
 def main(action: str, *args: str) -> None:
-    if action == "cut":
+    if action.startswith("recover-"):
+        recover(action, *args)
+    elif action == "cut":
         print(capture(*args))
     elif action == "inspect":
         print(inspect(Plan.parse(*args)))
