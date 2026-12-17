@@ -2205,6 +2205,10 @@ each pair. All ten passed. The original observer saw ten late refusals
 in one run, within that run's tolerance. The revised observer saw none.
 This measures test overhead and does not establish production latency.
 
+The [later reading](e3-trials/load-diagnostics.md#late-refusals-in-the-first-second-2026-12-16)
+of eight CI reports, the observer without statement analysis and the next experiment are in the
+load diagnostics note.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch

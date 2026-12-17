@@ -1,0 +1,13 @@
+{
+  "environment_sha256": "5a9a81f0dad52fd15a717299344ec5e5550bb6fb550a614ffd479a07c0498c36",
+  "interpreter": ".venv/bin/python",
+  "module": "src/mendari/__init__.py",
+  "pytest": "9.1.1",
+  "python": "3.12.16",
+  "version": "0.5.2",
+  "writers": {
+    "engine": "mendari-engine/5",
+    "registry": "mendari-registry/4"
+  },
+  "xdist": "3.8.0"
+}

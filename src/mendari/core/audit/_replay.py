@@ -436,7 +436,10 @@ class _Replays(_Notes):
                 "(SELECT seq FROM audit_events WHERE prev_hash = ?) ORDER BY seq LIMIT ?",
                 (decision, before, last, limit + 1),
             )
-        record = _parsed(source["record"])
+        try:
+            record = _record(source["record"])
+        except (ValueError, TypeError, AttributeError):  # malformed, or not text
+            return None
         if not isinstance(record, dict) or not rows or len(rows) > limit:
             return None
         if rows[-1]["hash"] != expected or rows[-1]["prev_hash"] != last:

@@ -1483,11 +1483,22 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
     store's stored records, read only."""
     from mendari.core.replay import Report
 
-    scan_options = (args.org, args.all_orgs or None, args.end, args.resume, args.budget)
+    scan_options = (
+        args.org,
+        args.all_orgs or None,
+        args.end,
+        args.resume,
+        args.budget,
+        args.first_tagged,
+        args.accept_legacy or None,
+    )
     if args.db is not None:
         return _audit_replay_scan(args)
     if any(option is not None for option in scan_options):
-        raise MendariError("--org, --all-orgs, --end, --resume and --budget go with --db")
+        raise MendariError(
+            "--org, --all-orgs, --end, --resume, --first-tagged, --budget and --accept-legacy "
+            "go with --db"
+        )
     try:
         return _audit_replay_file(args)
     except OSError:
@@ -1567,6 +1578,15 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
         return status if n else 2
 
 
+def _first_tagged(text: str) -> int:
+    """`--first-tagged`: a place in the chain, or `none` (0 to the scan)."""
+    if text == "none":
+        return 0
+    if not (text.isascii() and text.isdigit() and int(text)):
+        raise argparse.ArgumentTypeError("a place in the chain, or none")
+    return int(text)
+
+
 def _audit_replay_scan(args: argparse.Namespace) -> int:
     """`mendari audit replay --db`: every decision of one organization (`--org`) or, named
     explicitly, of every one (`--all-orgs`), one line each and a summary. Read only: the store is
@@ -1578,6 +1598,8 @@ def _audit_replay_scan(args: argparse.Namespace) -> int:
         raise MendariError("--db scans one organization (--org ORG) or every one (--all-orgs)")
     if args.resume is not None and args.end is None:
         raise MendariError("--resume needs the --end its scan pinned")
+    if args.first_tagged is not None and args.resume is None:
+        raise MendariError("--first-tagged goes with --resume: a whole scan finds it itself")
     if args.budget is not None and args.budget < 1:
         raise MendariError("--budget is a number of decisions, at least 1")
     if args.org is not None and not tenancy.fits(args.org):
@@ -1596,6 +1618,8 @@ def _audit_replay_scan(args: argparse.Namespace) -> int:
                 resume=args.resume,
                 end=args.end,
                 budget=args.budget,
+                accept_legacy=args.accept_legacy,
+                first_tagged=args.first_tagged,
                 emit=emit,
             )
         except ScanRefused as refused:
@@ -4149,6 +4173,7 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_purge(args: argparse.Namespace) -> int:
+    from mendari.core.agent_store import AgentStore
     from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
     from mendari.settings import MAX_RETENTION_DAYS, retention_days
@@ -4159,11 +4184,30 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
     if days == 0 and not args.yes:
         raise MendariError("--days 0 deletes every kept input and erases every note: add --yes")
     _servers_database(args.db, used=False, tables=_EVERY_RELEASE)  # mistyped: refused
-    summary = AuditStore(args.db, phi=phi_policy()).purge(days, source="command")
-    print(
-        f"{summary['inputs']} stored input(s) deleted and {summary['notes']} note(s) erased, "
-        f"older than {days} days (decisions and chain kept)"
-    )
+    with AuditStore(args.db, phi=phi_policy()) as store:
+        summary = store.purge(days, source="command")
+        print(
+            f"{summary['inputs']} stored input(s) deleted and {summary['notes']} note(s) erased, "
+            f"older than {days} days (decisions and chain kept)"
+        )
+        # The main retention work has already committed. A busy sweep must not stop the other,
+        # say that the command changed nothing or reveal any part of what it failed on.
+        failed: dict[str, Exception] = {}
+        try:
+            if uploads := AgentStore(store).purge_uploads():
+                print(f"{uploads} temporary upload(s) removed after consumption or expiry")
+        except Exception as error:
+            failed["temporary upload cleanup failed"] = error
+        try:
+            if expired := store.purge_access():
+                print(f"{expired} expired sign-in or token row(s) removed")
+        except Exception as error:
+            failed["expired sign-in and token cleanup failed"] = error
+        if failed:
+            raise MendariError(
+                f"retention completed, but {' and '.join(failed)}. "
+                "Retry the purge with the same retention period"
+            ) from next(iter(failed.values()))
     return 0
 
 
@@ -5189,7 +5233,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="with --db and --end: a stopped scan's position, to continue after it",
     )
+    replay.add_argument(
+        "--first-tagged",
+        type=_first_tagged,
+        metavar="PLACE",
+        help="with --resume: the stopped scan's first_tagged, or none where it says null; "
+        "without it the order of the records is not checked",
+    )
     replay.add_argument("--budget", type=int, help="with --db: the most decisions this run checks")
+    replay.add_argument(
+        "--accept-legacy",
+        action="store_true",
+        help="with --db: records kept before the first that names its format do not raise the "
+        "exit code",
+    )
     replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
@@ -6143,11 +6200,17 @@ def build_parser() -> argparse.ArgumentParser:
         dest="phi_command", required=True
     )
     purge = phi_cmd.add_parser(
-        "purge", help="retention: delete kept inputs and erase notes older than N days"
+        "purge",
+        help="remove old inputs and notes, and clear expired or consumed temporary uploads",
     )
     purge.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     purge.add_argument(
-        "--days", type=int, help="default: $MENDARI_RETENTION_DAYS, else 30; 0: everything"
+        "--days",
+        type=int,
+        help=(
+            "retention for inputs and notes, from $MENDARI_RETENTION_DAYS or 30 by default. "
+            "Zero removes all kept inputs and notes. Uploads have a separate 24-hour lifetime"
+        ),
     )
     purge.add_argument("--yes", action="store_true", help="confirm --days 0")
     purge.set_defaults(handler=cmd_phi_purge)

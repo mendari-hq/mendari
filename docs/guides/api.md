@@ -379,7 +379,10 @@ oldest first, or newest first with `order=desc`, and paged (`next` is the follow
 `after`, in the same order; `kind`, `subject` such as `key:<id>`, and `since` / `until` as
 instants with their offset narrow it), and export them as
 FHIR AuditEvents of ids and codes at `GET /api/audit/administrative/export/fhir`. A decision's
-own trail is `GET /api/audit/{id}`.
+own trail is `GET /api/audit/{id}`. A record shown or exported can leave out what only the store
+reads (the facts of an [offline replay](../spec/replay.md#member-format)), and then does not hash
+to the `record_sha256` of its `decision.created` event: `mendari audit verify` checks the stored
+bytes.
 
 What each call needs (public, `read`, `decide`, an administrator, …) comes from the server's route
 rules; a running server's `/docs` lists every call with it. Setting up sign-in, roles and keys is
@@ -905,6 +908,12 @@ without `Retry-After` means the server could not confirm whether the bytes
 were consumed. Check the stored versions or datasets before trying again.
 The dataset must fit the configured write limit after sealing, including
 the receipt and metadata. The total upload limit can be larger.
+
+Temporary upload parts expire after 24 hours. Scheduled retention or
+`mendari phi purge` can reclaim expired or consumed parts even when the
+site receives no further uploads. A live completion lease delays cleanup.
+The original request key can still recover a committed answer within
+its own lifetime.
 
 ### Retrying an improvement dataset
 

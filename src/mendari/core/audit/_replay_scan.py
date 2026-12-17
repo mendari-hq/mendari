@@ -11,6 +11,10 @@ reads each record alone in bounded byte ranges, hashing as it reads. It writes n
 mark, no chained read, no setting, ledger or key row. It opens no note, no sealed input and no
 provider. A row is reported by its decision's id and closed codes only, never its content or an
 exception's text.
+
+A record is tagged once it names its format (`record_format`, at its root), and every engine that
+tags one tags all it writes. So, in the chain's order, an untagged record after a tagged one was
+not written by the release its place says: it is `invalid`, evidence `order`.
 """
 
 from __future__ import annotations
@@ -41,11 +45,20 @@ MAX_RECORD = 32 * MAX_BYTES
 PAGE_ROWS = 128
 PAGE_BYTES = 8 * MAX_BYTES
 # The most of a record read in one statement. A record past `MAX_RECORD` (the detached
-# reader's own bound) is never read.
+# reader's own bound) is hashed in the same ranges and never held whole.
 CHUNK_BYTES = MAX_BYTES
 
-# Why a row's evidence could not be confirmed: closed codes only.
-EVIDENCE = ("chain", "digest", "missing", "organization", "size", "source")
+# Why a row's evidence could not be confirmed, or, for `envelope`, why a record whose digest is
+# the chain's is not replayed (it is past a limit of the reader's): closed codes only.
+EVIDENCE = ("chain", "digest", "envelope", "missing", "order", "organization", "source")
+
+# What finds the root's `record_format` in canonical JSON without parsing it: an escape, the key
+# as it is written, a quote, a bracket.
+_TOKEN = re.compile(rb'\\[\s\S]|"record_format":|["\[\]{}]')
+_LONGEST = len(b'"record_format":')
+
+# The statuses of a row whose policy was looked at again, or that says it had none.
+_REPLAYED = ("same", "changed", "no_policy")
 
 _SIZE = {
     "sqlite": "length(CAST(d.record AS BLOB))",
@@ -65,7 +78,7 @@ _GAVE_UP = ("40", "72")
 
 
 class ScanRefused(Exception):
-    """A scan that cannot start: `code` is closed (`end`, `position`)."""
+    """A scan that cannot start: `code` is closed (`end`, `position`, `tagged`)."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -77,6 +90,8 @@ class ScanRow:
     decision: str
     report: Any  # replay.Report
     evidence: str | None = None
+    # Whether these are the bytes the chain holds and they name their format: never reported.
+    tagged: bool = False
 
     def public(self) -> dict[str, Any]:
         return {"decision": self.decision, "evidence": self.evidence, **self.report.public()}
@@ -92,6 +107,8 @@ class _ReplayScan(_Base):
         resume: int | None = None,
         end: str | None = None,
         budget: int | None = None,
+        accept_legacy: bool = False,
+        first_tagged: int | None = None,
         emit: Callable[[ScanRow], None] = lambda row: None,
     ) -> dict[str, Any]:
         """Scan the decisions of `org` (or, with `all_orgs`, every organization's), each
@@ -107,18 +124,30 @@ class _ReplayScan(_Base):
         that only their row or only their creation event gives to `org`: either may be one of its
         own, so neither is left out unsaid, and none is named.
 
+        `first_tagged` in the summary is the place of the first record that names its format,
+        None while none does: an untagged one after it, of those the scan covers, is `invalid`
+        with evidence `order`. A resumed scan is given it, 0 for none, and reads it again (for
+        none, the row it resumes after) before it relies on it: `ScanRefused("tagged")` where
+        that is not so. Not given, or where the chain breaks before that place, the summary says
+        `order: "not_checked"`, and the scan is not agreement.
+
+        `accept_legacy` keeps the untagged records before that place from raising the exit code.
+        The scan still exits 2 where it replayed nothing.
+
         A scan that ends early is `incomplete`, with the position to resume from and why it
         `stopped`: its `budget` of rows, a lost `snapshot`, or a `database` fault that running
         again does not cure (`error`: the database's own code for it)."""
         if all_orgs == (org is not None):
             raise ValueError("a scan names one organization or, explicitly, every organization")
+        if first_tagged is not None and resume is None:
+            raise ValueError("only a resumed scan is given the first tagged place")
         counts: Counter[str] = Counter()
         candidates: Counter[str] = Counter()
         summary: dict[str, Any] = {"rows": 0, "counts": counts, "authenticated": 0}
         worst = 0
         if candidate:
             summary.update(candidates=candidates, policy_changes=0, runtime_changes=0)
-        position, broken = resume, None
+        position, broken, tagged = resume, None, None
         summary["end"] = end  # as given, until it is found in the chain
         try:
             with self._db.snapshot(long=True) as db, db.text_as_found():
@@ -129,6 +158,10 @@ class _ReplayScan(_Base):
                     end_seq is None or resume > end_seq or not _is_event(db, resume)
                 ):
                     raise ScanRefused("position")
+                if resume is not None:
+                    tagged, known = _given(db, org, resume, first_tagged, broken)
+                    if not known:
+                        summary["order"] = "not_checked"
                 for row in _rows(db, org, position or 0, end_seq):
                     if org is not None and not _agreed(row, org):
                         summary["mismatched"] = summary.get("mismatched", 0) + 1
@@ -138,11 +171,17 @@ class _ReplayScan(_Base):
                         summary.update(incomplete=True, stopped="budget")
                         break
                     checked = _checked(db, row, broken, candidate)
+                    if checked.tagged:
+                        tagged = tagged or int(row["seq"])
+                    elif tagged is not None and checked.report.authenticated:
+                        # Whatever else the record is: its bytes are the chain's, its place is not.
+                        checked = _unconfirmed(checked.decision, "order")
                     emit(checked)
                     position = int(row["seq"])
                     summary["rows"] += 1
                     counts[checked.report.status] += 1
-                    worst = max(worst, checked.report.exit_code)
+                    if not (accept_legacy and checked.report.status == "legacy"):
+                        worst = max(worst, checked.report.exit_code)
                     summary["authenticated"] += checked.report.authenticated
                     if candidate:
                         candidates[checked.report.candidate or "not_run"] += 1
@@ -161,13 +200,16 @@ class _ReplayScan(_Base):
         if broken is not None:
             summary["broken_at"] = broken
         summary["position"] = position
+        summary["first_tagged"] = tagged
         summary["counts"] = dict(counts)
         if candidate:
             summary["candidates"] = dict(candidates)
         # A skipped or unread row is never agreement: an empty or cut scan exits 2, as does one
-        # of a chain that does not hold or of rows it could only count.
-        partial = {"incomplete", "broken_at", "mismatched"} & summary.keys()
-        summary["exit"] = 2 if partial or not summary["rows"] else worst
+        # of a chain that does not hold, of rows it could only count, of an order it could not
+        # tell, or one that replayed none of its rows.
+        partial = {"incomplete", "broken_at", "mismatched", "order"} & summary.keys()
+        replayed = any(counts[status] for status in _REPLAYED)
+        summary["exit"] = worst if replayed and not partial else 2
         return summary
 
     def _current_mark(self, db: _Session) -> None:
@@ -242,6 +284,25 @@ def _pinned(db: _Session, end: str | None) -> tuple[int | None, str | None, int 
     return last[0], last[1], broken
 
 
+def _given(
+    db: _Session, org: str | None, resume: int, first: int | None, broken: int | None
+) -> tuple[int | None, bool]:
+    """The first tagged place a resumed scan was given (0: none up to `resume`), and whether it
+    is known. The place is read again, as a row of the scan's own is: it must be a tagged record
+    of the same scope, or, for none, the row the scan resumes after must not be one."""
+    place = first or resume
+    if first is None or (broken is not None and place >= broken):
+        return None, False
+    found = place <= resume and any(
+        _checked(db, row, broken, False).tagged
+        for row in _rows(db, org, place - 1, place)
+        if org is None or _agreed(row, org)
+    )
+    if found != bool(first):
+        raise ScanRefused("tagged")
+    return first or None, True
+
+
 def _is_event(db: _Session, seq: int) -> bool:
     return db.one("SELECT 1 AS found FROM audit_events WHERE seq = ?", (seq,)) is not None
 
@@ -298,28 +359,36 @@ def _payload_org(payload: Any) -> Any:
     return parsed.get("org") if isinstance(parsed, dict) else None
 
 
-def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate: bool) -> ScanRow:
+def _unconfirmed(decision: str, evidence: str, *, tagged: bool = False) -> ScanRow:
     from mendari.core import replay
 
+    return ScanRow(decision, replay.Report("invalid"), evidence, tagged)
+
+
+def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate: bool) -> ScanRow:
+    from mendari.core import replay, replay_wire
+
     decision = str(row["decision_id"])
-    invalid = replay.Report("invalid")
     payload_org = _payload_org(row["payload"])
     if broken is not None and int(row["seq"]) >= broken:
-        return ScanRow(decision, invalid, "chain")
+        return _unconfirmed(decision, "chain")
     if row["row_id"] is None or row["size"] is None:
-        return ScanRow(decision, invalid, "missing")
+        return _unconfirmed(decision, "missing")
     if row["org"] != payload_org:
-        return ScanRow(decision, invalid, "organization")
-    if int(row["size"]) > MAX_RECORD:
-        return ScanRow(decision, invalid, "size")
-    data, digest = _record_bytes(db, decision, int(row["size"]))
-    chained = json.loads(row["payload"]).get("record_sha256")
-    if data is None or not isinstance(chained, str) or digest != chained:
-        return ScanRow(decision, invalid, "digest")
-    report = replay.document(data, candidate=candidate)
-    if report.status in ("same", "changed", "no_policy") and not _original(db, row, data, broken):
-        return ScanRow(decision, invalid, "source")
-    return ScanRow(decision, replace(report, authenticated=True))
+        return _unconfirmed(decision, "organization")
+    data, digest, tagged = _record_bytes(db, decision, int(row["size"]))
+    if digest is None or digest != json.loads(row["payload"]).get("record_sha256"):
+        return _unconfirmed(decision, "digest")
+    past = ScanRow(decision, replay.Report("unavailable", authenticated=True), "envelope", tagged)
+    if data is None:
+        return past
+    try:
+        report = replay.recorded(data, candidate=candidate)
+    except replay_wire.Outside:
+        return past
+    if report.status in _REPLAYED and not _original(db, row, data, broken):
+        return _unconfirmed(decision, "source", tagged=tagged)
+    return ScanRow(decision, replace(report, authenticated=True), None, tagged)
 
 
 def _original(db: _Session, row: Mapping[str, Any], data: bytes, broken: int | None) -> bool:
@@ -467,21 +536,59 @@ def _original_events(
     return {item["id"]: item["event"] for item in linked} == notes
 
 
-def _record_bytes(db: _Session, decision: str, size: int) -> tuple[bytes | None, str]:
-    """A record's bytes, read alone in ranges of `CHUNK_BYTES`, and their SHA-256, computed as
-    they arrive. None where the row no longer holds `size` bytes."""
-    digest = hashlib.sha256()
+class _Tag:
+    """Whether a canonical record names its format at its root, told from its bytes as they
+    arrive, whatever its size and wherever a range cuts the key: nothing is parsed or kept."""
+
+    def __init__(self) -> None:
+        self.found = False
+        self._held = b""
+        self._depth = 0
+        self._quoted = False
+
+    def feed(self, chunk: bytes, *, last: bool) -> None:
+        if self.found:
+            return
+        text = self._held + chunk
+        # A token that starts here is whole, whatever it is; what is past it waits for the rest.
+        sure = len(text) if last else len(text) - _LONGEST + 1
+        read = 0
+        for token in _TOKEN.finditer(text):
+            if token.start() >= sure:
+                break
+            read = token.end()
+            word = token.group()
+            if word == b'"':
+                self._quoted = not self._quoted
+            elif self._quoted or word.startswith(b"\\"):
+                continue
+            elif len(word) == _LONGEST:
+                if self._depth == 1:
+                    self.found = True
+                    return
+            else:
+                self._depth += 1 if word in b"[{" else -1
+        self._held = text[max(read, sure, 0) :]
+
+
+def _record_bytes(db: _Session, decision: str, size: int) -> tuple[bytes | None, str | None, bool]:
+    """A record read alone in ranges of `CHUNK_BYTES`: its bytes, None past `MAX_RECORD`; their
+    SHA-256, computed as they arrive, None where the row no longer holds `size` bytes; and
+    whether it is tagged."""
+    digest, tag = hashlib.sha256(), _Tag()
     parts: list[bytes] = []
     read = 0
     while read < size:
         found = db.one(_PART[db.kind], (read + 1, min(CHUNK_BYTES, size - read), decision))
         part = None if found is None else found["part"]
         if not isinstance(part, bytes | bytearray | memoryview) or not part:
-            return None, digest.hexdigest()
+            return None, None, False
         chunk = bytes(part)
         digest.update(chunk)
-        parts.append(chunk)
         read += len(chunk)
+        tag.feed(chunk, last=read >= size)
+        if size <= MAX_RECORD:
+            parts.append(chunk)
     if read != size:
-        return None, digest.hexdigest()
-    return b"".join(parts), digest.hexdigest()
+        return None, None, False
+    return (b"".join(parts) if size <= MAX_RECORD else None), digest.hexdigest(), tag.found

@@ -1283,7 +1283,7 @@
     ]
   },
   "store_versions.validation": {
-    "document": []
+    "document": ["[].file", "[].kind", "[].place", "[].text"]
   },
   "written_assignments.grades": {
     "document": ["salt", "values", "values.*"]

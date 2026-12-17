@@ -1,0 +1,362 @@
+name: previous-suite
+
+# Statement 8 of the engineering standard: the last release's own suite passes on this schema's
+# proposed layout (docs/engineering-standard.md; notes/plans/e6-previous-suite.md, "The proof on
+# GitHub"). Only a person starts it. It takes hours, so it is in no pull request.
+#
+# The tag is checked out beside this tree with its own locked environment, and its tests run as
+# they were published. The release's suite runs twice on the stores it makes itself and twice on
+# the proposed layout: on SQLite alone, then with the Postgres the installs ship, straight and
+# through PgBouncer, and with the lock check. The independent check reads both databases' evidence,
+# so both are run here, on the same kind of machine.
+#
+# It is the release's default suite: its browser, slow and older tests are not in it. Every outcome
+# must be the one CI recorded for the same tree, and every skip one of a reviewed list
+# (notes/plans/e6-trials/released-0.5.2/skips.json).
+#
+# One session took 51 to 74 minutes with Postgres on these runners (run 49747331351) and GitHub
+# cuts a job at six hours, so each session has a job. scripts/previous_suite_evidence.py holds the
+# two halves of a pair to one inventory, one kind of machine and previous_suite.py's own
+# comparison. Each job seals its files and hands the seal's digest to the last one as an output.
+#
+# A failed session fails the run and its evidence is kept. Nothing is started again by itself.
+# Evidence names its run and attempt, and one attempt never uses another's: "Re-run failed jobs"
+# cannot pass. Start all jobs again, or a new run, and keep what failed.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: previous-suite-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# Named, so that a command that fails before a pipe fails its step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The interpreter of the recorded inventory (--inventory refuses another).
+  RELEASED_PYTHON: "3.12.16"
+  WORKERS: "4"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      prepare: ${{ steps.seal.outputs.prepare }}
+      sqlite-queue: ${{ steps.templates.outputs.sqlite-queue }}
+      paired-queue: ${{ steps.templates.outputs.paired-queue }}
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: ${{ env.RELEASED_PYTHON }}
+      - run: uv sync --locked
+      - name: Say which attempt this is and what came before it
+        run: uv run --frozen python scripts/previous_suite_evidence.py announce | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check out the release with its own locked environment
+        run: &release |
+          # From this checkout's own objects: the annotated tag, the other tags and main, which
+          # the release's tests compare with. previous_suite.py checks every byte of it.
+          export PREVIOUS="$RUNNER_TEMP/mendari-previous"
+          tag=$(uv run --frozen python scripts/previous_suite_evidence.py tag)
+          git init -q "$PREVIOUS"
+          git -C "$PREVIOUS" fetch -q "$GITHUB_WORKSPACE" \
+            '+refs/tags/*:refs/tags/*' '+refs/remotes/origin/main:refs/remotes/origin/main'
+          git -C "$PREVIOUS" checkout -q --detach "refs/tags/$tag"
+          (cd "$PREVIOUS" && uv sync --locked --python "$RELEASED_PYTHON")
+          echo "PREVIOUS=$PREVIOUS" >> "$GITHUB_ENV"
+      - name: Sign in to Docker Hub (pulls are anonymous without it)
+        if: github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # As ci.yml's job layout-run, which made the recorded inventory. Without
+      # --rm, so that a server that died keeps its log.
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: &postgres |
+          docker network create mendari-suite
+          docker run -d --name mendari-pg --network mendari-suite \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --name mendari-pgbouncer --network mendari-suite \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -h 127.0.0.1 -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: &client-tools |
+          if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Make the templates, and hold the released reader to each control
+        id: templates
+        run: >-
+          uv run --frozen python scripts/previous_suite_evidence.py prepare
+          --checkout "$PREVIOUS" --out "$RUNNER_TEMP/evidence" >> "$GITHUB_OUTPUT"
+      - name: Seal the evidence, a failed job's too
+        id: seal
+        if: always()
+        run: >-
+          uv run --frozen python scripts/previous_suite_evidence.py seal
+          --checkout "$RUNNER_TEMP/mendari-previous" --cell prepare "$RUNNER_TEMP/evidence" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-prepare
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 90
+
+  ordinary:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, paired]
+        repetition: ["1", "2"]
+    # Each leg sets its own output and leaves the others unset.
+    outputs:
+      sqlite-ordinary-1: ${{ steps.seal.outputs.sqlite-ordinary-1 }}
+      sqlite-ordinary-2: ${{ steps.seal.outputs.sqlite-ordinary-2 }}
+      paired-ordinary-1: ${{ steps.seal.outputs.paired-ordinary-1 }}
+      paired-ordinary-2: ${{ steps.seal.outputs.paired-ordinary-2 }}
+    env:
+      BACKEND: ${{ matrix.backend }}
+      REPETITION: ${{ matrix.repetition }}
+      CELL: ${{ matrix.backend }}-ordinary-${{ matrix.repetition }}
+    steps:
+      - name: Refuse to repeat part of an attempt
+        env:
+          PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+        run: &whole-attempt |
+          if [ "$PREPARED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::Attempt $PREPARED_ATTEMPT prepared this. Re-run all jobs, not only the failed ones."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: ${{ env.RELEASED_PYTHON }}
+      - run: uv sync --locked
+      - name: Check out the release with its own locked environment
+        run: *release
+      - name: Sign in to Docker Hub (pulls are anonymous without it)
+        if: matrix.backend == 'paired' && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        if: matrix.backend == 'paired'
+        run: *postgres
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: *client-tools
+      - name: Run the released suite once on the stores it makes itself
+        env:
+          MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
+          MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
+        run: |
+          inventory=$(uv run --frozen python scripts/previous_suite_evidence.py recorded "$BACKEND")
+          if [ "$BACKEND" = paired ]; then set -- --postgres --pooler; else set --; fi
+          timeout --signal=ABRT --kill-after=1m 140m uv run --frozen python scripts/previous_suite.py \
+            --checkout "$PREVIOUS" --workers "$WORKERS" --repetition "$REPETITION" \
+            --inventory "$inventory" --out "$RUNNER_TEMP/evidence" "$@"
+      - name: Keep the server's settings, its own log without statements, and the pooler's
+        if: always() && matrix.backend == 'paired'
+        run: &server-log |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          docker exec mendari-pg psql -U postgres -d mendari_test -Atc \
+            "SELECT name, setting FROM pg_settings WHERE source <> 'default' ORDER BY name" \
+            > "$RUNNER_TEMP/evidence/postgres-settings.txt" || true
+          # A statement or its detail can hold what a test wrote. The levels below are the server's.
+          docker logs mendari-pg 2>&1 \
+            | grep -E '^[0-9: .-]+ UTC \[[0-9]+\] (LOG|WARNING|FATAL|PANIC):' \
+            > "$RUNNER_TEMP/evidence/postgres.log" || true
+          docker logs mendari-pgbouncer 2>&1 \
+            | grep -E '^[0-9: .-]+ UTC \[[0-9]+\] (LOG|WARNING|ERROR|FATAL) ' \
+            > "$RUNNER_TEMP/evidence/pgbouncer.log" || true
+      - name: Seal the evidence, a failed run's too
+        id: seal
+        if: always()
+        run: &seal >-
+          uv run --frozen python scripts/previous_suite_evidence.py seal
+          --checkout "$RUNNER_TEMP/mendari-previous" --cell "$CELL" "$RUNNER_TEMP/evidence" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.backend }}-ordinary-${{ matrix.repetition }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 90
+
+  # Only after both ordinary pairs passed, as the note's commands do.
+  expanded:
+    needs: [prepare, ordinary]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, paired]
+        repetition: ["1", "2"]
+    outputs:
+      sqlite-expanded-1: ${{ steps.seal.outputs.sqlite-expanded-1 }}
+      sqlite-expanded-2: ${{ steps.seal.outputs.sqlite-expanded-2 }}
+      paired-expanded-1: ${{ steps.seal.outputs.paired-expanded-1 }}
+      paired-expanded-2: ${{ steps.seal.outputs.paired-expanded-2 }}
+    env:
+      BACKEND: ${{ matrix.backend }}
+      REPETITION: ${{ matrix.repetition }}
+      CELL: ${{ matrix.backend }}-expanded-${{ matrix.repetition }}
+    steps:
+      - name: Refuse to repeat part of an attempt
+        env:
+          PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+        run: *whole-attempt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: ${{ env.RELEASED_PYTHON }}
+      - run: uv sync --locked
+      - name: Check out the release with its own locked environment
+        run: *release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-prepare
+          path: ${{ runner.temp }}/prepared
+      - name: Sign in to Docker Hub (pulls are anonymous without it)
+        if: matrix.backend == 'paired' && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        if: matrix.backend == 'paired'
+        run: *postgres
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: *client-tools
+      - name: Run the released suite once on the proposed layout
+        env:
+          MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
+          MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
+          # The digest the preparing job handed over, not one read beside the file.
+          TEMPLATE_SHA256: ${{ matrix.backend == 'paired' && needs.prepare.outputs.paired-queue || needs.prepare.outputs.sqlite-queue }}
+        run: |
+          inventory=$(uv run --frozen python scripts/previous_suite_evidence.py recorded "$BACKEND")
+          if [ "$BACKEND" = paired ]; then set -- --postgres --pooler; else set --; fi
+          timeout --signal=ABRT --kill-after=1m 140m uv run --frozen python scripts/previous_suite.py \
+            --checkout "$PREVIOUS" --workers "$WORKERS" --repetition "$REPETITION" \
+            --inventory "$inventory" --out "$RUNNER_TEMP/evidence" \
+            --layout "$RUNNER_TEMP/prepared/$BACKEND-queue.json#$TEMPLATE_SHA256" "$@"
+      - name: Keep the server's settings, its own log without statements, and the pooler's
+        if: always() && matrix.backend == 'paired'
+        run: *server-log
+      - name: Seal the evidence, a failed run's too
+        id: seal
+        if: always()
+        run: *seal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.backend }}-expanded-${{ matrix.repetition }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 90
+
+  verify:
+    needs: [prepare, ordinary, expanded]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require every job of this attempt
+        env:
+          PREPARED: ${{ needs.prepare.result }}
+          ORDINARY: ${{ needs.ordinary.result }}
+          EXPANDED: ${{ needs.expanded.result }}
+        run: |
+          echo "Prepared: $PREPARED. Ordinary runs: $ORDINARY. Expanded runs: $EXPANDED." | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PREPARED" = success && test "$ORDINARY" = success && test "$EXPANDED" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: ${{ env.RELEASED_PYTHON }}
+      - run: uv sync --locked
+      - name: Check out the release with its own locked environment
+        run: *release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/downloads
+      - name: Match every seal, then compare each pair as one capture would
+        env:
+          SEALS: "[${{ toJSON(needs.prepare.outputs) }}, ${{ toJSON(needs.ordinary.outputs) }}, ${{ toJSON(needs.expanded.outputs) }}]"
+        run: >-
+          uv run --frozen python scripts/previous_suite_evidence.py gather
+          --checkout "$PREVIOUS" --workers "$WORKERS"
+          --downloads "$RUNNER_TEMP/downloads" --out "$RUNNER_TEMP/reports"
+      - name: The independent check rebuilds everything from the raw reports
+        run: |
+          uv run --frozen python scripts/check_previous_layout.py \
+            --checkout "$PREVIOUS" --workers "$WORKERS" \
+            --reports "$RUNNER_TEMP/reports" --out "$RUNNER_TEMP/reports/verified.json"
+          jq -r '.cases | to_entries[] | "\(.key): \(.value.passed) passed and \(.value.skipped) skipped, each as reviewed, in each of four runs. Browser, slow and older tests are not part of this."' \
+            "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-verified
+          path: |
+            ${{ runner.temp }}/reports/verified.json
+            ${{ runner.temp }}/reports/proof.json
+            ${{ runner.temp }}/reports/*/summary.json
+          if-no-files-found: error
+          retention-days: 90

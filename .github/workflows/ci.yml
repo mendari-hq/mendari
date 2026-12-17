@@ -243,7 +243,9 @@ jobs:
           if git diff --quiet "$BASE" HEAD -- \
               src/mendari/__init__.py src/mendari/core/db.py src/mendari/core/preflight.py \
               'src/mendari/core/layout*' tests/pins scripts/check_layout_suite.py \
-              scripts/previous_suite.py tests/support/previous_suite.py \
+              scripts/previous_suite.py scripts/check_previous_layout.py \
+              tests/support/previous_suite.py tests/test_previous_layout.py \
+              tests/test_previous_suite.py tests/test_layout_releases.py \
               tests/support/layout_hook.py tests/support/layout_cohorts.json \
               tests/support/e6_fixture_inventory.py tests/support/queue_layout.py \
               tests/test_layout_suite.py tests/test_layout_hook.py; then
