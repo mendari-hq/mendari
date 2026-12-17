@@ -11,6 +11,7 @@ with what it does with the keys."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -230,12 +231,15 @@ def test_a_changed_or_removed_key_breaks_the_chain(db_target: str, change: str) 
         assert not found["ok"] and found["reason"] == "decision"
 
 
-def test_only_the_roots_keys_are_dropped_and_the_chains_check_keeps_them() -> None:
+def test_only_the_roots_keys_are_dropped_and_the_chains_check_hashes_them_with_the_text() -> None:
+    """The chain's check reads the row without the keys, as every reader does, and accounts for
+    them by the hash of the text kept, whole (`_record_sha`)."""
     inner = {"policy_replay": 1, "record_format": 2}
     record = {"id": "x", "input": inner, "policy_replay": MEMBER, "record_format": "y"}
     kept = canonical(record)
     assert _base._record(kept) == {"id": "x", "input": inner}
-    assert _verify._kept(kept) == record
+    assert _verify._kept(kept) == {"id": "x", "input": inner}
+    assert _verify._record_sha(kept) == hashlib.sha256(kept.encode()).hexdigest()
     assert _base._record("[1]") == [1] and _base._record("null") is None
 
 
@@ -280,10 +284,11 @@ def test_what_is_shown_of_a_record_is_judged_without_the_store_only_keys(
     assert not any(seen)
 
 
-def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
+def test_a_record_too_deep_to_parse_whole_is_read_without_its_keys_and_hashed_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kept = canonical({"id": "x", "policy_replay": MEMBER, "record_format": "y"})
+    assert _verify._record_sha(kept) == hashlib.sha256(kept.encode()).hexdigest()
     real = json.loads
 
     def shallow(given: Any, **kwargs: Any) -> Any:
@@ -291,7 +296,7 @@ def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
         raise RecursionError
 
     monkeypatch.setattr(json, "loads", shallow)
-    assert _verify._kept(kept) == {"id": "x", "policy_replay": MEMBER, "record_format": "y"}
+    assert _verify._kept(kept) == {"id": "x"}
 
 
 # -- the lasting list of readers -------------------------------------------------------------------
@@ -439,7 +444,7 @@ def test_a_new_reader_is_seen() -> None:
 
 def test_no_module_of_the_store_parses_a_row_s_record_by_hand() -> None:
     """Parsed as it stands, a record holds the keys: `_record` drops them, and a check that needs
-    them reads the text (`_kept`, `_sha_of_canonical`)."""
+    them hashes the text (`_record_sha`, `_sha_of_canonical`)."""
     by_hand = re.compile(r"\b(_parsed|loads)\(\s*\w+\[\"record\"\]")
     for path in sorted((ROOT / "src/mendari/core/audit").glob("*.py")):
         assert not by_hand.search(path.read_text(encoding="utf-8")), path.name

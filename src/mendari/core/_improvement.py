@@ -168,6 +168,8 @@ def _events(
     found = {(e["decision_id"], e["event"]): e for e in events}
     _require(len(events) == len(wanted) and found.keys() == wanted)
     owners = dict.fromkeys(subjects, org)
+    # What each record's `decision.created` chained: the hash of its text as kept.
+    digests = {key: audit._record_sha(row["record"]) for key, row in (decisions or {}).items()}
     for event in events:
         payload = audit._parsed(event["payload"])
         _require(isinstance(payload, dict) and payload.get("org") == org)
@@ -191,6 +193,7 @@ def _events(
             prior,
             expected={},
             records=records or {},
+            digests=digests,
             rows_of=decisions or {},
             stored=versions or {},
             states={},

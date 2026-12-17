@@ -191,6 +191,7 @@ from mendari.core.audit._verify import (
     _chain_count,
     _chain_pages,
     _checkpoints,
+    _record_sha,
     _row_as_chained,
     _subject_orgs,
     _unsettled,
