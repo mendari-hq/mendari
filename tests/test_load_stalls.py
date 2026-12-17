@@ -406,7 +406,10 @@ def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_
     for whose, stalled in (("server", server), ("client", told)):
         late = [each["woke"] - each["due"] for each in stalled["late"]]
         assert max(late, default=0.0) >= 0.1, (whose, late, len(answers))
-        assert sum(stalled["collections"].values()) > 0
+        # Its collections reach the driver too, by generation. A run of a few seconds may have
+        # none (CI saw a process with none): that each is counted is the watch's own test's.
+        counted = stalled["collections"]
+        assert all(int(generation) in (0, 1, 2) and n > 0 for generation, n in counted.items())
 
 
 def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answer(

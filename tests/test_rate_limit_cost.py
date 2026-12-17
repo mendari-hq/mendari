@@ -473,9 +473,22 @@ def advanced(
 
 
 def counts(world: Store) -> tuple[int, int]:
-    """What is counted today: of the deployment's `llm` budget, and of clinic-a's `eval_llm`
-    quota."""
-    return world.db.usage("llm"), world.db.org_usage(ORG_A).get("eval_llm", 0)
+    """What is counted, every day's: of the deployment's `llm` budget, and of clinic-a's
+    `eval_llm` quota. Each call is counted on the local day it is made, so a job that runs
+    across the deployment's midnight (US Eastern unless set: 05:00 UTC in winter) counts its
+    first calls on one day and the rest on the next; only today's, compared with the usage
+    ledger's every day, would read as calls never counted (`tests/test_job_claim.py`,
+    `local_midnight_in`). The store is the test's own, so every day's is the test's."""
+    with world.db._db.session(exclusive=False) as db:
+        budget = db.one(
+            "SELECT COALESCE(SUM(calls), 0) AS n FROM provider_usage WHERE provider = ?", ("llm",)
+        )
+        quota = db.one(
+            "SELECT COALESCE(SUM(count), 0) AS n FROM org_usage WHERE org = ? AND metric = ?",
+            (ORG_A, "eval_llm"),
+        )
+    assert budget is not None and quota is not None
+    return int(budget["n"]), int(quota["n"])
 
 
 def report_of(jobs: JobStore, job: dict[str, Any]) -> dict[str, Any]:
