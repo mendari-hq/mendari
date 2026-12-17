@@ -741,7 +741,9 @@ def _check_pages(
 def _sealed_notes(
     db: _Session, batch: int, wanted: Sequence[str] | None = None
 ) -> Iterator[list[dict[str, Any]]]:
-    place = "rowid" if db.kind == "sqlite" else "ctid::text"
+    # _lookup joins notes to a VALUES table. SQLite 3.40 cannot resolve an
+    # unqualified rowid in that join, even when only notes has a rowid.
+    place = "notes.rowid" if db.kind == "sqlite" else "ctid::text"
     return _check_pages(
         db,
         batch,

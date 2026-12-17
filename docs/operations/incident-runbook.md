@@ -283,6 +283,14 @@ the holds, the keys and the memberships are all in it.
 In every case, keep the incident's own database (moved aside, the old branch, the old server):
 it holds what was done after the backup, which the steps below need.
 
+Treat SQLite files, sidecars and earlier backups as sensitive even after an erasure.
+Mendari enables `secure_delete=ON` on each new SQLite file writer to overwrite freed
+space in the pages it changes. Before a completed checkpoint, the main file may
+still contain the previous page. The write-ahead log can also hold an earlier
+frame until it is truncated or removed. A reader can delay that checkpoint.
+This setting cannot clean up earlier copies or establish deletion from physical
+media. Reconcile erasures made since the backup before reopening a restored store.
+
 Keep each day's signed checkpoint outside the database. With `MENDARI_CHECKPOINT_KEY` set, the
 server publishes it at `GET /api/audit/checkpoint`: fetch it daily, for example
 `curl -s https://<host>/api/audit/checkpoint > checkpoint-$(date +%F).json` (`--against` reads

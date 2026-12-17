@@ -906,6 +906,12 @@ were consumed. Check the stored versions or datasets before trying again.
 The dataset must fit the configured write limit after sealing, including
 the receipt and metadata. The total upload limit can be larger.
 
+Temporary upload parts expire after 24 hours. Scheduled retention or
+`mendari phi purge` can reclaim expired or consumed parts even when the
+site receives no further uploads. A live completion lease delays cleanup.
+The original request key can still recover a committed answer within
+its own lifetime.
+
 ### Retrying an improvement dataset
 
 Use `client.build_improvement(agent_id, version, limit=1000, key=build_key)`

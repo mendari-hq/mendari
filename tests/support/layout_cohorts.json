@@ -604,32 +604,6 @@
  },
  {
   "cohort": "exact-schema",
-  "reason": "Inspects sessions, tokens and addresses through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
-  "nodes": [
-   "tests/test_data_lifetime_identity.py::test_covered_access_tokens[postgres]",
-   "tests/test_data_lifetime_identity.py::test_covered_access_tokens[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_covered_bound_address[postgres]",
-   "tests/test_data_lifetime_identity.py::test_covered_bound_address[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_covered_sessions[postgres]",
-   "tests/test_data_lifetime_identity.py::test_covered_sessions[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_alerts[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_alerts[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_api_keys[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_api_keys[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_expired_token[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_expired_token[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_idle_sessions[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_idle_sessions[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_invitation_address[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_invitation_address[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_removed_membership[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_removed_membership[sqlite]",
-   "tests/test_data_lifetime_identity.py::test_retained_rotation_settings[postgres]",
-   "tests/test_data_lifetime_identity.py::test_retained_rotation_settings[sqlite]"
-  ]
- },
- {
-  "cohort": "exact-schema",
   "reason": "Inspects damaged or undeclared copies through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
   "nodes": [
    "tests/test_data_lifetime_inspection.py::test_a_changed_staged_file_cannot_count_as_removal[postgres]",

@@ -258,7 +258,7 @@ jobs:
     needs: layout-scope
     if: needs.layout-scope.outputs.required == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
@@ -273,6 +273,13 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: matrix.backend == 'postgres' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Start the same disposable Postgres and PgBouncer as round-trips
         if: matrix.backend == 'postgres'
         run: *postgres-with-pooler
@@ -287,7 +294,9 @@ jobs:
           MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
           MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'postgres' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
         run: |
-          timeout --signal=ABRT --kill-after=1m 90m uv run --frozen python scripts/check_layout_suite.py run \
+          # Ends a hang, and judges no speed: the Postgres suite takes about 70 minutes, and a
+          # runner a third slower was cut at 90, minutes from its end.
+          timeout --signal=ABRT --kill-after=1m 130m uv run --frozen python scripts/check_layout_suite.py run \
             --backend "$BACKEND" --mode "$MODE" --out "$RUNNER_TEMP/$BACKEND-$MODE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -1454,16 +1463,6 @@ jobs:
     # this one's place.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
-        ports: ["5432:5432"]
-        env:
-          POSTGRES_PASSWORD: mendari-test
-          POSTGRES_DB: mendari_test
-        options: >-
-          --health-cmd "pg_isready -U postgres -d mendari_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
       MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test
@@ -1476,6 +1475,27 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      # A job service pulls before the first step and hits the shared anonymous limit.
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 for the release tests
+        run: |
+          docker run -d --rm --name mendari-pg \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          for i in $(seq 1 30); do
+            docker exec mendari-pg pg_isready -h 127.0.0.1 -U postgres -d mendari_test >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          docker logs mendari-pg
+          exit 1
       # A trial beside the release backs its database up and restores it, as the runbook says.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: |
@@ -1489,7 +1509,7 @@ jobs:
       # directly, then reaches that same database through the transaction pooler.
       - name: Start PgBouncer for the release tests
         env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          POSTGRES_CONTAINER: mendari-pg
         run: &release-pooler |
           docker network create mendari-release
           docker network connect --alias release-db mendari-release "$POSTGRES_CONTAINER"
