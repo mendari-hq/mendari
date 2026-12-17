@@ -30,6 +30,17 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   nightly backup can be restored. Recovery still starts by hand and records
   nothing off the machine; statement 9 stays open.
 
+- **No server start migrates a database.** Only `mendari migrate`, or the one-machine
+  install's upgrade, does. `MENDARI_MIGRATE=on` is still accepted and has no effect
+  on an existing store, which the log says at start. On an older database a server
+  reads, writes nothing and says `not_migrated` until you run the step by name and
+  start it again. An empty database is still made at the first start. If you set
+  `MENDARI_MIGRATE=on` on Vercel or in the sandbox's `docker-compose.yml`, take it
+  out and follow [Upgrades and going back](docs/operations/upgrades.md). The sandbox's
+  registry no longer runs the step each time it starts: its command is in the file's
+  header with the engines'. The security log no longer has `store.migrated`, because no
+  start migrates; `mendari migrate` prints what it did.
+
 - **Replay scans.** `mendari audit replay --db` reads records of any later
   engine that keeps the same formats. It tells an intact record past the
   reader's limits (`unavailable`, evidence `envelope`) from a damaged one, and

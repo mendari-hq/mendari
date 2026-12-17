@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +38,8 @@ import httpx
 import pytest
 
 from mendari.alerts import AlertSettings
+from mendari.core import clock, tenancy
 from mendari.core import db as db_module
-from mendari.core import tenancy
 from mendari.core.agent_store import StoreError
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
@@ -174,15 +174,36 @@ def test_a_live_slice_whose_case_runs_past_a_short_claim_is_not_decided_again(
 # -- the brief's test, at the real figures --------------------------------------------------------
 
 
+def local_midnight_in(seconds: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's local midnight `seconds` from now: its zone (`clock.zone`) made a fixed
+    offset that puts it there, the clocks themselves untouched. What a run met in CI at 05:00
+    UTC, US Eastern's midnight, the deployment's default zone (`settings.DEFAULT_TIMEZONE`)."""
+    now = clock.utc_now()
+    since = now - now.replace(hour=0, minute=0, second=0, microsecond=0)
+    offset = timedelta(days=1) - timedelta(seconds=seconds) - since
+    zone = timezone(offset if offset < timedelta(hours=12) else offset - timedelta(days=1))
+    monkeypatch.setattr(clock, "zone", lambda: zone)
+
+
+@pytest.mark.parametrize("midnight_in", [12 * 3600.0, 60.0], ids=["midday", "across-midnight"])
 def test_a_slice_whose_last_case_outlasts_two_minutes_is_held_and_each_case_paid_for_once(
-    world: Store, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
+    world: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    clock_override: Callable[..., None],
+    midnight_in: float,
 ) -> None:
     """A slice whose last case (its only one: a slice of one case) is still being decided two
     minutes and a half after its call's first look, the claim's old length and then some, with
     a second caller asking every 15 s, as the console asks. The claims' clock is the test's
     here, moved by the second caller's waits (the first call's own time is real, and short): the
     second caller finds the slice held each time, the first slice keeps its case, and the job,
-    advanced to its end, pays for each of its 12 cases' calls once and counts each once."""
+    advanced to its end, pays for each of its 12 cases' calls once and counts each once.
+
+    Run at the deployment's local midday, and a minute before its local midnight, which the
+    150 s the claims' clock moves cross: the first call is counted on the day it was made, the
+    eleven others on the next, and each once (`counts`, every day's)."""
+    local_midnight_in(midnight_in, monkeypatch)
+    began = clock.today()
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # its first case is its last
     account = FirstHeld()
     gateway(monkeypatch, account)
@@ -225,6 +246,7 @@ def test_a_slice_whose_last_case_outlasts_two_minutes_is_held_and_each_case_paid
     sent, priced = ledger(world.db)
     assert (sent, priced) == (CASES, CASES)  # the usage ledger: each call once
     assert counts(world) == (CASES, CASES)  # the day's budget and the quota: each call once
+    assert (clock.today() > began) == (midnight_in < 150)  # the day turned, or did not
 
 
 # -- one figure ----------------------------------------------------------------------------------

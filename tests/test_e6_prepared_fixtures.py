@@ -138,7 +138,7 @@ def test_the_first_open_sees_the_prepared_layout_in_every_process(
     assert hashlib.sha256(original.path.read_bytes()).hexdigest() == original.sha256
     file = run["report"]["nodes"][NODE]["steps"][0]
     assert file["before"] == file["after"]
-    assert file["before"]["marks"]["mendari-engine/5"] == ("1" if revision else None)
+    assert file["before"]["marks"][proof.WRITERS["engine"]] == ("1" if revision else None)
     assert len(file["before"]["triggers"]) >= 2
     # Reopen with the shipping reader, without substituting a test manifest.
     with AuditStore(str(tmp_path / "trial/a.db"), read_only=True) as reopened:

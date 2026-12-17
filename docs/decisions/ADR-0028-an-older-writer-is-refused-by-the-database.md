@@ -124,6 +124,7 @@ as they were.
      `DATABASE_URL` alone migrated that database, under a warm 0.2.0 server using it: `vercel
      dev` with the project's settings pulled, or a preview sharing production's database by a
      misconfiguration, would migrate production. The lead's decision: told, as everywhere.)
+     **Amended on 2026-12-16: no server start migrates an existing store.** See "Amendment" below.
    - An engine that meets an older store and was not told to migrate runs no DDL at all, not
      even `CREATE TABLE IF NOT EXISTS` (a new table would change the older database), and marks
      nothing; it reads what that schema lets it read where reading writes nothing (above), and
@@ -317,6 +318,30 @@ as they were.
 - Readiness reads the schema's mark with the chain's table, where it read the chain's table
   alone, and says `not_migrated` or `fenced` beside `ok` and `unreachable`; each scheduled job
   reads the mark first.
+
+## Amendment: no server start migrates (2026-12-16)
+
+Point 3 let a server migrate when it started with `MENDARI_MIGRATE=on`, and the hosted deployment
+set it. Every merge to `main` deploys, so a merged raise of the mark would have migrated
+production at its first cold start: under warm instances of the release before, with no writer
+stopped, no restore point and nobody asking. [ADR-0040](ADR-0040-replay-upgrades-and-recovery.md)
+already forbids that setting from starting an activation that needs a drain, and every raise of
+a mark fences the writers before it. So:
+
+- A server start makes an empty database and migrates no existing one, through `mendari serve`
+  and the hosted entry point alike. It opens an older one to read only, as a server that was not
+  told to always did: `not_migrated` on readiness, a 503 to each write, until the named step has
+  run and the server is started again.
+- `MENDARI_MIGRATE=on` is still taken, so that a deployment that sets it starts, and has no effect
+  on an existing store. The server says so in its log. Any value but `on` and `off` still stops it.
+- `create_app` no longer takes `migrate`, and the security log no longer has `store.migrated`.
+- The cost: a deployment across a mark answers writes with a 503 from its first start to the end
+  of the named step. Such a step needs the writers stopped anyway.
+- A migration deletes the store's `layout` row with the mark it was written under, in the schema's
+  own script, and refuses, before any change, a store holding an object the new mark's catalog does
+  not name: it could never be opened again.
+
+`tests/test_later_mark.py` proves each with a fictional release that writes the next marks.
 
 ## Not decided here
 

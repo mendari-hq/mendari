@@ -1363,7 +1363,7 @@ class WritesRefused(Unavailable):
 
 class NotMigrated(WritesRefused):
     """The store's database holds an older schema, and this process was not told to migrate it
-    (`mendari migrate`, `MENDARI_MIGRATE=on`): it reads what that schema holds and writes
+    (`mendari migrate` does, no server does): it reads what that schema holds and writes
     nothing, not even a table this release would add."""
 
     code = "not_migrated"

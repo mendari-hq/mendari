@@ -37,18 +37,19 @@ Configuration comes from the environment:
 - `MENDARI_PHI_KEY` and `MENDARI_INPUT_HASH_KEY`, for Production and Preview: the PHI mode
   here is `encrypt` unless `MENDARI_PHI_MODE=hash` (which needs only the hash key); `off` is
   refused.
-- `MENDARI_MIGRATE`: `on` for Production and Preview, each of which has a database of its own;
-  never for Development (`vercel dev` with the project's settings pulled would migrate the
-  database it names): whether a new release brings its database's stores up to its schema when
-  it starts (ADR-0028; docs/operations/upgrades.md). Unset or `off`, it migrates nothing: on an
-  older database it reads, writes nothing and says `not_migrated` on readiness.
+- `MENDARI_MIGRATE`: leave it unset. `on` is still taken and has no effect on an existing store,
+  which the log says at each start: no start migrates one (ADR-0028). On an older database a new
+  release reads, writes nothing and says `not_migrated` on readiness, until somebody runs
+  `mendari migrate` by name on that environment's own database and the deployment is started
+  again (deploy/vercel/README.md).
 - `CRON_SECRET` (16 characters or more): turns on the jobs in `vercel.json` (`schedules`):
   the retention purge at 08:00 UTC (`/api/internal/retention`), the monitor at 09:00, 09:10
   and 09:20, each run going on where the last stopped (`/api/internal/monitor`), and the
   checkpoint at 10:00 (`/api/internal/checkpoint`), and log integration every half hour
   (`/api/internal/log`, ADR-0039: no thread outlives a request here, so its heads are signed
   then, with `MENDARI_LOG_KEY`, which needs `MENDARI_LOG_ORIGIN`, the log's name, beside it:
-  set both before the deployment whose migration opens the log, which names the log from it;
+  set both before the migration that opens the log, or the first start on an empty database,
+  which names the log from it;
   a key without the name stops the function at start);
   `MENDARI_RETENTION_DAYS` (default 30); `MENDARI_STATUS_ORG` is the organization the monitor
   leaves out (the status checks').
@@ -86,20 +87,16 @@ import os
 
 from mendari.sandbox import example_datasets_dir
 from mendari.server.app import create_app
-from mendari.settings import daily_limits, database_target, migrate_on_start, parse_providers
+from mendari.settings import daily_limits, database_target, parse_providers
 
 # Built at import, as Vercel needs: anything that imports this module opens `database_target()`.
-# It migrates that database at start only where `MENDARI_MIGRATE=on` is set (ADR-0028), as every
-# other start: the operator sets it for Production and Preview, which each have a database of
-# their own (the Neon integration's branch for each), so a new release migrates its own
-# environment's only; an instance of the release before that is still warm then answers a write
-# with an error until the platform retires it. Given a database alone (`vercel dev` with pulled
-# settings, a preview that shares production's by a misconfiguration), it migrates nothing.
+# It makes an empty one, and never migrates one that holds a store (ADR-0028): a merge to `main`
+# deploys, so a start that migrated would take a raise of the mark to Production with nobody asking,
+# under instances of the release before that are still warm.
 app = create_app(
     db_path=database_target(),
     migrate_url=os.environ.get("DATABASE_URL_UNPOOLED", "").strip() or None,
     providers=parse_providers(None),
     datasets_dir=example_datasets_dir(),
     budget_limits=daily_limits(),
-    migrate=migrate_on_start(),
 )

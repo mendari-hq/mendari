@@ -442,11 +442,11 @@ def configured(site: Site, **changes: str) -> None:
 def test_original_preflight_checks_stored_log_identities_with_both_marks_current(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mendari.core.audit import AuditStore
+    from mendari.core.audit import ENGINE_SCHEMA, AuditStore
     from mendari.core.db import schema_snapshot
     from mendari.core.log.integrator import Integrator
     from mendari.hub.log import RegistryLog
-    from mendari.hub.registry import RegistryStore
+    from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
 
     for key, value in SIGNERS.items():
         monkeypatch.setenv(key, value)
@@ -459,14 +459,14 @@ def test_original_preflight_checks_stored_log_identities_with_both_marks_current
     helper = runpy.run_path(str(SITE / "upgrade.py"))
     with schema_snapshot(target) as db:
         check = helper["check_identities"]
-        check(db, 5, 4)
+        check(db, ENGINE_SCHEMA.version, REGISTRY_SCHEMA.version)
         for name in SIGNERS:
             if "NEXT" in name:
                 continue  # configured in advance of a rotation, not yet introduced
             with monkeypatch.context() as patch:
                 patch.setenv(name, "other.example/log" if name.endswith("ORIGIN") else seed(9))
                 with pytest.raises(helper["Refused"]):
-                    check(db, 5, 4)
+                    check(db, ENGINE_SCHEMA.version, REGISTRY_SCHEMA.version)
 
 
 def test_resume_reads_the_store_writers_actual_evidence_in_order(

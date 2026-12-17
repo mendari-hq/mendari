@@ -1255,8 +1255,8 @@ def test_an_event_no_leaf_can_hold_is_said_at_once_with_its_leaf(
         always = "OVERRIDING SYSTEM VALUE " if db.postgres else ""
         db.all(
             f"INSERT INTO audit_events (seq, decision_id, event, payload, created_at, prev_hash, "
-            f"hash, writer) {always}VALUES (4, 'd-long', 'notice.acknowledged', ?, ?, ?, ?, 5)",
-            (body, at, prev, chained_hash),
+            f"hash, writer) {always}VALUES (4, 'd-long', 'notice.acknowledged', ?, ?, ?, ?, ?)",
+            (body, at, prev, chained_hash, ENGINE_SCHEMA.version),
         )
     said = Integrator(store, KEY).turn()
     assert (said.alert, said.why, said.signed) == ("log.untrusted", "leaf at 4", False)

@@ -20,7 +20,7 @@ from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests.conftest import postgres_target
 from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes, prepare
-from tests.support.released import catalog, contents, execute, postgres
+from tests.support.released import BASELINES, catalog, contents, execute, postgres
 
 
 def test_the_installed_manifests_are_immutable_and_exhaustive() -> None:
@@ -28,11 +28,11 @@ def test_the_installed_manifests_are_immutable_and_exhaustive() -> None:
 
     known: Any = layout.manifests()
     assert set(known) == {
-        (backend, f"mendari-{store}/{writer}", 0)
+        (backend, f"{baseline.name}/{writer}", 0)
         for backend in ("sqlite", "postgres")
-        for store, marks in [("engine", range(1, 6)), ("registry", range(1, 5))]
-        for writer in marks
-    } | {(backend, ENGINE_SCHEMA.mark, 1) for backend in ("sqlite", "postgres")}
+        for baseline in BASELINES.values()
+        for writer in range(1, baseline.version + 1)
+    } | {(backend, "mendari-engine/5", 1) for backend in ("sqlite", "postgres")}
     for key, manifest in known.items():
         assert len(manifest.digest) == 64
         if manifest.revision:
