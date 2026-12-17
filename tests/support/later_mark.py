@@ -25,7 +25,7 @@ from typing import Any
 from unittest.mock import patch
 
 from mendari.core import db, layout
-from tests.support import stored_contracts
+from tests.support import round_trips, stored_contracts
 from tests.support.queue_layout import OWNER, indexes
 from tests.support.released import BASELINES, execute, postgres, raise_rule
 
@@ -114,4 +114,5 @@ def released(described: Described) -> Iterator[None]:
                     patches.enter_context(patch.object(module, attribute, new))
         patches.enter_context(patch.object(stored_contracts, "observe", lambda *_, **__: None))
         patches.enter_context(patch.object(layout, "manifests", lambda: MappingProxyType(known)))
+        patches.enter_context(round_trips.another_release())
         yield

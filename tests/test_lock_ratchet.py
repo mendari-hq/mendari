@@ -765,7 +765,10 @@ def test_a_run_under_xdist_is_merged_and_held_to_its_baselines(tmp_path: Path) -
     assert kept.bytes[PROBE_SITE] == 400 and kept.parameters[PROBE_SITE] == 1
     assert kept.rows[PROBE_SITE] == 4 and kept.shapes[PROBE_SITE] == {"SELECT": 4}
     assert (tmp_path / SHAPES_NAME).is_file()
-    assert "(2 exclusive sessions of the tests' own code are not held)" in said
+    assert (
+        "(2 exclusive sessions of the tests' own code, or of a release that does not exist, "
+        "are not held)"
+    ) in said
     # Held to one statement whatever its baseline says (`HELD_TO_ONE`), since it is not listed
     # in `LOCK_EXEMPTIONS`: the run fails, and says so.
     code, said = _run(test_file, baseline, "check", 4)
@@ -796,3 +799,30 @@ def test_a_run_under_xdist_is_merged_and_held_to_its_baselines(tmp_path: Path) -
     assert code == 1, said
     assert f"NEW   {PROBE_SITE}: 1 statements under the lock and no baseline" in said
     assert read_baseline(baseline).keys() == sites.keys() - {PROBE_SITE}  # check writes nothing
+
+
+def test_a_release_that_does_not_exist_opens_no_site_of_the_product() -> None:
+    """While the process plays a later release (`later_mark.released`), every session's site
+    is named apart, in any thread, so its made-up catalog is held to no baseline of this one."""
+    import threading
+
+    from tests.support import round_trips
+
+    def opener() -> str:
+        return asker()
+
+    def asker() -> str:
+        return round_trips._site()
+
+    assert opener().endswith(
+        ":test_a_release_that_does_not_exist_opens_no_site_of_the_product.<locals>.opener"
+    )
+    with round_trips.another_release():
+        named = opener()
+        elsewhere: list[str] = []
+        thread = threading.Thread(target=lambda: elsewhere.append(opener()))
+        thread.start()
+        thread.join()
+    assert named.startswith(round_trips.LATER) and "mendari." not in named.partition(":")[0]
+    assert elsewhere[0].startswith(round_trips.LATER)
+    assert not opener().startswith(round_trips.LATER)

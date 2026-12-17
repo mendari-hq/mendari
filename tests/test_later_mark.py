@@ -5,8 +5,8 @@ not exist: one that writes the mark after each of this release's (`tests/support
 - **A server start migrates nothing.** An existing store of this release, met by a server of the
   later one, stays as it was to the byte, whatever `MENDARI_MIGRATE` says, through `create_app` and
   through the hosted entry point: the server reads it, says `not_migrated` and names the step. An
-  empty database is still made. Every merge to `main` deploys, so nothing else would stand between
-  a merged raise of the mark and the production database.
+  empty database is still made. A deployment by hand of a release that raised the mark must not
+  migrate the production database on its own: only the named step does, after a backup.
 - **The named step takes either layout of this mark to one exact catalog:** the indexes that are
   missing are made, those that are there are kept, the `layout` row goes with the mark it
   described, and the store opens again.

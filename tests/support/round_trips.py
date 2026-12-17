@@ -671,10 +671,34 @@ def _migrating() -> bool:
     return False
 
 
+# Whether this process is, for now, a release that does not exist (`tests/support/later_mark.py`,
+# `released`): its sessions are named under `LATER`, outside the product's sites, since what a
+# made-up catalog and a test's injected statement do under the lock is not this release's.
+LATER = "later-release:"
+_later = 0
+
+
+@contextmanager
+def another_release() -> Iterator[None]:
+    """Name every session opened meanwhile, in any thread, as a later release's."""
+    global _later
+    _later += 1
+    try:
+        yield
+    finally:
+        _later -= 1
+
+
 def _site() -> str:
     """The function that opened the session being asked for: the nearest frame that is not the
     machinery between it and the backend."""
-    frame: FrameType | None = sys._getframe(2)
+    if _later:
+        return LATER + _named_site()
+    return _named_site()
+
+
+def _named_site() -> str:
+    frame: FrameType | None = sys._getframe(3)
     while frame is not None:
         module = frame.f_globals.get("__name__", "")
         if module not in _NOT_A_SITE:
