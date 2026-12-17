@@ -374,7 +374,7 @@ def test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds(
         status, checks = json.loads(line.removeprefix("READY "))
         return status, checks, ran.stderr
 
-    populated(db_target, triage_agent, revision=1)
+    populated(db_target, triage_agent, revision=REVISIONS[-1])
     before = state(db_target)
     status, checks, errors = start(db_target)
     assert (status, checks["database"], checks["registry"]) == (503, "not_migrated", "not_migrated")
