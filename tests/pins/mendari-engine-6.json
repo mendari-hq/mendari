@@ -5446,11 +5446,27 @@
     "BLOCK",
     "HUMAN_REVIEW"
    ],
+   "policy_replay.branch": [
+    "policy",
+    "refused",
+    "unavailable",
+    "unreadable"
+   ],
+   "policy_replay.code": [
+    "bounds",
+    "no_basis"
+   ],
+   "policy_replay.format": [
+    "mendari.policy-replay/1"
+   ],
    "priority": [
     "asap",
     "routine",
     "stat",
     "urgent"
+   ],
+   "record_format": [
+    "mendari.decision-record/2"
    ],
    "shadow.held_from": [
     "ABSTAIN",
