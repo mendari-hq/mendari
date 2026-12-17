@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import random
 import re
 import sqlite3
 import subprocess
@@ -431,7 +432,7 @@ def test_each_status_is_counted_and_the_worst_gives_the_exit_code(
         status = next(given)
         return replay.Report(status, ("outcome",) if status == "changed" else ())
 
-    monkeypatch.setattr(replay, "document", reader)
+    monkeypatch.setattr(replay, "recorded", reader)
     found, lines = _scan(capsys, "--db", target, "--org", "default")
     assert found == code and [row["status"] for row in lines[:-1]] == reports
     assert lines[-1]["counts"] == said and lines[-1]["rows"] == 2
@@ -454,7 +455,7 @@ def test_candidate_changes_are_counted_apart(
             replace(same, candidate="changed", runtime_differences=("rules[0].mass",)),
         ]
     )
-    monkeypatch.setattr(replay, "document", lambda data, *, candidate: next(given))
+    monkeypatch.setattr(replay, "recorded", lambda data, *, candidate: next(given))
     code, lines = _scan(capsys, "--db", target, "--org", "default", "--candidate")
     summary = lines[-1]
     assert code == 1 and summary["counts"] == {"same": 4}
@@ -962,6 +963,28 @@ def test_a_record_at_each_limit_is_read_and_one_past_it_is_not_called_damaged(
     assert (lines[0]["status"], lines[0]["evidence"]) == ("invalid", "digest")
 
 
+def test_a_record_past_a_limit_is_read_once(
+    tmp_path: Path,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading one to its end takes seconds, all in the scan's one snapshot."""
+    target = str(tmp_path / "audit.db")
+    (decision,) = _replayable(target, cases[:1])
+    _with(target, decision, input={"pad": chr(0xD800)})
+    whole, reader = [], replay_wire.bounds
+
+    def counted(text: str, *, member: bool) -> bool:
+        if not member:
+            whole.append(len(text))
+        return reader(text, member=member)
+
+    monkeypatch.setattr(replay_wire, "bounds", counted)
+    _, lines = _scan(capsys, "--db", target, "--org", "default")
+    assert lines[0]["evidence"] == "envelope" and len(whole) == 1
+
+
 @pytest.mark.parametrize("fault", ["cut", "noise", "member", "surrogate in the member"])
 def test_a_record_past_a_limit_that_is_also_malformed_is_invalid(
     tmp_path: Path, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str], fault: str
@@ -1003,6 +1026,116 @@ def test_an_untagged_record_after_a_tagged_one_is_out_of_order(
     assert rows[old]["status"] == rows[other[0]]["status"] == "legacy"
     assert (rows[later[0]]["status"], rows[later[0]]["evidence"]) == ("invalid", "order")
     assert not rows[later[0]]["authenticated"] and "order" not in lines[-1]
+
+
+@pytest.mark.parametrize("kind", ["values", "depth", "size", "unicode", "malformed"])
+def test_an_untagged_record_after_a_tagged_one_is_out_of_order_whatever_else_it_is(
+    db_target: str,
+    cases: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    (old,) = _decide(db_target, cases[:1])
+    (first,) = _replayable(db_target, cases[1:2])
+    (late,) = _decide(db_target, cases[2:3])
+    changed: dict[str, Any] = {
+        "values": {"input": {"pad": [0] * 1_000_001}},
+        "depth": {"input": {"pad": _nested(64)}},
+        "size": {"input": {"pad": "x" * 20_000}},
+        "unicode": {"input": {"pad": chr(0xD800)}},
+        "malformed": {"policy_replay": {}},
+    }[kind]
+    for decision in (old, late):
+        _with(db_target, decision, **changed)
+    if kind == "size":
+        monkeypatch.setattr(scanner, "MAX_RECORD", 20_000)
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default")
+    before, tagged, after, summary = lines
+    # The same record before the first tagged one is in its place.
+    assert (before["status"], before["evidence"], before["authenticated"]) == (
+        ("invalid", None, True) if kind == "malformed" else ("unavailable", "envelope", True)
+    )
+    assert tagged["status"] == "same"
+    assert (after["status"], after["evidence"], after["authenticated"]) == (
+        ("invalid", "order", False)
+    )
+    assert code == 2 and summary["first_tagged"] == _seq(db_target, first)
+
+
+# Root objects whose strings hold what `_Tag` looks for: quotes, escapes, brackets and the key.
+_AWKWARD: tuple[dict[str, Any], ...] = (
+    {"record_format": "x"},
+    {"a": '5" [see', "record_format": "x"},
+    {"a": '5" ]see', "record_format": "x"},
+    {"a": "{[", "record_format": "x"},
+    {"a": "\\", "record_format": "x"},
+    {"a": "[\\", "record_format": "x"},
+    {"a": '\\"', "record_format": "x"},
+    {"a": '"', "b": '"""[', "record_format": "x"},
+    {'"[': 0, "record_format": "x"},
+    {"a": {"record_format": 1}, "record_format": "x"},
+    {"a": {"record_format": 1}},
+    {"a": [{"record_format": 1}]},
+    {"a": '}"record_format":'},
+    {"a": '"record_format":'},
+    {"a": "record_format", "b": ["record_format"]},
+    {"a": '"]', "b": {"record_format": "}"}},
+    {'"record_format': 1},
+    {"record_format\\": 1},
+    {},
+)
+_PIECES = ('"', "\\", "[", "]", "{", "}", ":", ",", "record_format", '"record_format":', "\n", "x")
+
+
+def _any_value(chance: random.Random, depth: int) -> Any:
+    kind = chance.randrange(4) if depth else 0
+    if kind < 2:
+        return "".join(chance.choices(_PIECES, k=chance.randrange(6)))
+    if kind == 2:
+        return [_any_value(chance, depth - 1) for _ in range(chance.randrange(3))]
+    return _any_object(chance, depth - 1)
+
+
+def _any_object(chance: random.Random, depth: int) -> dict[str, Any]:
+    found = {
+        "".join(chance.choices(_PIECES, k=2)): _any_value(chance, depth)
+        for _ in range(chance.randrange(4))
+    }
+    if chance.random() < 0.4:
+        found["record_format"] = _any_value(chance, depth)
+    return found
+
+
+def _is_tagged(text: bytes, size: int) -> bool:
+    tag = scanner._Tag()
+    for at in range(0, len(text), size):
+        tag.feed(text[at : at + size], last=at + size >= len(text))
+    return tag.found
+
+
+def test_a_tag_is_told_from_the_text_as_a_parser_tells_it() -> None:
+    chance = random.Random(40)
+    made = [_any_object(chance, 3) for _ in range(3_000)]
+    assert 500 < sum("record_format" in one for one in made) < 2_500
+    for one in (*_AWKWARD, *made):
+        text = canonical(one).encode()
+        for size in (1, 2, 7, 17, len(text)):
+            assert _is_tagged(text, size) is ("record_format" in one), (text, size)
+
+
+def test_text_with_odd_quotes_and_brackets_does_not_hide_a_tag(
+    db_target: str, cases: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _decide(db_target, cases[:1])
+    (first,) = _replayable(db_target, cases[1:2])
+    _with(db_target, first, input={"message": {"body": '5" [see'}})
+    (late,) = _decide(db_target, cases[2:3])
+    _replayable(db_target, cases[3:4])
+    code, lines = _scan(capsys, "--db", db_target, "--org", "default", "--accept-legacy")
+    assert code == 2 and lines[-1]["counts"] == {"legacy": 1, "same": 2, "invalid": 1}
+    assert lines[-1]["first_tagged"] == _seq(db_target, first)
+    assert (lines[2]["decision"], lines[2]["evidence"]) == (late, "order")
 
 
 @pytest.mark.parametrize("kind", ["newer", "unavailable", "envelope", "damaged", "nested"])
@@ -1091,7 +1224,7 @@ def test_every_other_status_keeps_its_exit_code_when_the_prefix_is_accepted(
         found = next(given)
         return replay.Report(found, ("outcome",) if found == "changed" else ())
 
-    monkeypatch.setattr(replay, "document", reader)
+    monkeypatch.setattr(replay, "recorded", reader)
     found, _ = _scan(capsys, "--db", target, "--org", "default", "--accept-legacy")
     assert found == code
 

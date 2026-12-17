@@ -896,6 +896,19 @@ def test_a_record_nests_at_most_65_deep(depth: int, status: str) -> None:
     assert replay.document(wire(legacy)).status == status
 
 
+@pytest.mark.parametrize("past", [json.loads("[" * 65 + "]" * 65), chr(0xD800)])
+def test_a_record_past_a_limit_is_told_apart_only_for_its_authenticated_reader(past: Any) -> None:
+    """A store's scan knows the bytes are the chain's. A detached record is refused as any other."""
+    record = {"id": "1", "agent": {}, "answers": {}, "outcome": "AUTO", "reasons": []}
+    assert replay.recorded(wire(record), candidate=False).status == "legacy"
+    whole = wire({**record, "x": past})
+    with pytest.raises(grammar.Outside):
+        replay.recorded(whole, candidate=False)
+    assert replay.document(whole).status == "invalid"
+    for damaged in (whole[:-1], b"\xff"):
+        assert replay.recorded(damaged, candidate=False).status == "invalid"
+
+
 def test_a_record_shows_as_many_answers_as_the_member_holds() -> None:
     """A member that binds fewer questions than it answers (one `read` refuses, here built past
     it) never agrees with a record that shows only the questions bound."""

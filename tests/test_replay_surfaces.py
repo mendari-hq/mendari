@@ -254,53 +254,85 @@ def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
 
 # -- the lasting list of readers -------------------------------------------------------------------
 
-# Every place in `src` that names the stored record, and what it does with the keys:
+# Every place in `src` that names the stored record or reads the `decisions` table, and what it
+# does with the keys:
 # `shown`      reads it through `_base._record`, or drops them itself, and so never holds them;
 # `integrity`  hashes or compares the text as it was kept, whole;
 # `scan`       the offline replay's own reader;
-# `columns`    selects the row and never opens the record in it;
+# `columns`    selects other columns, or the row and never opens the record in it;
 # `writes`     lays the record out, and reads none.
 READERS = {
     "core/_improvement.py::<module>": "integrity",  # the columns `reviewed` authenticates
     "core/_improvement.py::_events": "integrity",
     "core/_improvement.py::reviewed": "integrity",
+    "core/_improvement.py::selection": "columns",
     "core/audit/_decisions.py::<module>": "shown",  # `_WITH_RATINGS`, `_JOINED`
     "core/audit/_decisions.py::_Decisions._recorded_already": "integrity",
     "core/audit/_decisions.py::_Decisions._recorded_already.read": "integrity",
+    "core/audit/_decisions.py::_Decisions.chain_input_reads": "columns",
     "core/audit/_decisions.py::_Decisions.reveal_inputs": "shown",
     "core/audit/_decisions.py::_Decisions.search_decisions": "shown",
+    "core/audit/_decisions.py::_Decisions.search_events": "columns",
     "core/audit/_decisions.py::_Decisions.withhold_inputs": "shown",
     "core/audit/_decisions.py::_decision_read": "shown",
+    "core/audit/_decisions.py::_events_read": "columns",
+    "core/audit/_decisions.py::_followed_by": "columns",
     "core/audit/_decisions.py::_held_input": "shown",
     "core/audit/_decisions.py::_joined": "shown",
+    "core/audit/_decisions.py::_pending_page": "shown",  # through `_WITH_RATINGS`
     "core/audit/_decisions.py::_row": "shown",
     "core/audit/_feedback.py::_Feedback.feedback": "shown",
     "core/audit/_feedback.py::_Feedback.record_feedback": "shown",
+    "core/audit/_feedback.py::_card_read": "columns",
     "core/audit/_feedback.py::_feedback_item": "shown",
     "core/audit/_fhir_replay.py::original": "integrity",
+    "core/audit/_operations.py::_Operations.any_decision": "columns",
     "core/audit/_order.py::check_stop_order": "integrity",  # the rule and the override alone
+    "core/audit/_replay.py::_Replays.replay_action": "columns",
     "core/audit/_replay.py::_Replays.replay_decision": "shown",
+    "core/audit/_replay.py::_Replays.replay_effect": "columns",
     "core/audit/_replay.py::_Replays.replay_erasure": "shown",
+    "core/audit/_replay.py::_Replays.replay_event": "columns",
+    "core/audit/_replay.py::_Replays.replay_feedback": "columns",
     "core/audit/_replay.py::_Replays.replay_hook": "shown",
+    "core/audit/_replay.py::_Replays.replay_review": "columns",
     "core/audit/_replay_scan.py::<module>": "scan",
+    "core/audit/_replay_scan.py::_original": "scan",
+    "core/audit/_replay_scan.py::_rows": "scan",
+    "core/audit/_retention.py::_Retention.erase_note": "columns",
+    "core/audit/_retention.py::_Retention.purge_inputs": "columns",
+    "core/audit/_retention.py::_Retention.purge_notes": "columns",
+    "core/audit/_review.py::_Review.decision_agent": "columns",
     "core/audit/_review.py::_Review.labelled": "shown",
     "core/audit/_review.py::_Review.record_outcome": "shown",
+    "core/audit/_review.py::_Review.record_receipt": "columns",
     "core/audit/_review.py::_Review.resolve_review": "shown",
+    "core/audit/_review.py::_unresolved": "columns",
     "core/audit/_rotation.py::_Rotation._hash_epochs": "shown",
     "core/audit/_rotation.py::_Rotation._survey": "shown",
     "core/audit/_rotation.py::_Rotation._survey.check_input": "shown",
+    "core/audit/_statistics.py::_Statistics.daily_service_levels": "columns",
+    "core/audit/_statistics.py::_Statistics.decision_rows": "columns",
+    "core/audit/_statistics.py::_Statistics.decision_versions": "columns",
+    "core/audit/_statistics.py::_Statistics.organizations_since": "columns",
+    "core/audit/_statistics.py::_Statistics.pending_by_agent": "columns",
+    "core/audit/_statistics.py::_Statistics.stats": "columns",
     "core/audit/_statistics.py::_Statistics.validation_summary": "shown",
     "core/audit/_verify.py::_load_decisions": "integrity",
+    "core/audit/_verify.py::_parents": "columns",
+    "core/audit/_verify.py::_unsettled": "columns",
     "core/audit/_workflow_runs.py::_WorkflowRuns.workflow_run": "columns",
     "core/audit/_workflow_runs.py::_WorkflowRuns.workflow_run_rows": "shown",
     "core/audit/_write.py::<module>": "writes",
+    "core/log/receipts.py::<module>": "columns",
+    "core/outstanding.py::_action_events": "columns",
 }
-# In the store's own modules, the column's name alone; anywhere, SQL that reads it or the whole
-# of a decision's row.
+# In the store's own modules, the column's name alone. Anywhere, SQL that names the column as a
+# decision's, or the `decisions` table as what it reads, whatever it calls it and whatever it takes.
 STORE = ("core/audit/", "core/_improvement.py")
 SQL = re.compile(
     r"\bd\.record\b|\bd\.\*|\bconvert_to\(record\b|\bCAST\(record\b"
-    r"|\bSELECT\b[^;]*(\brecord\b|(?<!\()\*)[^;]*\bFROM decisions\b"
+    r"|\b(?:FROM|JOIN)\s+(?:[^\s;()]+(?:\s+\w+)?\s*,\s*)*\"?decisions\b"
 )
 
 
@@ -346,11 +378,21 @@ def test_a_new_reader_is_seen() -> None:
         "db.all(f'SELECT {x}, record FROM decisions WHERE id = ?')",
         "db.all('SELECT * FROM decisions')",
         "db.all('SELECT e.seq, d.record FROM audit_events e JOIN decisions d')",
+        "db.all('SELECT x.* FROM audit_events e JOIN decisions x ON x.id = e.decision_id')",
+        "db.all('SELECT e.seq, x.record FROM audit_events e JOIN decisions x')",
+        "db.all(f'SELECT {x} FROM decisions WHERE id = ?')",
+        "db.all('SELECT d.org, record AS r FROM audit_events e LEFT JOIN decisions d')",
+        "db.all('SELECT ' + x + ' FROM decisions WHERE id = ?')",
+        "db.all('SELECT ' + x + ' FROM\\n  decisions')",
+        "db.all('SELECT record FROM audit_events e, decisions x')",
+        "db.all('SELECT record FROM (SELECT * FROM \"decisions\") x')",
     ):
         source = f"def new(db, x):\n    return {read}\n"
-        assert _readers(source, "server/app.py") == {"server/app.py::new"}, read
+        for file in ("server/app.py", "core/audit/_x.py"):
+            assert _readers(source, file) == {f"{file}::new"}, read
     assert _readers("def f(row):\n    return row['record']\n", "core/audit/_x.py")
-    assert not _readers("def f(db):\n    db.all('SELECT id FROM decisions')\n", "core/audit/_x.py")
+    for other in ("SELECT id FROM decision_inputs", "UPDATE decisions SET org = ?", "decisions"):
+        assert not _readers(f"def f(db):\n    db.all({other!r})\n", "core/audit/_x.py"), other
 
 
 def test_no_module_of_the_store_parses_a_row_s_record_by_hand() -> None:
