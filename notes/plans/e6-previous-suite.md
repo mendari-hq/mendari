@@ -252,6 +252,42 @@ published reasons describe the intended use. They cannot establish which
 catalog a process actually read. The [supplemental cases](#published-controls-and-supplemental-command-checks)
 below remain separate.
 
+#### The first Postgres pair failed
+
+On the evening of 16 December 2026 (US Eastern) the ordinary pair with
+direct PostgreSQL 16.16 ran on the same Linux ARM64 image with two workers.
+**The pair failed, so no expanded run with Postgres was started.**
+
+| Run | Took about | Passed | Skipped | Failed | SHA-256 of the raw report |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 73 minutes | 26,300 | 498 | 0 | `d135b565f1825e31e740eb1d5b8fc51a5c0c1e63e60c4c9943eb3e3bdf7f72af` |
+| 2 | 90 minutes | 26,299 | 498 | 1 | `13bb7dee59bcb7b039614e9c6494646fbe2fe9678bda167d78f288059c13ad1e` |
+
+The failed test was
+`tests/test_log_scheduled.py::test_the_scheduled_integration_is_bounded_in_time[postgres]`,
+in its call phase on worker `gw0`. The other 26,797 tests had the same
+phases and skip reasons in both runs. The report kept only the word
+`failed`: at that time no local report held a failure's type or text, so
+**the reason of this failure is unknown.**
+
+What was tried afterwards, on the same image and server:
+
+- The test alone passed 13 times, eight of them started under added CPU load.
+- It passed nine times while another session held the log identity lock, which
+  is scoped to the schema. The script is kept. Its output was not.
+- `tests/test_log_*.py` with two workers sharing one database ran six times.
+  Five passed whole (3,082 passed, 156 skipped). The sixth took 24 minutes
+  where the others took four to five, during a severe stall of the Mac, and
+  failed six tests. This test was among them, with `StoreBusy` ("a transaction
+  left idle past its bound, which the database ended") raised in its own setup.
+
+The server's log shows three sessions ended for an idle transaction during
+run 1, which passed, and four during run 2. A stall of the machine is the
+likely cause of the original failure. **It is not proven.** The failed pair
+stays in the record and no later run replaces it. The raw reports, the server's
+log and the trials are in the owner's local evidence folder, not in this
+repository.
+
 ### Published controls and supplemental command checks
 
 The [published controls](e6-trials/released-0.5.2/published-controls.json)
