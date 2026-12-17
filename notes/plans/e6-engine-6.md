@@ -380,6 +380,11 @@ statement. The chain, the sealed inputs and the notes are real and the store ver
 `/6`-shaped record differs by the two keys alone, with the member `from_attempt` made of that
 decision. Two in ten wait for a person, as in the E7 recipe. The mark stays `/5`. Only
 databases the tool makes are written, and it drops them.
+One workflow run of 200 decisions is kept for the `workflow` read. A member lists every decision
+its own follows, about 50 bytes each, so the run's last members are several times larger than the
+2,046 bytes above. Their priority keeps them off the first page of 500: `reads.bytes_per_record`
+says nothing of a queue full of long runs. One in ten is an input a standards check refused,
+since no rule of the demo blocks: its member holds no evaluation and is smaller.
 
 **Order of runs.** First the capture: the demo and the 255-label agent in turn, the largest
 after every fiftieth pair. Then, for SQLite and after it Postgres, the reads and locks at

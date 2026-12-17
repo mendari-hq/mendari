@@ -368,9 +368,11 @@ def _copy(
 ) -> Template:
     """The same decision at another time under new ids. `ids`: the copies of those it follows."""
     result = template.result
-    link = result.workflow_run
+    link, reasons = result.workflow_run, result.reasons
     if link is not None:
         assert ids is not None
+        for item in link.upstream:  # a reason names an earlier decision by its id's start
+            reasons = tuple(text.replace(item.id[:8], ids[item.id][:8]) for text in reasons)
         link = replace(
             link,
             id=ids[link.id],
@@ -381,11 +383,13 @@ def _copy(
         result,
         id=_id(rng),
         created_at=at.isoformat(timespec="milliseconds"),
+        latency_ms=rng.randrange(1_000, 100_000) / 1_000,  # no clock's: two processes agree
         agent_id=agent_id or result.agent_id,
         actions=None
         if result.actions is None
         else tuple(replace(action, id=_id(rng)) for action in result.actions),
         workflow_run=link,
+        reasons=reasons,
     )
     return replace(template, result=copied)
 
@@ -1079,13 +1083,17 @@ class _Run:
 
     @contextmanager
     def databases(self, backend: str) -> Iterator[_Targets]:
+        """A stage's own, gone with it: a server of this run's, or files in a folder."""
         if backend == "postgres" and self.borrowed is None:
             name = f"mendari-engine-six-evidence-{uuid.uuid4().hex[:8]}"
             with _postgres(self.guard, name=name) as made:
                 yield made
-        else:
-            with _databases(self.guard.root, backend, self.guard, self.borrowed) as made:
-                yield made
+            return
+        with (
+            tempfile.TemporaryDirectory(dir=self.guard.root) as folder,
+            _databases(Path(folder), backend, self.guard, self.borrowed) as made,
+        ):
+            yield made
 
     def reads(self, backend: str) -> JSON:
         with self.databases(backend) as made:

@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +251,15 @@ def test_a_smoke_report_judges_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert json.loads((tmp_path / "r.json").read_bytes()) == made
 
 
+def test_each_stage_has_databases_of_its_own_and_leaves_none(tmp_path: Path) -> None:
+    limits = replace(bench.WORKER_LIMITS, scratch_mib=1, reserve_mib=1)
+    run = bench._Run(TINY, False, bench.Guard(tmp_path, limits), None, BASE)
+    for _ in range(2):
+        with run.databases("sqlite") as made:
+            assert Path(made("seed")).parent.parent == tmp_path
+        assert list(tmp_path.iterdir()) == []
+
+
 def test_runs_alternate_so_that_neither_arm_is_always_first() -> None:
     assert list(bench.turns(("a", "b"), 4)) == [("a", "b"), ("b", "a"), ("a", "b"), ("b", "a")]
 
@@ -305,6 +315,17 @@ def test_both_shapes_are_the_same_decisions_and_verify(
             checked = store.verify(notes=True)
         assert checked["ok"] and checked["events"] == made[0]["events"]
         assert not checked.get("order") and checked["notes"]["unchecked"] == 0
+
+
+def test_each_process_writes_the_same_rows(tmp_path: Path, templates: bench.Templates) -> None:
+    """The arms are filled by two processes, each with decisions it made: what a clock put in
+    them (`latency_ms`) would count as bytes one shape adds."""
+    query = "SELECT id, org, latency_ms, created_at, record FROM decisions ORDER BY id"
+    found = []
+    for name, made in (("one.db", templates), ("two.db", bench.templates(run=6))):
+        bench.fill(str(tmp_path / name), "six", made, 240, BASE)
+        found.append(rows(str(tmp_path / name), query))
+    assert found[0] == found[1]
 
 
 def test_only_an_empty_database_is_filled(tmp_path: Path, templates: bench.Templates) -> None:
