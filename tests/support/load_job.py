@@ -1593,7 +1593,7 @@ def overload(
             if sampling := getattr(args, "gil_samples", None):
                 from tests.support import gil_samples
 
-                pids = [each.pid for each in getattr(run, "processes", [])]
+                pids = [each.pid for each in run.processes]
                 sampler = gil_samples.Sampler(args.py_spy, pids, began, sampling)
                 sampler.start()
             sleep_until(began)
@@ -2057,7 +2057,7 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         for of, stalled in (found.get("stalls") or {}).items():
             lines.append(f"stalls, {of}: {json.dumps(stalled)}")
         if moved:
-            lines.append(f"late refusal trial: {json.dumps(moved)}")
+            lines.append(f"late refusal run (for the record): {json.dumps(moved)}")
         if sampled := found.get("gil_sampling"):
             lines.append(f"GIL sampling: {json.dumps(sampled)}")
         if calibrated:

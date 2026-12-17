@@ -18,7 +18,11 @@ against `RATE` times its seconds; each thread's count and role (`ROLES`: the eve
 thread the app ran sync code on, a database pool's thread, an executor's, or another), and the
 frames it most often held the lock in. A sample in which no thread held it is not written by
 py-spy, nor is one it missed, so `held_share` is at most the lock's share held: the rest is
-nobody's or unsampled, and is not told apart.
+nobody's or unsampled, and is not told apart. py-spy's raw output has no times: a window records
+when py-spy was launched and when it ended (`from_s`, `ended_s`), sampling began somewhere between,
+and a window that may have missed the stretch it is for (`COVERS`), or reached beyond it
+(`WITHIN`), says so under `harness`. `start`'s figures are of its whole two seconds, the late
+refusals' 0.7 s among them.
 
 The runs are never pooled with judged ones: each is an unjudged `--move-callers` run, under a
 dispatch title of its own, its report and samples kept as an artifact no reader takes, and its
@@ -34,16 +38,27 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from tests.support import late_refusal as first
+
 # The title of its dispatches (`run-name` in load.yml).
 TITLE = "load: GIL sampling"
 REQUIREMENTS = Path(__file__).with_name("py_spy.txt")
-# The interpreters the pinned py-spy reads (its `python_bindings` at v0.4.1): the runner's is one.
+# The interpreters the pinned py-spy reads (its `src/python_bindings` at v0.4.1: v3_12_0 and
+# v3_13_0, the newest): the runner's and `.python-version`'s is one.
 PYTHONS = ("3.12", "3.13")
-# Samples a second. Each window's start and length, in whole seconds (py-spy's `--duration`), from
-# the start of the overload: `start` takes in the late refusal experiment's first 0.7 s, `steady`
-# ten seconds of its steady ones, ending well before the move at 30 s.
+# Samples a second. Each window's launch and length, in whole seconds (py-spy's `--duration`), from
+# the start of the overload. py-spy samples only once it has attached, up to `ATTACH_S` after its
+# launch on a busy runner, and its raw output has no times: so `start` is launched `ATTACH_S` before
+# the late refusal experiment's first 0.7 s and lasts long enough to take them in whole (with about
+# a second of the warm-up before them and some steady time after), and `steady` takes ten seconds
+# of its steady ones, ending well before the move at 30 s.
 RATE = 500
-WINDOWS: dict[str, tuple[float, int]] = {"start": (-0.25, 1), "steady": (10.0, 10)}
+ATTACH_S = 1.0
+WINDOWS: dict[str, tuple[float, int]] = {"start": (-ATTACH_S, 2), "steady": (10.0, 10)}
+# The stretch of the experiment a window is for and must take in whole (`COVERS`), or must stay
+# inside (`WITHIN`): a window that may not have is said under `harness`.
+COVERS = {"start": first.WINDOWS["start"]}
+WITHIN = {"steady": first.WINDOWS["steady"]}
 # A thread's role, the first that any of its stacks shows, in this order.
 ROLES = ("event loop", "worker", "pool", "executor", "other")
 LEAVES = 5  # the frames kept of each thread
@@ -144,6 +159,29 @@ def summary(text: str, rate: int, seconds: float) -> Found:
     }
 
 
+def coverage(record: Mapping[str, Any]) -> str | None:
+    """Whether a window's sampling may have missed the stretch it is for, or reached beyond it.
+    py-spy began sampling somewhere between its launch (`from_s`) and its end less its seconds
+    (`ended_s`; counted in samples, its sampling takes about that long or longer, never less)."""
+    window, server, seconds = record["window"], record["server"], record["seconds"]
+    launched, ended = record["from_s"], record["ended_s"]
+    if window in COVERS:
+        lo, hi = COVERS[window]
+        if ended - seconds > lo or launched + seconds < hi:
+            return (
+                f"py-spy may have missed part of {lo:.1f} to {hi:.1f} s in the window {window} "
+                f"of server {server} (launched at {launched:.3f} s, ended at {ended:.3f} s)"
+            )
+    if window in WITHIN:
+        lo, hi = WITHIN[window]
+        if launched < lo or ended > hi:
+            return (
+                f"py-spy went beyond {lo:.1f} to {hi:.1f} s in the window {window} of server "
+                f"{server} (launched at {launched:.3f} s, ended at {ended:.3f} s)"
+            )
+    return None
+
+
 class Sampler:
     """py-spy run against each of `pids`, window after window, from a thread of its own: each
     window's output kept in `folder`, and read when the run has ended (`join`)."""
@@ -188,6 +226,7 @@ class Sampler:
                     "window": window,
                     "server": server,
                     "from_s": round(started, 3),
+                    "ended_s": round(time.perf_counter() - self.began, 3),
                     "seconds": seconds,
                     "exit": process.returncode,
                     "file": out.name,
@@ -202,11 +241,14 @@ class Sampler:
         """What every window recorded; what py-spy could not do is said under `harness`."""
         longest = sum(seconds + WAIT_S for _, seconds in self.windows.values())
         self.thread.join(longest + max(0.0, self.began - time.perf_counter()))
-        harness = [
-            f"py-spy did not sample server {each['server']} in the window {each['window']}"
-            for each in self.records
-            if "error" in each
-        ]
+        harness = [] if self.pids else ["py-spy was given no server process to sample"]
+        for each in self.records:
+            if "error" in each:
+                harness.append(
+                    f"py-spy did not sample server {each['server']} in the window {each['window']}"
+                )
+            elif said := coverage(each):
+                harness.append(said)
         if self.thread.is_alive():
             harness.append("py-spy was still sampling when the run ended")
         return {

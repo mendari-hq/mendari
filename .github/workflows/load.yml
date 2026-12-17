@@ -1,7 +1,7 @@
 name: load
 # Each experiment's dispatches are found by their title (tests/support/isolation_calibration.py
 # reads its own by it); a dispatch of none is `load`.
-run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_calibration && 'load: isolation calibration' || inputs.gil_sampling && 'load: GIL sampling' || inputs.late_refusal && 'load: late refusal runs') || 'load' }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_calibration && 'load: isolation calibration (mendari-isolation-aa/1)' || inputs.gil_sampling && 'load: GIL sampling' || inputs.late_refusal && 'load: late refusal runs') || 'load' }}"
 
 # Statement 5 of the engineering standard under load (docs/engineering-standard.md; E3's batch
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the

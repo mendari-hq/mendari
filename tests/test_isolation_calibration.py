@@ -196,6 +196,55 @@ def test_a_repeat_run_again_is_not_read(tmp_path: Path) -> None:
     assert runs[3] == {**QUIET, "dispatch": {"run_id": 11, "attempt": 1, "repeat": 3}}
 
 
+def at_commits(folder: Path, *made: tuple[int, str]) -> Path:
+    """GitHub's listing of the calibration's dispatches, each `(run_id, commit)` in the order
+    made."""
+    path = folder / "dispatches.json"
+    listed = [
+        {
+            "databaseId": run_id,
+            "displayTitle": aa.TITLE,
+            "event": "workflow_dispatch",
+            "headSha": commit + "0" * (40 - len(commit)),
+            "number": n,
+            "status": "completed",
+        }
+        for n, (run_id, commit) in enumerate(made, 1)
+    ]
+    path.write_text(json.dumps(listed))
+    return path
+
+
+def test_the_calibration_is_the_first_commits_it_was_dispatched_at(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Dispatching again at a new commit is no second try: the calibration belongs to the commit
+    it was first dispatched at, and its verdict there stands (here undecided: ten runs lost)."""
+    keep(tmp_path / "reports", 11, dispatch())  # at c0ffee
+    later = at_commits(tmp_path, (9, "beef"), (11, "c0ffee"), (12, "c0ffee"))
+    with pytest.raises(SystemExit, match=r"first dispatched at beef0+, .* unless mendari-iso"):
+        aa.main([str(tmp_path / "reports"), "--dispatches", str(later)])
+    capsys.readouterr()
+
+
+def test_dispatches_at_a_second_commit_change_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keep(tmp_path / "reports", 11, dispatch())
+    alone = at_commits(tmp_path, (11, "c0ffee"))
+    aa.main([str(tmp_path / "reports"), "--dispatches", str(alone)])
+    before = capsys.readouterr().out
+    after = at_commits(tmp_path, (11, "c0ffee"), (12, "beef"), (13, "beef"))
+    aa.main([str(tmp_path / "reports"), "--dispatches", str(after)])
+    said = capsys.readouterr().out
+    assert "undecided" in said and "10 of the 20 runs made" in said
+    assert said.replace("Not read, dispatches of it at other commits: 2, 3.\n\n", "") == before
+
+
+def test_the_title_names_the_rule_so_a_raised_rule_starts_afresh() -> None:
+    assert aa.RULE in aa.TITLE
+
+
 def test_one_dispatch_alone_says_it_is_no_verdict(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

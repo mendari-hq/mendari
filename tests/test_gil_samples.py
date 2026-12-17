@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -111,10 +112,42 @@ def test_py_spy_is_asked_for_the_holder_alone_by_thread_without_stopping_the_ser
 
 
 def test_the_windows_are_the_start_and_steady_seconds_and_never_reach_the_move() -> None:
+    """py-spy begins sampling only once it has attached, at a time its raw output never says:
+    `start` is launched early and long enough to take in the late refusals' whole stretch even
+    when sampling begins `ATTACH_S` after the launch."""
     (start_at, start_s), (steady_at, steady_s) = gil.WINDOWS["start"], gil.WINDOWS["steady"]
-    assert start_at < 0 < start_at + start_s and start_at + start_s >= first.WINDOW_S
-    assert steady_at >= first.WINDOW_S and steady_at + steady_s <= job.MOVE_S
+    assert {"start": first.WINDOWS["start"]} == gil.COVERS
+    assert {"steady": first.WINDOWS["steady"]} == gil.WITHIN
+    assert gil.ATTACH_S >= 1.0
+    lo, hi = gil.COVERS["start"]
+    assert start_at + gil.ATTACH_S <= lo and start_at + start_s >= hi
+    assert steady_at >= first.WINDOW_S and steady_at + steady_s + gil.ATTACH_S <= job.MOVE_S
     assert all(isinstance(seconds, int) for _, seconds in gil.WINDOWS.values())
+
+
+@pytest.mark.parametrize(
+    ("window", "launched", "ended", "said"),
+    [
+        ("start", -1.0, 1.1, None),  # sampled from -0.9 at the latest: it took in 0 to 0.7
+        ("start", -1.0, 2.2, "may have missed part of 0.0 to 0.7 s"),  # from 0.2 at the latest
+        ("start", -1.5, 0.6, "may have missed part of 0.0 to 0.7 s"),  # it ended by 0.5 at least
+        ("start", -1.0, 1.05, None),
+        ("steady", 10.0, 20.5, None),
+        ("steady", 10.0, 30.5, "went beyond 0.7 to 30.0 s"),  # sampled past the move
+        ("steady", 0.5, 20.0, "went beyond 0.7 to 30.0 s"),  # launched in the start
+        ("other", 0.0, 99.0, None),  # a window with no stretch of its own is not checked
+    ],
+)
+def test_a_window_whose_sampling_may_have_missed_its_stretch_is_said(
+    window: str, launched: float, ended: float, said: str | None
+) -> None:
+    """When sampling began is known only to lie between py-spy's launch and its end less its
+    seconds (count-based, its sampling takes at least that): a window that may not have taken in
+    its stretch, or may have reached beyond it, says so under `harness`."""
+    seconds = 2 if window == "start" else 10
+    record = {"window": window, "server": 0, "from_s": launched, "ended_s": ended}
+    found = gil.coverage({**record, "seconds": seconds})
+    assert (found is None) if said is None else (found is not None and said in found)
 
 
 # -- the tool, pinned and outside the product ------------------------------------------------
@@ -133,6 +166,8 @@ def test_the_pinned_py_spy_reads_the_runners_python() -> None:
     gil_job = _workflow()["jobs"]["gil-sampling"]
     (setup,) = [s for s in gil_job["steps"] if "setup-uv" in s.get("uses", "")]
     assert setup["with"]["python-version"] in gil.PYTHONS
+    # `uv sync` builds the servers' environment on the interpreter `.python-version` names.
+    assert (ROOT / ".python-version").read_text().strip() in gil.PYTHONS
     # The interpreter the servers run on is the one py-spy is pinned for.
     load = _workflow()["jobs"]["load"]["steps"]
     (ordinary,) = [s for s in load if "setup-uv" in s.get("uses", "")]
@@ -160,8 +195,8 @@ def test_sampled_runs_are_kept_apart_from_judged_ones(
     found, asked, _ = _overload(
         monkeypatch, tmp_path, move_callers=True, gil_samples=tmp_path, py_spy="/tool/py-spy"
     )
-    ((py_spy, _, began, folder),) = taken
-    assert (py_spy, folder) == ("/tool/py-spy", tmp_path)
+    ((py_spy, pids, began, folder),) = taken
+    assert (py_spy, pids, folder) == ("/tool/py-spy", [4242], tmp_path)
     assert began == asked["moved_at"] - job.MOVE_S
     assert found["failures"] == [] and found["gil_sampling"]["py_spy"] == "0.4.1"
     # Never a judged run, nor one of a trial's: neither reader takes it.
@@ -200,12 +235,20 @@ def test_a_window_py_spy_could_not_sample_is_said_and_raises_nothing(tmp_path: P
     tool = tmp_path / "py-spy"
     tool.write_text("#!/bin/sh\necho 'Permission denied (os error 13)' >&2\nexit 1\n")
     tool.chmod(0o755)
-    sampler = gil.Sampler(str(tool), [1], 0.0, tmp_path, windows={"start": (0.0, 1)})
+    sampler = gil.Sampler(
+        str(tool), [1], time.perf_counter(), tmp_path, windows={"start": (0.0, 1)}
+    )
     sampler.start()
     found = sampler.join()
     (record,) = found["samples"]
     assert record["exit"] == 1 and "Permission denied" in record["error"]
     assert found["harness"] == ["py-spy did not sample server 0 in the window start"]
+
+
+def test_no_server_to_sample_is_said(tmp_path: Path) -> None:
+    sampler = gil.Sampler("/tool/py-spy", [], time.perf_counter(), tmp_path, windows={})
+    sampler.start()
+    assert sampler.join()["harness"] == ["py-spy was given no server process to sample"]
 
 
 def test_a_window_sampled_is_read_from_its_file(tmp_path: Path) -> None:
@@ -215,12 +258,15 @@ def test_a_window_sampled_is_read_from_its_file(tmp_path: Path) -> None:
         f"cat > \"$out\" <<'EOF'\n{RAW}EOF\n"
     )
     tool.chmod(0o755)
-    sampler = gil.Sampler(str(tool), [1], 0.0, tmp_path, windows={"start": (0.0, 1)})
+    sampler = gil.Sampler(
+        str(tool), [1], time.perf_counter(), tmp_path, windows={"start": (0.0, 1)}
+    )
     sampler.start()
     found = sampler.join()
     (record,) = found["samples"]
     assert (record["window"], record["server"], record["exit"]) == ("start", 0, 0)
     assert record["samples"] == 75 and (tmp_path / record["file"]).exists()
+    assert record["from_s"] <= record["ended_s"]
     assert found["harness"] == []
 
 

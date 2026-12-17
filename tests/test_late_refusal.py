@@ -569,7 +569,9 @@ def _overload(
         def take(self) -> Found:
             return watched()
 
-    run = SimpleNamespace(ports=[1], admin="", env={}, take=take)
+    run = SimpleNamespace(
+        ports=[1], admin="", env={}, take=take, processes=[SimpleNamespace(pid=4242)]
+    )
     setup = {"ok": True, "keys": {job.LOAD_ORG: "synthetic"}, "people": {}}
     stand_ins: dict[str, Any] = {
         "world": lambda *_: nullcontext(run),
@@ -612,9 +614,10 @@ def test_the_mode_moves_the_stream_at_thirty_seconds_and_judges_nothing(
     assert {*moved} - {*plain} == {"late_refusal_runs", "unjudged"}
     report = {"minutes": 1, "load": [1], "tree": "t", "baseline": "b"}
     said = "\n".join(job.summary_lines({**report, "parts": {"overload": moved}}))
-    assert "**overload** (direct, install): not judged" in said and "late refusal trial" in said
+    assert "**overload** (direct, install): not judged" in said
+    assert "late refusal run (for the record):" in said and "late refusal trial" not in said
     said = "\n".join(job.summary_lines({**report, "parts": {"overload": plain}}))
-    assert "**overload** (direct, install): FAILED" in said and "late refusal trial" not in said
+    assert "**overload** (direct, install): FAILED" in said and "late refusal run" not in said
 
 
 @pytest.mark.parametrize(

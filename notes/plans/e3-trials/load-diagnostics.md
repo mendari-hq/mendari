@@ -666,7 +666,20 @@ at the install's shape straight to Postgres, reported and never judged:
 |---|---|---|---|
 | `late_refusal` | `load: late refusal runs` | `--move-callers` on the shipped server | no rule: for the record |
 | `gil_sampling` | `load: GIL sampling` | the same with py-spy ([who holds the lock](#who-holds-the-lock)) | no rule: a diagnostic |
-| `isolation_calibration` | `load: isolation calibration` | the orgs part with nobody beside B ([the noise floor](#the-isolation-checks-noise-floor)) | `mendari-isolation-aa/1` |
+| `isolation_calibration` | `load: isolation calibration (mendari-isolation-aa/1)` | the orgs part with nobody beside B ([the noise floor](#the-isolation-checks-noise-floor)) | `mendari-isolation-aa/1` |
+
+**Neither new mode has run end to end yet.** Their tests replace the servers, the stream, py-spy
+and time with stand-ins. Before the counted runs, each runs once for real, and only so:
+
+- The A/A run, on this machine, against Mendari's own local Postgres when nothing else is running
+  on it, never as a dispatch: a dispatch at any commit makes that commit the calibration's, and a
+  harness failure there would be ten runs lost for good (`quiet` needs at most one).
+  `MENDARI_TEST_DATABASE_URL=... uv run python -m tests.support.load_job --part orgs
+  --calibrate-isolation --json /tmp/aa.json`: the report's `isolation_calibration` has a finite
+  p99 in both phases, no `harness`, and A and the strangers sent nothing.
+- The GIL sampling, as one dispatch of `gil_sampling` (no rule reads it, so a broken first dispatch
+  costs only its minutes; py-spy needs Linux's ptrace, which the job sets, and root on a Mac):
+  every window has samples and no `harness`, before its runs are read for anything.
 
 ### Who holds the lock
 
@@ -680,8 +693,17 @@ the thread that holds the lock (`--gil --threads --nonblocking`, 500 a second) i
 
 | Window | From the start of the overload |
 |---|---|
-| `start` | -0.25 to 0.75 s: the first 0.7 s, where the late refusals were |
-| `steady` | 10 to 20 s: steady seconds, where almost none were |
+| `start` | launched at -1 s, for 2 s: takes in the first 0.7 s, where the late refusals were |
+| `steady` | launched at 10 s, for 10 s: steady seconds, where almost none were |
+
+py-spy samples only once it has attached to a server, on a runner whose processors the overload's
+callers are just then taking, and its raw output has no times. So `start` is launched a second
+early and lasts two: the first 0.7 s fall inside it as long as sampling begins within a second of
+the launch. Its figures are of the whole two seconds, about a second of the warm-up (a quarter of
+the rate) before the late refusals and some steady time after them. Each window records when py-spy
+was launched and when it ended; sampling began between the two less the window's seconds, and a
+window that may have missed its stretch (or, for `steady`, reached outside the steady seconds) says
+so under `harness`.
 
 Each window says, for each server, how many samples found a thread holding the lock against what
 500 a second would take (the rest is nobody's or missed, not told apart), each thread's count, its
@@ -703,7 +725,9 @@ The orgs part reads B's p99 beside A over B's alone, and calls it over beyond 20
 else would come out within 20% of each other on a GitHub runner. Nothing has tested that. The A/A
 run does (`--calibrate-isolation`, `tests/support/isolation_calibration.py`): the orgs part as the
 job runs it, B's schedule unchanged, A and the strangers offering nothing, so both phases the check
-compares are B beside nobody. It judges nothing. The rule, `mendari-isolation-aa/1`, was written
+compares are B beside nobody (one difference: the job runs orgs after overload on a warmed runner,
+a calibration run runs orgs alone on a fresh one; each part starts its own world and servers, so
+the difference is likely small). It judges nothing. The rule, `mendari-isolation-aa/1`, was written
 and tested before any run:
 
 - **The margin is the job's**, applied by the job's own function; the rule has none of its own,
@@ -715,12 +739,18 @@ and tested before any run:
 - **Twenty runs**, two dispatches of ten at one commit, read in the order made; a dispatch after
   that is not read. A lost run (no report, or its repeat run again) and a spoiled one count
   against `quiet` and for nothing else.
+- **The calibration is the commit it was first dispatched at.** Dispatches at any other commit are
+  never read (the reader refuses their reports), so no verdict, `undecided` included, is tried
+  again by pushing a commit and dispatching twenty more. It stands unless the rule is raised to
+  `/2` with a written reason; the title names the rule, so a raised rule's dispatches start
+  afresh.
 - **`noisy`**: the check fired in two or more. Then one run beside A failing it is not by itself
   evidence of A, and the check needs more of B's answers in each phase (longer B phases) before it
   is read. Never a wider margin.
 - **`quiet`**: it fired in at most one, the lost and spoiled counted as fired. Its false alarm
-  rate on these runners is then under about 22% at 95% confidence (under 14% with none), so B's p99
-  beside A several times B's alone is A's doing, not the runner's.
+  rate on these runners is then under about 22% at 95% confidence (one-sided, Clopper and Pearson;
+  under 14% with none). Whether B's p99 beside A at several times B's alone is A's doing rests
+  more on the ratios beside nobody (reported; the most of them above all) than on that rate.
 - **`undecided`**: anything else.
 
 Each run's ratio, beside over alone, is reported and never read. The rule is asymmetric on
@@ -728,7 +758,7 @@ purpose: `quiet`, the reading that would let a failure beside A stand as evidenc
 reach. Its verdict feeds the owner's isolation decision; it changes no check.
 
 ```sh
-gh workflow run load.yml --ref BRANCH -f isolation_calibration=true   # twice, at one commit
+gh workflow run load.yml --ref BRANCH -f isolation_calibration=true   # twice, at one commit: the first's
 gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
   --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
 gh run download RUN_ID --pattern 'isolation-aa-*' --dir reports/RUN_ID   # for each of them

@@ -11,7 +11,10 @@ when beside is more than `ORG_MARGIN` (20%) above alone (`load_job.isolation`, s
 `NOT_YET_HELD`). That reading assumes two phases of B by itself would come out within 20% of each
 other. This is the A/A run that tests it: `--calibrate-isolation` is the orgs part as the job
 runs it, B's schedule unchanged, with A and the strangers offering nothing at all, so both phases
-the check compares are B beside nobody. A run judges nothing (`unjudged`). The rule was written
+the check compares are B beside nobody. One difference from the job: the ordinary job runs orgs
+after overload in one process, on a runner the overload has warmed; a calibration run is orgs
+alone on a fresh runner. Each part starts its own world and servers, so it is likely small, but it
+is not nothing. A run judges nothing (`unjudged`). The rule was written
 and tested before any run, judges no job, and changes only with `RULE`.
 
 **The margin is the job's own** (`load_job._over_limit`, `ORG_MARGIN`): this module has none,
@@ -29,16 +32,21 @@ phase, never a wider margin.
   a chain that does not verify). Such a run says nothing of noise.
 
 **All runs**, in dispatches of `RUNS_A_DISPATCH` at one commit, in the order they were made,
-until `RUNS` were made; a dispatch after that is not read. A lost run (no report, or its repeat
-run again) and a spoiled one count against `quiet` and for nothing else. Then:
+until `RUNS` were made; a dispatch after that is not read. **The calibration is the commit it was
+first dispatched at**, under its title: dispatches at any other commit are never read, so a verdict
+(`undecided` too) is not tried again at a new commit. It stands unless `RULE` is raised with a
+written reason, which changes the title and starts the runs afresh. A lost run (no report, or its
+repeat run again) and a spoiled one count against `quiet` and for nothing else. Then:
 
 - `noisy`: the check fired on at least `NOISY_LEAST` runs. Beside nobody it fires often enough
   that one run beside A failing it is not, by itself, evidence of A: the check needs more of B's
   answers in each phase before its result is read.
 - `quiet`: it fired on at most `QUIET_MOST`, with the lost and spoiled runs counted as if they had
   fired. With one of twenty, its false alarm rate on these runners is under about 22% at 95%
-  confidence (Clopper and Pearson; under 14% with none), so B's p99 beside A several times B's
-  alone (`NOT_YET_HELD`) is A's doing, not the runner's.
+  confidence (one-sided, Clopper and Pearson; under 14% with none). That the check rarely fires
+  beside nobody is not alone what makes B's p99 beside A several times B's alone (`NOT_YET_HELD`)
+  A's doing: the ratios beside nobody (`ratios`, their `most` above all) say how far from 1 the
+  runner alone moves it.
 - `undecided`: anything else.
 
 The verdict also gives each run's ratio, beside over alone: reported, never read by the rule.
@@ -60,9 +68,10 @@ from tests.support import late_refusal as first
 from tests.support import load_job as job
 
 RULE = "mendari-isolation-aa/1"
-# The title of its dispatches (`run-name` in load.yml), and the variable the job names its
+# The title of its dispatches (`run-name` in load.yml), which names the rule: a rule raised is
+# dispatched under a title of its own, and starts afresh. And the variable the job names its
 # repeat in.
-TITLE = "load: isolation calibration"
+TITLE = f"load: isolation calibration ({RULE})"
 REPEAT = "MENDARI_ISOLATION_AA_REPEAT"
 PART = "isolation_calibration"
 # The two phases the check compares.
@@ -208,6 +217,28 @@ def reports(folders: Sequence[Path]) -> list[first.Report]:
     return [kept[name] for name in sorted(kept)]
 
 
+def dispatches(listing: Path, given: Sequence[first.Report]) -> tuple[list[int], list[int]]:
+    """From GitHub's listing, the calibration's dispatches at the first commit it was dispatched
+    at, in the order made, and the numbers of those at other commits. Reports of another commit
+    are refused: a dispatch at a later commit is no new calibration."""
+    listed = [
+        each
+        for each in json.loads(listing.read_bytes())
+        if each["displayTitle"] == TITLE and each["event"] == "workflow_dispatch"
+    ]
+    if not listed:
+        raise SystemExit(f"{listing} lists no dispatch titled {TITLE!r}")
+    if not given:
+        raise SystemExit("no report given names the commit whose dispatches are to be read")
+    calibrated = min(listed, key=lambda each: each["number"])["headSha"]
+    if not calibrated.startswith(given[0].commit):
+        raise SystemExit(
+            f"the calibration was first dispatched at {calibrated[:12]}, and these reports are of "
+            f"{given[0].commit}: its verdict stands unless {RULE} is raised with a written reason"
+        )
+    return first.dispatches(listing, given, TITLE)
+
+
 def by_dispatch(given: Sequence[first.Report], made: Sequence[int]) -> list[dict[int, Found]]:
     """Each dispatch's first attempt's runs by repeat: a repeat run again is not read."""
     return [
@@ -259,7 +290,10 @@ def lines(
 def main(argv: list[str] | None = None) -> int:
     args = first.parsed(__doc__ or "", argv)
     given = reports(args.folders)
-    made, others = first.asked(args, given, TITLE)
+    if args.dispatches:
+        made, others = dispatches(args.dispatches, given)
+    else:
+        made, others = first.asked(args, given, TITLE)
     first.say(lines(given, made, others, args.this_dispatch), args.summary)
     return 0
 
