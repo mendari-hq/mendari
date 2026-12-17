@@ -4173,7 +4173,7 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_purge(args: argparse.Namespace) -> int:
-    from mendari.core.agent_store import AgentStore
+    from mendari.core.agent_store import IDLE_JOB_DAYS, AgentStore
     from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
     from mendari.settings import MAX_RETENTION_DAYS, retention_days
@@ -4198,6 +4198,13 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
                 print(f"{uploads} temporary upload(s) removed after consumption or expiry")
         except Exception as error:
             failed["temporary upload cleanup failed"] = error
+        try:
+            if idle := AgentStore(store).end_idle_jobs():
+                print(
+                    f"{idle} evaluation job(s) failed, unfinished {IDLE_JOB_DAYS} days after made"
+                )
+        except Exception as error:
+            failed["idle evaluation job cleanup failed"] = error
         try:
             if expired := store.purge_access():
                 print(f"{expired} expired sign-in or token row(s) removed")
