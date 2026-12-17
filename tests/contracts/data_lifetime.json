@@ -121,7 +121,7 @@
       "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
     },
     "job": {
-      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job. Nothing ends a job that nobody advances",
+      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job, and fails a job still running more than 30 days after it was made",
       "erasure": "Completion and failure each empty the case lines and the claim. Source checks can prevent further work",
       "residual": "Job definitions, partial results and earlier reports need independent review"
     },
@@ -440,7 +440,7 @@
     "job_lines": {
       "status": "covered",
       "fields": ["store_jobs.lines"],
-      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines"
+      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn, and so did the upload sweep once the job was more than 30 days old"
     },
     "client": {
       "status": "retained",
@@ -651,9 +651,9 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "store_jobs.claimed_until": {"code": "c287622074f8"},
+          "store_jobs.claimed_until": {"code": "348fcf1d7113"},
           "store_jobs.created_at": {"code": "44acabd3ffe9"},
-          "store_jobs.finished_at": {"code": "9c4575470cf0"},
+          "store_jobs.finished_at": {"code": "8d96df892c5b"},
           "store_pins.pinned_at": {"code": "85abb6fcef0d"},
           "store_versions.created_at": {"code": "31756537bdba", "through": [
             "mendari.core.agent_store.AgentStore.admit",
@@ -957,7 +957,7 @@
           ]},
           "idempotency_keys.state": {"code": "11a18f9d6ddc"},
           "idempotency_parts.state": {"code": "288a02ceaff0"},
-          "store_jobs.state": {"code": "3fbefa696ae1"},
+          "store_jobs.state": {"code": "d2f25925d83d"},
           "store_versions.source": {"code": "636799a2dae7", "through": [
             "mendari.core.agent_store.AgentStore.admit",
             "mendari.core.agent_store.AgentStore.put",

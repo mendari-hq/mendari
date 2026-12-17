@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import Agent, AuditStore, Decision
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.agent_store import AgentStore, OrgPins, StoreError
 from mendari.core.connections import ConnectionStore
 from mendari.core.idempotency import KeyScope, key_hash
@@ -220,12 +221,13 @@ def _finished(agents: AgentStore, version: str, dataset: str, by: str) -> dict[s
     return state
 
 
-@pytest.mark.parametrize("ended", ["done", "failed"])
+@pytest.mark.parametrize("ended", ["done", "failed", "idle"])
 def test_covered_job_lines(
     tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch, ended: str
 ) -> None:
     """Between two slices a job's row holds its cases' ledger lines, a subgroup in clear among
-    them. Writing the report empties them, and so does failing. The report keeps its own copy."""
+    them. Writing the report empties them, and so does failing, and so does the upload sweep
+    once the job is more than thirty days old. The report keeps its own copy."""
     marks = {"group": GROUP}
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", -1.0)  # one case a slice
     with encrypted_store(db_target) as store:
@@ -243,9 +245,13 @@ def test_covered_job_lines(
         }
         if ended == "failed":
             agents.withdraw(ORG, version, by=AUTHOR)
+        if ended == "idle":
+            later = clock.utc_now() + timedelta(days=30, seconds=1)
+            with clock.override(utc=lambda: later, monotonic=time.monotonic):
+                agents.purge_uploads()
         while state["state"] == "running":
             state = jobs.advance(ORG, job["id"], reader="reader")
-        assert state["state"] == ended
+        assert state["state"] == ("failed" if ended == "idle" else ended)
     with encrypted_store(db_target) as reopened:
         assert _rows(reopened, "SELECT lines, claim, claimed_until FROM store_jobs") == [
             {"lines": "[]", "claim": None, "claimed_until": None}

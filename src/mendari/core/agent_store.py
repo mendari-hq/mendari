@@ -111,6 +111,10 @@ MAX_REASON_CHARS = 500
 MAX_KEYS = 20  # an organization's authors' keys that are not revoked
 MAX_PENDING_UPLOADS = 3  # an organization's archives under way in parts at once
 STALE_BATCH = 100  # at most this many abandoned or consumed uploads in one transaction
+# An evaluation job still running this many days after it was made is failed by the upload
+# sweep, its ledger lines emptied (docs/engineering-standard.md, statement 11).
+IDLE_JOB_DAYS = 30
+IDLE_JOB_ERROR = f"the job was not finished within {IDLE_JOB_DAYS} days of being made"
 MAX_PARTS = 64
 # Namespaces no agent in a store may take, whatever an organization is called.
 STORE_RESERVED = ("mendari", "openhealth")
@@ -1491,7 +1495,8 @@ class AgentStore:
 
         The same batches empty the ledger lines of evaluation jobs that failed under a release
         whose failure left them on the row (`JobStore._fail` empties them now). They are no
-        upload and are not counted. A job that can still go on is never touched.
+        upload and are not counted. Then a running job made more than `IDLE_JOB_DAYS` ago is
+        failed (`_end_idle_jobs`); no younger job is touched.
         """
         removed = 0
         failed = Read(
@@ -1516,7 +1521,64 @@ class AgentStore:
                     db.commit_with(writes, "")
             removed += len(uploads)
             if max(len(uploads), len(jobs)) < STALE_BATCH:
-                return removed
+                break
+        self._end_idle_jobs()
+        return removed
+
+    def _end_idle_jobs(self) -> None:
+        """Fail each evaluation job still running `IDLE_JOB_DAYS` after it was made, with the
+        write `JobStore._fail` makes for a failed job: its state, error and end, its ledger
+        lines emptied and its claim given back; no event, as no failure chains one. The age
+        counts from `created_at`, on the engine's clock that stamped it: nothing records when
+        a job last moved, so one whose work was done and whose report was never written is
+        lost with the rest.
+
+        The running jobs are read a page at a time by id, each page once, and the expired ones
+        of a page locked and ended in one transaction, passing over a row another holds (the
+        next sweep finds it). A time that cannot be read (`clock.before`) ends nothing, and
+        stops nothing either."""
+        cutoff = clock.utc_now() - timedelta(days=IDLE_JOB_DAYS)
+        after = ""
+        while True:
+            with self.store._db.session(exclusive=False) as db:
+                page = db.all(
+                    "SELECT id, created_at FROM store_jobs WHERE state = 'running' AND id > ? "
+                    "ORDER BY id LIMIT ?",
+                    (after, STALE_BATCH),
+                )
+            expired = [row["id"] for row in page if clock.before(row["created_at"], cutoff)]
+            if expired:
+                marks = ",".join("?" * len(expired))
+                locked = Read(
+                    "SELECT id, created_at, claim FROM store_jobs "
+                    f"WHERE state = 'running' AND id IN ({marks}) ORDER BY id",
+                    tuple(expired),
+                    lock=True,
+                    skip=True,
+                )
+                with self.store._db.unchained([locked]) as db:
+                    (found,) = db.found
+                    ended = _now()
+                    rows = tuple(
+                        (row["id"], "failed", IDLE_JOB_ERROR, ended, "[]", None, None, row["claim"])
+                        for row in found
+                        if clock.before(row["created_at"], cutoff)
+                    )
+                    if rows:
+                        changed = (
+                            "state",
+                            "error",
+                            "finished_at",
+                            "lines",
+                            "claim",
+                            "claimed_until",
+                        )
+                        db.commit_with(
+                            [Update("store_jobs", ("id",), changed, rows, compared=("claim",))], ""
+                        )
+            if len(page) < STALE_BATCH:
+                return
+            after = str(page[-1]["id"])
 
     def finish_upload(self, org: str, upload_id: str) -> None:
         """An upload and its parts removed, once its archive was checked, whatever the check

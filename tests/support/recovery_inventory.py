@@ -519,6 +519,16 @@ _add(
 )
 _add(
     "unchained",
+    derived(
+        "the job's creation time, which the next sweep reads again: it fails the job again, "
+        "and an advance before it finds the job as the copy left it"
+    ),
+    """
+    core.agent_store:AgentStore._end_idle_jobs store_jobs
+    """,
+)
+_add(
+    "unchained",
     NEEDED,
     """
     core.agent_store:AgentStore.purge store_files
