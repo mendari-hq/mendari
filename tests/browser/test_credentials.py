@@ -859,6 +859,8 @@ def test_the_credential_tabs_pass_axe_in_both_themes(site: Site, scheme: str) ->
     page.select_option("#key-preset", label="Custom")
     found["a key by hand"] = violations(page)
     row(page, "keys", "ehr").get_by_role("button", name="History of ehr").click()
+    # The dialog opens only once its history has come: axe waits for animations that have begun.
+    expect(dialog(page).locator("#history-title")).to_have_text("History of ehr")
     found["a key's history"] = violations(page)
     dialog(page).get_by_role("button", name="Close").click()
     create_key(page, "shown")
@@ -870,6 +872,7 @@ def test_the_credential_tabs_pass_axe_in_both_themes(site: Site, scheme: str) ->
     found["replacing keys"] = violations(page)
     dialog(page).get_by_role("button", name="Cancel").click()
     row(page, "clients", "bulk").get_by_role("button", name="History of bulk").click()
+    expect(dialog(page).locator("#history-title")).to_have_text("History of bulk")
     found["a client's history"] = violations(page)
     assert {where: v for where, v in found.items() if v} == {}
 
