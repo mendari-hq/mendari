@@ -33,13 +33,16 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from mendari.core import db, tenancy
+from mendari.core import db, patterns, tenancy
+from mendari.core import decision as decision_module
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import CallBudget, Decision
@@ -74,6 +77,13 @@ CASES = 12
 WINDOW_S = 0.3
 # What ends within a wait's step, on a loaded machine: far under the wait it ended.
 ENDED_WITHIN_S = 20.0
+# What a store version's patterns and schema checks may take of the deciding thread's processor
+# in one decision here (`as_it_comes`): far past any collection, and the budget still holds.
+PROCESSOR_BUDGET_S = 600.0
+
+
+def unhurried_patterns() -> AbstractContextManager[None]:
+    return patterns.time_budget(PROCESSOR_BUDGET_S)
 
 
 class Account:
@@ -112,10 +122,19 @@ def as_it_comes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     2 s of a minute), so that what a road did before is what it does here without the fix; and
     the doubling that keeps a provider that names nothing from being asked at once (half a
     second: `tests/test_account_pace.py`), which would make each window a second. And the
-    process serves."""
+    process serves.
+
+    And a store version's patterns and schema checks have `PROCESSOR_BUDGET_S` of the deciding
+    thread's processor time in each decision, not the second a deployment gives them
+    (`core/patterns.py`): that clock counts a garbage collection that falls on the thread too,
+    and a worker of the coverage run, holding the data of every test it ran, can collect for
+    longer than the second inside one case's schema check. That case is then decided with no
+    call, every slot failing with `time_budget`: the agent's figure, which is not what these
+    tests measure (`test_the_property_holds_whatever_the_deciding_thread_s_processor_does`)."""
     monkeypatch.setattr(http, "MAX_RETRY_WAIT_S", WINDOW_S * 2 / 60)
     monkeypatch.setattr(pace, "BACKOFF_S", 0.001)
     monkeypatch.setattr(deadline, "_STOP", None)
+    monkeypatch.setattr(decision_module, "time_budget", unhurried_patterns)
     yield
     deadline._STOP = None
 
@@ -824,8 +843,10 @@ def test_a_job_advances_or_refuses_and_never_pays_twice_unasked(
     assert counts(world) == (account.answered, account.answered)
     if not stopped:
         assert (job["state"], job["done"]) == ("done", CASES)
-        assert account.answered == CASES * calls_a_case  # and paid for once
+        # First what the report counts: a case decided with a slot that failed (`time_budget`,
+        # `timeout`) is kept and makes fewer calls, and this names which.
         assert report_of(jobs, job)["errors"] == {}
+        assert account.answered == CASES * calls_a_case  # and paid for once
     else:
         (refused,) = stopped  # the helper went no further, as the console does not
         assert isinstance(refused, JobCaseUnfinished)
@@ -833,6 +854,38 @@ def test_a_job_advances_or_refuses_and_never_pays_twice_unasked(
         assert (job["state"], job["done"]) == ("running", 0)
         assert 0 < account.answered < calls_a_case  # the calls of the one case, once
     assert bool(stopped) == (limit == 1 and calls_a_case >= 4)
+
+
+def test_the_property_holds_whatever_the_deciding_thread_s_processor_does(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """What the property measures is the pace, never the machine. A job's agent here is a store
+    version, on the bounded engine (`Agent.bounded`), whose patterns and schema checks share a
+    budget of the deciding thread's processor time in each decision (`core/patterns.py`), and
+    that clock counts all the thread does, a garbage collection that falls on it included. Spent
+    before a case's schema check ends, every slot fails with `time_budget` and the case is
+    decided with no call, the agent's own figure (CI, 2026-12-17: a worker of the coverage run,
+    `[sqlite-1-2]`, done with 22 calls answered for 24). Here such a collection takes the
+    thread's clock past the budget in one case's check, and the job still pays each call of each
+    case once."""
+    thread_time = time.thread_time
+    taken = [0.0]  # what the collection took of the thread's clock
+    checks = [0]
+    validate = Decision.validate
+
+    def collected(self: Decision, inputs: Any) -> list[str]:
+        if patterns.budget_active():
+            checks[0] += 1
+            if checks[0] == 5:
+                taken[0] += patterns.BOUNDED_TIME_BUDGET_S + 0.1
+        return validate(self, inputs)
+
+    monkeypatch.setattr(
+        patterns, "time", SimpleNamespace(thread_time=lambda: thread_time() + taken[0])
+    )
+    monkeypatch.setattr(Decision, "validate", collected)
+    test_a_job_advances_or_refuses_and_never_pays_twice_unasked(world, monkeypatch, minute, 1, 2)
+    assert taken[0] > patterns.BOUNDED_TIME_BUDGET_S  # the collection fell inside a case
 
 
 def test_a_case_dropped_after_cases_kept_still_stops_the_job_there(
