@@ -475,6 +475,7 @@ def test_the_site_template_parses_and_holds_no_secret() -> None:
         "docker-compose.yml",
         "jobs.sh",
         "mendari-site",
+        "pg_hba.conf",
         "proxy.conf",
         "restore.py",
         "upgrade.py",
@@ -529,7 +530,10 @@ def test_only_the_front_is_published_and_the_database_keeps_its_data_in_a_volume
     services = compose["services"]
     published = {name: s["ports"] for name, s in services.items() if "ports" in s}
     assert published == {"proxy": ["${SITE_HTTPS_PORT:-443}:443", "${SITE_HTTP_PORT:-80}:80"]}
-    assert services["postgres"]["volumes"] == ["postgres-data:/var/lib/postgresql/data"]
+    # Its data in the volume; beside it only who may connect, read-only
+    # (tests/test_continuous_archive.py).
+    data, rules = services["postgres"]["volumes"]
+    assert data == "postgres-data:/var/lib/postgresql/data" and rules["read_only"] is True
     assert set(compose["volumes"]) == {"postgres-data", "state"}
     # What the engine pulls from a registry, and the registry keys it pins, outlive an upgrade:
     # the installer points the engine at the state volume, which every engine container mounts.

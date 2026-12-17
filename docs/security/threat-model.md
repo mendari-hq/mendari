@@ -393,10 +393,13 @@ Whatever it says, and whoever wrote it, an agent cannot:
   the deploying organization (`docs/deploying-with-phi.md`).
 - **A site's continuous archive is the database again.** Where the one-machine install's
   archive is on (off by default), its folder holds what the database holds, readable by the
-  user who installed, not encrypted by Mendari, and it keeps an erased input for the days it is
-  kept and about a day more. The role that reads the log (`mendari_archive`) has no password. It
-  is let in only from inside the database's own container network, and reads no table, but can
-  copy the whole database. Whoever can write the folder can damage the archive: a base backup is
+  user who installed, not encrypted by Mendari, and it keeps an erased input for a time not
+  bounded by how long the archive is kept: a base taken after the erasure copies pages that still
+  hold the erased bytes. The role that reads the log (`mendari_archive`) has no password. The
+  database's `pg_hba.conf` (the template's) lets it in only from inside the database's own
+  container network, and only to read the log, take a base and see its slot: every other role
+  there needs a password, which the archiver is not given. It reads no table, but a base backup
+  is a copy of the whole database. Whoever can write the folder can damage the archive: a base backup is
   checked against its manifest and a log that ends early is refused, and the restored audit trail
   is verified, but nothing signs the archive. A recovery changes the database's password, which
   stops an engine left running with the old settings. It stops no other system, and no one who

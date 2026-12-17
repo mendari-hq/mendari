@@ -340,10 +340,16 @@ def test_the_drill_is_measured_and_judged_from_its_witness(
     )
     assert wheel.returncode == 0, wheel.stderr[-2000:]
     (package,) = (tmp_path / "wheel").glob("*.whl")
+
+    def git(*asked: str) -> str:
+        told = subprocess.run(["git", *asked], capture_output=True, text=True, check=True, cwd=ROOT)
+        return told.stdout.strip()
+
+    tags = tuple(git("tag", "--points-at", "HEAD").split())
     expected = judge.Expected(
         profile="site",
         deployment=hashlib.sha256(site.project.encode()).hexdigest()[:32],
-        release=__version__,
+        release=recovery_world.drilled_release(__version__, tags, git("rev-parse", "HEAD")),
         package="sha256:" + hashlib.sha256(package.read_bytes()).hexdigest(),
         image=image.split("@")[1],
     )

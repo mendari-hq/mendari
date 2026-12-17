@@ -120,6 +120,12 @@ need_docker() {
         die "this Docker has no 'docker compose'. Install the Compose plugin, then run this again."
     docker info >/dev/null 2>&1 ||
         die "Docker is installed but does not answer. Start it, or run this as a user who may use Docker."
+    # Who may connect to the database: read by its server as its own user, not as whoever
+    # installed, so a copy an umask kept private would stop the database.
+    [ -f "$here/pg_hba.conf" ] ||
+        die "pg_hba.conf is missing from $here. Nothing was changed. Update the whole deploy/site folder together."
+    [ -n "$(find "$here/pg_hba.conf" -perm -0444)" ] || chmod a+r "$here/pg_hba.conf" ||
+        die "the database's server could not read pg_hba.conf. Nothing was changed. Run: chmod a+r $here/pg_hba.conf"
 }
 
 need_settings() {
@@ -230,7 +236,7 @@ database_there() {
 # the archive would go on from that one, and its newest state would be nothing.
 require_archived_database() {
     if [ -n "$recover_run" ] || ! archiving || database_there; then return 0; fi
-    die "this site's database is missing, and a continuous archive of it was on. Nothing was started: an empty one would take its place. Check the Compose project and volume. If the database is lost, put it back with ./mendari-site recover."
+    die "this site's database is missing, and a continuous archive of it was on. Nothing was started: an empty one would take its place. Check the Compose project and volume. If the database is lost, put it back with ./mendari-site recover. If the archive cannot be replayed, ./mendari-site archive off --yes turns it off, after which start makes an empty database and ./mendari-site restore puts a nightly backup in it."
 }
 
 # Whether this deployment has a database yet. Failure to ask is never a fresh install.
@@ -1718,13 +1724,27 @@ cmd_archive() {
         return
         ;;
     off)
+        case ${2:-} in
+        '' | --yes) ;;
+        *) die "archive off: no option $2 (--yes, only where the database is missing)" ;;
+        esac
         need_docker
         require_finished
         archiving || die "the continuous archive is not on."
-        need_database
         was=$(setting SITE_ARCHIVE_DIR)
-        compose rm -s -f archive || die "the archive could not be stopped. Nothing was changed."
-        in_jobs archive-off || die "the database still keeps its log for the archive. Run this again."
+        if database_there; then
+            need_database
+            compose rm -s -f archive || die "the archive could not be stopped. Nothing was changed."
+            in_jobs archive-off || die "the database still keeps its log for the archive. Run this again."
+        else
+            # Lost, and not made again from the archive: nothing in a database to undo. Turned
+            # off, the archive no longer stops an empty database from starting in its place.
+            [ "${2:-}" = --yes ] ||
+                die "this site's database is missing. If ./mendari-site recover cannot make it again from the archive, ./mendari-site archive off --yes turns the archive off: then ./mendari-site start makes an empty database, and ./mendari-site restore puts a nightly backup in it. What the archive holds is kept. Nothing was changed."
+            compose rm -s -f archive || die "the archive could not be stopped. Nothing was changed."
+            rm -f "$here/backups/.archive-proved" "$here/backups/.archive-problem" \
+                "$here/backups/.archive-gap" "$here/backups/.archive-status"
+        fi
         archive_settings || die ".env could not be written. Run this again."
         # Turned on again it begins a new span: what is not archived until then is no fault.
         rm -f "$was/current"
@@ -1732,6 +1752,8 @@ cmd_archive() {
             die "the jobs were not started again: run ./mendari-site start"
         say "The continuous archive is off. What it wrote is still in $was: it holds what the"
         say "database held, inputs erased since included. Delete the folder once nobody needs it."
+        database_there ||
+            say "The database is missing: ./mendari-site start makes an empty one, and ./mendari-site restore puts a nightly backup in it."
         return
         ;;
     on) shift ;;
@@ -1757,6 +1779,10 @@ cmd_archive() {
     fi
     folder=$(cd "$folder" 2>/dev/null && pwd -P) ||
         die "there is no folder $folder. Mount the disk first: it is never made here, or a disk that is not mounted would look like one."
+    # Again where a link led: Compose reads the path it resolves to, `$` and all.
+    if printf '%s\n' "$folder" | grep -q '[^A-Za-z0-9/._-]'; then
+        die "the folder's path may hold letters, digits and / . _ - only, and $folder, where it leads, does not"
+    fi
     case $folder/ in
     "$(cd "$here" && pwd -P)"/*) die "$folder is inside this install: a disk that fails would take both. Name a folder on another disk or a mounted share." ;;
     esac
@@ -1779,6 +1805,18 @@ cmd_archive() {
     if [ -e "$store/ARCHIVE" ]; then
         id=$(sed -n 's/^mendari.site-archive\/1 \([0-9a-f]\{32\}\)$/\1/p' "$store/ARCHIVE")
         [ -n "$id" ] || die "$store/ARCHIVE is not an archive's name. Nothing was changed."
+        if [ "$id" != "$(setting SITE_ARCHIVE_ID)" ] && [ -n "$(ls -d "$store"/gen-* 2>/dev/null)" ]; then
+            # Taken up again only by the database it archived: another site's, or one of a
+            # database that is gone, would be one archive with this one's, and `recover` would
+            # restore whichever was written last.
+            system=$(compose exec -T postgres psql -XAtq -U mendari -d postgres \
+                -c 'SELECT system_identifier FROM pg_control_system()' </dev/null) || system=
+            case $system in
+            '' | *[!0-9]*) die "could not ask the database which it is, to check that $store archived it. Nothing was changed." ;;
+            esac
+            [ -n "$(ls -d "$store"/gen-*-"$system" 2>/dev/null)" ] ||
+                die "$store holds the archive of another database, not this site's. Name another folder. Nothing was changed."
+        fi
         say "$store holds an archive already: it goes on there."
     else
         [ -z "$(ls -A "$store")" ] || die "$store holds something else. Nothing was changed."
@@ -1811,7 +1849,8 @@ cmd_archive() {
     say "The continuous archive is on, in $store: every change a moment after it is made, a base"
     say "backup a day, kept ${days:-14} days or ${size:-50} GB, whichever is less."
     say "  - It holds everything the database holds, unencrypted but for what the database seals."
-    say "    Use an encrypted disk. An input erased here stays in the archive until it is too old."
+    say "    Use an encrypted disk. An input erased here stays in the archive for a time that is"
+    say "    not bounded by how long the archive is kept (the install guide says why)."
     say "  - It does not hold .env or tls/. Keep a copy of both elsewhere: without the keys in .env"
     say "    what it holds cannot be opened."
 }

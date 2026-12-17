@@ -733,7 +733,9 @@ commitment. **Erasure is not instant everywhere:** database backups, your databa
 point-in-time history (Neon keeps deleted rows for its history window) and exports made earlier
 still hold the note until they expire or you delete them. The one-machine install's
 [continuous archive](guides/install-at-your-site.md#a-continuous-archive), where it is on,
-holds what was erased for the days it is kept and about a day more.
+holds what was erased for a time not bounded by how long the archive is kept: a base backup
+taken after the erasure copies the database's pages, which hold the erased bytes until the
+database writes over them.
 
 **What an agent wrote, and what it asked to do.** Two more things are the agent's own text,
 can hold patient data, and are kept as notes: in the `notes` table, with only a salted

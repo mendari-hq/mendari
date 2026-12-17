@@ -12,9 +12,12 @@
 #
 # WHAT IT HOLDS. Everything the database holds: sealed inputs, the audit trail, accounts and
 # password hashes. Not the keys in .env. Nothing here is encrypted by this script: the folder's
-# disk is. An input erased in the database stays in the archive until the base before it is
-# dropped (KEEP_DAYS and about a day more, or sooner by size), and a restore to a time before the
-# erasure brings it back: it must be erased again, as after any restore.
+# disk is. An input erased in the database stays in the log and the bases from before the
+# erasure until the base before it is dropped (KEEP_DAYS and about a day, or sooner by size), and
+# a restore to a time before the erasure brings it back: it must be erased again, as after any
+# restore. Its bytes also stay in the database's page until that page is written over (VACUUM
+# does not clear them), and every base taken until then copies them: how long an erased input
+# stays in the archive is not bounded by how long the archive is kept.
 #
 # THE FOLDER. `ARCHIVE` names the archive (its random id, also in .env): a folder without it is a
 # disk that is not mounted, and nothing is written there. Each `gen-<time>-<database>` is one
@@ -44,8 +47,8 @@ TICK=${TICK:-5}
 RETRY_BASE=${RETRY_BASE:-600}
 WORK=${WORK:-/tmp/mendari-archive}
 SLOT=mendari_archive
-# The database's own network namespace (docker-compose.yml): its image trusts 127.0.0.1 and
-# nothing else, so the role below has no password and can only read the log and take a base.
+# The database's own network namespace (docker-compose.yml), where pg_hba.conf lets in this role
+# alone with no password, and only to read the log, take a base and see its slot.
 HOST=127.0.0.1
 ROLE=mendari_archive
 receiver=
@@ -150,10 +153,12 @@ choose_generation() {
     case $name in
     gen-*-"$system") ;;
     gen-*)
-        # Another database's. One still being archived here is another machine's, or one a
-        # restore replaced and that came back: never written beside.
-        [ $(($(date +%s) - $(proved_of "$ARCHIVE/$name"))) -gt 120 ] ||
-            give_up "another database is being archived in this folder now ($name)"
+        # Another database's, however long ago it was last proved: another machine's archive in
+        # the same folder, or a database that took the archived one's place. Never written
+        # beside, nor gone on from, or `recover` would restore it in place of the one archived.
+        # The two that end a span on purpose remove `current`: a recovery of a database that was
+        # lost, and `archive off`.
+        give_up "this folder archives another database ($name), not this one ($system). If this one took its place on purpose, ./mendari-site archive off, then archive on in another folder. If the archived one was lost, ./mendari-site recover"
         ;;
     esac
     state=$(ask "SELECT coalesce(wal_status, 'new') FROM pg_replication_slots \

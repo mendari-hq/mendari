@@ -14,13 +14,21 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   Retention is bounded by days (`--keep-days`, 14) and size (`--max-gb`, 50).
   The jobs report a late, stopped or broken archive every minute and fail
   the daily run by a gap; the engine serves without it. The archive holds
-  what the database holds, patient text included, and keeps an erased input
-  until the base before the erasure expires.
+  what the database holds, patient text included. An erased input stays in
+  it for a time not bounded by how long the archive is kept: the bases from
+  before the erasure hold it, and so does every base taken until the
+  database writes over the page it was in. The archiver connects with no
+  password, and the database's own `pg_hba.conf` (now the template's, not the
+  image's) lets that role alone in from beside it, to read the log. A
+  database that is not the one archived is refused, not archived in its
+  place, and so is a folder holding another database's archive.
   `./mendari-site recover [--to TIME]` replays it to a moment, changes the
   database's password, and goes through the existing staged restore,
   verification and outstanding-work listing. It resumes when cut, and is
-  refused for a registry that signs. Recovery still starts by hand and
-  records nothing off the machine; statement 9 stays open.
+  refused for a registry that signs. Where the database is lost and the
+  archive cannot be replayed, `archive off --yes` turns it off so that a
+  nightly backup can be restored. Recovery still starts by hand and records
+  nothing off the machine; statement 9 stays open.
 
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After

@@ -56,8 +56,8 @@ def lost(site: Site) -> Site:
     return site
 
 
-def unarchived(folder: Path) -> Site:
-    site = Site(folder, image=NEW, rules=[{"when": "recover window", "out": WINDOW}])
+def unarchived(folder: Path, rules: tuple[dict[str, Any], ...] = ()) -> Site:
+    site = Site(folder, image=NEW, rules=[*rules, {"when": "recover window", "out": WINDOW}])
     with (site.site / ".env").open("a") as env:
         env.write(f"SITE_UID={os.getuid()}\nKEPT_BY_THE_OPERATOR=1\n")
     return site
@@ -128,6 +128,8 @@ def test_the_archive_is_turned_on_in_a_folder_of_its_own(tmp_path: Path) -> None
         ("{tmp}/with a space", "letters, digits and"),
         ("{tmp}/other", "holds something else"),
         ("{tmp}/linked", "is a link"),
+        # A path that is plain only until it is followed: Compose reads the one it leads to.
+        ("{tmp}/plain", "letters, digits and"),
     ],
 )
 def test_a_folder_that_is_not_safe_is_refused(tmp_path: Path, folder: str, said: str) -> None:
@@ -138,11 +140,56 @@ def test_a_folder_that_is_not_safe_is_refused(tmp_path: Path, folder: str, said:
     (tmp_path / "open").chmod(0o777)
     (tmp_path / "other" / "mendari-archive" / "theirs").write_text("x")
     (tmp_path / "linked" / "mendari-archive").symlink_to(tmp_path / "other")
+    (tmp_path / "plain").symlink_to(tmp_path / "with a space")
     ran = site.run("archive", "on", folder.format(tmp=tmp_path))
     assert ran.returncode == 1 and said in ran.stderr, ran.stderr
     assert (site.site / ".env").read_text() == before
     assert not (tmp_path / "not-mounted").exists()
     assert not [line for line in site.lines() if line.startswith(("up", "run", "stop"))]
+
+
+SYSTEM = "7720167169563222056"  # the database's own id, as `pg_control_system()` gives it
+
+
+@pytest.mark.parametrize(
+    ("spans", "taken"),
+    [
+        ((), True),  # nothing archived in it yet
+        (("gen-1797000000-1",), False),  # another database's alone
+        (("gen-1797000000-1", f"gen-1797400000-{SYSTEM}"), True),  # this one's, turned off
+    ],
+)
+def test_an_archive_is_taken_up_again_only_by_the_database_it_archived(
+    tmp_path: Path, spans: tuple[str, ...], taken: bool
+) -> None:
+    """Two sites that name one share, or a folder of a database that is gone: never one archive,
+    whose newest span `recover` would then restore in place of this site's."""
+    site = unarchived(tmp_path, ({"when": "pg_control_system", "out": f"{SYSTEM}\n"},))
+    before = (site.site / ".env").read_text()
+    store = tmp_path / "disk" / "mendari-archive"
+    store.mkdir(parents=True)
+    (store / "ARCHIVE").write_text(f"mendari.site-archive/1 {ID}\n")
+    for span in spans:
+        (store / span / "wal").mkdir(parents=True)
+    ran = site.run("archive", "on", str(tmp_path / "disk"))
+    assert ran.returncode == int(not taken), ran.stderr
+    if taken:
+        assert site.settings()["SITE_ARCHIVE_ID"] == ID
+    else:
+        assert "holds the archive of another database" in ran.stderr
+        assert (site.site / ".env").read_text() == before
+        assert not [
+            line for line in site.lines() if line.startswith(("up", "run --rm --no-deps -T jobs"))
+        ]
+
+
+def test_an_archive_whose_database_cannot_be_asked_is_not_taken_up(tmp_path: Path) -> None:
+    site = unarchived(tmp_path)  # the database answers no id
+    store = tmp_path / "disk" / "mendari-archive"
+    (store / f"gen-1797400000-{SYSTEM}").mkdir(parents=True)
+    (store / "ARCHIVE").write_text(f"mendari.site-archive/1 {ID}\n")
+    ran = site.run("archive", "on", str(tmp_path / "disk"))
+    assert ran.returncode == 1 and "could not ask the database which it is" in ran.stderr
 
 
 @pytest.mark.parametrize("bound", ["0", "-1", "1.5", "many", "", "100000"])
@@ -160,6 +207,40 @@ def test_the_engine_serves_when_the_archive_cannot_start(tmp_path: Path) -> None
     assert "THE CONTINUOUS ARCHIVE DID NOT START" in ran.stderr
     lines = site.lines()
     assert first(lines, r"^up -d --remove-orphans$") < first(lines, "up -d --no-deps archive")
+
+
+HBA = [
+    "local all all trust",
+    "local replication all trust",
+    "host replication mendari_archive 127.0.0.1/32 trust",
+    "host postgres mendari_archive 127.0.0.1/32 trust",
+    "host all all all scram-sha-256",
+]
+
+
+def test_only_the_archive_role_comes_in_without_a_password() -> None:
+    """The image trusts any role from 127.0.0.1, which the archiver shares: as the database's
+    owner, it could write every table. Who may connect is the template's own instead."""
+    postgres = site_compose()["services"]["postgres"]
+    assert "hba_file=/etc/mendari/pg_hba.conf" in postgres["command"]
+    (rules,) = [each for each in postgres["volumes"] if isinstance(each, dict)]
+    assert rules["source"] == "./pg_hba.conf" and rules["target"] == "/etc/mendari/pg_hba.conf"
+    assert rules["read_only"] is True and rules["bind"]["create_host_path"] is False
+    written = (SITE / "pg_hba.conf").read_text().splitlines()
+    assert [" ".join(line.split()) for line in written if line and not line.startswith("#")] == HBA
+
+
+def test_the_rules_of_who_connects_are_readable_by_the_database(tmp_path: Path) -> None:
+    """The server reads them as its own user, not as whoever installed: a copy kept private by
+    an umask would stop the database."""
+    site = unarchived(tmp_path)
+    rules = site.site / "pg_hba.conf"
+    rules.chmod(0o600)
+    assert site.run("status").returncode == 0
+    assert stat.S_IMODE(rules.stat().st_mode) & 0o444 == 0o444
+    rules.unlink()
+    missing = site.run("status")
+    assert missing.returncode == 1 and "pg_hba.conf is missing" in missing.stderr
 
 
 def test_the_archiver_holds_the_least_it_can() -> None:
@@ -351,6 +432,28 @@ def test_a_lost_registry_that_signs_is_not_recovered(tmp_path: Path) -> None:
     assert not (site.backups / ".recover-pending").exists()
 
 
+def test_a_lost_database_whose_archive_cannot_be_replayed_has_a_way_back(tmp_path: Path) -> None:
+    """`archive off --yes`, said where everything else refuses: then a nightly backup, as for a
+    site without an archive. Never without being asked: it lets an empty database start."""
+    damaged = {"when": "recover stage", "status": 1, "err": "damaged"}
+    site = lost(archived(tmp_path, rules=[damaged]))
+    assert site.run("recover", "--yes").returncode == 1
+    for command in ("start", "archive off"):
+        refused = site.run(*command.split())
+        assert refused.returncode == 1 and "archive off --yes" in refused.stderr, refused.stderr
+    assert site.settings()["SITE_ARCHIVE_ID"] == ID
+    off = site.run("archive", "off", "--yes")
+    assert off.returncode == 0, off.stderr
+    assert "SITE_ARCHIVE_ID" not in site.settings()
+    assert "./mendari-site restore" in off.stdout
+    lines = site.lines()
+    # No database started or asked anything for it: only the jobs again, which stop watching.
+    assert not [line for line in lines if "jobs archive-off" in line or line.startswith("exec")]
+    assert [line for line in lines if line.startswith("up")] == ["up -d --no-deps jobs"]
+    assert not (tmp_path / "disk" / "mendari-archive" / "current").exists()
+    assert site.run("start").returncode == 0
+
+
 def test_a_replay_that_fails_changes_nothing(tmp_path: Path) -> None:
     site = archived(tmp_path, rules=[{"when": "recover stage", "status": 1, "err": "damaged"}])
     ran = site.run("recover", "--yes")
@@ -362,3 +465,17 @@ def test_the_archive_says_what_it_holds_and_how_an_erasure_meets_it() -> None:
     words = " ".join((SITE / "archive.sh").read_text().replace("#", " ").split())
     assert "Everything the database holds" in words
     assert "it must be erased again" in words
+    # A base taken after an erasure copies pages that still hold the erased bytes, VACUUM or not
+    # (tests/test_archiver.py): the days the archive is kept bound none of it.
+    docs = SITE.parent.parent / "docs"
+    for page in (
+        SITE / "archive.sh",
+        SITE / "mendari-site",
+        SITE.parent.parent / "CHANGELOG.md",
+        docs / "guides" / "install-at-your-site.md",
+        docs / "deploying-with-phi.md",
+        docs / "security" / "threat-model.md",
+    ):
+        said = " ".join(page.read_text().replace("#", " ").split())
+        assert "not bounded by how long the archive is kept" in said, page
+        assert "about a day more" not in said and "until it is too old" not in said, page

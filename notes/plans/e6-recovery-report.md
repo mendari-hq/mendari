@@ -22,7 +22,7 @@ is in milliseconds. The judge reads at most 1 MiB of a report and 64 MiB of a wi
 | `deployment` | The random id the deployment was enrolled under, 32 hexadecimal characters |
 | `profile` | `site`, `hosted` or `sqlite` |
 | `mode` | `local` (stores on one machine), `simulated` (a stand-in for a provider) or `live` |
-| `release`, `package`, `image` | The version, and the digests of its wheel and of the image drilled |
+| `release`, `package`, `image` | The version drilled (a tree between releases adds the commit it was built from: `0.5.2+g53635273a1b2`), and the digests of its wheel and of the image drilled |
 | `database` | `kind` (`postgres` or `sqlite`), and its version `before` and `after` |
 | `registry` | Whether the deployment has a registry, whose two probes are then needed |
 | `fixture` | `events`, `organizations` and the `seed` they were made from |

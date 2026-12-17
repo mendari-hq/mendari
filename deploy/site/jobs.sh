@@ -799,8 +799,9 @@ drop)
     psql -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$2\""
     ;;
 archive-on)
-    # No password: the role comes in only from the database container's own 127.0.0.1, and can
-    # read no table. The setting bounds what a stalled archive costs the database's disk.
+    # No password: pg_hba.conf lets the role in only from the database container's own
+    # 127.0.0.1, to read the log and to `postgres`, and it is granted no table. The setting
+    # bounds what a stalled archive costs the database's disk (tests/test_archiver.py).
     psql -Xq -v ON_ERROR_STOP=1 -d postgres \
         -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mendari_archive') \
             THEN CREATE ROLE mendari_archive LOGIN REPLICATION CONNECTION LIMIT 8; END IF; END \$\$" \

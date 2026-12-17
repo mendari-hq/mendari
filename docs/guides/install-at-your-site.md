@@ -324,10 +324,13 @@ stops it and leaves the files for you to delete.
 
 - **It holds everything the database holds**: sealed inputs, the audit trail, accounts and
   password hashes. Mendari does not encrypt the folder, so use an encrypted disk.
-- **An input you erase stays in the archive** until the copies from before the erasure are too
-  old: the days you keep and about a day more. Restoring to a time before the erasure brings
-  the input back, and you must erase it again. If you promise erasure within a number of days,
-  keep the archive for fewer.
+- **An input you erase stays in the archive** for a time that is not bounded by how long the
+  archive is kept. The log and the copies from before the erasure hold it until they are too
+  old (the days you keep and about a day). The database also keeps the erased bytes in the
+  page that held them until it writes over that page, and every daily copy taken until then
+  holds them too. Restoring to a time before the erasure brings the input back, and you must
+  erase it again. If you promise erasure within a number of days, the archive cannot keep that
+  promise: keep its disk encrypted and its access as narrow as the database's.
 - **It does not hold `.env` or `tls/`.** Without the keys in `.env` the archive cannot be
   opened. Keep a copy of both elsewhere.
 - **On the same machine it does not survive the machine.** A folder on the same disk is warned
@@ -348,6 +351,15 @@ without it. That leaves a gap no time inside can be restored to, which the jobs 
 
 Use it after a mistake, or when the database itself is gone: while the archive is on, no other
 command starts an empty database in place of one that is missing. Nothing runs `recover` for you.
+
+If the database is gone and `recover` cannot replay the archive, `./mendari-site archive off
+--yes` turns the archive off (its files stay). Then `./mendari-site start` makes an empty
+database and `./mendari-site restore` puts your last nightly backup in it, as for a site with no
+archive. Everything after that backup is lost.
+
+The archive is of one database. If another database takes its place, or the folder already
+holds another site's archive, the archiver stops and the jobs say so: it never writes the other
+database into it, since `recover` would then restore that one.
 
 It replays the archive apart from the database in use, then asks. From there it is a restore: it
 stops the services, verifies the audit trail of the copy before using it, holds all automation,

@@ -620,8 +620,15 @@ that needs no new service, table, event or mark. It is off until an operator nam
 - The database's log is received as it is written, with a base backup a day that is read back
   before it is kept. Retention is by days and by size, and never drops the last base.
 - Each unbroken span of the log has its own folder. A break (the database went on without the
-  archive, or another database took its place) begins another span and is reported by the jobs
-  until a daily run has failed by it.
+  archive) begins another span and is reported by the jobs until a daily run has failed by it.
+- A database that is not the one archived (another took its place, or another site names the
+  same folder) is refused, however long the archived one has been quiet: the archiver stops and
+  writes nothing, and the jobs say why every minute. Only a recovery of a lost database and
+  `archive off` end a span on purpose. `archive on` takes up an existing archive only where it
+  holds a span of this database, or none.
+- Who may connect is the template's `pg_hba.conf`, not the image's: from 127.0.0.1, where the
+  archiver runs, only `mendari_archive` comes in without a password, and only to read the log
+  and to `postgres`. The image's rules let the archiver in as the database's owner.
 - A time counts as archived only once the server says the folder has flushed past it and the
   span has a base. The jobs check that each minute against 60 s, half the loss the ADR allows.
 - `recover` replays to the newest moment or to a time, in a container with no network, refuses
@@ -632,6 +639,17 @@ that needs no new service, table, event or mark. It is off until an operator nam
   in place of one that is missing.
 - The database's password changes before the restored copy is swapped in, so an engine left
   running elsewhere with the old `.env` can no longer open it.
+- A lost database whose archive cannot be replayed has one way out: `archive off --yes`, then
+  `start` and `restore` of a nightly backup.
+
+**Shown with Docker, beside a database of the site's own image and settings, with no engine**
+(`tests/test_archiver.py`, about a minute; development observations on a loaded Mac): the rules
+of who connects, from the archiver's place and over the site's network; that nothing is proved
+while `pg_receivewal` alone is stopped (with the check removed, the test fails: proved 14 s
+after the stall); that `archive-on` bounds the log kept to 4 GB and `archive-off` resets it (with
+the setting removed, the test fails); that another database in the archived one's place is not
+archived; and that a base taken after an erasure, a `VACUUM` and a checkpoint still holds the
+erased row's bytes. Logs: `var/qualification/foundation-20261216/site-archiving/fixes/`.
 
 **Where it departs from ADR-0040, for the owner to accept or refuse.** The ADR names
 `archive_mode`, `archive_command` and `archive_timeout=30s`. This uses `pg_receivewal` with a
@@ -677,6 +695,9 @@ alone. The judge still refuses the report, for these reasons:
   started again. The probes that check them fail.
 
 Logs: `var/qualification/foundation-20261216/site-archiving/drill-4/`, outside the repository.
+That report names release `0.5.2`: it ran this branch's unreleased tree, whose package and image
+digests it names. A drill now names such a tree by its commit (`0.5.2+g<12 hex>`), and the judge
+takes a release only as that or a version.
 
 **Not built, and why statement 9 stays open:**
 
@@ -688,7 +709,7 @@ Logs: `var/qualification/foundation-20261216/site-archiving/drill-4/`, outside t
 | Automatic start | A controller outside the machine. Today a person types `recover` |
 | Off-machine, for real | A second machine or share, with its own custody. Tests use a folder on the same disk |
 | The console | The System view does not show the archive. It needs an engine route |
-| Erasure inside the archive | An erased input expires with the base before it. Nothing removes it sooner |
+| Erasure inside the archive | Not bounded by the retention. The log and the bases from before an erasure hold the input until the base before it expires, and every base taken after it copies the page that still holds the erased bytes until the database writes over it (`VACUUM` does not clear them). Rewriting the table (`VACUUM FULL`, which locks it) or a later base after the page is reused would end it; nothing does either today. Which, and when, is the owner's |
 | A signed registry | Refused, as for a restore. A lost one cannot say what it last signed |
 
 The remaining items below are unchanged.

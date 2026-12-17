@@ -33,6 +33,12 @@ def kept_input(found: httpx.Response) -> bool:
     return bool((found.json().get("record") or {}).get("input"))
 
 
+def drilled_release(version: str, tags: tuple[str, ...], commit: str) -> str:
+    """What a drill says it ran: the release only where the tree is at that release's tag, and
+    otherwise the commit it was built from, after the version it says (`0.5.2+g53635273a1b2`)."""
+    return version if f"v{version}" in tags else f"{version}+g{commit[:12]}"
+
+
 def until(asked: Callable[[], bool], seconds: float, what: str, every: float = 1) -> None:
     ends = time.monotonic() + seconds
     while not asked():
