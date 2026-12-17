@@ -24,6 +24,7 @@ from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
 from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, message
+from tests.support.otel_capture import Capture
 from tests.support.replay_demo import projection
 from tests.test_held_texts import MODES, writing
 from tests.test_stops_moved import LETTER, REFILL, RUDE
@@ -62,7 +63,7 @@ def tally() -> Callable[[], dict[str, Any]]:
 
     def counted() -> dict[str, Any]:
         after = telemetry.replay_tally()
-        return {
+        counted = {
             "decisions": after["decisions"] - before["decisions"],
             "omitted": {
                 cause: n - before["omitted"].get(cause, 0)
@@ -70,6 +71,8 @@ def tally() -> Callable[[], dict[str, Any]]:
                 if n != before["omitted"].get(cause, 0)
             },
         }
+        envelope = after["envelope"] - before["envelope"]
+        return {**counted, "envelope": envelope} if envelope else counted
 
     return counted
 
@@ -120,6 +123,51 @@ def test_a_direct_record_says_it_had_no_basis(db_target: str, tmp_path: Path) ->
         assert summary["counts"] == {"unavailable": 1}
         assert rows[0].evidence is None and rows[0].report.authenticated
     assert telemetry.replay_tally() == before
+
+
+def test_the_store_takes_only_a_member_capture_made(db_target: str, tmp_path: Path) -> None:
+    """`AuditStore.record` is public: it keeps, as a record's member, only what capture made and
+    its reader took (`replay_capture.Kept`, which `recorded` alone makes), never bytes a caller
+    gives it, a valid member's included, nor a cause in a caller's own words. Nothing is
+    written, counted or said for a refused call."""
+    before = telemetry.replay_tally()
+    agent = load_agent(writing(tmp_path))
+    made = Decision(agent).decide(message(REFILL))
+    valid = replay_capture.from_attempt(agent, made)
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        forged = canonical({"format": "x", "secret": CANARY}).encode()
+        record: Any = store.record  # called as a caller outside the package may call it
+        for given in (forged, valid, valid.decode(), None):
+            for cause in (CANARY,) if given is None else (None, "size"):
+                with pytest.raises(TypeError):
+                    record(made, message(REFILL), replay=given, replay_cause=cause)
+            if given is not None:
+                with pytest.raises(TypeError):
+                    record(made, message(REFILL), replay=given)
+        with store._db.snapshot() as db:
+            assert db.one("SELECT COUNT(*) AS n FROM decisions")["n"] == 0
+    assert telemetry.replay_tally() == before
+    with pytest.raises(TypeError):
+        replay_capture.Kept(forged, None, seal=object())
+    kept = replay_capture.recorded(agent, made)
+    assert (kept.data, kept.cause) == (valid, None)
+    with pytest.raises(AttributeError):
+        setattr(kept, "data", forged)  # noqa: B010
+
+
+def test_a_cause_outside_the_closed_list_is_counted_as_internal() -> None:
+    """`telemetry.count_replay` is public too: a word it does not know is never said, in the
+    tally, the metric or anywhere else; it counts as `internal`, a defect."""
+    listener = Capture()
+    before = telemetry.replay_tally()
+    with telemetry.override(meter_provider=listener.meter_provider):
+        telemetry.count_replay(f"{CANARY} 8b0cf90d")
+    after = telemetry.replay_tally()
+    assert after["decisions"] == before["decisions"] + 1
+    assert after["omitted"]["internal"] == before["omitted"].get("internal", 0) + 1
+    assert CANARY not in json.dumps(after)
+    said = [m.attributes for m in listener.measurements]
+    assert said == [{telemetry.REPLAY_CAUSE: "internal"}]
 
 
 def _too_small(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,8 +255,10 @@ def test_a_record_past_the_reader_s_limits_is_kept_and_counted(
         summary, rows = scanned(store)
         assert summary["counts"] == {"unavailable": 1}
         assert rows[0].evidence == "envelope" and rows[0].report.authenticated
-    assert tally() == {"decisions": 1, "omitted": {"envelope": 1}}
-    assert any("envelope" in line for line in caplog.messages)
+    # Kept, so not omitted: counted apart, and said so.
+    assert tally() == {"decisions": 1, "omitted": {}, "envelope": 1}
+    assert telemetry.replay_tally()["omitted"].get("envelope") is None
+    assert any("kept in a record a reader cannot hold whole" in m for m in caplog.messages)
     assert not any(made.id in line for line in caplog.messages)
 
 
@@ -225,10 +275,10 @@ def test_a_record_retried_after_a_lost_commit_is_counted_once(
     with AuditStore(db_target) as store:
         engine = Decision(load_agent(writing(tmp_path)), store=store)
         record, write = store.record, store._write
-        sent: list[bytes | None] = []
+        sent: list[bytes] = []
 
         def sending(*args: Any, **kwargs: Any) -> str:
-            sent.append(kwargs.get("replay"))
+            sent.append(kwargs["replay"].data)
             return record(*args, **kwargs)
 
         def lost(*args: Any, **kwargs: Any) -> Any:
@@ -313,11 +363,12 @@ def test_a_store_written_by_decide_replays_every_branch(
 
 
 def test_the_health_details_give_the_share_omitted() -> None:
-    """What `/api/health` shows an operator: since start, how many decisions this process
-    recorded, how many by each cause without a member, and the share omitted."""
+    """What the operator's checks are shown: since this process started, how many decisions it
+    recorded, how many by each cause without a member and their share, and how many kept their
+    member in a record a reader cannot hold whole (`envelope`, not omitted)."""
     tally = telemetry.replay_tally()
-    assert set(tally) == {"decisions", "omitted", "omitted_share"}
-    assert set(tally["omitted"]) <= set(replay_capture.CAUSES)
+    assert set(tally) == {"decisions", "omitted", "omitted_share", "envelope"}
+    assert set(tally["omitted"]) <= set(replay_capture.CAUSES) - {"envelope"}
     total = sum(tally["omitted"].values())
     assert tally["omitted_share"] == (
         round(total / tally["decisions"], 6) if tally["decisions"] else 0.0

@@ -1508,7 +1508,7 @@ class Decision:
 
         store = self.store
         assert store is not None
-        member, cause = replay_capture.recorded(self.agent, result)
+        member = replay_capture.recorded(self.agent, result)
         if answering is None:  # drawn once, before the first try: every try and rebuild has it
             answering = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         instant = None if until is None else partial(within_stop, until)
@@ -1527,7 +1527,6 @@ class Decision:
                     answer=answering,
                     attempt=progress if result.usage else None,
                     replay=member,
-                    replay_cause=cause,
                 )
             except DecisionUnrecorded as settled:
                 # Its usage already has a disposition. Carry it past retried(), which
@@ -1553,7 +1552,7 @@ class Decision:
                 progress.pending = True  # rebuilding a definitely refused record
                 telemetry.count_rebuilt(store._db.kind)
                 result, stops = rebuild(result, moved)
-                member, cause = replay_capture.recorded(self.agent, result)
+                member = replay_capture.recorded(self.agent, result)
             except DecisionUnrecorded:
                 progress.pending = False
                 raise

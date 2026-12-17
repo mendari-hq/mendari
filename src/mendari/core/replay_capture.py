@@ -17,7 +17,7 @@ from typing import Any
 from mendari import __version__
 from mendari.core import replay_arithmetic as math64
 from mendari.core import replay_wire as wire
-from mendari.core import workflow_runs
+from mendari.core import telemetry, workflow_runs
 from mendari.core.actions import Checked
 from mendari.core.agent import Agent
 from mendari.core.canonical import canonical, text_keyed
@@ -28,15 +28,43 @@ from mendari.core.replay_basis import Basis as Basis
 from mendari.core.spec import AgentManifest, Outcome
 from mendari.providers.signals import KINDS
 
-# Why a decision's record keeps no member, as the counter and the log line say it (one closed
-# cause each, never an exception's words; notes/plans/e6-engine-6.md, section 3). The record
-# itself keeps `bounds` for each: `size`, a limit of the member's format; `arithmetic_profile`,
-# an interpreter whose addition the reader has no profile for (Python 3.14's `native`);
-# `inconsistent`, facts that do not agree with the decision made; `internal`, a defect; and
-# `envelope`, a member kept in a record the reader cannot hold whole (counted by the store).
-CAUSES = ("size", "arithmetic_profile", "inconsistent", "internal", "envelope")
+# Why a decision's record holds no member a scan can replay, as the counter and the log line say
+# it (one closed cause each, never an exception's words; notes/plans/e6-engine-6.md, section 3).
+# The record keeps `bounds` in place of a member for the first four: `size`, a limit of the
+# member's format; `arithmetic_profile`, an interpreter whose addition the reader has no profile
+# for (Python 3.14's `native`); `inconsistent`, facts that do not agree with the decision made;
+# `internal`, a defect. The last, `envelope`, keeps its member, in a record the reader cannot
+# hold whole (found and counted by the store).
+CAUSES = telemetry.REPLAY_CAUSES
 # The reader's refusals that are a limit of the format, not a disagreement (`replay_wire.read`).
 _LIMITS = frozenset({"size", "member size", "string", "depth", "values", "unicode"})
+
+
+_SEAL = object()
+
+
+class Kept:
+    """What a decision's record keeps of its replay (record /2), as only `recorded` makes it: the
+    member's canonical bytes, which its reader took, or the omission `bounds` with its cause (one
+    of `CAUSES` but `envelope`, which the store finds). `AuditStore.record` takes nothing else as
+    `replay`: no caller of the store puts bytes capture did not check in a chained record, which
+    no erasure removes, nor a cause in its own words in a log line or a count."""
+
+    __slots__ = ("cause", "data")
+    data: bytes
+    cause: str | None
+
+    def __init__(self, data: bytes, cause: str | None, *, seal: object) -> None:
+        if seal is not _SEAL:
+            raise TypeError("a decision's replay member is made by replay_capture.recorded")
+        object.__setattr__(self, "data", data)
+        object.__setattr__(self, "cause", cause)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"a replay member is kept as made: {name}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"a replay member is kept as made: {name}")
 
 
 class Omission(ValueError):
@@ -439,16 +467,16 @@ def from_attempt(agent: Agent, result: DecisionResult) -> bytes:
     """
     if result._replay is None:
         return _unavailable("no_basis")
-    return recorded(agent, result)[0]
+    return recorded(agent, result).data
 
 
-def recorded(agent: Agent, result: DecisionResult) -> tuple[bytes, str | None]:
+def recorded(agent: Agent, result: DecisionResult) -> Kept:
     """The member a decision's record keeps (`Decision._record`, once for each result made or
     rebuilt), and why it is the omission `bounds`, if it is: one of `CAUSES`. No error here
     loses or changes a decision whose model calls were paid for: whatever capture meets becomes
     a cause, and an exception's words go nowhere."""
     try:
-        return _attempted(agent, result), None
+        return Kept(_attempted(agent, result), None, seal=_SEAL)
     except Omission as stopped:
         cause = stopped.cause
     except (KeyError, IndexError):
@@ -457,7 +485,7 @@ def recorded(agent: Agent, result: DecisionResult) -> tuple[bytes, str | None]:
         cause = "size"
     except Exception:
         cause = "internal"
-    return _unavailable("bounds"), cause
+    return Kept(_unavailable("bounds"), cause, seal=_SEAL)
 
 
 def _attempted(agent: Agent, result: DecisionResult) -> bytes:

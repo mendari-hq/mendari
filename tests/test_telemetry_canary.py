@@ -160,7 +160,7 @@ METRIC_ATTRIBUTES = {
     "mendari.shed.reason",
     "mendari.idempotency.state",
     "mendari.provider.event",
-    "mendari.replay.omission",
+    "mendari.replay.cause",
 }
 # Each instrument the record names, with its kind.
 INSTRUMENTS = {
@@ -179,7 +179,7 @@ INSTRUMENTS = {
     "mendari.decision.rebuilt": "counter",
     "mendari.lock.bytes_over": "counter",
     "mendari.idempotency.requests": "counter",
-    "mendari.replay.omitted": "counter",
+    "mendari.replay.unavailable": "counter",
 }
 
 
@@ -197,7 +197,7 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
         "mendari.shed.reason",
         "mendari.idempotency.state",
         "mendari.provider.event",
-        "mendari.replay.omission",
+        "mendari.replay.cause",
     }
     assert only_metrics == METRIC_ATTRIBUTES - SPAN_ATTRIBUTES
     # No organization on a metric: one a deployment would keep a series for each of.
@@ -1586,7 +1586,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         "mendari.decide.shed",
         "mendari.decision.rebuilt",  # only when a stop moves while a decision is made
         "mendari.lock.bytes_over",  # only when an invariant is broken
-        "mendari.replay.omitted",  # only when a record keeps no replay member
+        "mendari.replay.unavailable",  # only when a scan could not replay a record
     }
     upstream_trace = json.dumps([trace_headers(sent) for sent in [*asked, *ehr.requests]])
     logs = logged(capsys, caplog)

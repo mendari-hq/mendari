@@ -64,6 +64,7 @@ from mendari.errors import InputRefused, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
+    from mendari.core.replay_capture import Kept
 
 
 class _Decisions(_Replays):
@@ -125,8 +126,7 @@ class _Decisions(_Replays):
         stops: Stops | None = None,
         answer: Answering | None = None,
         attempt: RecordAttempt | None = None,
-        replay: bytes | None = None,
-        replay_cause: str | None = None,
+        replay: Kept | None = None,
     ) -> str:
         """Keep a decision and chain its digest, and return the hash its `decision.created` was
         chained with: the event that committed, where this try met an earlier try's commit (read
@@ -167,20 +167,26 @@ class _Decisions(_Replays):
         to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3).
 
         `replay` (mendari-engine/6, record /2) is the decision's replay member as
-        `replay_capture.recorded` made it, kept whole as the record's `policy_replay`, and
-        `replay_cause` why it is the omission `bounds`, if it is. None, a direct call with no
-        basis captured: the record keeps the omission `no_basis`, and nothing is counted.
-        A decision's member is counted once, when its record commits: omitted (`replay_cause`,
-        or `envelope` where this reader could not hold the record whole) or not."""
+        `replay_capture.recorded` made it (`Kept`, and nothing else: a TypeError before any
+        write), kept whole as the record's `policy_replay`, with why it is the omission `bounds`
+        if it is. None, a direct call with no basis captured: the record keeps the omission
+        `no_basis`, and nothing is counted. A decision's member is counted once, when its record
+        commits: omitted (by its cause), kept where a reader cannot hold the record whole
+        (`envelope`), or kept."""
+        cause = None if replay is None else _sealed(replay)
         if attempt is not None:
             attempt.pending = True  # still preparing: no write can have left yet
         if answer is None:
             answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         prepared = self._prepared(
-            result, inputs, store_input=store_input, answer=answer, replay=replay
+            result,
+            inputs,
+            store_input=store_input,
+            answer=answer,
+            replay=None if replay is None else replay.data,
         )
-        if replay is not None and replay_cause is None and _outside(prepared.decision[10]):
-            replay_cause = "envelope"
+        if replay is not None and cause is None and _outside(prepared.decision[10]):
+            cause = "envelope"
         epoch = self._unremembered_epoch()
         marking = self._marking(epoch)
         reads = self._opening_read([prepared], epoch, stops)
@@ -196,25 +202,25 @@ class _Decisions(_Replays):
             if not committed:
                 raise
             wrote()  # its own earlier commit, found first: it was recorded before the stop
-            _counted(replay, replay_cause)
+            _counted(replay, cause)
             return committed
         except Exception as error:
             if not unique_violation(error, "decisions"):
                 if attempt is not None and attempt.confirmed is not None:
                     # Busy after its own confirmed commit: the caller answers with it
                     # (`Decision._record`) and never tries again, so it is counted here.
-                    _counted(replay, replay_cause)
+                    _counted(replay, cause)
                 raise
             committed = self._recorded_already(prepared)
             if not committed:
                 raise
             wrote()  # an earlier try's commit, found: the request kept it
-            _counted(replay, replay_cause)
+            _counted(replay, cause)
             return committed
         if written.epoch is not None:  # committed: this process need not look again
             self._hash_epoch = written.epoch
         assert written.created is not None  # a decision's write chains its `decision.created`
-        _counted(replay, replay_cause)
+        _counted(replay, cause)
         return written.created
 
     def _prepared(
@@ -960,13 +966,26 @@ def _outside(text: str) -> bool:
     return False
 
 
-def _counted(replay: bytes | None, cause: str | None) -> None:
+def _sealed(replay: Kept) -> str | None:
+    """The cause a capture's member carries, once it is one (`replay_capture.Kept`, which only
+    `replay_capture.recorded` makes): the store keeps no other bytes as a member."""
+    from mendari.core import replay_capture  # loaded already: `Decision._record` made `replay`
+
+    if not isinstance(replay, replay_capture.Kept):
+        raise TypeError("replay: a replay_capture.Kept, as Decision._record passes one")
+    return replay.cause
+
+
+def _counted(replay: Kept | None, cause: str | None) -> None:
     """A committed decision's member, counted once (`telemetry.count_replay`), and a log line
-    for one omitted that says its cause and nothing else: no id, no exception's words."""
+    for one a scan will report `unavailable` that says its cause and nothing else: no id, no
+    exception's words."""
     if replay is None:
         return
     telemetry.count_replay(cause)
-    if cause is not None:
+    if cause == "envelope":
+        _log.warning("policy replay kept in a record a reader cannot hold whole: envelope")
+    elif cause is not None:
         _log.warning("policy replay omitted from a decision's record: %s", cause)
 
 
