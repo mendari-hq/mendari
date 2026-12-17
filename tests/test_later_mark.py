@@ -17,6 +17,7 @@ SQLite and Postgres."""
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import logging
@@ -35,7 +36,9 @@ from mendari import AuditStore, Decision
 from mendari.cli import main
 from mendari.core import db as db_module
 from mendari.core import tenancy
-from mendari.core.layout import LayoutError
+from mendari.core.layout import LayoutError, manifests
+from mendari.core.log.identity import IdentityError
+from mendari.core.log.integrator import Integrator
 from mendari.errors import NotMigrated
 from mendari.hub.registry import RegistryStore
 from mendari.server.app import create_app
@@ -46,6 +49,8 @@ from tests.support.released import BASELINES, catalog, contents, execute, mark_o
 
 AGENT_ROUTE = "/api/agents/mendari-test/triage/decide"
 Empty = Callable[[], str]
+# The layouts this release's engine mark has: a later one may have revision 0 alone.
+REVISIONS = sorted({r for _, mark, r in manifests() if mark == BASELINES["engine"].mark})
 
 
 @pytest.fixture
@@ -243,10 +248,40 @@ def test_the_fast_queue_read_needs_both_indexes_in_the_verified_catalog(
     assert any(fast in sql for sql in statements) == (marked == "later" or revision == 1)
 
 
+def test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark(
+    db_target: str, next_release: Described, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry opened beside an engine at a later mark reads that engine's signed log as it
+    reads this one's: it refuses a key of it, and opens with its own. A mark this release does not
+    know is still refused."""
+    engine_seed, other, signing = (base64.b64encode(os.urandom(32)).decode() for _ in range(3))
+    monkeypatch.setenv("MENDARI_REGISTRY_SIGNING_KEY", signing)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "example.org/engine")
+    monkeypatch.setenv("MENDARI_LOG_KEY", engine_seed)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "example.org/registry")
+    with released(next_release):
+        with AuditStore(db_target) as store:
+            key = base64.b64decode(engine_seed)
+            assert Integrator(store, key, origin="example.org/engine").turn().signed
+        before = state(db_target)
+        # The registry's own process, which is not told the engine's settings.
+        monkeypatch.delenv("MENDARI_LOG_ORIGIN")
+        monkeypatch.delenv("MENDARI_LOG_KEY")
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", engine_seed)
+        with pytest.raises(IdentityError, match="different key"):
+            RegistryStore(db_target)
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", other)
+    with pytest.raises(IdentityError, match="incomplete"):
+        RegistryStore(db_target)
+    assert state(db_target) == before
+    with released(next_release), RegistryStore(db_target) as registry:
+        assert registry.verify()["ok"]
+
+
 # -- a server start --------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("revision", [0, 1])
+@pytest.mark.parametrize("revision", REVISIONS)
 def test_a_server_of_a_later_mark_told_to_migrate_migrates_nothing(
     db_target: str,
     triage_agent: Any,

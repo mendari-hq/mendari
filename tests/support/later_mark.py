@@ -4,11 +4,12 @@ keep before any release raises one.
 
 `describe` measures, in an empty database, the catalog such a release would install: this
 release's, with the fence at the next mark and, for the engine, the two queue indexes in its
-revision 0. `released` makes this process that release: every module's baseline, the engine's
-schema and the installed manifests. What it writes there is that release's, whose schemas do not
-exist, so the run's check of what this one writes (`stored_contracts.observe`) does not read it.
-Nothing is written to the tree or registered beyond the block. A process of its own takes the
-description as a JSON file (`saved`, `loaded`)."""
+revision 0 (where this release's lacks them). `released` makes this process that release: every
+module's baseline, the engine's schema and the installed manifests. What it writes there is that
+release's, whose schemas do not exist, so the run's check of what this one writes
+(`stored_contracts.observe`) does not read it. Nothing is written to the tree or registered
+beyond the block. A process of its own takes the description as a JSON file (`saved`,
+`loaded`)."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from unittest.mock import patch
 
 from mendari.core import db, layout
 from tests.support import stored_contracts
-from tests.support.queue_layout import indexes
+from tests.support.queue_layout import OWNER, indexes
 from tests.support.released import BASELINES, execute, postgres, raise_rule
 
 # Every module that binds a baseline, the engine's schema or a store at its import: imported before
@@ -57,13 +58,16 @@ def describe(empty: Mapping[str, str], *, queue: bool = True) -> Described:
     described: Described = {}
     for kind, target in empty.items():
         (AuditStore if kind == "engine" else RegistryStore)(target).close()
-        added = list(indexes(target)) if kind == "engine" and queue else []
+        backend = "postgres" if postgres(target) else "sqlite"
+        here = layout.manifests()[backend, BASELINES[kind].mark, 0].objects
+        wanted = kind == "engine" and queue and f"index decisions.{OWNER}" not in here
+        added = list(indexes(target)) if wanted else []
         execute(target, *added)
         raise_rule(target, kind, later(kind).version)
         with db.schema_snapshot(target) as session:
             objects = dict(db._read_schema(session, [BASELINES[kind]]).objects)
         described[kind] = {
-            "backend": "postgres" if postgres(target) else "sqlite",
+            "backend": backend,
             "objects": objects,
             "added": [sql.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ") for sql in added],
         }

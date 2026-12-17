@@ -32,7 +32,7 @@ def test_the_installed_manifests_are_immutable_and_exhaustive() -> None:
         for backend in ("sqlite", "postgres")
         for baseline in BASELINES.values()
         for writer in range(1, baseline.version + 1)
-    } | {(backend, ENGINE_SCHEMA.mark, 1) for backend in ("sqlite", "postgres")}
+    } | {(backend, "mendari-engine/5", 1) for backend in ("sqlite", "postgres")}
     for key, manifest in known.items():
         assert len(manifest.digest) == 64
         if manifest.revision:

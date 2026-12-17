@@ -491,7 +491,9 @@
    "tests/test_later_mark.py::test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds[postgres-on]",
    "tests/test_later_mark.py::test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds[sqlite-None]",
    "tests/test_later_mark.py::test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds[sqlite-off]",
-   "tests/test_later_mark.py::test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds[sqlite-on]"
+   "tests/test_later_mark.py::test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds[sqlite-on]",
+   "tests/test_later_mark.py::test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark[postgres]",
+   "tests/test_later_mark.py::test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark[sqlite]"
   ]
  },
  {

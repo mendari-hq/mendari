@@ -20,7 +20,14 @@ from mendari.core.migration import migrate_database
 from mendari.errors import MendariError, StoreBusy
 from mendari.hub.registry import RegistryStore
 from tests.conftest import POSTGRES_URL, postgres_target
-from tests.support.released import catalog, contents, downgrade, execute, postgres
+from tests.support.released import (
+    BASELINES,
+    catalog,
+    contents,
+    downgrade,
+    execute,
+    postgres,
+)
 from tests.test_layout_bridge import _make
 from tests.test_round_trips import target as target
 
@@ -33,7 +40,7 @@ def test_a_busy_probe_cannot_diagnose_store_damage_or_authorize_an_upgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     target = str(tmp_path / "busy.db")
-    _make(target, "engine", 5)
+    _make(target, "engine", BASELINES["engine"].version)
     before = catalog(target), contents(target)
 
     def busy(*a: Any, **kw: Any) -> None:
@@ -96,7 +103,7 @@ def run(
 def test_check_both_catalogs_including_the_unchanged_store(
     db_target: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _make(db_target, "engine", 5)
+    _make(db_target, "engine", BASELINES["engine"].version)
     _make(db_target, "registry", 3)
     before = catalog(db_target), contents(db_target)
     result = run(capsys, db_target, "--expect-stores", "both")
@@ -139,7 +146,7 @@ def test_check_both_catalogs_including_the_unchanged_store(
 def test_declared_store_set_is_not_inferred_from_what_survived(
     db_target: str, present: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _make(db_target, present, 5 if present == "engine" else 4)
+    _make(db_target, present, BASELINES[present].version)
     before = catalog(db_target), contents(db_target)
     absent = "registry" if present == "engine" else "engine"
     result = run(capsys, db_target, "--expect-stores", "both", code=1)
@@ -238,7 +245,7 @@ def test_a_controller_plan_requires_explicit_deployment_and_integrity_evidence(
     from mendari.core.preflight import inspect_database
 
     target = str(tmp_path / "audit.db")
-    _make(target, "engine", 5)
+    _make(target, "engine", BASELINES["engine"].version)
     _make(target, "registry", 3)
     images = {
         "deployment_id": "synthetic-site",
