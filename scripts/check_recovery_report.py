@@ -166,6 +166,9 @@ _DIGEST = _text(r"sha256:[0-9a-f]{64}")
 _NAME = _text(r"[0-9a-f]{32}")  # the random id a deployment was enrolled under
 _ID = _text(r"[A-Za-z0-9_-]{8,64}")
 _VERSION = _text(r"[0-9]+(\.[0-9]+){1,2}((a|b|rc)[0-9]+)?")
+# What was drilled: a release, or a tree between releases by the commit it was built from
+# (`0.5.2+g53635273a1b2`), never the release that tree was built on.
+_RELEASE = _text(r"[0-9]+(\.[0-9]+){1,2}((a|b|rc)[0-9]+)?(\+g[0-9a-f]{12})?")
 _TRIAL_REPORT = _object(
     {
         "kind": _one_of(*KINDS),
@@ -204,7 +207,7 @@ _REPORT = _object(
         "deployment": _NAME,
         "profile": _one_of(*PROFILES),
         "mode": _one_of(*MODES),
-        "release": _VERSION,
+        "release": _RELEASE,
         "package": _DIGEST,
         "image": _DIGEST,
         "database": _object(

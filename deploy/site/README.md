@@ -27,10 +27,12 @@ with real patient data until its external security review is done.
 
 | File | What it is |
 |---|---|
-| `mendari-site` | The one command: `install`, `status`, `start`, `stop`, `upgrade`, `rollback`, `backup`, `restore`, `verify`, `hold`, `holds`, `lift`, `logs`, `forget`. `./mendari-site help` lists them. |
+| `mendari-site` | The one command: `install`, `status`, `start`, `stop`, `upgrade`, `rollback`, `backup`, `restore`, `verify`, `hold`, `holds`, `lift`, `logs`, `forget`, `archive`, `recover`. `./mendari-site help` lists them. |
 | `upgrade.py` | Checks each image's release, engine and registry marks and key identities. Writes and verifies the upgrade record in a separate container without network access. |
 | `restore.py` | Records the restore intent before the database swap. After an interruption, `./mendari-site restore --resume` checks the original evidence and completes the outstanding protections before startup. |
-| `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start: the one step that migrates the database), `engine`, `proxy` and `jobs`. Use `mendari-site`, not this file by hand. |
+| `archive.sh` | The continuous archive of the database, off until `./mendari-site archive on FOLDER`: the write-ahead log as it is written and a verified base backup a day, in a folder on another disk or a mounted share. `./mendari-site recover` puts the database back from it. |
+| `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start: the one step that migrates the database), `engine`, `proxy` and `jobs`. Two more, `archive` and `recover`, run only for the continuous archive. Use `mendari-site`, not this file by hand. |
+| `pg_hba.conf` | Who may connect to the database, in place of the image's rules: by the database container's own socket, anyone; from 127.0.0.1, where the continuous archive runs, its role alone, to read the log; everyone else with a password. |
 | `proxy.conf` | The front: TLS with the certificate in `tls/`, http redirected to https, a limit per address on sign-in, and a log that never holds a query string. |
 | `jobs.sh` | Every minute, the signed log's export to `backups/log/` (below). Once a day, in order: retention, the audit trail's checkpoint, the drift check (called until every organization is checked: six calls that start organizations at most, and a minute between calls while another run holds the rest, five minutes in all at most), the log's export, a backup. A job that fails is said, never passed over. |
 

@@ -75,6 +75,9 @@ services:
       - log_min_error_statement=panic
       - -c
       - log_parameter_max_length_on_error=0
+      # Who may connect (pg_hba.conf): not the image's rules, which trust anyone from 127.0.0.1.
+      - -c
+      - hba_file=/etc/mendari/pg_hba.conf
     environment:
       POSTGRES_DB: mendari
       POSTGRES_USER: mendari
@@ -82,6 +85,13 @@ services:
       POSTGRES_INITDB_ARGS: --data-checksums
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - type: bind
+        source: ./pg_hba.conf
+        target: /etc/mendari/pg_hba.conf
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mendari -d mendari"]
       interval: 5s
@@ -195,6 +205,9 @@ services:
       PGDATABASE: mendari
       PGPASSWORD: ${POSTGRES_PASSWORD:?run ./mendari-site install first, which writes .env}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      # Set while the continuous archive is on: the jobs then say, every minute, what is wrong
+      # with it, and this container is unhealthy while something is.
+      SITE_ARCHIVE_ID: ${SITE_ARCHIVE_ID:-}
       HOME: /tmp
     volumes:
       - ./jobs.sh:/jobs.sh:ro,z
@@ -203,7 +216,7 @@ services:
       engine:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "[ \"$$(cat /backups/.jobs-status 2>/dev/null)\" != failed ] && [ \"$$(cat /backups/.log-status 2>/dev/null)\" != failed ]"]
+      test: ["CMD-SHELL", "[ \"$$(cat /backups/.jobs-status 2>/dev/null)\" != failed ] && [ \"$$(cat /backups/.log-status 2>/dev/null)\" != failed ] && [ \"$$(cat /backups/.archive-status 2>/dev/null)\" != failed ]"]
       interval: 60s
       timeout: 5s
       retries: 1
@@ -216,6 +229,87 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging: *logging
+
+  # The continuous archive (archive.sh): off, and neither of these runs, until
+  # `./mendari-site archive on FOLDER` names a folder on another disk or a mounted share. The
+  # engine never waits for it, and no other service depends on it.
+  archive:
+    profiles: [archive]
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    user: "${SITE_UID:-0}:${SITE_GID:-0}"
+    # The database container's own network, from which pg_hba.conf lets in the archive's role
+    # alone, to read the log, with no password; any other role there needs one, which this is
+    # not given. When the database restarts, this stops and is started again, in the network
+    # it then has.
+    network_mode: "service:postgres"
+    entrypoint: ["/bin/sh", "/archive.sh"]
+    command: ["run"]
+    environment:
+      SITE_ARCHIVE_ID: ${SITE_ARCHIVE_ID:-}
+      KEEP_DAYS: ${SITE_ARCHIVE_KEEP_DAYS:-14}
+      MAX_GB: ${SITE_ARCHIVE_MAX_GB:-50}
+      HOME: /tmp
+    volumes:
+      - ./archive.sh:/archive.sh:ro,z
+      - ./backups:/backups:z
+      # Never made by Docker: a folder that is not there is a disk that is not mounted.
+      - &archive
+        type: bind
+        source: ${SITE_ARCHIVE_DIR:-./archive-is-off}
+        target: /archive
+        bind:
+          create_host_path: false
+          selinux: z
+    healthcheck:
+      test: ["CMD-SHELL", "[ ! -s /backups/.archive-problem ] && [ $$(($$(date +%s) - $$(cat /backups/.archive-proved))) -lt 60 ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 2
+      start_period: 60s
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: ${SITE_ARCHIVE_MEMORY:-256m}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *logging
+
+  recover:
+    # `./mendari-site recover`: the archive replayed inside this one container, with no network,
+    # and left in ./backups as a dump. It never touches the database in use.
+    profiles: [archive]
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    user: "${SITE_UID:-0}:${SITE_GID:-0}"
+    network_mode: none
+    entrypoint: ["/bin/sh", "/archive.sh"]
+    command: ["window"]
+    environment:
+      SITE_ARCHIVE_ID: ${SITE_ARCHIVE_ID:-}
+      HOME: /tmp
+    volumes:
+      - ./archive.sh:/archive.sh:ro,z
+      - ./backups:/backups:z
+      - <<: *archive
+        read_only: true
+    restart: "no"
+    deploy:
+      resources:
+        limits:
+          memory: ${SITE_POSTGRES_MEMORY:-1g}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Only where root installed: the server refuses to run as root, so it is given its own user.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     logging: *logging
 
 # A subnet of its own, so that the front's address is known: the engine trusts that one address

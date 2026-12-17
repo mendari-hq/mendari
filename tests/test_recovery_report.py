@@ -239,6 +239,43 @@ def test_an_edited_report_is_refused(change: Callable[[Drill], None], code: str)
     assert code in drill.reasons()
 
 
+BUILT = "0.6.0+g53635273a1b2"  # a drill of a tree between releases names the commit it ran
+
+
+@pytest.mark.parametrize(
+    ("said", "expected", "code"),
+    [
+        (BUILT, BUILT, None),
+        ("0.6.0", BUILT, "release"),  # never the release it was built on
+        (BUILT, "0.6.0", "release"),
+        ("0.6.0+local", "0.6.0+local", "format"),  # a commit, or nothing
+    ],
+)
+def test_a_drill_between_releases_names_its_commit(
+    said: str, expected: str, code: str | None
+) -> None:
+    drill = Drill().settled()
+    drill.report["release"] = said
+    drill.expected = replace(drill.expected, release=expected)
+    if code == "format":
+        with pytest.raises(judge.Refused):
+            drill.reasons()
+    elif code is None:
+        assert "release" not in drill.reasons()
+    else:
+        assert code in drill.reasons()
+
+
+@pytest.mark.parametrize(
+    ("tags", "named"),
+    [((), "0.6.0+g53635273a1b2"), (("v0.5.9",), "0.6.0+g53635273a1b2"), (("v0.6.0",), "0.6.0")],
+)
+def test_a_drill_names_a_release_only_at_its_tag(tags: tuple[str, ...], named: str) -> None:
+    from tests.support.recovery_world import drilled_release
+
+    assert drilled_release("0.6.0", tags, "53635273a1b2c3d4" * 2 + "0" * 8) == named
+
+
 @pytest.mark.parametrize("protection", PROTECTIONS)
 def test_one_missed_protection_is_refused_in_any_trial(protection: str) -> None:
     for n in range(len(KINDS)):
