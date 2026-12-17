@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -259,7 +260,8 @@ def test_a_call_whose_lease_was_taken_over_leaves_the_lines_to_the_next(
 def test_a_job_that_can_go_on_keeps_its_lines_through_every_purge(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A job nobody advances is not failed, and nothing that runs by itself ends it."""
+    """A job nobody advances is failed by no purge but the idle job sweep, and not by that one
+    before its thirtieth day (`tests/test_job_expiry.py`)."""
     ident = _partly(world, monkeypatch)
     with world.db._db.session(exclusive=False) as db:
         db.all("UPDATE store_jobs SET created_at='2000-01-01T00:00:00+00:00' WHERE id=?", (ident,))
@@ -268,8 +270,13 @@ def test_a_job_that_can_go_on_keeps_its_lines_through_every_purge(
     assert world.db.purge(0, source="command")["inputs"] == 0
     agents.purge()
     agents.purge(orphans=True)
-    agents.purge_uploads()
     world.db.purge_access()
+    assert stored(world, ident) == before
+    young = (datetime.now(UTC) - timedelta(days=29)).isoformat(timespec="milliseconds")
+    _set(world, ident, created_at=young)
+    before = stored(world, ident)
+    agents.purge_uploads()
+    assert agents.end_idle_jobs() == 0
     assert stored(world, ident) == before
     assert advance(world, ident, "two").json()["done"] == 2
     assert advance(world, ident, "three").json()["state"] == "done"

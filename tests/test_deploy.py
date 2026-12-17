@@ -985,6 +985,7 @@ def test_a_retention_whose_store_files_failed_says_which_part_failed(tmp_path: P
     ("part", "said"),
     [
         ("store_uploads", "temporary upload cleanup failed"),
+        ("idle_jobs", "idle evaluation job cleanup failed"),
         ("expired_access", "expired sign-in and token cleanup failed"),
     ],
 )

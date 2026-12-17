@@ -646,10 +646,16 @@ Their 24-hour lifetime uses the database clock and is independent of `--days`.
 A live lease or row lock can defer cleanup to a later sweep. Each batch removes
 the parent and its parts together and leaves the retry receipts alone.
 The same sweep empties the partial results that an earlier release left on a failed
-evaluation job. An evaluation that can still go on is left alone, however old it is.
-The scheduled response includes `store_uploads` when a batch removed uploads
-and `expired_access` when expired sign-in or token rows went, each `"failed"` when
-its cleanup failed. A failure of either leaves the other to run and is recorded as
+evaluation job. A sweep of its own fails, at the next retention run, an evaluation job
+still running 30 days after it was made, as any failed job is, and empties its partial
+results: the age counts from when it was made, not from its last step, so advance or finish
+a long evaluation within that time. Until a retention run reaches it, such a job can still be
+advanced, so schedule retention (the site's daily jobs and Vercel Cron do) or run
+`mendari phi purge` where nothing schedules it.
+The scheduled response includes `store_uploads` when a batch removed uploads,
+`idle_jobs` when evaluation jobs were failed, and `expired_access` when expired sign-in or
+token rows went, each `"failed"` when its cleanup failed. A failure of one leaves the others to
+run and is recorded as
 `partial`, as is a run its host ended during the cleanups. The already committed
 input and note purge stands. Check the next scheduled run or rerun the command
 with the same retention period.
