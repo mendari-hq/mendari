@@ -814,6 +814,11 @@ One change: splitting it would give one mark two meanings.
 - **Every guard of the retry cutover.** Only section 6's are needed. The durable intent
   before the first stop is not: a cut there leaves `/5` with the old image.
 - **Recording the chain's head in the upgrade record.** A new backup does more.
+- **Fencing the retry writes no chain carries.** A `writer` column and `BEFORE INSERT OR UPDATE`
+  triggers on the idempotency keys and their parts, the uploads and their parts, the job claims
+  and the registry's key table, with `_LOCKED_TABLE` in `core/db.py` learning that trigger form.
+  Its gates are the lock ratchet, the round-trip baselines and `bench_chain --check` through
+  PgBouncer. It is for the mark after `/6`, because it changes tables batch 4 does not.
 
 ## 10. A40's gates today
 
