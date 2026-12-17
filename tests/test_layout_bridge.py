@@ -237,7 +237,7 @@ def test_new_peer_requires_the_existing_stores_entire_catalog(db_target: str, ki
     assert (catalog(db_target), contents(db_target)) == before
 
 
-def test_mounted_migration_cannot_change_one_store_before_examining_the_other(
+def test_a_mounted_start_beside_a_damaged_store_changes_neither(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mendari.server.app import create_app

@@ -12,9 +12,10 @@ in them, from a store this release made and then took back to that shape.
   (`NotMigrated`): its schema and every row stay as they were. A server in that state starts,
   says `not_migrated` on readiness and answers a write with a 503 that names the step.
 - **The named steps migrate:** `mendari migrate --db` (every store the database holds: the
-  engine's, and the registry's where its tables are; `--check` writes nothing), `python -m
-  mendari.install migrate` (the site's, on `DATABASE_URL`), a server started with
-  `MENDARI_MIGRATE=on`, and the hosted entry point, on its own environment's database.
+  engine's, and the registry's where its tables are; `--check` writes nothing) and `python -m
+  mendari.install migrate` (the site's, on `DATABASE_URL`).
+- **A server start never does,** the hosted entry point's included: `MENDARI_MIGRATE=on` is still
+  taken and has no effect on an existing store.
 - **What a migration makes is what a new store is:** the same schema, the rows as they were
   (an older event names no writer), the chain verifying, and the mark an older release refuses
   at open, its read-only commands included.
@@ -652,14 +653,15 @@ def test_an_empty_database_is_made_at_the_current_mark_by_whoever_opens_it(
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_two_starts_told_to_migrate_at_once_migrate_once(kind: str, db_target: str) -> None:
+def test_four_named_steps_at_once_migrate_once(kind: str, db_target: str) -> None:
+    """Four openings told to migrate, as the named step opens a store, at the same time."""
     make_released(db_target, kind)
     opener = AuditStore if kind == "engine" else RegistryStore
     baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     migrated: list[Any] = []
     failed: list[BaseException] = []
 
-    def start() -> None:
+    def step() -> None:
         try:
             store = opener(db_target, migrate=True)
             migrated.append(store.migrated)
@@ -667,7 +669,7 @@ def test_two_starts_told_to_migrate_at_once_migrate_once(kind: str, db_target: s
         except BaseException as error:  # the test reports it
             failed.append(error)
 
-    threads = [threading.Thread(target=start) for _ in range(4)]
+    threads = [threading.Thread(target=step) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -743,29 +745,28 @@ def test_a_fhir_route_on_a_store_that_writes_nothing_says_no_store(
     assert "retry-after" not in refused.headers
 
 
-def test_a_server_told_to_migrate_migrates_at_start(
+def test_a_server_told_to_migrate_at_its_start_migrates_nothing(
     db_target: str,
     triage_agent: Any,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """`MENDARI_MIGRATE=on` is still taken, and has no effect on an existing store: the server
+    says so once, opens both stores to read only and leaves them as they were."""
     populated(db_target, triage_agent)
+    before = catalog(db_target), contents(db_target)
     monkeypatch.setenv("MENDARI_MIGRATE", "on")
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
     client = TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR]))
-    assert client.get("/api/health/ready").json()["checks"]["database"] == "ok"
-    assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 200
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
-    assert mark_of(db_target, "registry") == "mendari-registry/4"
-    migrated = [
-        line
-        for line in security_lines(capsys.readouterr().out)
-        if line["event"] == "store.migrated"
-    ]
-    assert sorted(line["reason"] for line in migrated) == [
-        "mendari-engine/1 to /5",
-        "mendari-registry/1 to /4",
-    ]
+    checks = client.get("/api/health/ready").json()["checks"]
+    assert (checks["database"], checks["registry"]) == ("not_migrated", "not_migrated")
+    assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 503
+    assert (catalog(db_target), contents(db_target)) == before
+    events = [line["event"] for line in security_lines(capsys.readouterr().out)]
+    assert events.count("store.not_migrated") == 2 and "store.migrated" not in events
+    said = [r.getMessage() for r in caplog.records if "MENDARI_MIGRATE" in r.getMessage()]
+    assert len(said) == 1 and "no effect on an existing store" in said[0]
     client.app.state.registry_store.close()  # type: ignore[attr-defined]
 
 
@@ -778,26 +779,23 @@ def test_a_migrate_setting_the_server_does_not_take_stops_it(
         create_app(db_path=tmp_path / "a.db")
 
 
-def test_the_hosted_entry_point_migrates_only_where_told_to(
+def test_the_hosted_entry_point_never_migrates_the_database_it_finds(
     db_target: str, triage_agent: Any
 ) -> None:
-    """The hosted entry point migrates its database only where `MENDARI_MIGRATE=on` is set, as
-    every other start does: the operator sets it for Production and Preview, never for
-    Development. Given a `DATABASE_URL` alone (`vercel dev` with the project's settings pulled,
-    or a preview that shares production's database by a misconfiguration), it opens an older
-    database to read only and changes nothing, where it used to migrate it under every engine
-    serving it. Built in a process of its own, as Vercel builds it."""
+    """The hosted entry point opens an older database to read only and changes nothing, whatever
+    `MENDARI_MIGRATE` says: a merge deploys, and a deployment is no named step. Built in a process
+    of its own, as Vercel builds it. A later mark than this release's:
+    `tests/test_later_mark.py`."""
     populated(db_target, triage_agent)
     schema, rows = catalog(db_target), contents(db_target)
-    code = "import mendari.server.vercel"
     env = {
         **{k: v for k, v in os.environ.items() if k not in ("VERCEL", "MENDARI_MIGRATE")},
         "DATABASE_URL": db_target,
         "MENDARI_PHI_MODE": "off",
     }
-    for told in (None, "off"):
+    for told in (None, "off", "on"):
         ran = subprocess.run(
-            [sys.executable, "-c", code],
+            [sys.executable, "-c", "import mendari.server.vercel"],
             cwd=ROOT,
             env=env if told is None else {**env, "MENDARI_MIGRATE": told},
             capture_output=True,
@@ -806,12 +804,4 @@ def test_the_hosted_entry_point_migrates_only_where_told_to(
         assert ran.returncode == 0, ran.stderr[-2000:]
         assert mark_of(db_target, "engine") == "mendari-engine/1", told
         assert catalog(db_target) == schema and contents(db_target) == rows
-    ran = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=ROOT,
-        env={**env, "MENDARI_MIGRATE": "on"},
-        capture_output=True,
-        text=True,
-    )
-    assert ran.returncode == 0, ran.stderr[-2000:]
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
+        assert ("MENDARI_MIGRATE=on has no effect" in ran.stderr) == (told == "on")

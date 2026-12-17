@@ -409,13 +409,17 @@ def test_an_upgrade_on_premises_migrates_by_name_before_the_engine_or_the_jobs_s
     )
 
 
-def test_the_sandbox_migrates_what_an_older_release_left_in_its_volumes() -> None:
-    """`docker compose up --build` over the volumes of an older release: each engine migrates
-    its own database when it starts, and the registry its own before it serves, so nothing is
-    left `not_migrated` (ADR-0028). Synthetic data only, one engine to each database."""
-    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+def test_the_sandbox_names_the_step_for_what_an_older_release_left_in_its_volumes() -> None:
+    """`docker compose up --build` over the volumes of an older release: no engine migrates its
+    database when it starts (ADR-0028), so the file gives each one's command, run by name with the
+    new image, and sets nothing that says otherwise. The registry's own command runs the step by
+    name before it serves. Synthetic data only, one engine to each database."""
+    text = (ROOT / "docker-compose.yml").read_text()
+    assert "MENDARI_MIGRATE" not in text
+    services = yaml.safe_load(text)["services"]
     for name in ("engine", "engine-signin"):
-        assert services[name]["environment"]["MENDARI_MIGRATE"] == "on", name
+        run = f"run --rm --no-deps {name} mendari migrate --db /data/mendari.db"
+        assert run in text, name
     shell, flag, line = services["registry"]["command"]
     assert (shell, flag) == ("sh", "-c")
     assert in_order(
