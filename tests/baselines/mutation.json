@@ -589,21 +589,22 @@
       "function": "mendari.core.replay.document",
       "before": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 65):",
       "after": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 66):",
-      "reason": "a record 66 deep is refused either way: `wire.bounds` with `member=False` raises for one deeper than 65 (`Outside`, or a malformed text's own error), both a `ValueError`, before it is read",
+      "reason": "a record 66 deep is refused either way: `recorded` scans it with `wire.bounds` first, which raises for one deeper than 65 (`Outside`, or a malformed text's own error), and either is reported as `invalid`",
       "rests_on": [
+        "mendari.core.replay.recorded",
         "mendari.core.replay_wire.bounds"
       ],
-      "hash": "02d7cb5fcc20"
+      "hash": "4d725356a275"
     },
     {
-      "function": "mendari.core.replay.document",
+      "function": "mendari.core.replay.recorded",
       "before": "if wire.bounds(text, member=False):",
       "after": "if wire.bounds(text, member=None):",
       "reason": "`bounds` reads `member` only as a truth value, where None and False are alike",
       "rests_on": [
         "mendari.core.replay_wire.bounds"
       ],
-      "hash": "02d7cb5fcc20"
+      "hash": "b3960ce1da2d"
     },
     {
       "function": "mendari.core.replay.evaluate",

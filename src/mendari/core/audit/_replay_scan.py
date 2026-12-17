@@ -171,10 +171,11 @@ class _ReplayScan(_Base):
                         summary.update(incomplete=True, stopped="budget")
                         break
                     checked = _checked(db, row, broken, candidate)
-                    if tagged is not None and checked.report.status == "legacy":
+                    if checked.tagged:
+                        tagged = tagged or int(row["seq"])
+                    elif tagged is not None and checked.report.authenticated:
+                        # Whatever else the record is: its bytes are the chain's, its place is not.
                         checked = _unconfirmed(checked.decision, "order")
-                    if tagged is None and checked.tagged:
-                        tagged = int(row["seq"])
                     emit(checked)
                     position = int(row["seq"])
                     summary["rows"] += 1
@@ -365,7 +366,7 @@ def _unconfirmed(decision: str, evidence: str, *, tagged: bool = False) -> ScanR
 
 
 def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate: bool) -> ScanRow:
-    from mendari.core import replay
+    from mendari.core import replay, replay_wire
 
     decision = str(row["decision_id"])
     payload_org = _payload_org(row["payload"])
@@ -378,28 +379,16 @@ def _checked(db: _Session, row: Mapping[str, Any], broken: int | None, candidate
     data, digest, tagged = _record_bytes(db, decision, int(row["size"]))
     if digest is None or digest != json.loads(row["payload"]).get("record_sha256"):
         return _unconfirmed(decision, "digest")
-    report = None if data is None else replay.document(data, candidate=candidate)
-    if data is None or report is None or (report.status == "invalid" and _outside(data)):
-        return ScanRow(
-            decision, replay.Report("unavailable", authenticated=True), "envelope", tagged
-        )
+    past = ScanRow(decision, replay.Report("unavailable", authenticated=True), "envelope", tagged)
+    if data is None:
+        return past
+    try:
+        report = replay.recorded(data, candidate=candidate)
+    except replay_wire.Outside:
+        return past
     if report.status in _REPLAYED and not _original(db, row, data, broken):
         return _unconfirmed(decision, "source", tagged=tagged)
     return ScanRow(decision, replace(report, authenticated=True), None, tagged)
-
-
-def _outside(data: bytes) -> bool:
-    """Whether the reader refused a record only for a limit on the whole of it: the bytes are
-    the chain's, and a reader with room could still read them."""
-    from mendari.core import replay_wire
-
-    try:
-        replay_wire.bounds(data.decode(), member=False)
-    except replay_wire.Outside:
-        return True
-    except ValueError:
-        return False
-    return False
 
 
 def _original(db: _Session, row: Mapping[str, Any], data: bytes, broken: int | None) -> bool:

@@ -113,8 +113,14 @@ independently, give `--end` the head of a signed checkpoint verified with
 The reader limits a whole record to 32 MiB, a depth of 65 and 1,000,000
 values, and takes no lone surrogate. Where the bytes match the chained digest
 and the record is only past one of these, the row is `unavailable` with
-evidence `envelope`, and authenticated. The record is what the engine wrote.
-This reader cannot hold it.
+evidence `envelope`, and authenticated. The chain holds these very bytes.
+This reader cannot hold them.
+
+To tell such a record from a malformed one, the reader goes through it to its
+end, once, and keeps nothing. A record of 32 MB and 16 million values took
+about 7 seconds on a laptop, in a scan or from a file. A scan holds its
+database snapshot for that time. At the default request limit of 4 MiB a
+record takes about a second.
 
 Each row prints its decision UUID and the closed fields of a detached check.
 The summary adds `authenticated`, the pinned `end` and the last `position`
@@ -127,10 +133,10 @@ of decisions without replayable facts and exits 2.
 ### Records from before the format
 
 An engine that names the record's format (`record_format`) does so in every
-record it writes, and the database refuses the engines before it. So a
-`legacy` record can only come before the first record that names its format.
+record it writes, and the database refuses the engines before it. So a record
+that does not name its format can only come before the first one that does.
 One created after it, in the chain's order, is `invalid` with evidence
-`order`. A scan with `--org` compares only that organization's decisions.
+`order`, even if it is also malformed or past a limit of the reader's. A scan with `--org` compares only that organization's decisions.
 `first_tagged` in the summary is the place of the first such record, or null.
 
 A store that holds both kinds exits 2 on every scan. Give `--accept-legacy` to

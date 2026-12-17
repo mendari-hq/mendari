@@ -1039,15 +1039,15 @@ def test_an_untagged_record_after_a_tagged_one_is_out_of_order_whatever_else_it_
     (old,) = _decide(db_target, cases[:1])
     (first,) = _replayable(db_target, cases[1:2])
     (late,) = _decide(db_target, cases[2:3])
-    changed: dict[str, Any] = {
+    kinds: dict[str, dict[str, Any]] = {
         "values": {"input": {"pad": [0] * 1_000_001}},
         "depth": {"input": {"pad": _nested(64)}},
         "size": {"input": {"pad": "x" * 20_000}},
         "unicode": {"input": {"pad": chr(0xD800)}},
         "malformed": {"policy_replay": {}},
-    }[kind]
+    }
     for decision in (old, late):
-        _with(db_target, decision, **changed)
+        _with(db_target, decision, **kinds[kind])
     if kind == "size":
         monkeypatch.setattr(scanner, "MAX_RECORD", 20_000)
     code, lines = _scan(capsys, "--db", db_target, "--org", "default")

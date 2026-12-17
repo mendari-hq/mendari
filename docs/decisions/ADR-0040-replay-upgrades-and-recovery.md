@@ -353,10 +353,11 @@ its place in the chain. Two cases have evidence codes of their own.
 - **`envelope`.** The bytes match the chained digest and the record is only past a limit of
   this reader's on the whole of it: 32 MiB, depth 65, 1,000,000 values or a lone surrogate.
   It is `unavailable` and authenticated. A record past 32 MiB is hashed in the same bounded
-  ranges and not kept. A detached file has no digest to check, and stays `invalid`.
+  ranges and not kept. Any other is read once to its end, to tell it from a malformed one.
+  A detached file has no digest to check, and stays `invalid`.
 - **`order`.** An engine that tags records tags all it writes, and the mark fences the one
   before it. An untagged record created after a tagged one, in the chain's order, is
-  therefore `invalid`. The unhashed `writer` is no evidence of it. A scan of one
+  therefore `invalid`, also where it is past a limit of the reader's. The unhashed `writer` is no evidence of it. A scan of one
   organization compares only its own records. The summary gives the first tagged place, and
   a resumed scan reads that record again before relying on it. Without it the scan says the
   order was not checked, and exits 2.
