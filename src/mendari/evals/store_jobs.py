@@ -1499,9 +1499,11 @@ class JobStore:
     ) -> dict[str, Any] | None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
         once (another instance's, when a stop cut it: a last step, given 2 s at the least past
-        the drain, `db.last_step`); a store too busy for that lets the claim expire instead.
-        Where `pause` is set, atomically replaces the active claim with the pause marker while
-        clearing `claimed_until`, only if this slice still owns `claim`."""
+        the drain, `db.last_step`); a store too busy for that lets the claim expire instead, and
+        as the claim was written active, the next call then waits for a person to confirm
+        (`JobPaused`): nothing stored says the slice sent no call. Where `pause` is set,
+        atomically replaces the active claim with the pause marker while clearing
+        `claimed_until`, only if this slice still owns `claim`."""
         if step is not None:
             return self._release_step(org, job_id, claim, step, usage, pause, owner)
         read = Read(
