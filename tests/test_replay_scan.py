@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -19,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts import check_release
 
-from mendari import Decision, load_agent
+from mendari import Decision, __version__, load_agent
 from mendari.cli import main
 from mendari.core import replay, replay_capture, replay_wire, tenancy
 from mendari.core.audit import AuditStore
@@ -927,6 +929,8 @@ def test_a_record_at_each_limit_is_read_and_one_past_it_is_not_called_damaged(
     limit: str,
 ) -> None:
     (decision,) = _replayable(db_target, cases[:1])
+    at: dict[str, Any]
+    past: dict[str, Any]
     if limit == "values":
         base = {**json.loads(_record_text(db_target, decision)), "input": {"pad": []}}
         room = 1_000_000 - _values(base)
@@ -1167,8 +1171,8 @@ def test_the_order_options_go_with_a_scan(
     assert main(["audit", "replay", "--record", str(member), "--first-tagged", "1"]) == 1
     assert main([*scan, "--first-tagged", "1"]) == 1  # only a resumed scan is given one
     for wrong in ("x", "0", "-1"):
-        with pytest.raises(SystemExit):
-            main([*scan, "--end", "0" * 64, "--resume", "1", f"--first-tagged={wrong}"])
+        given = ("--end", "0" * 64, "--resume", "1", f"--first-tagged={wrong}")
+        assert main([*scan, *given]) == 1
     capsys.readouterr()
     with AuditStore(target, read_only=True) as store, pytest.raises(ValueError):
         store.replay_scan(org="a", first_tagged=1)
@@ -1179,3 +1183,14 @@ def test_the_scans_bounds_are_the_readers() -> None:
         replay_wire.MAX_BYTES,
         replay_wire.MAX_RECORD,
     )
+
+
+def test_every_version_a_release_can_be_tagged_with_is_an_engines() -> None:
+    """Here, not with the reader's rules: the mutation run's copy of the tree has no scripts."""
+    for version in (
+        *("0.5.2", "0.6.0", "10.20.30", "1.0.0a1", "1.0.0b2", "1.0.0rc12"),
+        *("0.6", "0.6.0.1", "0.6.0rc", "0.6.0c1", "0.6.0.dev1", "0.6.0+local", "0.6.0-rc1", ""),
+    ):
+        tagged = check_release.TAG.fullmatch("v" + version) is not None
+        assert tagged is (re.fullmatch(replay_wire.ENGINE, version) is not None), version
+    assert re.fullmatch(replay_wire.ENGINE, __version__) and len(__version__) <= 32

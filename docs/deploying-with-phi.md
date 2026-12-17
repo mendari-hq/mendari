@@ -508,7 +508,10 @@ What the decision record (whose digest is chained for good) keeps of an input, i
 - **a keyed input hash.** `hmac-sha256:<key id>:<64 hex>`, an HMAC-SHA256 under
   `MENDARI_INPUT_HASH_KEY`. A plain SHA-256 of a short or structured input (an age, a sex and an
   order code) is found by guessing in seconds, and anyone who may read a decision sees its hash;
-  without the key, guesses match nothing. The engine refuses to start in `hash` or `encrypt`
+  without the key, guesses match nothing by the hash. A decision's scores are another matter:
+  somebody who can run the same agent can compare a guessed input's scores with the kept ones,
+  which neither the key nor erasure prevents (see
+  [what a replay member reveals](spec/replay.md#what-a-member-reveals)). The engine refuses to start in `hash` or `encrypt`
   without this key, and so does `mendari decide --db`, which records a decision under the PHI
   mode set where it runs (set the deployment's). In `off` mode without it, the hash stays the
   plain `sha256:` of earlier releases, as on records already chained.

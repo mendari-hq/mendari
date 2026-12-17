@@ -110,14 +110,25 @@ def _parsed(text: Any) -> Any:
         return None
 
 
+# The keys at the root of a decision's record that only the store reads (ADR-0040): the facts an
+# offline replay takes and the format that says they are there. They are hashed with the record
+# and never shown: `_record` drops them, and a check of the kept bytes reads the text itself.
+STORE_ONLY = ("policy_replay", "record_format")
+
+
 def _record(text: str) -> Any:
     """A decision's record as its row keeps it, for everything that reads one to show it or to
     decide by it: a record kept before inputs were bounded in depth (`core/nesting.py`) may
     hold an input no renderer takes, and reads with that input down to the bound (one level
     more for the record around it: an input within the bound reads whole), whatever its depth
-    (`nesting.loads`). The chain's own check parses the row itself (`_verify.py`): a record's
-    hash is of what was kept."""
-    return loads(text, MAX_DEPTH + 1)
+    (`nesting.loads`). What only the store reads (`STORE_ONLY`) is left out, so the value read
+    does not hash to the digest its event chained. The chain's own check parses the row itself
+    (`_verify.py`): a record's hash is of what was kept."""
+    record = loads(text, MAX_DEPTH + 1)
+    if isinstance(record, dict):
+        for key in STORE_ONLY:
+            record.pop(key, None)
+    return record
 
 
 class _Base(RateBuckets):

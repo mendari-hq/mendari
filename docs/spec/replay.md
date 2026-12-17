@@ -31,7 +31,8 @@ partway through a stream preserves counts for the complete rows and sets
 
 Protect files as decision metadata. A member omits free text, names and
 arguments, but its exact scores and the sequence of applied restrictions
-can still be sensitive. A full record can contain plaintext.
+can still be sensitive. A full record can contain plaintext. See
+[What a member reveals](#what-a-member-reveals).
 
 ### Reading the result
 
@@ -41,7 +42,7 @@ can still be sensitive. A full record can contain plaintext.
 | `no_policy` | The pre-policy result agreed. The `branch` field names `refused` or `unreadable`. Rules were never invoked. |
 | `changed` | At least one structural field differed. |
 | `legacy` | An earlier record lacks the original operands. |
-| `unavailable` | The producer explicitly reported `bounds` or `no_basis`. |
+| `unavailable` | The producer explicitly reported `bounds` or `no_basis`. In a scan, also an intact record past a limit of the reader's, with evidence `envelope`. |
 | `unsupported` | A required revision has no installed reader. |
 | `invalid` | The document is malformed, inconsistent or outside a limit. |
 
@@ -60,6 +61,9 @@ that these facts produce that judgment. To establish the origin of the facts,
 verify the original record bytes against the digest committed by the decision
 event and verify its inclusion under an independently held signed head. Later
 action events need their own evidence. See [the log specification](log.md).
+
+A detached check has no digest to compare, so a record past a limit reads `invalid`,
+as a damaged one does. Only a scan tells the two apart.
 
 ## Scanning a store
 
@@ -84,7 +88,7 @@ with evidence `organization`. The scan pins the end of the chain when it
 starts, or takes the hash given with `--end`. Rows are read in chain order up
 to that end, at most 128 rows or 8 MiB of records per page. Each record is
 read alone in byte ranges and hashed as it is read. A record over 32 MiB is
-not read.
+hashed the same way and never held whole.
 
 Before a row reaches the reader, the scan recomputes every chain link from the
 start to the end and the SHA-256 of the stored bytes. The bytes must match
@@ -101,10 +105,16 @@ organization. The scan checks the reference and ownership without opening
 the note or verifying its content. These links survive erasure. A detached
 member by itself cannot satisfy the database check. Missing or inconsistent
 source evidence makes the row `invalid` with `evidence` set to `source`.
-Other failure codes are `chain`, `digest`, `missing`, `organization` and `size`.
+Other failure codes are `chain`, `digest`, `missing`, `order` and `organization`.
 `authenticated` is relative to the pinned end. To anchor it
 independently, give `--end` the head of a signed checkpoint verified with
 `mendari audit verify --against`.
+
+The reader limits a whole record to 32 MiB, a depth of 65 and 1,000,000
+values, and takes no lone surrogate. Where the bytes match the chained digest
+and the record is only past one of these, the row is `unavailable` with
+evidence `envelope`, and authenticated. The record is what the engine wrote.
+This reader cannot hold it.
 
 Each row prints its decision UUID and the closed fields of a detached check.
 The summary adds `authenticated`, the pinned `end` and the last `position`
@@ -112,7 +122,31 @@ checked. When a chain link up to the end does not hold, `broken_at` gives the
 place of the first one and the scan exits 2. This is so for `--org` even when
 the event is another organization's or no row follows it. Records written
 before the replay member existed are `legacy`. Such a scan reports the number
-of decisions without replayable facts and exits 2. `--budget N` stops after N
+of decisions without replayable facts and exits 2.
+
+### Records from before the format
+
+An engine that names the record's format (`record_format`) does so in every
+record it writes, and the database refuses the engines before it. So a
+`legacy` record can only come before the first record that names its format.
+One created after it, in the chain's order, is `invalid` with evidence
+`order`. A scan with `--org` compares only that organization's decisions.
+`first_tagged` in the summary is the place of the first such record, or null.
+
+A store that holds both kinds exits 2 on every scan. Give `--accept-legacy` to
+accept the ones from before:
+
+```sh
+mendari audit replay --db var/mendari.db --all-orgs --accept-legacy
+```
+
+Their count stays in the summary. They no longer raise the exit code. The scan
+still exits 2 if it replayed nothing (no `same`, `changed` or `no_policy`), or
+for any `invalid`, `unsupported` or `unavailable` row.
+
+### A scan that stops early
+
+`--budget N` stops after N
 decisions. A scan that stops early sets `incomplete`, and `stopped` says why:
 
 - `budget`: it checked the number of decisions asked for.
@@ -121,8 +155,20 @@ decisions. A scan that stops early sets `incomplete`, and `stopped` says why:
   such as a damaged file. `error` is the database's own code for it. Check the
   store with `mendari audit verify`.
 
-After `budget` or `snapshot`, run the scan again with `--end` and `--resume`
-set to the reported values. Each run's counts cover only what that run
+After `budget` or `snapshot`, run the scan again with `--end`, `--resume` and
+`--first-tagged` set to the reported `end`, `position` and `first_tagged`
+(`none` for null):
+
+```sh
+mendari audit replay --db var/mendari.db --org ORG --end HASH --resume POSITION --first-tagged PLACE
+```
+
+The scan reads the record at `PLACE` again before it relies on it, and reports
+`refused: tagged` if that record does not name its format, is of another
+organization or no longer matches its digest. With `none` it can only check
+the record it resumes after, so give `none` only where the stopped scan said
+null. Without `--first-tagged`, or where the chain breaks before that place,
+the summary says `order: not_checked` and the scan exits 2. Each run's counts cover only what that run
 checked. If `position` is null, nothing was checked, so start again without
 `--resume`. The end must still be in the chain and the position must come
 before it, or the scan reports `refused: end` or `refused: position`.
@@ -141,15 +187,43 @@ booleans in place of integers fail.
 
 A replayable member names `mendari.policy-replay/1`, `mendari.policy/1`,
 the engine release, the agent's SHA-256 digest, manifest revision `0.4`,
-arithmetic profile and branch. The bridge recognizes development vectors
-from 0.5.1 and 0.5.2. Neither release persists replay inputs. A release
-upgrade must explicitly retain each supported revision.
+arithmetic profile and branch. No release yet persists replay inputs.
+
+The engine release says who wrote the member and decides nothing. It is a
+version a release can be tagged with (`0.6.0`, `1.0.0rc1`), at most 32
+characters. Any other text is `invalid`. The format, the policy, the
+arithmetic profile and the manifest revision decide whether a reader supports
+the member. A later release that changes what a fact means must change
+`policy` or `format`, never only its own version.
+
 The omission variant has only `format`, `branch` equal to `unavailable`
 and `code`. The proposed surrounding `mendari.decision-record/2` envelope
 keeps the member under `policy_replay`. The reader checks the envelope's
 fields, shared digest, outcome, priority, shadow result, rule and
 recommendation presence, fallback and output states before comparison.
 It cannot recover a name binding absent from the projection.
+
+The engine keeps `policy_replay` and `record_format` in its store, under the
+record's chained digest. Its API, its exports and its retried answers leave
+both out, so a record read through them does not hash to the `record_sha256`
+of its `decision.created` event. `mendari audit verify` and this scan hash the
+stored bytes.
+
+### What a member reveals
+
+A member holds positions, closed codes, numbers, revisions and the agent's
+digest. It holds no other identifier: not the decision's, an upstream
+decision's, an approval's or an action's. It is not free of information:
+
+- **Exact scores.** A record shows six decimals. A member keeps all 64 bits of
+  every confidence, score and probability.
+- **Hidden digits.** An agent's service chooses its numbers. A careless or
+  hostile one could place an identifier in the digits a record does not show,
+  and no erasure removes it.
+- **Guessing.** Somebody who can run the same agent can compare the scores of
+  a guessed input with the kept ones. Six decimals already allow some of this.
+  Exact values for every label make it stronger, and they remain after the
+  input is erased and its hash key is gone.
 
 ### Inputs and observations
 

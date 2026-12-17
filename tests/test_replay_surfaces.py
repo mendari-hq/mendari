@@ -78,7 +78,10 @@ def served(db_target: str) -> Iterator[tuple[TestClient, str]]:
 
 
 # Read from the process and its clock, and so compared with nothing: still searched for the keys.
-MOVING = {"/api/system/slo", "/api/health", "/api/health/ready", "/api/system/checks"}
+MOVING = {
+    *("/api/system/slo", "/api/health", "/api/health/ready", "/api/system/checks"),
+    *(f"/api/agents/{agent}/committee-packet" for agent in (DEMO, TRIAGE)),  # says the minute
+}
 
 
 def _answers(client: TestClient, ids: list[str]) -> dict[str, str]:
@@ -128,10 +131,10 @@ def test_no_answer_differs_or_shows_the_store_only_keys(served: tuple[TestClient
     other = next(label for label in answer["probabilities"] if label != answer["label"])
     down = {"rating": "down", "expected": {"question": question, "label": other}}
     assert client.post(f"/api/audit/{rated}/feedback", json=down).status_code == 200
-    erasure = {"headers": {"Idempotency-Key": "synthetic-erasure"}, "json": {"reason": "request"}}
 
     def erase() -> Any:
-        return client.post(f"/api/audit/{erased}/erase", **erasure)
+        key = {"Idempotency-Key": "synthetic-erasure"}
+        return client.post(f"/api/audit/{erased}/erase", json={"reason": "request"}, headers=key)
 
     first["erasure"], retries["erasure"] = erase(), erase
     assert first["erasure"].status_code == 200, first["erasure"].text

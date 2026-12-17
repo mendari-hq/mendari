@@ -589,11 +589,11 @@
       "function": "mendari.core.replay.document",
       "before": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 65):",
       "after": "if len(data) > wire.MAX_RECORD or text_too_deep(data, 66):",
-      "reason": "a record 66 deep is refused either way: `wire.bounds` with `member=False` refuses one deeper than 65 before it is read",
+      "reason": "a record 66 deep is refused either way: `wire.bounds` with `member=False` raises for one deeper than 65 (`Outside`, or a malformed text's own error), both a `ValueError`, before it is read",
       "rests_on": [
         "mendari.core.replay_wire.bounds"
       ],
-      "hash": "10daf64653f3"
+      "hash": "02d7cb5fcc20"
     },
     {
       "function": "mendari.core.replay.document",
@@ -603,7 +603,7 @@
       "rests_on": [
         "mendari.core.replay_wire.bounds"
       ],
-      "hash": "10daf64653f3"
+      "hash": "02d7cb5fcc20"
     },
     {
       "function": "mendari.core.replay.evaluate",
@@ -935,7 +935,7 @@
       "after": "if atom is None or (atom.end() < len(text) and text[atom.end()] not in \"XX,]}XX\"):",
       "reason": "the letter X after an atom is no separator, but where the mutant lets it pass, the scan goes on at it and refuses it as an atom of its own, with the same refusal",
       "rests_on": [],
-      "hash": "bd6d263c7b14"
+      "hash": "84595ded2dbf"
     },
     {
       "function": "mendari.core.request_key.canonical_body",
