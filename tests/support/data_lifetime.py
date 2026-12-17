@@ -294,10 +294,7 @@ def fields(reader: Reader) -> Catalog:
             if (
                 metadata.get("schema") != LAYOUTS[store]
                 or "layout" in metadata
-                or (
-                    store == "engine"
-                    and not _reviewed_queue(reader)
-                )
+                or (store == "engine" and not _reviewed_queue(reader))
             ):
                 raise ValueError(f"unreviewed layout in {table}")
     return found

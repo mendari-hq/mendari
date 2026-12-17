@@ -274,7 +274,6 @@ def _member_unpaired(record: Document) -> bool:
     )
 
 
-
 def transitions(version: str) -> list[Document]:
     """Every reviewed difference of this tree from the release."""
     return [

@@ -266,6 +266,7 @@ def test_the_600_demo_decisions_keep_600_members_and_the_same_answers(
     agent = load_agent(DEMO_AGENT_DIR)
     dataset = load_dataset(agent.path("data/test.jsonl"), name="test")
     assert len(dataset.records) == 600
+
     def frozen() -> Any:
         return clock.override(
             utc=lambda: datetime(2026, 12, 12, 8, 1, 2, tzinfo=UTC), monotonic=lambda: 0.0
