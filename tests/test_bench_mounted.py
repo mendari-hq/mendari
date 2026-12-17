@@ -7,6 +7,7 @@ import base64
 import copy
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -48,10 +49,15 @@ def clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(scope="module")
 def report(tmp_path_factory: pytest.TempPathFactory) -> bench.JSON:
     folder = tmp_path_factory.mktemp("mounted")
+    # The report checks Git before and after the run. The default system path
+    # can select a different Git (or a toolchain stub) from the one running CI.
+    git = shutil.which("git")
+    assert git is not None
+    path = os.pathsep.join((str(Path(git).resolve().parent), os.defpath))
     run = subprocess.run(
         [sys.executable, "scripts/bench_mounted.py", *ARGS],
         cwd=bench.ROOT,
-        env=measured({"TMPDIR": str(folder)}),
+        env=measured({"TMPDIR": str(folder), "PATH": path}),
         capture_output=True,
         text=True,
         timeout=None if under_coverage() else 300,
@@ -252,7 +258,9 @@ def test_private_image_matches_an_independent_standalone_writer(
         assert mounted["rows_sha256"] == bench.digest(bench.encoded(hashes))
 
 
-def test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned(clean: Path) -> None:
+def test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned(
+    clean: Path, request: pytest.FixtureRequest
+) -> None:
     from mendari import settings
     from mendari.core.phi import phi_policy
     from mendari.hub import yank
@@ -261,7 +269,8 @@ def test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned(clean: P
 
     sentinel = clean / "seed.db"
     sentinel.write_bytes(b"untouched")
-    with mounted.prepare(mounted.Recipe(200), "sqlite", limits=LIMITS) as trial:
+    layout = request.config.pluginmanager.get_plugin("layout-hook")
+    with mounted.prepare(mounted.Recipe(200), "sqlite", limits=LIMITS, layout=layout) as trial:
         with pytest.raises(RuntimeError, match="worker stopped"), trial.copy() as first:
             path = Path(first.target)
             assert path.is_file() and path.name != "seed.db" and first.queue.is_file()
@@ -386,7 +395,7 @@ def test_refuse_bad_copies_before_use_and_reclaim_each_failed_worker(
 
 
 def test_changing_just_the_registry_stream_stops_before_handoff(
-    clean: Path, monkeypatch: pytest.MonkeyPatch
+    clean: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     from tests.support import bench_mounted as mounted
 
@@ -404,7 +413,8 @@ def test_changing_just_the_registry_stream_stops_before_handoff(
         return result
 
     monkeypatch.setattr(Guard, "run", different_seed)
-    result = mounted.run(mounted.Recipe(200), "sqlite", limits=LIMITS)
+    layout = request.config.pluginmanager.get_plugin("layout-hook")
+    result = mounted.run(mounted.Recipe(200), "sqlite", limits=LIMITS, layout=layout)
     assert result["completed"] == ["seed"] and result["failed"] == ["rebuild"]
     assert result["reason"] == "non-reproducible-fixture" and "fixture" not in result
     first, second = fixtures

@@ -513,8 +513,8 @@ def validate_report(report: JSON) -> None:
         raise ValueError("missing mounted evidence") from error
 
 
-def run(recipe: Recipe, backend: str, *, limits: Limits) -> JSON:
-    trial = Prepared(recipe, backend, limits)
+def run(recipe: Recipe, backend: str, *, limits: Limits, layout: Hook | None = None) -> JSON:
+    trial = Prepared(recipe, backend, limits, layout)
     report = trial._report
     try:
         with trial._open(), trial.copy() as instance:

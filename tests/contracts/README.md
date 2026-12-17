@@ -210,11 +210,14 @@ column without a default must have that same engine test refused at the open, by
 layout error, with zero committed events. A skip, no result, another
 failure or a passing negative control fails the check.
 
-This evidence does not establish expanded-layout compatibility. The full
-predecessor suite, Postgres and in-memory coverage, migration and rollback
-proofs, mixed-version client
-tests, independent release signatures, policy replay and recovery drills remain
-separate work. Existing writer-pin, latest-release and E5 checks still apply.
+The two-test snapshot checks only that control. The
+[full released suite](../../notes/plans/e6-previous-suite.md#version-052)
+uses the tag's own hook. The independent check rebuilds all four summaries
+from collection, phase and worker reports. It checks file, memory and
+Postgres witnesses and lists child launches without direct reports.
+The [signed-image return](../../notes/plans/e6-previous-suite.md#signed-image-and-two-store-return)
+rehearses two-store restore at the same marks. A change of writer generation,
+policy replay and off-machine recovery each need separate evidence.
 
 ## The stored record and the chained events
 

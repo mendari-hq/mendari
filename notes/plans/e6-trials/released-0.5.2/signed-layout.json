@@ -1,0 +1,145 @@
+{
+  "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+  "cosign": "3.1.6",
+  "date_utc": "2026-12-16",
+  "format": "mendari.signed-layout-rehearsal/1",
+  "platform": "linux/arm64",
+  "publication": "https://github.com/mendari-hq/mendari/actions/runs/49776946310/attempts/1",
+  "runs": [
+    {
+      "contents_sha256": [
+        "c679dda5cf20ee5bbaa33363b2d269cf5747e6a9cd987e6285431b2c45d5b80f",
+        "bff16f38549a5d3475066647a9093f9a3fd71a016f0a638cd5a3136953e5123d",
+        "35db1da99695a76e98c7386952e4d8defe1585c53c7e826c935eed7f1ec191ea"
+      ],
+      "dumps_sha256": [
+        "b37b80cb8fd76acbd4e59c4c1302a3784608ca9d7033271f7f72c2ad6bb4c3e2",
+        "2d56d56d82ae94952348f04bfa83e9e7ebaef87742bc6cc1fe9196bd7d00cc4f"
+      ],
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        },
+        {
+          "audit_events": 9,
+          "hub_events": 3
+        }
+      ],
+      "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "layouts": [
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            1,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+      "transition": "published queue expansion and return",
+      "version": "0.5.2"
+    },
+    {
+      "contents_sha256": [
+        "b23b6d140234c96def1b5f1e9ee1addbdbfe7ce0d69b198df262f571d758552b",
+        "277ae3d4556460b982c5630a2b3231719a6253636d2764c1aa7e7f0cc455886a",
+        "5cd6d5a818423a4231aae25008c72fe7dcea70e24c4ce2508940f33af07ab1e5"
+      ],
+      "dumps_sha256": [
+        "11937f8fe5cf6978ba03e5e19e9b7677549749f53579b0a3d330293171b16a48",
+        "08735b0fe7ac397c039f51d33417738fa813da7cea479bf3fb295cc866049e46"
+      ],
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        },
+        {
+          "audit_events": 9,
+          "hub_events": 3
+        }
+      ],
+      "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "layouts": [
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            1,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+      "transition": "published queue expansion and return",
+      "version": "0.5.2"
+    }
+  ],
+  "tag": "v0.5.2"
+}

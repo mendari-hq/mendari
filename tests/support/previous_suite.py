@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -29,11 +31,80 @@ EXCLUDED = {"browser", "slow", "older"}
 # A full-suite interpreter can still be releasing its objects then. Bound this
 # phase separately from the test run and continue to require a clean OS exit.
 WORKER_EXIT_GRACE_S = 60
+# What a failed phase leaves for whoever reads the run's own report. It decides nothing.
+FAILURES = 100
+FAILURE_TEXT = 4_000
+# Between a name and its value: a colon or an equals sign, or a comma after a quoted name, as a
+# header list or a pair prints.
+_BETWEEN = r"(?:\\?[\"']\s*[:=,]|\s*[:=])\s*"
+_SECRET_WORD = "password|passwd|pwd|secret|token|api[_-]?key|authorization|credential"
+_REDACTIONS = (
+    (re.compile(r"-----BEGIN [^-]*-----.*?(?:-----END [^-]*-----|\Z)", re.S), "<key>"),
+    (re.compile(r"[A-Za-z][\w+.-]{0,30}://[^\s\"'<>]+"), "<url>"),
+    # An Authorization value can be a scheme and several parts: all of it, or the line's rest.
+    (
+        re.compile(
+            rf"(?i)\b((?:proxy-)?authorization){_BETWEEN}"
+            r"(?:b?([\"'])(?:\\.|(?!\2)[^\\\r\n])*\2|[^\r\n]*)"
+        ),
+        r"\1=<redacted>",
+    ),
+    (
+        re.compile(
+            rf"(?i)((?:{_SECRET_WORD})[\w-]{{0,40}}){_BETWEEN}"
+            r"(?:(?:bearer|basic)\s+)?(?:b?(\\?[\"']).*?\2|[^\s,;)}\]]+)"
+        ),
+        r"\1=<redacted>",
+    ),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[\w+/=.~-]+"), r"\1 <redacted>"),
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "<long value>"),
+    # A random value mixes cases and digits. A test's name or a path does not.
+    (
+        re.compile(r"(?<![\w+=-])(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[\w+=-]{20,}"),
+        "<long value>",
+    ),
+    (re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]"), ""),
+)
 
 
 def digest(value: Any) -> str:
     body = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(body.encode()).hexdigest()
+
+
+def redact(text: str) -> str:
+    """Without the test database's own password, or a URL, key, random value or named credential
+    in the forms above. A secret written another way, as in a sentence, can remain."""
+    for name in ("MENDARI_TEST_DATABASE_URL", "MENDARI_TEST_POOLER_URL"):
+        password = urlsplit(os.environ.get(name, "")).password
+        for word in {password, unquote(password)} if password else ():
+            text = text.replace(word, "<redacted>")
+    for pattern, kept in _REDACTIONS:
+        text = pattern.sub(kept, text)
+    return text
+
+
+def failure(report: Any) -> Document:
+    """The exception's type and the end of pytest's own text, where the error is. Read from the
+    finished report, so nothing is asked of the test, its fixtures or its worker."""
+    shown = report.longrepr
+    raised = getattr(getattr(shown, "reprcrash", None), "message", "")
+    qualified = re.match(r"([A-Za-z_][\w.]{0,199})(?=:|$)", raised)
+    entries = getattr(getattr(shown, "reprtraceback", None), "reprentries", None) or []
+    named = [
+        place.message
+        for entry in entries
+        if (place := getattr(entry, "reprfileloc", None))
+        and re.fullmatch(r"[A-Za-z_][\w.]{0,199}", place.message)
+    ]
+    kind = named[-1] if named else "unknown"
+    if qualified and (not named or qualified[1].rpartition(".")[2] == kind):
+        kind = qualified[1]
+    # Redact the whole text before cutting it, so no cut can hide half of what a rule looks for.
+    text = redact(str(shown))
+    if len(text) > FAILURE_TEXT:
+        text = "[...]" + text[5 - FAILURE_TEXT :]
+    return {"node": report.nodeid, "phase": report.when, "type": kind, "text": text}
 
 
 def check_imports(root: Path, modules: Mapping[str, Any]) -> None:
@@ -117,6 +188,8 @@ class Observer:
         self.channels: dict[str, Any] = {}
         self.channel_errors: list[str] = []
         self.warnings: list[list[str]] = []
+        self.failures: list[Document] = []
+        self.failures_omitted = 0
         self.local = "local"
         self.exitstatus: int | None = None
 
@@ -165,6 +238,10 @@ class Observer:
                 raise ValueError("missing skip reason")
             phase.append(digest(reason[2]))
         self.reports.setdefault(worker, {}).setdefault(report.nodeid, []).append(phase)
+        if report.failed and len(self.failures) < FAILURES:
+            self.failures.append({"worker": worker, **failure(report)})
+        elif report.failed:
+            self.failures_omitted += 1
 
     def pytest_warning_recorded(
         self, warning_message: warnings.WarningMessage, when: str, nodeid: str
@@ -249,6 +326,9 @@ class Observer:
                 name: process.wait(timeout=30) for name, process in self.processes.items()
             },
             "warnings": sorted(self.warnings),
+            # For a person reading this run alone. No comparison or summary uses them.
+            "failures": self.failures,
+            "failures_omitted": self.failures_omitted,
             "exitstatus": self.exitstatus,
         }
 
