@@ -480,8 +480,9 @@ reconcile. With a reader that lists `--cutover` in its help, run
 mendari system outstanding --db "$DATABASE_URL" --cutover
 ```
 
-Only 0.5.2 lacks `--cutover`: its report samples recent events, so with that reader omit the
-flag and check the complete audit history and runner records, even when the report is empty.
+0.5.2 is the only release with the command but without `--cutover`: its report samples recent
+events and omits fresh actions and unknown outcomes, so with that reader omit the flag and check
+the complete audit history and runner records, even when the report is empty.
 
 The command opens each store read-only and takes a separate snapshot for each. Nothing is
 created, migrated or marked. The report contains ids and counts, and omits keys, inputs
@@ -541,7 +542,7 @@ Follow the [incident runbook](incident-runbook.md#backup-and-restore).
   as its database), then a deployment of the older release on it; what was decided since is not
   on that branch. Instant Rollback works only within one mark and the same retry protocol (0.5.1 and
   later). A deployment of 0.5.0 or earlier must never serve this database again: delete or
-  protect it, and see [what is outstanding](#listing-what-is-outstanding).
+  protect it, and see [listing what is outstanding](#listing-what-is-outstanding).
 
 A restore preserves the stored identity of an unsigned registry even if the
 site originally let Mendari choose the name. The staged and active registry
