@@ -470,19 +470,35 @@ the other three stages after it. The index decision does not depend on it.
 **The run.** One run of the one command, all four stages, commit `2479c05b` (main after #522;
 the tool and its limits as #519 left them), from a clean worktree, 10:13 to 11:18 EST. Machine:
 Apple M2 Pro, 10 cores, 16 GiB, macOS 27.4 (arm64), Python 3.12.12, SQLite 3.50.4, the tool's
-own Postgres 16.16 container (the installs' pinned image), 119 GiB free at the start (the tool's
-peak scratch 6.7 GiB). Exit 1: 74 figures hold, 11 do not. No limit was moved and no stage was
-taken again: the report shows no busy stage (the `--repeats` condition), so the one run decides.
+own Postgres 16.16 container (the installs' pinned image). The evidence's own figures:
+`peak_scratch_bytes` 6,737,167,168 (6.27 GiB), `minimum_free_bytes` 125,490,208,768 (116.9 GiB).
+Exit 1: 74 figures hold, 11 do not. No limit was moved and no stage was taken again. "No busy
+stage" (the `--repeats` condition) was read by one criterion: the tool's `_quiet` gate, which
+holds each stage until the one- and five-minute loads are at most `LOAD_PER_CPU` times the cores,
+0.3 × 10 = 3.0 (`tests/support/engine_six_bench.py:126`, `refusals` and `_quiet` at 1016-1024 and
+1047, called at 1272 and 1277), let every stage start. The stage-end loads below include the run's
+own work, so they are not that criterion, and the reads stage was not sampled from 10:15 to 10:38.
 
 **The load.** The run waited until `--check-machine` said ready (4 minutes of waiting at 2.7 to
 3.3). At each stage's end, one and five minutes: start 2.3/2.9, capture 2.5/2.9, reads SQLite
 3.0/3.0, reads Postgres 5.8/5.4, indexes SQLite 1.7/2.7, indexes Postgres 2.7/3.0, rates 4.1/4.1;
 the tool's `_quiet` held each stage until the load its last one left had fallen. Sampled each
-minute from 10:39 (40 samples, one-minute load 1.9 to 7.6, mean 4.3): the busy processes were the
-run's own (its Python workers, Docker's virtual machine), except macOS's XProtect scanner at about
-one core from 10:44 to 10:57, during the automated rates runs, which are interleaved plain and
-indexed and all held. Nothing was sampled between 10:15 and 10:38 (reads), beyond the stage loads
-above. No pytest, build or other Docker work ran.
+minute from 10:39 (40 samples, one-minute load 1.9 to 7.6, mean 4.3; `load-samples.log`), besides
+the run's own processes (its Python workers, Docker's virtual machine and backend), every other
+process at a quarter of a core or more in a sample (each sample lists the five busiest):
+
+- macOS's XProtect scanners, 58.5% to 97.3%, in every sample from 10:44 to 10:57 but 10:45,
+  10:52 and 10:53, during the automated rates runs (interleaved plain and indexed);
+- ANECompilerService 87.8% (10:45), in an automated indexed run;
+- tccd 28.5% (10:50), in an automated plain run;
+- spotlightknowledged.updater 95.9% (10:58), in an automated plain run;
+- PerfPowerServices 87.3% (11:12:04), inside a waiting plain run (11:11:14 to 11:12:05);
+- T3 Code 56.6% (11:15:04), inside a waiting plain run (11:14:38 to 11:15:31).
+
+At the start (`processes-at-start.txt`): a Chrome renderer at 20.3%, WindowServer 15.7%,
+coreaudiod 7.4%, other Chrome helpers, corespeechd, and VTDecoderXPCService (video decoding).
+Nothing was sampled between 10:15 and 10:38 (reads), beyond the stage loads above. No pytest,
+build or other Docker work ran.
 
 **Raw outputs,** untracked, in the main checkout's
 `var/qualification/foundation-20261216/engine-6-batch0/`: `engine-6-evidence.json` (sha256
@@ -519,10 +535,8 @@ until capture is made cheaper and this stage passes at the new commit.
 Every read's bytes a record hold (2,304); `stats` fetches none. Every lock holds on both
 backends: the largest p50 rise is a start on Postgres, 1.128 to 1.302 ms (allowed 0.2), and the
 largest p95 rise a review on Postgres, 0.150 ms (allowed 1). Six reads are over: the page,
-summary and verify, on each backend. By section 5, where a figure passes its limit, the sessions
-that read it select only the columns they use; the summary and verify rises are of bytes those
-reads parse and hash, so narrowing may not reach them, and their limits stay open until a later
-batch measures again. No limit is moved.
+summary and verify, on each backend. They are recorded as over, with no other status; what
+follows from them is left to the owner. No limit is moved.
 
 **The two queue indexes,** 1M `/6`-shaped events, 89,430 waiting:
 
@@ -562,21 +576,21 @@ indexes held every waiting decision (the tool's `pgstattuple` count); after each
 both were empty. Pooled rows are not part of these limits. Separately, the plain tree was held to
 `tests/baselines/bench_chain.json` with `--check` on Mendari's Postgres 16.16 test server and its
 PgBouncer (three runs, 11:20 to 11:30 EST, load 1.4 to 3.6 at the start and end, no other work):
-**it holds**, every line direct and pooled; round trips for a decision fell from 19 to 13 against
+it holds, but what it holds is only the 1 and 5 ms lines, direct and pooled, and of those one
+caller at 1 ms is reported only (`bench-chain-check.log:119-130`). `--check` does not hold
+0 ms (above, under section 5's measures). Reported only, at 0 ms, one process, 8 callers, direct:
+180.2 decisions a second, against the baseline's 202.27, the figure from which the
+`capture.demo.p50_ms` limit is derived. Round trips for a decision fell from 19 to 13 against
 that baseline, which `--check` reports and which was not rewritten here.
 
-**The decision: keep both indexes.** The rule above lists four conditions, and each holds:
+**The indexes: not decided here.** The four keep conditions of batch 0's rule above hold:
 decisions a second within the benchmark's tolerance (automated and waiting), both builds under
 120 s on each backend (5.30 and 0.80 s), the longest ids insert on Postgres, and the 500-row page
-passes its limits (p95 50.6 and 69.6 ms, rises -1.7 and -285 ms, the same page). So `/6`
-revision 0 carries both, as section 1 says; no revision 1 is declared for them.
-
-**Over a limit, outside that rule:** the pending insert's lock hold on Postgres rose 1.43 ms at
-p50 and 1.75 ms at p95, against an allowed 0.2 and 1. The rule does not list it as a condition,
-so it does not change the decision as written; but section 1's row says "if batch 0 passes its
-limits", which, read whole, it does not. That reading, and whether this figure stops the indexes,
-is the owner's, with the figures, before batch 4. The rates that wait, which include this hold
-in every decision, did not fall.
+passes its limits (p95 50.6 and 69.6 ms, rises -1.7 and -285 ms, the same page). The pending
+insert's limit is over on Postgres: its lock hold rose 1.426 ms at p50 and 1.753 ms at p95,
+against an allowed 0.2 and 1. Section 1 keeps both indexes in `/6` revision 0 only "if batch 0
+passes its limits", and it does not pass this one. Keep or drop is the owner's, with these
+figures, before batch 4; no revision is declared for them here.
 
 **Not measured:** Postgres 18 (the tool runs only the installs' pinned Postgres 16 image,
 `tests/baselines/postgres.json`, and the limits name no other server; running it on 18 needs a
