@@ -271,7 +271,7 @@ def test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark(
         with pytest.raises(IdentityError, match="different key"):
             RegistryStore(db_target)
         monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", other)
-    with pytest.raises(IdentityError, match="incomplete"):
+    with pytest.raises(LayoutError, match="unrecognized peer mark"):
         RegistryStore(db_target)
     assert state(db_target) == before
     with released(next_release), RegistryStore(db_target) as registry:

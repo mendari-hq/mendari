@@ -18,6 +18,7 @@ from typing import Any
 
 from mendari import log_format as fmt
 from mendari import settings
+from mendari.core import layout as layout_catalogs
 from mendari.core.db import SCHEMA_ROW, Initial, Session
 from mendari.core.log import ENGINE, REGISTRY, Layout
 from mendari.core.log.heads import Trusted, verifier_key
@@ -190,12 +191,15 @@ def _peer(db: Session, peer: Layout, initial: Initial | None) -> _Peer | None:
                 (SCHEMA_ROW, _ORIGIN, _ROOT, EXPECTED, INTRODUCTION, ACCEPTANCE),
             )
         }
-    mark = meta.get(SCHEMA_ROW)
-    first = 5 if peer is ENGINE else 4
-    if mark in {f"mendari-{peer.kind}/{v}" for v in range(1, first)}:
-        return None
-    if mark != f"mendari-{peer.kind}/{first}":
+    # The log came with engine /5 and registry /4, and each mark since keeps it. A mark this
+    # release has no catalog of may keep it otherwise: refused.
+    family, _, version = str(meta.get(SCHEMA_ROW)).partition("/")
+    if family != f"mendari-{peer.kind}" or (db.kind, f"{family}/{version}", 0) not in (
+        layout_catalogs.manifests()
+    ):
         raise IdentityError(error)
+    if int(version) < (5 if peer is ENGINE else 4):
+        return None
     if initial is not None:
         if introductions is None:
             raise IdentityError(error)
