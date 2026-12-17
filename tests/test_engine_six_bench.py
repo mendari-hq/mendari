@@ -20,6 +20,7 @@ from mendari.core import replay, replay_wire
 from mendari.core.canonical import canonical
 from tests.conftest import POSTGRES_URL, ROOT, postgres_target
 from tests.support import engine_six_bench as bench
+from tests.support import stored_contracts, writer_pin
 from tests.support.queue_layout import AGENT, OWNER
 from tests.support.released import execute, postgres
 
@@ -29,6 +30,22 @@ TINY = bench.Sizes(
     reads=240, indexes=240, rounds=2, verify_rounds=1, locks=2, inserts=2, builds=2, capture=3,
     largest=1, chain_runs=1, chain_seconds=0.5, chain_delays=(0.0,),
 )  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def no_writer_wrote_the_other_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite holds every record its stores are given to what `mendari-engine/5` writes
+    (`writer_pin`, `stored_contracts`). A record of the other shape is this tool's, in a
+    database of the test's own: it alone is left out, here alone."""
+
+    def others(rows: list[tuple[str, str, dict[str, Any]]]) -> list[tuple[str, str, Any]]:
+        return [row for row in rows if '"record_format"' not in str(row[2].get("record"))]
+
+    pinned, observed = writer_pin.record_rows, stored_contracts.observe
+    monkeypatch.setattr(writer_pin, "record_rows", lambda rows: pinned(others(rows)))
+    monkeypatch.setattr(
+        stored_contracts, "observe", lambda rows, **kw: observed(others(rows), **kw)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -47,9 +64,11 @@ def pair(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[str, 
 
 
 def rows(target: str, sql: str) -> list[dict[str, Any]]:
-    with closing(AuditStore(target, phi=bench.PHI, read_only=True)) as store:
-        with store._db.snapshot() as db:
-            return db.all(sql)
+    with (
+        closing(AuditStore(target, phi=bench.PHI, read_only=True)) as store,
+        store._db.snapshot() as db,
+    ):
+        return db.all(sql)
 
 
 # -- the limits -----------------------------------------------------------------------------
@@ -191,7 +210,12 @@ def test_zero_distance_rates_allow_the_larger_of_five_percent_and_the_plain_runs
 
 
 def test_a_busy_full_or_changed_machine_is_refused() -> None:
-    ready = {"load": (1.0, 2.0, 9.0), "cpus": 10, "free": 61 * 1024**3, "dirty": False}
+    ready: dict[str, Any] = {
+        "load": (1.0, 2.0, 9.0),
+        "cpus": 10,
+        "free": 61 * 1024**3,
+        "dirty": False,
+    }
     assert bench.refusals(**ready) == []
     assert "load" in bench.refusals(**{**ready, "load": (3.1, 1.0, 1.0)})[0]
     assert "load" in bench.refusals(**{**ready, "load": (1.0, 3.1, 1.0)})[0]
@@ -219,9 +243,7 @@ def test_a_smoke_run_is_small_and_never_the_evidence(events: str) -> None:
     assert bench.REAL.reads == 100_000
 
 
-def test_a_smoke_report_judges_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_a_smoke_report_judges_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(bench, "_stages", lambda *_: iter([("capture", report()["capture"])]))
     made = bench.run(TINY, evidence=False, out=tmp_path / "r.json", borrowed=None)
     assert made["evidence"] is False and "judged" not in made
@@ -269,7 +291,9 @@ def test_both_shapes_are_the_same_decisions_and_verify(
         record = json.loads(new["record"])
         assert new["record"] == canonical(record)
         report = replay.document(new["record"].encode(), candidate=True)
-        assert (report.status, report.exit_code) == ("same", 0)
+        # An input refused before any policy ran has none to replay.
+        status = "no_policy" if record["outcome"] == "BLOCK" else "same"
+        assert (report.status, report.exit_code) == (status, 0)
         assert record.pop("record_format") == replay_wire.RECORD and record.pop("policy_replay")
         assert {**new, "record": canonical(record)} == old
         assert replay.document(old["record"].encode()).status == "legacy"
@@ -357,6 +381,8 @@ def test_the_benchmark_serves_an_indexed_database_only_when_asked(tmp_path: Path
 
     env = chain.server_settings()
     for indexed in (False, True):
-        with chain._setting("sqlite", "", "", 0.0, env, tmp_path, indexed=indexed) as setting:
-            with setting.store(setting.straight) as store:
-                assert store._db.layout_revision == int(indexed)
+        with (
+            chain._setting("sqlite", "", "", 0.0, env, tmp_path, indexed=indexed) as setting,
+            setting.store(setting.straight) as store,
+        ):
+            assert store._db.layout_revision == int(indexed)

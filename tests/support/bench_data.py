@@ -269,8 +269,9 @@ class _Targets:
 
 
 @contextmanager
-def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
-    """Own the server too. Never connect to a pre-existing name or a user-specified port."""
+def _postgres(guard: Guard | None = None, name: str | None = None) -> Iterator[_Targets]:
+    """Own the server too. Never connect to a pre-existing name or a user-specified port.
+    `name`: what `docker ps` shows; one already taken is refused by Docker."""
     pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
     password = secrets.token_hex(32)
     command = ["docker"]
@@ -298,6 +299,7 @@ def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
         "--detach",
         "--rm",
         "--pull=never",
+        *(["--name", name] if name else []),
         *(["--memory", f"{guard.limits.rss_mib}m"] if guard else []),
         "--env",
         "POSTGRES_PASSWORD",

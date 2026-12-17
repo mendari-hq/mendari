@@ -430,6 +430,11 @@
   "cohort": "exact-schema",
   "reason": "Adds the queue layout itself, to the catalog this release makes, and compares the pages read from each.",
   "nodes": [
+   "tests/test_engine_six_bench.py::test_a_page_that_changed_is_not_the_same_page",
+   "tests/test_engine_six_bench.py::test_the_benchmark_serves_an_indexed_database_only_when_asked",
+   "tests/test_engine_six_bench.py::test_the_indexes_are_built_compared_and_left_as_the_layout_the_engine_reads[postgres]",
+   "tests/test_engine_six_bench.py::test_the_indexes_are_built_compared_and_left_as_the_layout_the_engine_reads[sqlite]",
+   "tests/test_engine_six_bench.py::test_the_longest_ids_fit_both_indexes",
    "tests/test_queue_layout_postgres.py::test_an_agent_that_fit_the_published_queue_can_still_be_written",
    "tests/test_queue_layout_postgres.py::test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row[direct]",
    "tests/test_queue_layout_postgres.py::test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row[pooler]",

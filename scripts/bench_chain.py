@@ -678,9 +678,17 @@ class Setting:
 
 @contextmanager
 def _setting(
-    target: str, upstream: str, admin_url: str, delay_ms: float, env: dict[str, str], logs: Path
+    target: str,
+    upstream: str,
+    admin_url: str,
+    delay_ms: float,
+    env: dict[str, str],
+    logs: Path,
+    *,
+    indexed: bool = False,
 ) -> Iterator[Setting]:
-    """A database for one setting, dropped after, with a service key made in it."""
+    """A database for one setting, dropped after, with a service key made in it; with the two
+    queue indexes of the next layout when `indexed`."""
     from mendari.core.phi import PhiPolicy
 
     policy = PhiPolicy(
@@ -705,6 +713,10 @@ def _setting(
             made.key = store.create_api_key(
                 name="bench", role="service", org="default", created_by="bench_chain"
             )["key"]
+        if indexed:
+            from tests.support.queue_layout import prepare
+
+            prepare(straight)
         if made.counted:
             made.round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
         yield made
@@ -736,10 +748,12 @@ def _measure(
     env: dict[str, str],
     seconds: float,
     logs: Path,
+    *,
+    indexed: bool = False,
 ) -> list[dict[str, Any]]:
     """The rows of one target at one delay: one process with 1 and 8 callers, then two."""
     rows = []
-    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+    with _setting(target, upstream, admin_url, delay_ms, env, logs, indexed=indexed) as setting:
         wire = setting.wire
 
         def caller_of(port: int) -> Caller:
@@ -898,10 +912,12 @@ def _measure_keyed(
     seconds: float,
     logs: Path,
     replays: int,
+    *,
+    indexed: bool = False,
 ) -> None:
     """`rows` (`_measure`'s, of the same target and delay), each given its `keyed` figures: the
     same callers on a database of their own, a fresh key on every decision."""
-    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+    with _setting(target, upstream, admin_url, delay_ms, env, logs, indexed=indexed) as setting:
         for row in rows:
             processes = row["processes"]
             sent: list[tuple[str, str]] = []
@@ -998,9 +1014,9 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             for target, upstream in targets.items():
                 for delay_ms in args.delays if target != SQLITE else (0.0,):
                     where = (target, upstream, args.database_url, delay_ms, env, args.seconds, logs)
-                    measured = _measure(*where)
+                    measured = _measure(*where, indexed=args.queue_indexes)
                     if args.keyed:
-                        _measure_keyed(measured, *where, args.replays)
+                        _measure_keyed(measured, *where, args.replays, indexed=args.queue_indexes)
                     rows += measured
             runs.append(rows)
             load.append([round(began, 1), round(os.getloadavg()[0], 1)])
@@ -1012,6 +1028,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
         "runs": len(runs),
         "seconds": args.seconds,
         "log_batch_ms": args.log_batch_ms,  # None: no integrator ran
+        "queue_indexes": args.queue_indexes,
         "tolerance": TOLERANCE,
         "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
     }
@@ -1384,6 +1401,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--sqlite", action="store_true", help="a SQLite file as well, at 0 ms (its rates alone)"
+    )
+    parser.add_argument(
+        "--queue-indexes",
+        action="store_true",
+        help="every database with the two queue indexes of the next layout (reported only)",
     )
     parser.add_argument("--json", type=Path, help="write the measurement here")
     parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
