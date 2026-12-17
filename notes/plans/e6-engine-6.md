@@ -1,0 +1,528 @@
+# The first writer of `mendari-engine/6`
+
+Plan, 2026-12-16, read at `78c3653d`. It changes no source. The owner approved the new
+engine storage format, built, released and rehearsed on test data. Migrating the production
+database, keys, secrets, spending and any change to which decisions automate are not
+approved. "A40" is [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).
+Paths under `core/` are in `src/mendari/`. Two reviews checked a first version. The last
+section says what became of each finding.
+
+## Objective
+
+- Each decision release 0.6.0 makes keeps, in its own chained record, what is needed to
+  judge it again, or says by a closed code that it could not.
+- CI verifies a frozen corpus of records that the published 0.6.0 wheel makes again byte for
+  byte.
+- The `older-releases` job replays decisions the published 0.6.0 stored, with the next tree.
+- No outcome, public answer, route, event kind or round trip changes.
+
+**Requirement 7 cannot close when 0.6.0 ships.** Records from 0.5.2 lack the inputs, so
+every old row is `legacy` at the first upgrade. Batch 8 closes it after publication.
+
+The only supported predecessor is 0.5.2, which writes `mendari-engine/5` and
+`mendari-registry/4` and recognises the queue layout.
+
+## What exists
+
+| Piece | Evidence |
+|---|---|
+| Closed member format, strict reader, `/2` record envelope | `core/replay_wire.py:20-29`, `259-275`, `376-407`, `710-737` |
+| Capture of the final attempt | `core/replay_capture.py:381-432` |
+| Offline replay, and a scan that checks the chained digest | `core/replay.py:297-365`, `core/audit/_replay_scan.py:86-171`, `301-322` |
+| One commit statement, with the record's text and digest made before the lock | `core/audit/_decisions.py:199-259`, `385-410` |
+| `/5` revision 1 (two queue indexes), recognised by 0.5.2 | `core/layouts.json`, `tests/test_layout_releases.py` |
+
+Missing: the wire from capture to the store, the mark, and the proofs.
+
+## 1. What enters `/6`
+
+Rule: **the record change, plus only catalog objects 0.5.2 already recognises.** A40 wants
+the predecessor's own suite to pass on the expanded schema, and 0.5.2 compares the whole
+catalog exactly (`core/layout.py:99-112`). It refuses any added column, even a nullable one.
+
+| Candidate | Decision |
+|---|---|
+| Replay member | **In.** Requirement 7. A new document key needs a mark |
+| Two queue indexes | **In, both or neither**, in `/6` revision 0, if batch 0 passes its limits. 0.5.2 recognises this catalog, no shipped command installs the indexes, and having them in revision 0 makes both `/5` layouts converge. The organization index alone made one case far worse (`e7-trials/queue-recovery.md`), and the 500-row page was slower in one sample (242.99 ms against 164.57) |
+| Row rules of requirement 10 | **Out.** 0.5.2 refuses the catalog. Races, lock cost, poolers and migration are open |
+| Chain-head row | **Out.** One more write under the lock, and contention is open |
+| Organization columns, row-level security, wrapped keys | **Out.** 0.5.2 refuses the catalog, and keys are not approved |
+| Recovery tables, registry `/5` | **Out.** A40 gives them later marks |
+
+This is one raise for replay, not the last one. The registry stays at `/4`.
+
+## 2. The record
+
+Two new root keys in the canonical JSON of `decisions.record`:
+
+```json
+"policy_replay": {"format": "mendari.policy-replay/1", "...": "..."},
+"record_format": "mendari.decision-record/2"
+```
+
+- **Omission:** `format`, `branch: "unavailable"` and `code`: `no_basis` (a direct store
+  call) or `bounds` (the facts did not become a member). No third stored code.
+- **Chained and committed:** the keys go in before `_canonical(record)`
+  (`_decisions.py:217-229`). The existing `record_sha256` covers them and the existing
+  statement writes them. `answer_sha256` and every event payload stay as they are.
+- **Size:** the demo's 600 members per profile are 1,818 to 2,046 bytes. The limits are
+  1 MiB, depth 16 and 100,000 values (`replay_wire.py:23-26`).
+- **PHI modes:** the same member in `off`, `hash` and `encrypt`. It is not sealed.
+- **Erasure, purge and key retirement** leave it, as they leave the record.
+
+### The engine's version is provenance, not a gate
+
+`read` refuses a member whose `engine` is not in a fixed list (`replay_wire.py:29`,
+`728-734`). A probe at this commit confirmed both consequences. With `__version__` at 0.6.0,
+capture turns every decision into `bounds`. A valid member stamped 0.6.1 reads
+`unsupported`. So 0.6.0, reached again by a plain rollback from a later release at the same
+mark, could not read that release's records, which breaks A40's rule for a shared mark.
+
+Before the first writer:
+
+- remove `ENGINES`. Support is decided by `format`, `policy`, `arithmetic` and `spec` only;
+- keep `engine` as a version string of at most 32 ASCII characters, matched whole against a
+  pattern that takes every version `scripts/check_release.py` can tag;
+- the published schema takes the same pattern in place of its `enum`;
+- amend A40 and `docs/spec/replay.md:144-146`: a change of meaning raises `policy` or
+  `format`, never only the engine's version.
+
+### A record the reader cannot hold
+
+The reader limits the whole record to 32 MiB, depth 65 and 1,000,000 values. Capture checks
+only the member. A demo record whose input holds 1,000,001 zeros is 2,003,234 bytes, under
+the default 4 MiB body limit, and reads `invalid`, as a damaged record does. So does a
+direct `store.record` of a lone surrogate. (`decide` replaces one, `decision.py:1101`.)
+
+- **Scan:** where the bytes match the chained digest and the record is only outside these
+  limits, report `unavailable` with evidence `envelope`. Hash a record past 32 MiB in the
+  same bounded ranges, without keeping it, so that it too is told from a damaged one.
+  `invalid` then means a record that does not agree with itself, its digest or its row.
+- **Writer:** count these at write time, by cause. 1,000,001 values need about 2 MB of text,
+  so only a longer record needs the count, and an ordinary decision pays one length test.
+- The detached reader (`--record`) cannot check a digest, so it keeps `invalid`. Its page
+  says so.
+
+### What the member reveals
+
+It holds positions, closed codes, numbers, revisions and the agent's digest. It holds **no
+other identifier**: not the decision's, an upstream decision's, an approval's or an
+action's. It is not free of information:
+
+- **Exact scores.** The record rounds to six decimals (`decision.py:261`). The member keeps
+  all 64 bits of every confidence, score and probability. One number is already kept whole:
+  the row's `confidence` column takes the unrounded value (`_decisions.py:234-242`, and
+  `_verify.py:1006-1012` rounds it to compare).
+- **Hidden digits.** An agent's service chooses its confidence, and Mendari does not round
+  it (`providers/agent.py:789`). A careless or hostile service could place an identifier in
+  the low digits, which no erasure removes.
+- **Guessing.** Somebody who can run the same agent can compare a guessed input's scores
+  with the kept ones. Six decimals already allow some of this. Exact values for every label
+  make it stronger, and it outlasts the input and the hash key.
+
+`docs/spec/replay.md`, `docs/deploying-with-phi.md` (its paragraph "without the key, guesses
+match nothing" too) and A40 must say this. A test places an identifier past the sixth
+decimal and records that it stays, as a known limit. Do not round only the member: replay
+would then judge other numbers. Rounding before the policy could change decisions and is not
+approved. The member appears in no view or export.
+
+A40 allows an approval id in the member. The format has no field for one and the policy does
+not read it. Amend A40.
+
+On Python 3.14 the arithmetic profile is `native`, which the reader refuses. Decisions work
+and store `bounds`. Document and count it.
+
+## 3. Wiring
+
+1. `Decision._record` computes the bytes once for each made or rebuilt result, outside
+   `write()` (`decision.py:1509-1545`). A lost COMMIT's retry sends the same bytes, so
+   `_recorded_already` still knows its own record.
+2. No error in capture loses or changes a paid decision. The stored code stays `bounds`.
+   The counter and the log line carry one closed cause: `size`, `arithmetic_profile`,
+   `inconsistent`, `internal` or `envelope`. They never carry an exception's text. Today
+   every such error becomes `bounds` with nothing said (`replay_capture.py:427-431`), so a
+   defect would look like a limit.
+3. `mendari audit replay` and the health details give the share of decisions omitted. The
+   operator's page says to act on any `inconsistent` or `internal`.
+4. `_prepared` adds both keys. With no bytes it stores `no_basis`.
+5. `_base._record` drops both keys for every reader that shows a record. An exported record
+   therefore no longer hashes to its event's `record_sha256`. The export's page says so.
+
+Readers that do not go through `_base._record`:
+
+| Reader | Rule |
+|---|---|
+| `_verify._kept` (`_verify.py:961-981`), `_decisions._recorded_already`, `_fhir_replay.py:52`, `_improvement.py:182`, `_replay_scan.py` | Hash or read the original text, whole |
+| `core/_improvement.py:463-490` | **Keep the keys.** Its records go to the chain's check. `correction` picks fixed fields, so the exported case does not hold them |
+| `_replay.py:439` | Builds an HTTP answer. Drop the keys |
+| `_order.py:269` | Review, and give it one of the two rules |
+
+A test lists every place in `src` that reads `decisions.record`, `SELECT d.*` included, each
+as shown, integrity or scan. A new one fails it until it is classed.
+
+## 4. Migration from `/5`
+
+In one transaction: verify the exact `/5` catalog (revision 0 or 1), create whichever index
+is missing, replace the fence, delete any `layout` row, set the mark.
+
+- **Trap:** `_mark` leaves the `layout` row (`db.py:1516-1528`). A `/5` revision 1 store
+  would reach `/6` with `layout=1` and be refused at its next open. Delete the row inside
+  the existing DDL script, so the open keeps to its six statements.
+- **Trap:** the fast queue read depends on `layout_revision == 1` (`_decisions.py:676`).
+  Make it depend on the verified catalog holding both indexes.
+- **Old records** stay byte for byte, carry no tag and read `legacy`. They are never
+  rebuilt: a rounded score can cross a threshold. The log is not opened again.
+
+**A server start never migrates an existing store.** A40 forbids `MENDARI_MIGRATE=on` from
+starting an activation that needs a drain, and every raise of a mark fences older writers.
+An empty database is still made. An older one opens read-only as `not_migrated` until
+`mendari migrate` is run by name. `on` stays accepted and logged as having no effect.
+
+That setting is on today in places that must be told:
+
+- **Hosted production and previews** (`tasks/todo.md`, 2026-11-29). A preview's database is
+  a branch of production's, so a preview of `/6` opens read-only with `not_migrated`. That
+  is the expected state. Somebody who needs one to write runs `mendari migrate` by name on
+  that preview's own database. `settings.py:427-433`, `server/vercel.py` and
+  `deploy/vercel/README.md` change with this.
+- **`docker-compose.yml:74` and `117`.** An existing development volume needs the named step.
+
+**The fence.** A running 0.5.2 names writer 5, and each of its chained writes is refused and
+rolled back. Unchained writes are not fenced, so every old process must be stopped first. A
+cold 0.5.2 refuses the store.
+
+## 5. Cost
+
+| Measure | Limit |
+|---|---|
+| Round trips, statements under the lock | No change: `tests/test_round_trips.py`, the lock ratchet in `check` mode |
+| Commit | Still one statement |
+| Capture's processor time | p50 and p95 of `from_attempt` with the embedding and canonical text, for the demo agent, one with many labels, and one at the format's limits. Batch 0 writes the limits before the writer exists. The largest case must leave the record its time before the decision's deadline |
+| Decisions a second, database 0 ms away | Before and after on one quiet machine, runs interleaved, 8 and 28 callers. Allowed fall: the larger of 5% and the spread of the runs before |
+| Decisions a second, 1 and 5 ms away | `bench_chain.py --check` within its tolerances. Never re-baseline to pass |
+| Bytes sent by one record | A constant of its own, `REPLAY_MEMBER_BYTES`: 1 MiB and 1 KiB for the keys |
+| Reads | Bytes fetched and time for the 500-row queue page, statistics, workflow pages and `audit verify`, and the time the lock is held by a review, an action, an outcome and an erasure, with `/5` and `/6` records on both databases. Batch 0 writes the limits |
+
+- **`--check` does not hold 0 ms.** Those figures are "Reported, never held"
+  (`scripts/bench_chain.py`), as is one caller at 1 ms, and CI's baseline holds only 5 ms.
+  Processor time shows at 0 ms, the one-machine install's shape, hence the separate gates.
+  A reviewer's informal probe took about 0.3 ms a demo decision.
+- **The bytes' bound.** Leave `RECORD_BESIDE_INPUT_BYTES` and its test alone: raising it
+  would let held texts grow by 1 MiB unseen (`tests/test_lock_exemption_bounds.py:96`). Add
+  the new constant in `_record_bytes()` and keep it out of `_reseal_bytes()`, since a
+  re-sealed value holds no member. That test records by a direct call, which would store
+  `no_basis`, so extend it with a member of exactly 1 MiB, passed as `Decision._record`
+  passes one, beside the largest body and texts.
+- **The ratchet's baseline** allows 1% of 109,373 bytes, less than one member, so it must be
+  written again. Each site may rise by no more than the member in the test that set it.
+- **Records more than double.** The four stored samples of 0.5.2 are 776 to 1,331 bytes. A
+  typical row passes the size, about 2 KB, at which Postgres usually compresses values or
+  moves them out of the row. Sessions that hold the chain's lock fetch the whole row
+  (`_decisions.py:880-888`, used at `_review.py:86`, `235`, `364` and `_retention.py:137`,
+  and `_review.py:555-563`). Where a figure passes its limit, select only the columns that
+  session uses. Otherwise leave those reads alone.
+- **Storage:** about 1.9 GB a million decisions before compression, and as much again in
+  each uncompressed copy. Say so in the operator's page.
+
+## 6. Site upgrade, failures and the way back
+
+The two releases share a retry protocol, so `deploy/site/mendari-site` takes its branch for
+a due migration. That branch lacks guards the retry cutover has. **A change of mark gets the
+same guards at each of these places:**
+
+| Lines | Guard |
+|---|---|
+| 789-795 | On resume with a recorded backup, refuse a running writer or another client **before** any stop |
+| 947 | Do not stop writers again after that check, which would hide one |
+| 958-961 | Verify the stopped trail |
+| 988 | Check again, after the dump, that nothing is connected. `upgrade-backup` already checks before the dump (`deploy/site/jobs.sh:668-691`). What is open is the time from the dump to the migration |
+| 1010-1014 | Check marks and clients again after the image is recorded |
+
+**A stale backup.** The upgrade takes backup B, the migration fails, and the store is still
+`/5`. Somebody starts 0.5.2 with `docker compose up`, which does not read the pending
+record, and it records decisions. `--resume` today stops it, keeps B, says B was "made with
+writers stopped" and migrates. A later restore of B drops those decisions from the trail.
+They survive only in the database kept beside it. An idle check cannot see a writer that has
+already exited.
+
+So: **a resume that finds the old marks never reuses a backup.** After the guards above it
+takes a new stopped one and replaces the pending record. `upgrade.py` gains an action,
+`renew`, which first verifies the pending record against the old backup, keeps its `prior`
+and leaves the old dump in place. A cut during `renew` leaves the old record, and the next
+resume renews again. This also covers writes that are not chained, which comparing chain
+heads would miss. A same-mark retry cutover is unchanged. If the migration's reply was lost
+and the store is already `/6`, B stays: 0.5.2 can write no chained event after the commit.
+What remains open is a 0.5.2 started by hand between the check at 988 and that commit. Its
+decisions stay in the live trail, and only a restore of B would drop them.
+
+**A failure after the stop and before the intent has one outcome.** Today 958-961 ends with
+every service stopped, nothing pending and no instruction. Only a failed backup starts the
+old image again (967-976).
+
+| Cut at | State | Way on |
+|---|---|---|
+| Stop not confirmed (947-949) | `/5`, some services may run | Check each writer, then run the upgrade again |
+| Trail does not verify after the stop (958-961) | `/5`, stopped, nothing pending | Stay stopped. The message names the runbook and `start` |
+| The check itself fails, or the backup does (958-976) | `/5`, original marks confirmed | The old version starts again |
+| The check fails and the marks cannot be confirmed | `/5`, stopped | Nothing starts. Named in the message |
+| Backup made, intent not confirmed (980-983) | `/5`, stopped | Inspect, then `upgrade --resume` if pending |
+| A client connects after the dump (988) | `/5`, pending | Stop it, then `--resume`, which takes a new backup |
+| Migration fails or its reply is lost (995) | `/5` or `/6`, each whole | `--resume` reads both marks. At `/5` it takes a new backup |
+| Migrated, image not recorded (1004-1007) | `/6`, stopped | `--resume` |
+| Recorded, finish not confirmed (1010-1018) | `/6`, stopped | `--resume`, or `start` once confirmed |
+| New version does not start (1026-1030) | `/6` | Repair, then `start` |
+
+- **Way back:** plain `rollback` refuses before changing anything. `rollback --restore`
+  takes only that upgrade's own backup, drops later work and keeps the current database.
+- **A restore brings erased data back.** An input or a note erased after the backup is in
+  the restored database until the operator erases it again, and in the old dump until that
+  expires. The kept database holds whatever it held at the rollback until `forget`. The script's last message and the
+  runbook list these steps. `docs/operations/upgrades.md` must say it before the choice.
+- **No restore** where the registry has signed or its history is uncertain. Repair forward.
+- **Forward repair:** a second `/6` build replaces the first and all decisions survive.
+  Never lower the mark.
+
+## 7. Reading a scan after the upgrade
+
+A store with 0.5.2 rows exits 2 on every scan, since `legacy` is not replayed
+(`core/replay.py:50-56`). A damaged row exits 2 too, so the code says nothing there.
+
+- **An impossible legacy row.** 0.5.2 is fenced after the migration, so an untagged record
+  created after a tagged one is `invalid` with evidence `order`. This uses the chain's
+  order, never the unhashed `writer`. An organization's scan compares within its own rows.
+  The summary gives the first tagged row's place, and a resumed scan checks that row before
+  using it. Without it the scan says the order was not checked and exits 2.
+- **An option that accepts the legacy prefix** (`--accept-legacy`). `legacy` rows before the
+  first tagged one do not raise the exit code. It still exits 2 if no row was replayed, or
+  for any `invalid`, `unsupported` or `unavailable`. The default stays A40's.
+- The upgrade guide gives this command and says which counts must be zero.
+
+This goes in `_replay_scan.py` and the command, not in the gate modules.
+
+## 8. Batches
+
+Each is one pull request with failing tests committed first. Batches 0 to 3 keep mark `/5`.
+Batches 4 and 5 are reviewed separately and reach `main` together.
+
+`__version__` stays `0.5.2` until the release commit in batch 7. 0.5.2 writes no member, so a
+member that says 0.5.2 can only come from a development build. A `.dev` version would be
+refused by the site, which takes three numbers only (`mendari-site:266-268`).
+
+### Batch 0. Evidence and decisions, no product change
+- Take the result of 0.5.2's own suite, twice on its own stores and twice on the revision 1
+  template for each backend (`e6-previous-suite.md`). Do not touch containers named
+  `mendari-previous-trixie-*`.
+- Measure both indexes at 1M events **on rows that carry a realistic member**: build, size,
+  cost for each pending insert, the 500-row page, and the longest allowed organization,
+  agent and decision ids on Postgres.
+- Measure capture in memory, which already runs, and the reads of section 5 on `/5` and
+  `/6`-shaped rows. Write every limit down here.
+- **Keep the indexes only if** decisions a second stay within the benchmark's tolerance, both
+  build in under 120 s on each backend, the longest ids insert and the 500-row page passes
+  its limit. Otherwise drop both, declare `/6` revision 1 for them, and make the migration
+  keep the revision it found.
+- Amend A40: section 1's rule, the engine's version as provenance, no identifier but the
+  agent's digest, the `envelope` and `order` evidence, what exact scores reveal, and the
+  activation note of section 10.
+
+### Batch 1. Every reader accepts a `/2` record
+- **Tests first:** `tests/test_replay_surfaces.py`, with records built by hand. JSON, FHIR,
+  CDS, retry, export, statistics and the improvement dataset are identical with and without
+  the keys. Verification still catches a changed or removed member. The list of readers of
+  section 3. In `tests/test_replay_scan.py`: a future patch version reads `same`, each
+  envelope limit and one past it, `order`, the accepted prefix, a resumed scan.
+- **Files:** `core/audit/_base.py`, `_replay.py`, `_order.py`, `_replay_scan.py`,
+  `core/_improvement.py` (test only, unless it fails), `core/replay_wire.py`, `cli.py`,
+  `docs/spec/policy-replay.schema.json`, `docs/spec/replay.md`, `tests/test_gate_constants.py`.
+- **Proof:** both databases. No contract snapshot changes but the member's schema.
+
+### Batch 2. Migration rules
+- **Tests first,** with a fictional later mark: both layouts converge, the `layout` row
+  goes, a failure at each statement leaves the old store whole, a server start migrates
+  nothing.
+- **Change** `tests/test_migrate.py:746` and `781`, `tests/test_layout_bridge.py:240`,
+  `tests/test_vercel.py:22-33` and `tests/test_deploy.py:418`, which rely on a start that
+  migrates. The layout bridge test keeps its assertion that neither store changes.
+- **Keep** `tests/test_migrate.py:655`. Its four threads open the stores with
+  `migrate=True`, as the named step does, and prove that it migrates once. Rename it.
+- **Files:** `core/db.py`, `core/audit/_decisions.py` (the fast read's condition),
+  `settings.py`, `server/app.py`, `server/vercel.py`, `cli.py` (its help), `errors.py`,
+  `docker-compose.yml`, `deploy/vercel/README.md`, `docs/operations/upgrades.md`,
+  `docs/deploying-with-phi.md`, ADR-0028.
+- **Proof:** full suite on SQLite and Postgres 16, the hosted list on 18.
+
+### Batch 3. Tests follow the current mark
+- Replace a fixed `/5` with `ENGINE_SCHEMA` where a test means "current". Keep `/5` where it
+  means history.
+- **Proof:** green at `/5`. Then a trial raise on a throwaway branch lists what still fails,
+  which completes batch 5.
+
+### Batch 4. The writer and the mark
+One change: splitting it would give one mark two meanings.
+- **Tests first**
+  - The **stored** member equals the final attempt after a moved hold, a moved approval, a
+    lost COMMIT and the rebuild limit. A fault planted in capture still records the
+    decision, with its cause counted. Each cause has a case.
+  - `__version__` matches the member's pattern. The 600 demo decisions give 600 members, no
+    omission and unchanged outcomes. A store written by `decide` scans `same` or
+    `no_policy`, with `invalid` and `unavailable` both zero.
+  - `tests/test_replay_privacy.py`, **blocking, through the real writer.** `Decision.decide`
+    into a real store in `off`, `hash` and `encrypt`. Canaries in the input, evidence,
+    outputs, arguments, undeclared action names, hold and origin reasons, governance
+    reference, provider errors, limitations and site codes. Each branch: policy, refused,
+    unreadable, rebuilt, unavailable. Read the raw `policy_replay` bytes from the database,
+    and again after erasure, purge and key retirement. No canary and no decision, upstream,
+    approval or action id is in them, nor in a log line or metric when capture fails. The
+    hidden-digits case of section 2 is recorded there.
+  - The largest record of section 5 is within its bound, with nothing in `BYTES_OVER`.
+  - `tests/test_replay_inputs.py`: the list of inputs not yet persisted becomes empty.
+  - `tests/test_engine_six.py`: `/1` to `/5`, at both `/5` layouts, reach one exact catalog.
+    Every old row, event, hash and leaf is unchanged. `/6` less its fence equals `/5`
+    revision 1, object for object.
+- **Files:** `core/decision.py`, `core/replay_capture.py`, `core/audit/_decisions.py`,
+  `_schema.py`, `core/db.py`, `core/layouts.json` with its digest in `core/layout.py`,
+  telemetry, the health details, `CHANGELOG.md`.
+- **Pins:** new `tests/pins/mendari-engine-6.json` (`/5` untouched), a stored schema for
+  record `/2` beside `/1`, lock bytes.
+- **Proof:** Postgres 16, 18 and the pooler, round trips unchanged, every gate of section 5.
+
+### Batch 5. Tests written for equal marks
+
+| Today | Becomes |
+|---|---|
+| `test_older_releases.py` | Its 4 fence cases run and 2 sharing cases skip, with no edit |
+| `test_older_registry.py`, `test_older_releases_rule.py` | Unchanged |
+| `test_older_digest.py` | 0.5.2 writes, the store migrates, this tree reads. The reverse open is refused |
+| `test_retry_predecessor.py` | Keys begun under 0.5.2 are answered here after migration. A paused 0.5.2 is fenced and releases nothing |
+| `test_layout_releases.py` | The release's store is due for `/6`. Its own `migrate` refuses the newer mark |
+| `scripts/check_layout_suite.py`, hook and cohorts, CI `layout-run` | `/6` has only revision 0. Revision 1 stays as a `/5` template to migrate from |
+| `test_site_upgrade.py`, `test_site_cutover.py` | 5.0 to 6.0 and 5.4 to 6.4, with stand-in images |
+
+- **The stale backup is the first failing test here,** in `tests/test_site_cutover.py`, in
+  section 6's exact order: once with the writer still running, once with it exited. Then
+  each row of that section's table, and a client that connects after the dump. The fix to
+  `deploy/site/mendari-site` and `upgrade.py` is in this batch, not batch 7.
+- `tests/contracts/releases/0.5.2/*` stays frozen.
+- **Proof:** `pytest -m older -rs` on Postgres 16 and 18, direct and pooled, every skip
+  explained.
+
+### Batch 6. The corpus, still a candidate
+- **Tests first:** `tests/test_replay_corpus.py` refuses an edited, missing or extra file, a
+  change to a set in the previous tag, and any same-profile policy change.
+- **Files:** `scripts/replay_corpus.py`, `tests/vectors/replay/candidate/`, CI job
+  `policy-replay`. Records come from a built wheel writing through the real store in `hash`
+  mode, for both profiles and seeds 0 and 2, with both omission codes. The set stays in
+  `candidate/`, unfrozen. `0.5.2/` stays as the legacy set.
+- CI refuses **every** policy difference. Build A40's changelog-entry parser with the first
+  policy revision that needs it.
+- **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
+
+### Batch 7. Site rehearsal, gates and release
+- **Rehearse** 0.5.2 by digest to the local image in `tests/test_upgrade_rehearsal.py`: each
+  row of section 6, the stale backup, plain rollback refused with nothing changed, restore,
+  restore refused on a signed registry, forward repair. Its "Nothing needed migrating" case
+  and two-way switch are replaced.
+- **Rehearse erasure:** upgrade, decide, erase an input and a note that predate the backup,
+  restore. The command the script prints, run with the newer image, names both erasures.
+  Repeat them, and the trail verifies. Then `forget` the kept database and check when the
+  old dump expires.
+- **Files:** the operator's guides and runbook, `docs/spec/log.md`,
+  `docs/deploying-with-phi.md`, `deploy/kubernetes/migrate.yaml`, `CLAUDE.md`.
+- **Mutation:** a fresh run. `replay_wire.py` loses its list and gains a pattern, held by
+  `tests/test_gate_constants.py`. Put no policy logic in the wiring, which mutmut does not
+  measure. **Coverage:** floors only rise.
+- **Release commit:** the version becomes 0.6.0, and the corpus is made again from that
+  commit's wheel and moved to `tests/vectors/replay/0.6.0/`, frozen. Nothing else changes.
+- **Publish** 0.6.0, then rehearse both signed images by digest. No production deployment.
+
+### Batch 8. Close requirement 7
+- Make the corpus again from the **published** wheel, by digest, and require the same bytes
+  as the frozen set. If they differ, requirement 7 stays open.
+- Move the predecessor pin to 0.6.0. Marks are equal again and the sharing cases return.
+- **Test first:** `tests/test_older_replay.py` (`-m older`), on SQLite and Postgres:
+  - the published wheel decides the demo and fixture cases and this tree scans them with
+    `--candidate`: every decision scanned, none `unavailable` or `invalid`, no policy
+    change, exit 0;
+  - this tree writes, under a later version, and the published 0.6.0 scans those records and
+    reports none `unsupported`.
+- **Control:** a policy altered in the test names exactly the affected decisions and exits 1.
+- Then update row 7, and row 8's migration and restore item.
+
+## 9. Left out
+
+- **Scanning a store before it migrates.** At this upgrade every row is `legacy`. Add it
+  with the next raise of the mark.
+- **Every guard of the retry cutover.** Only section 6's are needed. The durable intent
+  before the first stop is not: a cut there leaves `/5` with the old image.
+- **Recording the chain's head in the upgrade record.** A new backup does more.
+
+## 10. A40's gates today
+
+| Gate | State |
+|---|---|
+| Layout recognition, the census before DDL, the predecessor's fixture hook | Met, in 0.5.2 |
+| Activation controller | Its code shipped in 0.5.2 with no deployment adapter |
+| Predecessor's suite on the expanded catalog | Not complete. Batch 0 |
+| Offline evaluator, capture, scan | Met, in memory only |
+| Member stored | Batch 4 |
+| Corpus of an emitting release | Batch 6 makes it, 7 freezes it, 8 checks it |
+| Stored decisions compared across releases | Batch 8 |
+| Upgrade, cuts and repair across a mark | Batches 5 and 7 |
+| Hosted activation | Not approved. The owner's |
+
+A40 asks for a durable stop, a verified backup, a dry run and an explicit step before the
+first `/6` writer. On one machine `mendari-site upgrade` supplies these once section 6 is
+built. The A40 note says so, and says hosted activation stays blocked.
+
+## 11. Risks
+
+- **A merge reaches production.** Project notes record that merges deployed the hosted
+  engine, and `vercel.json` turns deployments off only for Dependabot's branches. After
+  batch 2 a merge of `/6` could not migrate production but would leave it read-only.
+  **Batches 4 and 5 do not merge until the owner has held production at a named commit that
+  writes `/5`.** A version does not name it: `main` says 0.5.2 past the tag.
+- **Decisions silently stored without a member.** Held by the pattern's test, the counter by
+  cause, the share shown to operators and batch 8.
+- **Records or indexes slow writes and reads.** Section 5's gates, set before the writer.
+- **The member carries something it should not.** Batch 1 for readers, batch 4's blocking
+  test for the writer.
+
+## Done when
+
+Every new decision has a member or a counted omission. 0.5.2 is fenced. Outcomes, answers
+and round trips are unchanged. The published wheel makes the frozen corpus again. Each cut
+has been rehearsed with published images. The next tree has replayed decisions the published
+0.6.0 stored, and 0.6.0 has read the next tree's.
+
+## Review findings and what became of each
+
+Each was checked against the code at `78c3653d`. "Probe" is a short read-only run of capture
+and the reader in memory.
+
+### Order, failure and recovery
+
+| # | Finding | Checked | Disposition |
+|---|---|---|---|
+| 1 | High. A resumed upgrade can keep a stale backup | True by reading the script: `mendari-site:790-795`, `947`, `956`, `988` and `1010-1014` are guarded for a retry cutover only | **Accepted,** with another remedy for the writer that exited. A new backup replaces comparing chain heads, which would miss writes that are not chained. Section 6, batches 5 and 7 |
+| 2 | High. A fixed list of engine versions breaks a shared mark | True. Probe: 0.6.1 reads `unsupported`, and a bumped writer stores `bounds` | **Accepted.** The list goes. Section 2, batches 1 and 8 |
+| 3 | Medium. The frozen corpus would not come from the release | True. Nothing compared it with the published wheel | **Accepted,** except the `.dev` version. The site's check takes three numbers only (`mendari-site:266-268`), so no such build could be rehearsed. `0.5.2` already tells a development member from a released one. Batches 6 to 8 |
+| 4 | Medium. An intact record past the reader's limits reads `invalid` | True. Probe: 1,000,001 zeros, 2,003,234 bytes. The same for a lone surrogate by a direct store call | **Accepted.** Evidence `envelope`, counted at write time. Section 2 |
+| 5 | Medium. The scan exits 2 for good after the upgrade | True: `core/replay.py:50-56` | **Accepted.** Section 7. The default exit stays, as A40 sets it |
+| 6 | Medium. A failed trail check leaves the site down with nothing pending | True: `mendari-site:958-961` has no restart | **Accepted.** Section 6's table |
+| 7 | Medium. The idle check already runs before the dump | True: `jobs.sh:668-691` | **Accepted.** The text is corrected and the unknown is gone |
+| 8 | Low. A third reader bypasses the shared one | True: `_improvement.py:463`. It must keep the keys | **Accepted,** with a lasting list as a test. Section 3 |
+| 9 | Low. Batch 2's list of tests is wrong | True: `test_migrate.py:655` starts no server, and the layout bridge, settings and Vercel cases were missing | **Accepted.** Batch 2, and previews in section 4 |
+
+### Privacy and cost
+
+| # | Finding | Checked | Disposition |
+|---|---|---|---|
+| 10 | High. The benchmark cannot catch capture's processor time | True: 0 ms is reported, never held | **Accepted.** Section 5 |
+| 11 | High. Reads of a larger record are not measured | True: `SELECT d.*` in locked sessions and the queue. The effect of Postgres's storage threshold is inferred, not measured | **Accepted** as measurements and limits. Narrower reads only where a limit is passed, to keep the change small |
+| 12 | High. The byte bound would go untested and weaken a check | True: `test_lock_exemption_bounds.py:88-96` | **Accepted.** A constant of its own. Section 5 |
+| 13 | High. The privacy test runs before anything writes a member | True | **Accepted.** Split between batches 1 and 4 |
+| 14 | Medium. Exact scores can carry hidden digits and confirm a guess | True, with one correction: the row's `confidence` column already keeps that number unrounded, so the channel is wider, not new | **Accepted** as a documented limit and a question to the owner. Section 2 |
+| 15 | Medium. `_improvement.py` again | As 8 | **Accepted** |
+| 16 | Medium. A defect is counted as a limit | True: `replay_capture.py:427-431` | **Accepted.** Closed causes in telemetry. `engine_revision` is not one, since 2 removes it. Section 3 |
+| 17 | Medium. A restore returns erased data | True. The script's last message and the runbook already say what to repeat | **Accepted.** Said before the choice, and rehearsed. Section 6, batch 7 |
+| 18 | Low. The member holds no "opaque ids" | True: only the agent's digest | **Accepted.** Wording, and an assertion in batch 4 |
