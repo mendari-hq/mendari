@@ -52,9 +52,16 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import AuditStore
-from mendari.core import clock, failpoints
+from mendari.core import clock, failpoints, upload_lease
 from mendari.core import db as db_module
-from mendari.core.agent_store import MAX_PENDING_UPLOADS, AgentStore, OrgPins, StoreError
+from mendari.core.agent_store import (
+    MAX_PARTS,
+    MAX_PENDING_UPLOADS,
+    STALE_BATCH,
+    AgentStore,
+    OrgPins,
+    StoreError,
+)
 from mendari.core.phi import key_id
 from mendari.errors import StoreBusy
 from mendari.evals import store_jobs
@@ -394,6 +401,90 @@ def test_a_part_that_dies_between_its_write_and_its_commit_leaves_the_part_as_it
             row = db.one("SELECT data FROM store_upload_parts WHERE upload_id = ?", (upload,))
         assert row is not None and bytes(row["data"]) == b"old!"
         assert agents.add_part(ORG, upload, 0, b"new!")["received"] == 4
+
+
+def test_an_interrupted_upload_sweep_retries_the_whole_batch(db_target: str) -> None:
+    """The bytes and parent disappear in the same transaction, independently of the chain."""
+    with AuditStore(db_target) as store:
+        agents = AgentStore(store)
+        upload = agents.begin_upload(ORG, by="user:a", size=6, sha256="b" * 64)["upload"]
+        agents.add_part(ORG, upload, 0, b"one")
+        agents.add_part(ORG, upload, 1, b"two")
+        with store._db.session(exclusive=False, counter=True) as db:
+            db.all("UPDATE store_uploads SET created_at = '2000-01-01T00:00:00+00:00'")
+
+        def before_commit(name: str, context: Any) -> None:
+            raise failpoints.Crash(name)
+
+        with (
+            failpoints.install({"db.commit.before": before_commit}),
+            pytest.raises(failpoints.Crash),
+        ):
+            agents.purge_uploads()
+        with store._db.snapshot() as db:
+            assert db.all("SELECT id FROM store_uploads") == [{"id": upload}]
+            assert db.all("SELECT data FROM store_upload_parts ORDER BY n") == [
+                {"data": b"one"},
+                {"data": b"two"},
+            ]
+        with sessions_opened(store) as sessions:
+            assert agents.purge_uploads() == 1
+        assert sessions == {"exclusive": 0, "unchained": 1}
+        with store._db.snapshot() as db:
+            assert not db.all("SELECT id FROM store_uploads")
+            assert not db.all("SELECT n FROM store_upload_parts")
+        assert store.verify()["ok"]
+
+
+def test_a_full_sweep_fits_every_part_and_continues_in_another_transaction(db_target: str) -> None:
+    """Exercise both databases' statement limits with a full page and one more parent."""
+    uploads = [upload_lease.new_id() for _ in range(STALE_BATCH + 1)]
+    digest = hashlib.sha256(b"x" * MAX_PARTS).hexdigest()
+    expired = "2000-01-01T00:00:00+00:00"
+    parents = db_module.Insert(
+        "store_uploads",
+        ("id", "org", "created_by", "size", "sha256", "created_at"),
+        tuple(
+            (uid, f"org-{i}", "user:a", MAX_PARTS, digest, expired) for i, uid in enumerate(uploads)
+        ),
+    )
+    parts = db_module.Insert(
+        "store_upload_parts",
+        ("upload_id", "n", "data"),
+        tuple((uid, n, b"x") for uid in uploads for n in range(MAX_PARTS)),
+    )
+    with AuditStore(db_target) as store:
+        with store._db.unchained() as db:
+            db.commit_with([parents, parts], "")
+        with sessions_opened(store) as sessions:
+            assert AgentStore(store).purge_uploads() == len(uploads)
+        assert sessions == {"exclusive": 0, "unchained": 2}
+        with store._db.snapshot() as db:
+            assert not db.all("SELECT id FROM store_uploads")
+            assert not db.all("SELECT n FROM store_upload_parts")
+        assert store.verify()["ok"]
+
+
+def test_an_upload_sweep_skips_the_locked_parent_and_reclaims_it_later(db_target: str) -> None:
+    if not postgres(db_target):
+        pytest.skip("Postgres row locks")
+    with AuditStore(db_target) as store:
+        agents = AgentStore(store)
+        left, right = [
+            agents.begin_upload(ORG, by="user:a", size=3, sha256="c" * 64)["upload"]
+            for _ in range(2)
+        ]
+        agents.add_part(ORG, left, 0, b"one")
+        agents.add_part(ORG, right, 0, b"two")
+        with store._db.session(exclusive=False, counter=True) as db:
+            db.all("UPDATE store_uploads SET created_at = '2000-01-01T00:00:00+00:00'")
+        with psycopg.connect(db_target) as owner:
+            owner.execute("SELECT id FROM store_uploads WHERE id = %s FOR UPDATE", (left,))
+            assert agents.purge_uploads() == 1
+            assert owner.execute("SELECT id FROM store_uploads").fetchall() == [(left,)]
+            assert owner.execute("SELECT upload_id FROM store_upload_parts").fetchall() == [(left,)]
+        assert agents.purge_uploads() == 1
+        assert agents.purge_uploads() == 0
 
 
 def test_two_keys_keeping_a_new_days_statement_at_once_both_sign_it(db_target: str) -> None:

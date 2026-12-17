@@ -963,6 +963,31 @@ def test_a_retention_whose_store_files_failed_says_which_part_failed(tmp_path: P
 
 
 @posix
+@pytest.mark.parametrize("files", ["0", '"failed"'])
+@pytest.mark.parametrize(
+    ("part", "said"),
+    [
+        ("store_uploads", "temporary upload cleanup failed"),
+        ("expired_access", "expired sign-in and token cleanup failed"),
+    ],
+)
+def test_the_daily_jobs_name_a_cleanup_failure(
+    tmp_path: Path, files: str, part: str, said: str
+) -> None:
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "_api_internal_retention").write_text(
+        f'{{"inputs":1,"notes":0,"{part}":"failed","store_files":{files}}}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and jobs.status() == "failed"
+    assert said in ran.stderr
+    assert ran.stderr.count("cleanup failed") == 1
+    assert ("unnamed files were not deleted" in ran.stderr) is (files != "0")
+    assert "kept inputs and notes past their retention were deleted" in ran.stdout
+    assert jobs.asked() == EVERY_JOB
+
+
+@posix
 def test_the_daily_jobs_wait_for_an_engine_before_liveness_on_its_health(tmp_path: Path) -> None:
     """A rollback runs an engine before 0.2.2 under these jobs: it has no /api/health/live (it
     answers 404), and the jobs ask /api/health, as they did."""

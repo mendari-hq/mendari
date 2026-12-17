@@ -151,42 +151,41 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**38 named observations reach 112 distinct fields in 35 tables.** The
-remaining 480 fields have inventory rules and no direct lifetime observation
+**39 named observations reach 116 distinct fields in 35 tables.** The
+remaining 476 fields have inventory rules and no direct lifetime observation
 here. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
 field. Repeated reads, multiple markers, negative controls and different
 storage modes do not multiply the operation count.
 
-| Disposition | Original observations | Current observations | Original links | Current links | Original distinct fields | Current distinct fields |
+| Disposition | 0.5.2 observations | Current observations | 0.5.2 links | Current links | 0.5.2 distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 6 | 13 | 16 | 35 | 12 | 27 |
-| Retained | 6 | 24 | 12 | 118 | 11 | 96 |
+| Covered | 13 | 16 | 35 | 53 | 27 | 31 |
+| Retained | 24 | 22 | 118 | 112 | 96 | 90 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 13 | 38 | 29 | 154 | 21 | 112 |
+| Total, fields counted once | 38 | 39 | 154 | 166 | 112 | 116 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 16 fields have covered observations alone, 85 have
-retained observations alone, ten have both and `decisions.record` has all
-three. The ten are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
-`memberships.pending_email`, the token's digest, client, scope and expiry in
-`oauth_tokens`, and `data` and `kind` in `smart_sessions`. No status applies to every use
+In the current union 26 fields have covered observations alone, 85 have
+retained observations alone, four have both and `decisions.record` has all
+three. The four are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`
+and `memberships.pending_email`. No status applies to every use
 of a field. The count excludes incidental reads and values first created
 by cleanup, such as the registry deletion reason.
 
-| Field check | Catalog | Original reach | Current reach | No direct witness |
+| Field check | Catalog | 0.5.2 reach | Current reach | No direct witness |
 | --- | ---: | ---: | ---: | ---: |
-| Inspect content | 91 | 14 | 39 | 52 |
-| Restrict identity | 126 | 2 | 22 | 104 |
-| Check scalars | 292 | 3 | 43 | 249 |
-| Check numbers | 83 | 2 | 8 | 75 |
+| Inspect content | 91 | 39 | 39 | 52 |
+| Restrict identity | 126 | 22 | 24 | 102 |
+| Check scalars | 292 | 43 | 44 | 248 |
+| Check numbers | 83 | 8 | 9 | 74 |
 
-Original reach was 14 engine-only fields, four registry-only and three
-shared across 15 tables. Current reach is 99 engine-only, ten registry-only
-and the same three shared fields. The first 26 observation definitions
-and the path and writer pins are unchanged.
+Version 0.5.2 reached 99 engine-only fields, ten registry-only and three
+shared. The current checks reach 103 engine-only fields with the same
+registry and shared counts. The new upload observation adds three fields,
+the idle session check adds expiry and three earlier observations changed.
 
 ### Original observations
 
@@ -234,6 +233,7 @@ reopening the store. Inspections run through a separate read-only connection.
 
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
+| expired_upload | covered | Scheduled and command retention removed the expired parent, its organization, creator, timestamp, size and digest, and the indexed part bytes without a new upload. A sibling stayed readable and an active lease deferred removal until release. |
 | rejected_upload | covered | A schema refusal was recorded before cleanup. Its two indexed parts, parent id, size and digest were still present then. Explicit finish or the next upload's opening sweep removed those rows. A sibling stayed readable. The committed refusal still named the upload. |
 | uploaded_cases | retained | The parts arrived in reverse order and split a UTF-8 character. After finish, both dataset readers recovered the two cases, including a base64 attachment in the attributes and a Unicode line separator. The clear check report named both duplicate-input cases, the dataset and digest in both off and encrypt. The internal consumption principal retained the upload id. |
 | subgroup | retained | The encrypted two-case upload declared a value for the fixture's channel subgroup. After the evaluated version was withdrawn and its files purged, the first 64 characters remained in the report and ledger together with the misclassified case hash. The suffix, original case id and message appeared only in the dataset. The job still linked the version digest, dataset, header and report. |
@@ -270,9 +270,9 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | removed_membership | retained | Removal ended access. The bound row kept the person's id. The pending one kept the address it was made for, with nobody ever having signed in. |
 | api_keys | retained | A revoked and an expired key kept their label, digest and scope, and each label is in an event for good. The secret was on no row. |
 | access_tokens | covered | Revoking a client deleted its tokens. The next issuance deleted the expired ones, equality included. |
-| expired_token | retained | With no later issuance an expired token was refused and its row stayed, 30 days on and through a scheduled purge. |
+| expired_token | covered | With no later issuance the sweep retention runs removed the expired token at equality and after 30 days. A later token remained usable after reopening. |
 | sessions | covered | Logout, a one-time take and ending every session deleted the five kinds that hold data. The two kinds of used claim kept a digest alone, outlived every logout and went at the first sweep at or after expiry. |
-| idle_sessions | retained | With no later sign-in or claim, all seven kinds stayed 400 days past expiry. Readers were refused, and the cookie still opened the sealed bodies. |
+| idle_sessions | covered | All seven kinds survived a sweep one second before expiry and disappeared at equality or after 400 days without another sign-in or claim. A current user and claim survived reopening. |
 | alerts | retained | A delivered and a failed alert kept the whole body sent, 400 days on. Success cleared the last failure's code. The recipient's answer and the address were never stored. |
 | rotation_settings | retained | Two rotations left a setting for each retired key, named by its id, and the current target. The text's first seal was on no row. |
 
@@ -374,8 +374,8 @@ included) passed against PostgreSQL 16 and SQLite in 190 seconds. Without a Post
 
 Select `-k 'retained or unsupported'` on the first pytest command to reproduce
 only the named survivor and refusal trials. Reopens use the same process.
-To recount both manifests with the same interpreter and environment, run
-the following from a checkout with the local integration commit.
+To recount the latest published manifest and this checkout with the same
+interpreter and environment, run the following with the release tag present.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" "${PYTHON:-.venv/bin/python}" - <<'PY'
@@ -383,10 +383,13 @@ from collections import Counter
 from subprocess import check_output
 from tests.support import data_lifetime as lifetime
 
-base = lifetime.parse(check_output(["git", "show", "fd1c3ea2:tests/contracts/data_lifetime.json"]))
+base = lifetime.parse(check_output(["git", "show", "v0.5.2:tests/contracts/data_lifetime.json"]))
 current = lifetime.read()
-assert all(current["observations"][k] == v for k, v in base["observations"].items())
-for snapshot, data in (("fd1c3ea2", base), ("current", current)):
+assert set(current["observations"]) - set(base["observations"]) == {"expired_upload"}
+assert {k for k, v in base["observations"].items() if current["observations"][k] != v} == {
+    "open_assignment", "expired_token", "idle_sessions", "sqlite_pages"
+}
+for snapshot, data in (("v0.5.2", base), ("current", current)):
     rules = lifetime.checked(data)
     seen = {k: r for k, r in rules.items() if r.evidence}
     print(snapshot, len(rules), "fields,", len(seen), "observed,", len(rules) - len(seen), "open")
@@ -410,9 +413,12 @@ or establish complete lineage. The proposal witness covers acceptance before
 source erasure. The action witness exercises a caller's proposal. Neither
 establishes behavior for every producer, event variant or historical body.
 The upload trials call the library's real lease, admission, refusal and
-cleanup methods. These trials exclude upload retries over HTTP, 24-hour
-expiry, interrupted leases, independent source-to-grade links and partial
-evaluation slices. A separate two-connection grading test checks the event
+cleanup methods. The expiry test backdates real uploads against the database clock.
+It checks both scheduled and manual cleanup. A [retry test](../../tests/test_outstanding.py)
+replays a completed dataset request after both parent and parts have gone.
+[Separate transaction tests](../../tests/test_unchained_sites.py) check rollback before
+commit and skipping a locked parent. Independent source-to-grade links and partial
+evaluation slices still need coverage. A separate two-connection grading test checks the event
 order during purge. A [route test](../../tests/test_written_routes.py)
 checks a retry of an already committed grade and refuses a new grade. The local registry used a
 synthetic publisher key, with its regression worker disabled.
@@ -424,6 +430,8 @@ and cross-process behavior are unverified. A restore is witnessed only as
 bringing an erased item back: nothing replays the erasure. Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
-evidence. The fields retained above are findings for a retention decision. No
-cleanup was added. No pooler, scale, release or deployment claim follows.
+evidence. The fields retained above still need a retention decision. A logical upload
+sweep establishes nothing about earlier backups or physical media. Beyond one
+[pooled run](../../tests/test_data_lifetime_identity.py) of the upload and expired
+access sweeps, no pooler claim follows, and no scale, release or deployment claim does.
 Rows 10, 11 and 14 of the engineering standard remain open.

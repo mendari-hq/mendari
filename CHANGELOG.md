@@ -13,6 +13,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.
   It exits 3 when work remains and 1 when the scan fails.
 
+- **Upload cleanup.** Scheduled retention and `mendari phi purge` now reclaim
+  expired and consumed multipart uploads on quiet sites. Active transfers
+  and the original retry receipts keep their existing lifetimes.
+
+- **Idle sites.** The same retention run now removes expired sign-in,
+  launch and one-time claim rows and expired machine tokens, even when
+  nobody signs in or requests another token. Each keeps its own expiry.
+  A failed cleanup is named and never hides the completed purge.
+
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already
   opened the draft can no longer submit a new grade. Previously submitted
