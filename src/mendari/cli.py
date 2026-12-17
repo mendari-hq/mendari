@@ -4183,6 +4183,11 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
         raise MendariError(f"--days is a number of days, 0 to {MAX_RETENTION_DAYS}")
     if days == 0 and not args.yes:
         raise MendariError("--days 0 deletes every kept input and erases every note: add --yes")
+    if args.compact and args.db.startswith(("postgres://", "postgresql://")):
+        raise MendariError(
+            "--compact is for a SQLite file: Postgres frees its own pages (its VACUUM is the "
+            "database operator's)"
+        )
     _servers_database(args.db, used=False, tables=_EVERY_RELEASE)  # mistyped: refused
     with AuditStore(args.db, phi=phi_policy()) as store:
         summary = store.purge(days, source="command")
@@ -4210,11 +4215,30 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
                 print(f"{expired} expired sign-in or token row(s) removed")
         except Exception as error:
             failed["expired sign-in and token cleanup failed"] = error
+        # SQLite: the log's frames still hold what was just erased until it is folded into the
+        # file and truncated, which waits for readers (the lock's bound), whatever else failed,
+        # as the scheduled purge does. Postgres: None.
+        truncated: bool | None = None
+        try:
+            truncated = store.compact() if args.compact else store.truncate_wal(wait=True)
+        except Exception as error:
+            what = "the compaction" if args.compact else "the write-ahead log's truncation"
+            failed[f"{what} failed"] = error
+        if args.compact and truncated:
+            print("file compacted (VACUUM): no free page keeps an erased value")
+        if truncated:
+            print("write-ahead log truncated: no frame keeps an erased value")
         if failed:
             raise MendariError(
                 f"retention completed, but {' and '.join(failed)}. "
                 "Retry the purge with the same retention period"
             ) from next(iter(failed.values()))
+        if truncated is False:
+            raise MendariError(
+                "retention completed, but the write-ahead log could not be truncated: a reader "
+                "or a writer held it past the lock's bound. Run the purge again when it is free "
+                "(or close the store's other connections)"
+            )
     return 0
 
 
@@ -4258,9 +4282,8 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
     if not SYSTEM_ID.fullmatch(args.by):
         raise MendariError("--by is an identifier, such as an email address")
     _servers_database(args.db, used=True, tables=_EVERY_RELEASE)  # mistyped: refused
-    erased = AuditStore(args.db, phi=phi_policy()).erase_input(
-        args.decision, erased_by=args.by, reason=args.reason
-    )
+    store = AuditStore(args.db, phi=phi_policy())
+    erased = store.erase_input(args.decision, erased_by=args.by, reason=args.reason, truncate=False)
     kept = ["its input"] if erased["input"] else []
     kept += [f"{len(erased['notes'])} note(s)"] if erased["notes"] else []
     print(
@@ -4272,7 +4295,21 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
             "its chained record or events still hold input, evidence or note text: only "
             "retiring the database removes them (docs/deploying-with-phi.md)"
         )
+    _say_truncated(store)
     return 0
+
+
+def _say_truncated(store: Any) -> None:
+    """After an erasure from the command line: its one attempt to truncate a SQLite store's log,
+    without waiting, as every erasure's (a waiting checkpoint would hold off a live server's
+    writers), said when a reader or a writer kept it. Postgres: nothing."""
+    truncated = store.truncate_wal(wait=False)
+    if truncated is False:
+        print(
+            "the write-ahead log could not be truncated yet (a reader or a writer held it): "
+            "the next `mendari phi purge`, or the store's last close, folds it in",
+            file=sys.stderr,
+        )
 
 
 def cmd_notes_erase(args: argparse.Namespace) -> int:
@@ -4280,13 +4317,13 @@ def cmd_notes_erase(args: argparse.Namespace) -> int:
     from mendari.core.phi import phi_policy
 
     _servers_database(args.db, used=True, tables=_EVERY_RELEASE)  # mistyped: refused
-    erased = AuditStore(args.db, phi=phi_policy()).erase_note(
-        args.id, erased_by=args.by, reason=args.reason
-    )
+    store = AuditStore(args.db, phi=phi_policy())
+    erased = store.erase_note(args.id, erased_by=args.by, reason=args.reason, truncate=False)
     print(
         f"note {erased['note_id']} of decision {erased['decision_id']} erased; "
         "backups, the database's history and earlier exports still hold it"
     )
+    _say_truncated(store)
     return 0
 
 
@@ -6220,6 +6257,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     purge.add_argument("--yes", action="store_true", help="confirm --days 0")
+    purge.add_argument(
+        "--compact",
+        action="store_true",
+        help=(
+            "SQLite only, once: rebuild the file (VACUUM) so that no free page written before "
+            "writers required secure_delete keeps an erased value"
+        ),
+    )
     purge.set_defaults(handler=cmd_phi_purge)
     rotate = phi_cmd.add_parser(
         "rotate", help="re-seal kept inputs and notes under the current PHI key (key rotation)"

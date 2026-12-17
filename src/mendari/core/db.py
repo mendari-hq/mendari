@@ -146,7 +146,7 @@ from xml.etree import ElementTree
 
 from mendari.core import clock, failpoints, ids, layout
 from mendari.core.layout_catalog import POSTGRES_CATALOG, SQLITE_CATALOG, census
-from mendari.core.telemetry import count_bytes_over, db_session, lock_held
+from mendari.core.telemetry import count_bytes_over, count_wal_truncation, db_session, lock_held
 from mendari.errors import (
     ChainHeadUnreadable,
     ChainWriteDiverged,
@@ -3040,6 +3040,28 @@ class Backend(ABC):
         answering without closing). The caller bounds its own wait as well
         (`server/readiness.py`)."""
 
+    def truncate_wal(self, *, wait: bool) -> bool | None:
+        """Fold a SQLite file's write-ahead log into the file and cut it to nothing (`PRAGMA
+        wal_checkpoint(TRUNCATE)`), so that the frames that brought in what an erasure removed
+        are gone from the disk: True when it did, False when a reader's snapshot or a writer
+        kept it from completing, None where there is no such log of the engine's (Postgres,
+        which keeps and recycles its own as the installation sets it; the in-memory database;
+        a store opened read-only or under a refusal). `wait`: False after an erasure, which
+        never waits for another connection (a busy timeout of 0 for that attempt) and never
+        fails (an error is logged by its type and counted as incomplete); True for a purge,
+        which waits for them as long as the lock's bound and raises what it meets. A waiting
+        checkpoint holds SQLite's write lock while it waits, so every other writer waits with
+        it, up to that bound. Counted (`mendari.store.wal_truncations`), never with what was
+        erased."""
+        return None
+
+    def compact(self) -> bool:
+        """Rebuild a SQLite file (`VACUUM`), so that no free page keeps what a writer that did
+        not clear it (one from before `secure_delete` was required) left in it, then truncate
+        the log (`truncate_wal`, waiting): whether that completed. Postgres frees its own pages
+        (its own `VACUUM`, the database operator's): refused there."""
+        raise MendariError("compacting is for a SQLite file: Postgres frees its own pages")
+
     @abstractmethod
     def close(self) -> None:
         """Release what the backend holds open: the in-memory database, the Postgres pools."""
@@ -3698,6 +3720,44 @@ class SqliteBackend(Backend):
             return [dict(row) for row in connection.execute(sql).fetchall()]
         finally:
             connection.close()
+
+    def truncate_wal(self, *, wait: bool) -> bool | None:
+        if self._memory is not None or self.read_only or self.refusal is not None:
+            return None
+        if wait:
+            truncated = self._checkpoint(wait=True)
+        else:
+            # The request path's attempt runs after its erasure committed: an error here (a
+            # disk that fails) must not turn that answer into a 500, so it is incomplete.
+            try:
+                truncated = self._checkpoint(wait=False)
+            except Exception as error:
+                _logger.warning(
+                    "mendari.store.wal_truncations: the write-ahead log was not truncated after "
+                    "an erasure (%s); the next purge or the store's last close folds it in",
+                    type(error).__name__,
+                )
+                truncated = False
+        count_wal_truncation(truncated)
+        return truncated
+
+    def _checkpoint(self, *, wait: bool) -> bool:
+        """One `PRAGMA wal_checkpoint(TRUNCATE)`: whether it completed."""
+        with self._connect() as (connection, timed):
+            if not wait:
+                # This attempt alone: the next session to take the connection sets its own.
+                _sqlite(connection, "PRAGMA busy_timeout = 0", timed)
+            # A checkpoint kept from completing (a reader's snapshot, another writer, a busy
+            # wait that ran out) is SQLite's row `(1, ...)`, never its error.
+            row = _sqlite(connection, "PRAGMA wal_checkpoint(TRUNCATE)", timed).fetchone()
+        return bool(row[0] == 0)
+
+    def compact(self) -> bool:
+        if self._memory is not None or self.read_only or self.refusal is not None:
+            raise MendariError("only a SQLite file this process writes to is compacted")
+        with self._connect() as (connection, timed):
+            _sqlite(connection, "VACUUM", timed)
+        return self.truncate_wal(wait=True) is True
 
     def close(self) -> None:
         if self._memory is not None:

@@ -277,8 +277,11 @@ def add_scheduled_routes(
         withdrawn version's. The separate upload sweep uses its own 24-hour lifetime, the idle job
         sweep fails an evaluation job still running 30 days after it was made (`idle_jobs`), and
         the sweep of sign-in rows and machine tokens uses each row's own expiry
-        (`expired_access`). All four run after the kept-input purge commits and its summary is
-        chained. A failed one is named in the response and the run is recorded as partial, as it is
+        (`expired_access`). On SQLite it then truncates the store's write-ahead log, waiting for
+        its readers (`wal`: `truncated`, or `incomplete`, which makes the run partial); on
+        Postgres the log is the installation's, and `wal` is absent.
+        All of these run after the kept-input purge commits and its summary is chained. A
+        failed one is named in the response and the run is recorded as partial, as it is
         before they start, for a call its host ends during them. Only with
         `Authorization: Bearer $CRON_SECRET`; without CRON_SECRET set it
         is not found."""
@@ -336,6 +339,17 @@ def add_scheduled_routes(
                 "retention.expired_access", outcome="error", reason=type(error).__name__
             )
             failed.append("expired_access")
+        # A SQLite store's log still holds what the purge erased until it is folded into the
+        # file and truncated, waiting for its readers (the lock's bound). Postgres: nothing.
+        try:
+            truncated = store.truncate_wal(wait=True)
+        except Exception as error:
+            truncated = False
+            security_log.event("retention.wal", outcome="error", reason=type(error).__name__)
+        if truncated is not None:
+            summary["wal"] = "truncated" if truncated else "incomplete"
+            if not truncated:
+                failed.append("wal")
         if failed:
             scheduled_run(store, "retention", ok=True, outcome="partial", detail=":".join(failed))
         else:

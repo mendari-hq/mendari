@@ -8,16 +8,25 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision
-from tests.conftest import POSTGRES_URL, encrypted_store, message
+from mendari.cli import main
+from mendari.core import telemetry
+from mendari.core.written import WrittenStore
+from mendari.errors import MendariError
+from mendari.server.app import create_app
+from tests.conftest import POSTGRES_URL, encrypt_mode, encrypted_store, message
 from tests.support.data_lifetime_scan import inspect_store
+from tests.support.otel_capture import Capture
+from tests.support.timing import time_bound
 from tests.test_held_texts import MODES, of
 from tests.test_restore import a_new_database
 
@@ -25,6 +34,8 @@ from tests.test_restore import a_new_database
 HEAD, TAIL = "synthetic-première-61", "synthetic-dernière-62"
 NOTE = f"{HEAD} {'synthetic filler ' * 40}{TAIL}"
 INPUT = "synthetic-entrée-63"
+# What an erasure's attempt to truncate the log is counted as (`core/telemetry.py`).
+WAL, OUTCOME = "mendari.store.wal_truncations", "mendari.wal.outcome"
 
 
 def _escaped(text: str) -> bytes:
@@ -105,33 +116,346 @@ def test_retained_sqlite_pages(
         assert erased["input"] == encrypted and len(erased["notes"]) == 1
         marks = {"head": HEAD, "tail": TAIL}
         assert not inspect_store(path, store.phi, marks)  # no row has it
-        # Until a checkpoint the main file is as it was. What the new pages already carry of
-        # the erased values is what they will leave in it.
-        assert held() == {"main": everything, "wal": set()}
+        # The erasure truncated the log at once (no reader held it): its new pages, which
+        # carry nothing of the erased values, are in the main file already.
+        assert held() == {"main": set(), "wal": set()}
         _checkpoint(path)
         assert held() == {"main": set(), "wal": set()}
         assert store.verify(notes=True)["ok"]
     assert held() == {"main": set(), "wal": set()}
 
 
-@pytest.mark.parametrize("mode", ["off", "encrypt"])
-def test_an_erasure_before_any_checkpoint_leaves_the_log_whole(
-    tmp_path: Path, triage_agent: Agent, mode: str
-) -> None:
-    """Whatever the build: the log is appended to, so the frame that brought the note in is
-    there until a checkpoint, and the last connection to close makes one."""
-    path = tmp_path / "frames.sqlite"
-    with AuditStore(path, phi=MODES[mode]) as store, _kept_open(path):
-        case = Decision(triage_agent, store=store)(message(INPUT))
+def _cells(store: AuditStore, sql: str) -> dict[str, bytes]:
+    """The stored cells a query names, as bytes: what a file holds of them, sealed or not."""
+    with store._db.snapshot() as db:
+        return {
+            f"cell{i}": str(next(iter(row.values()))).encode() for i, row in enumerate(db.all(sql))
+        }
+
+
+def _wal_size(path: Path) -> int:
+    wal = Path(f"{path}-wal")
+    return wal.stat().st_size if wal.exists() else 0
+
+
+def _erase(store: AuditStore, path: Path, how: str, triage_agent: Agent) -> dict[str, bytes]:
+    """Write a text and erase it as `how` does on the request path. A note (`input`, `note`) is
+    still in the log's frames when it is erased; a round's texts are folded into the main file
+    first, so that the close's own frames follow them. Returns the needles the erased text left
+    (its stored cells), each shown held before the erasure. `path`: the store's file."""
+    if how == "round":
+        from tests.test_data_lifetime_grading import _assign
+        from tests.test_improvement_sources import ORG_A
+
+        round_id = _assign(store)[0]
+        cells = _cells(store, "SELECT body FROM written_items")
         _checkpoint(path)
-        store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+        assert cells and _held(path, cells)["main"] == set(cells)  # the control
+        # Written again in the log by the close's own pages, then truncated with them.
+        assert WrittenStore(store).close(round_id, by="operator", org=ORG_A)["erased"] == 1
+        return cells
+    case = Decision(triage_agent, store=store)(message(INPUT))
+    store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+    cells = _cells(store, "SELECT sealed FROM notes")
+    assert cells and _held(path, cells)["wal"] == set(cells)  # the control
+    if how == "note":
         with store._db.snapshot() as db:
-            (note,) = db.all("SELECT sealed FROM notes")
-        cell = {"cell": note["sealed"].encode()}
+            (note,) = db.all("SELECT id FROM notes")
+        store.erase_note(note["id"], erased_by="operator", reason="request")
+    else:
         store.erase_input(case.id, erased_by="operator", reason="request")
-        assert _held(path, cell) == {"main": set(), "wal": {"cell"}}
-    assert not Path(f"{path}-wal").exists()
-    assert _held(path, cell) == {"main": set(), "wal": set()}
+    return cells
+
+
+@pytest.mark.parametrize("how", ["input", "note", "round"])
+@pytest.mark.parametrize("mode", ["off", "encrypt"])
+def test_an_erasure_truncates_the_log(
+    tmp_path: Path, triage_agent: Agent, mode: str, how: str
+) -> None:
+    """The log is appended to, so the frame that brought a text in outlives its erasure until
+    a checkpoint: each erasure on the request path tries a truncating one at once, and with
+    no reader in the way the text is in neither file when the erasure answers."""
+    path = tmp_path / "frames.sqlite"
+    heard = Capture()
+    with (
+        AuditStore(path, phi=MODES[mode]) as store,
+        _kept_open(path),
+        telemetry.override(meter_provider=heard.meter_provider),
+    ):
+        cells = _erase(store, path, how, triage_agent)
+        assert _held(path, cells) == {"main": set(), "wal": set()}
+        assert _wal_size(path) == 0
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) >= 1
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 0
+    assert _held(path, cells) == {"main": set(), "wal": set()}
+
+
+def test_a_reader_s_snapshot_never_stalls_an_erasure(
+    tmp_path: Path,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A reader holding a snapshot keeps the log's frames from being folded and truncated. The
+    erasure does not wait for it (no busy wait at all), says the truncation was incomplete,
+    and answers as it always does; the purge waits for it, says so when it still could not, and
+    truncates the log once the reader is gone."""
+    path = tmp_path / "held.sqlite"
+    heard = Capture()
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    with (
+        AuditStore(path) as store,
+        telemetry.override(meter_provider=heard.meter_provider),
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+    ):
+        case = Decision(triage_agent, store=store)(message(INPUT))
+        store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+        cells = _cells(store, "SELECT sealed FROM notes")
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM notes").fetchone()  # its snapshot holds the log
+        started = time.perf_counter()
+        erased = store.erase_input(case.id, erased_by="operator", reason="request")
+        assert time.perf_counter() - started < time_bound(2.0)
+        assert set(erased) == {
+            "decision_id",
+            "input",
+            "notes",
+            "reason",
+            "erased_by",
+            "erased_at",
+            "still_in_chain",
+        }
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) == 0
+        assert _held(path, cells)["wal"] == set(cells)
+        # The purge waits for the reader (the lock's bound), and says it could not truncate.
+        monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.2")
+        capsys.readouterr()
+        assert main(["phi", "purge", "--days", "30", "--db", str(path)]) == 1
+        refused = capsys.readouterr()
+        assert "write-ahead log" in refused.err and "could not be truncated" in refused.err
+        assert _held(path, cells)["wal"] == set(cells)
+        reader.execute("ROLLBACK")
+        assert main(["phi", "purge", "--days", "30", "--db", str(path)]) == 0
+        assert "write-ahead log truncated" in capsys.readouterr().out
+        assert _held(path, cells) == {"main": set(), "wal": set()}
+        assert _wal_size(path) == 0
+        assert store.verify(notes=True)["ok"]
+
+
+def test_the_scheduled_purge_truncates_a_sqlite_log(
+    tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retention route, where a SQLite server is asked for it, waits for a truncating
+    checkpoint as the command does and says whether it completed; one that did not makes the
+    run partial."""
+    from tests.test_hosted_data import CRON, sign_in_env
+
+    path = tmp_path / "route.sqlite"
+    encrypt_mode(monkeypatch)
+    sign_in_env(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.2")
+    with encrypted_store(path) as store:
+        Decision(triage_agent, store=store)(message(INPUT))
+    with (
+        TestClient(create_app(db_path=str(path)), base_url="https://mendari.test") as client,
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+    ):
+        asked = {"authorization": f"Bearer {CRON}"}
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM decisions").fetchone()
+        held = client.get("/api/internal/retention", headers=asked)
+        assert held.status_code == 200, held.text
+        assert held.json()["wal"] == "incomplete"
+        with encrypted_store(path) as recorded:
+            run = recorded.runs()["retention"]
+        assert (run["outcome"], run["detail"]) == ("partial", "wal")
+        reader.execute("ROLLBACK")
+        done = client.get("/api/internal/retention", headers=asked)
+        assert done.status_code == 200, done.text
+        # Truncated before the run's own record, which is all the log holds after it.
+        assert done.json()["wal"] == "truncated"
+
+
+def test_a_postgres_store_has_no_log_of_its_own_to_truncate(db_target: str) -> None:
+    """Postgres keeps its write-ahead log itself, recycled as the installation sets it: the
+    engine truncates nothing there, and says so by answering None; nor does it compact."""
+    postgres = db_target.startswith("postgresql://")
+    with AuditStore(db_target) as store:
+        truncated = store.truncate_wal(wait=False)
+        assert truncated is (None if postgres else True)
+        assert store.truncate_wal(wait=True) is truncated
+        if postgres:
+            with pytest.raises(MendariError, match="Postgres frees its own pages"):
+                store.compact()
+        else:
+            assert store.compact() is True
+
+
+def test_a_store_with_no_file_of_its_own_to_write_has_no_log_to_truncate(tmp_path: Path) -> None:
+    """The in-memory database, and a file opened read-only: nothing to fold, nothing to
+    compact."""
+    with AuditStore(":memory:") as memory:
+        assert memory.truncate_wal(wait=False) is None
+        with pytest.raises(MendariError, match="only a SQLite file"):
+            memory.compact()
+    path = tmp_path / "read.sqlite"
+    with AuditStore(path):
+        pass
+    with AuditStore(path, read_only=True) as read:
+        assert read.truncate_wal(wait=True) is None
+        with pytest.raises(MendariError, match="only a SQLite file"):
+            read.compact()
+
+
+@pytest.mark.parametrize("what", ["phi", "notes"])
+def test_an_erasure_on_the_command_line_says_when_the_log_is_held(
+    tmp_path: Path,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    what: str,
+) -> None:
+    """The command's erasure tries the truncation once without waiting for anyone, as every
+    erasure does (a waiting checkpoint would hold off a live server's writers), and says when a
+    reader kept it; the erasure itself is done either way, and the attempt is counted once."""
+    path = tmp_path / "command.sqlite"
+    heard = Capture()
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    with AuditStore(path) as store:
+        case = Decision(triage_agent, store=store)(message(INPUT))
+        store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+        cells = _cells(store, "SELECT sealed FROM notes")
+        with store._db.snapshot() as db:
+            (note,) = db.all("SELECT id FROM notes")
+    erase = [what, "erase", "--db", str(path), "--reason", "request", "--by", "operator"]
+    erase += ["--decision", case.id] if what == "phi" else ["--id", note["id"]]
+    with (
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+        telemetry.override(meter_provider=heard.meter_provider),
+    ):
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM notes").fetchone()
+        capsys.readouterr()
+        started = time.perf_counter()
+        assert main(erase) == 0
+        assert time.perf_counter() - started < time_bound(2.0)
+        said = capsys.readouterr()
+        assert "erased" in said.out and "could not be truncated yet" in said.err
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) == 0
+        # The note's page, as the store's close folded it in, until the log is folded again.
+        assert _held(path, cells)["main"] == set(cells)
+        reader.execute("ROLLBACK")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.2")
+    assert main(["phi", "purge", "--days", "30", "--db", str(path)]) == 0
+    assert _held(path, cells) == {"main": set(), "wal": set()}
+
+
+@pytest.mark.parametrize("how", ["input", "note", "round"])
+def test_a_truncation_that_fails_never_fails_an_erasure(
+    tmp_path: Path,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+) -> None:
+    """The request path's attempt runs after the erasure committed (and its idempotency key
+    settled): an error from it (a disk that fails, say) is counted `incomplete` and logged by
+    its type alone, and the erasure answers as it always does."""
+    from mendari.core.db import SqliteBackend
+
+    def broken(self: SqliteBackend, *, wait: bool) -> bool:
+        raise OSError("synthetic-disk-gone")
+
+    path = tmp_path / "failing.sqlite"
+    heard = Capture()
+    with (
+        AuditStore(path) as store,
+        _kept_open(path),
+        telemetry.override(meter_provider=heard.meter_provider),
+    ):
+        monkeypatch.setattr(SqliteBackend, "_checkpoint", broken)
+        _erase(store, path, how, triage_agent)
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) == 0
+        assert "OSError" in caplog.text and "synthetic-disk-gone" not in caplog.text
+        monkeypatch.undo()
+        assert store.verify(notes=True)["ok"]
+
+
+def test_another_writer_never_stalls_the_request_path_s_truncation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another connection holding the write lock keeps a truncating checkpoint from starting:
+    the request path's attempt (a busy timeout of 0) gives up at once and says so."""
+    path = tmp_path / "writer.sqlite"
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    with (
+        AuditStore(path) as store,
+        closing(sqlite3.connect(path, isolation_level=None)) as writer,
+    ):
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.perf_counter()
+        assert store.truncate_wal(wait=False) is False
+        assert time.perf_counter() - started < time_bound(2.0)
+        writer.execute("ROLLBACK")
+        assert store.truncate_wal(wait=False) is True
+
+
+def test_a_truncation_that_fails_makes_the_scheduled_run_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error from the truncation, after the purge committed, is reported as `incomplete`
+    with the error's type alone, as the other cleanups' are; the purge stands."""
+    from tests.test_hosted_data import CRON, sign_in_env
+
+    def broken(self: AuditStore, *, wait: bool) -> bool | None:
+        raise OSError("synthetic-disk-gone")
+
+    encrypt_mode(monkeypatch)
+    sign_in_env(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    path = tmp_path / "broken.sqlite"
+    with TestClient(create_app(db_path=str(path)), base_url="https://mendari.test") as client:
+        monkeypatch.setattr(AuditStore, "truncate_wal", broken)
+        ran = client.get("/api/internal/retention", headers={"authorization": f"Bearer {CRON}"})
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["wal"] == "incomplete" and "synthetic-disk-gone" not in ran.text
+
+
+def test_compact_clears_free_pages_written_before_secure_delete(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file written before writers required `secure_delete` (or by another tool) can hold
+    erased text in its free pages, which no later write overwrites: `mendari phi purge
+    --compact` rebuilds the file (`VACUUM`) and truncates the log after it."""
+    path = tmp_path / "older.sqlite"
+    with AuditStore(path):
+        pass
+    left = f"{HEAD} {'synthetic filler ' * 400}{TAIL}"
+    with closing(sqlite3.connect(path, isolation_level=None)) as older:
+        older.execute("PRAGMA secure_delete = 0")
+        older.execute("CREATE TABLE synthetic_older (body TEXT)")
+        older.executemany("INSERT INTO synthetic_older VALUES (?)", [(left,)] * 20)
+        older.execute("DROP TABLE synthetic_older")
+        assert older.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+    needles = {"head": HEAD.encode(), "tail": TAIL.encode()}
+    assert _held(path, needles)["main"] == set(needles)
+    assert main(["phi", "purge", "--days", "30", "--compact", "--db", str(path)]) == 0
+    assert "compacted" in capsys.readouterr().out
+    assert _held(path, needles) == {"main": set(), "wal": set()}
+    with AuditStore(path) as store:
+        assert store.verify()["ok"]
+
+
+def test_compact_is_refused_on_postgres(capsys: pytest.CaptureFixture[str]) -> None:
+    """Postgres frees its own pages (`VACUUM` there is the database's operator's): the flag is
+    refused before anything is opened."""
+    target = "postgresql://nobody@127.0.0.1:1/none"
+    assert main(["phi", "purge", "--days", "30", "--compact", "--db", target]) == 1
+    assert "--compact" in capsys.readouterr().err
 
 
 @contextmanager

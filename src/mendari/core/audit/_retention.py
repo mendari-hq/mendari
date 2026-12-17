@@ -57,12 +57,16 @@ _ERASED = ("sealed", "erased_at", "erased_by")
 
 
 class _Retention(_Replays):
-    def erase_note(self, note_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
+    def erase_note(
+        self, note_id: str, *, erased_by: str, reason: str, truncate: bool = True
+    ) -> dict[str, Any]:
         """Erase a note (`mendari notes erase`): its row keeps its id, decision and when, and
         loses its text and salt, so the commitment chained on its event is noise from now on;
         `note.erased` is chained on its decision. Backups, the database's history and earlier
         exports still hold it (docs/deploying-with-phi.md). Another organization's note is
-        refused as an unknown one is (through its decision, as `erase_input`)."""
+        refused as an unknown one is (through its decision, as `erase_input`). Then a SQLite
+        store's log is truncated without waiting (`truncate_wal`), unless `truncate` is False:
+        for a caller that makes that one attempt itself, to report it."""
         if reason not in ERASE_REASONS:
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not SYSTEM_ID.fullmatch(erased_by):
@@ -85,6 +89,8 @@ class _Retention(_Replays):
             chained = self._bound(payload, row["org"])
             self._append(db, row["decision_id"], "note.erased", chained)
             db.commit_with([erased], "")
+        if truncate:
+            self._db.truncate_wal(wait=False)
         return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
 
     def purge_notes(self, older_than_days: int, *, _at: datetime | None = None) -> int:
@@ -121,7 +127,9 @@ class _Retention(_Replays):
                 db.commit_with([gone], "")
             total += len(doomed)
 
-    def erase_input(self, decision_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
+    def erase_input(
+        self, decision_id: str, *, erased_by: str, reason: str, truncate: bool = True
+    ) -> dict[str, Any]:
         """Erase what one decision keeps apart from the chain, on request (`mendari phi erase`):
         its sealed input and evidence are deleted (`input.erased`) and its notes erased (one
         `note.erased` each), all chained with who and why. Its record and the chain are
@@ -129,7 +137,7 @@ class _Retention(_Replays):
         input kept under PHI mode `off`, with its answers' evidence) nothing erases without
         breaking the chain: `still_in_chain` says so, and retiring that database removes it
         (docs/deploying-with-phi.md). Backups, the database's history and earlier exports still
-        hold what was erased."""
+        hold what was erased. `truncate`: as `erase_note`'s."""
         if reason not in ERASE_REASONS:
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
@@ -199,6 +207,8 @@ class _Retention(_Replays):
                 writes.append(Update("notes", ("id",), _ERASED, rows, when=when))
             db.commit_with(writes, "")
             self.key_settled(db, claim, answered)
+        if truncate:
+            self._db.truncate_wal(wait=False)
         return {
             "decision_id": decision_id,
             "input": kept is not None,
@@ -208,12 +218,32 @@ class _Retention(_Replays):
             "still_in_chain": in_chain,
         }
 
+    def truncate_wal(self, *, wait: bool) -> bool | None:
+        """Fold a SQLite store's write-ahead log into its file and cut it to nothing, so that
+        the frames that brought in what an erasure removed leave the disk (`core/db.py`
+        `truncate_wal`): True when it did, False when a reader or a writer kept it, None on
+        Postgres (whose log is the installation's). Every erasure tries it without waiting and
+        without failing (`erase_input`, `erase_note`, a grading round's close, the erase
+        commands); `mendari phi purge` and the scheduled purge wait for it, holding off every
+        other writer meanwhile, and say when it still could not complete. Nothing schedules
+        a purge on SQLite: there, what bounds the frames' life is the next purge, or the store's
+        last close, which folds the log and deletes it."""
+        return self._db.truncate_wal(wait=wait)
+
+    def compact(self) -> bool:
+        """Rebuild a SQLite store's file (`VACUUM`), then truncate its log, waiting: whether that
+        completed (`mendari phi purge --compact`). Once, for a file written before writers
+        required `secure_delete`, whose free pages can still hold what was erased. Refused on
+        Postgres."""
+        return self._db.compact()
+
     def purge(
         self, older_than_days: int, *, source: Literal["schedule", "command"]
     ) -> dict[str, Any]:
         """Retention (`mendari phi purge`, the scheduled purge): delete kept inputs and erase
         notes older than N days (0: all of them), each deletion chained, then chain a summary
-        (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
+        (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back. Its callers
+        then truncate a SQLite store's log (`truncate_wal`), which the summary does not chain."""
         at = clock.utc_now()
         inputs = self.purge_inputs(older_than_days, _at=at)
         notes = self.purge_notes(older_than_days, _at=at)
