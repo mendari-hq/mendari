@@ -23,6 +23,13 @@ from tests.test_load_stalls import refusal
 Found = dict[str, Any]
 
 
+@pytest.fixture(autouse=True)
+def _bounds_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job's bounds as written, even under coverage's tracer (which lifts them in a run it
+    measures, `tests/support/timing.py`): these tests time nothing, they judge figures."""
+    monkeypatch.setattr(job, "time_bound", lambda seconds: seconds)
+
+
 def a_run(arm: str, late: int = 0, accepted: int = 4000, **changed: Any) -> Found:
     """One arm's record, its refusals 12,000 and 12 of them allowed to be late."""
     return {
