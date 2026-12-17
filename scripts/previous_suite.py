@@ -50,7 +50,12 @@ class Rerun:
     fail. A pass within `attempts` counts as the test's pass, and the summary says so. Any other
     failure, or this test failing any other way, fails the run as before. The rule lapses with its
     release: with another release pinned (tests/support/older.py), the proof refuses to run until
-    the rule is removed."""
+    the rule is removed.
+
+    Rules do not add up. Each allows its test to be the run's only failure, so a run in which two
+    tests the rules name both fail is refused, like any run with two failures: the cell is run
+    again whole. Each rule was reviewed for its race alone, and a run's attempts, their files
+    (run-N.rerun-K.json) and the summary's record are those of one test."""
 
     release: str
     node: str
@@ -72,6 +77,28 @@ RERUNS = (
         signature=(
             r"\nE +AssertionError: \('(?:server|client)', \[\], [0-9]+\)\n(?:E .*\n)*"
             r"\ntests/test_load_stalls\.py:344: AssertionError\Z"
+        ),
+    ),
+    Rerun(
+        release="0.5.2",
+        node="tests/test_read_back_after_the_drain.py::"
+        "test_reads_back_past_the_drain_answer_as_while_serving[postgres]",
+        reason=(
+            "A read back past the drain is given two seconds for its first try (ADR-0029), and "
+            "0.5.2's test asks all 160 to answer: a Postgres that stalls longer refuses some, "
+            "rightly, as StoreBusy (CI run 50068400391 refused 9 of 160; pausing a server 2.6 s "
+            "does the same). Fixed on main by d21e9ce5, which fails a refusal only before those "
+            "two seconds."
+        ),
+        # The Counter holds `answered` and one or both StoreBusy refusals, in any order (by
+        # count), and nothing else: not `none`, nor another error.
+        signature=(
+            r"\nE +AssertionError: Counter\(\{"
+            r"(?=[^}]*'answered': )(?=[^}]*'StoreBusy\()"
+            r"'(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+"
+            r"(?:, '(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+){1,2}\}\)\n"
+            r"(?:E .*\n)*"
+            r"\ntests/test_read_back_after_the_drain\.py:89: AssertionError\Z"
         ),
     ),
 )
@@ -524,7 +551,8 @@ def _holder(run: Document, node: str) -> str | None:
 
 def rerun_rule(run: Document) -> Rerun | None:
     """The rule that lets this run's failure be run again: one test alone failed, at its call, in
-    the way the rule names, and no failure is missing from the report."""
+    the way the rule names, and no failure is missing from the report. Two failures, even of two
+    tests that rules name, are no rule's (Rerun)."""
     reports = run.get("reports")
     failures = run.get("failures")
     if not isinstance(reports, dict) or not isinstance(failures, list) or len(failures) != 1:

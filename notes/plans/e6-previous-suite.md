@@ -449,7 +449,7 @@ Cosign, the three that need HL7's cached packages, the last part of the ten
 above, the two that need LangGraph, the five that need a file system that
 ignores case and the three that need PostgreSQL 18.
 
-### One test is run again, by a reviewed rule
+### Two tests are run again, each by a reviewed rule
 
 0.5.2's own `tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen`
 failed twice in CI (runs 49977847984 and 50004311106), each time on SQLite at its
@@ -459,22 +459,43 @@ next tick's deadline after taking its samples, so a stop in that gap goes unseen
 tag's subprocess cohort: it makes a store of its own, so it never reads the layout
 under proof.
 
+0.5.2's own `tests/test_read_back_after_the_drain.py::test_reads_back_past_the_drain_answer_as_while_serving[postgres]`
+failed once in the proof's run 50068400391, in `paired-expanded-1` alone (seven of
+eight cells passed), at its line 89: `Counter({'answered': 151,
+'StoreBusy(connection)': 7, 'StoreBusy(statement)': 2})`, where the test asks for
+`{'answered': 160}`. A read back past the drain is given two seconds for its first
+try (ADR-0029), so a Postgres that stalls longer refuses it, rightly; pausing a
+disposable server 2.6 s reproduces it. `main` fixed the test in d21e9ce5, which
+fails a refusal only when it comes before those two seconds. This test reads the
+template's store, but by id: the layout under proof adds only two queue indexes,
+which such a read does not use.
+
 So `RERUNS` in [previous_suite.py](../../scripts/previous_suite.py), beside the
-reviewed skips, names that test, the release it is for, the reason and its
-signature: the call failed with an `AssertionError` whose text ends with
-`('server', [], N)` or `('client', [], N)` at `tests/test_load_stalls.py:344`. When
-that is a run's only failure, in that way, the job runs the test again alone and
+reviewed skips, names each test, the release it is for, the reason and its
+signature, the end of pytest's text of a call failed with an `AssertionError`:
+for the stall watch `('server', [], N)` or `('client', [], N)` at
+`tests/test_load_stalls.py:344`; for the read back a `Counter` that holds
+`'answered'` and one or both of `'StoreBusy(connection)'` and
+`'StoreBusy(statement)'`, in any order and nothing else (no `'none'`, no other
+error), at `tests/test_read_back_after_the_drain.py:89`. When that is a run's only
+failure, in that way, the job runs the test again alone and
 serially, in the same checkout and settings, at most three times and stopping at
 the first pass. Each attempt's report is kept beside the run's, as
 `run-N.rerun-K.json`, and sealed with it. A pass counts as the test's pass, in
 ordinary and expanded cells alike, so the pairs and the recorded digests compare as
 before. In an expanded cell an attempt's layout report must name the same template
 and the test's cohort, with no problem; its opens and catalogs are not reconciled as
-the whole run's are, since the test makes its own store. The summaries, `proof.json` and `verified.json` name the test, why it ran
+the whole run's are. The summaries, `proof.json` and `verified.json` name the test, why it ran
 again and how each attempt ended. Any other failure, the same test failing another
-way, three failed attempts or a missing attempt report fails the cell. The rule is
+way, three failed attempts or a missing attempt report fails the cell. The rules are
 for 0.5.2 alone: with another release pinned in `tests/support/older.py` the proof
-refuses to run until the rule is removed.
+refuses to run until they are removed.
+
+The rules do not add up: a run in which both tests fail has two failures, and the
+cell fails, as with any two. Each rule was reviewed for its own race, as a run's
+only failure; a run's attempts, their files and the summary's record are those of
+one test; and the two races are rare apart (once in several runs each), so a run
+with both is better run again whole than passed by two sets of attempts.
 
 ### What the runner must match, and what differs
 

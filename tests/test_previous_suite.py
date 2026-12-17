@@ -1155,6 +1155,11 @@ STALLS = (
     "tests/test_load_stalls.py::"
     "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
 )
+DRAIN = (
+    "tests/test_read_back_after_the_drain.py::"
+    "test_reads_back_past_the_drain_answer_as_while_serving[postgres]"
+)
+REFUSALS = "Counter({'answered': 151, 'StoreBusy(connection)': 7, 'StoreBusy(statement)': 2})"
 
 
 def late(whose: str = "server", seen: str = "[]", line: int = 344) -> str:
@@ -1169,6 +1174,29 @@ def late(whose: str = "server", seen: str = "[]", line: int = 344) -> str:
         "\n"
         f"tests/test_load_stalls.py:{line}: AssertionError"
     )
+
+
+def refused(said: str = REFUSALS, line: int = 89) -> str:
+    """The end of pytest's text when a Postgres stalls past a read back's two seconds, as 0.5.2's
+    test reports it (CI run 50068400391, paired-expanded-1)."""
+    return (
+        "            deadline._STOP = None\n"
+        '>       assert said == {"answered": 160}, said\n'
+        f"E       AssertionError: {said}\n"
+        "E       assert Counter({'ans...atement)': 2}) == {'answered': 160}\n"
+        "E         \n"
+        "E         Differing items:\n"
+        "E         {'answered': 151} != {'answered': 160}\n"
+        "E         Use -v to get more diff\n"
+        "\n"
+        f"tests/test_read_back_after_the_drain.py:{line}: AssertionError"
+    )
+
+
+def reviewed(node: str) -> suite.Rerun:
+    """The reviewed rule that names `node`."""
+    (found,) = [rule for rule in suite.RERUNS if rule.node == node]
+    return found
 
 
 def failing(run: Document, node: str = FIRST, worker: str = "local", text: str = "") -> Document:
@@ -1216,8 +1244,7 @@ def attempt(passed: bool, node: str = FIRST) -> Document:
 
 def move_rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
     """The reviewed rule, moved onto the small session's first test."""
-    (reviewed,) = suite.RERUNS
-    moved = replace(reviewed, node=FIRST)
+    moved = replace(reviewed(STALLS), node=FIRST)
     monkeypatch.setattr(suite, "RERUNS", (moved,))
     return moved
 
@@ -1228,10 +1255,10 @@ def rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
 
 
 def test_the_rule_names_one_test_of_the_pinned_release_its_reason_and_its_signature() -> None:
-    (reviewed,) = suite.RERUNS
-    assert reviewed.release == LATEST.version == "0.5.2"
-    assert reviewed.node == STALLS and reviewed.attempts == 3
-    assert "#509" in reviewed.reason and "3619ad69" in reviewed.reason
+    rule = reviewed(STALLS)
+    assert rule.release == LATEST.version == "0.5.2"
+    assert rule.attempts == 3
+    assert "#509" in rule.reason and "3619ad69" in rule.reason
     # The test is in the release's subprocess cohort: it runs on a fresh store of its own.
     cohorts = json.loads(
         subprocess.run(
@@ -1300,6 +1327,152 @@ def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(cha
     assert (found is not None) == (change in ("server", "client")), change
     if found is not None:
         assert found.node == STALLS
+
+
+def tagged_line(node: str, line: int) -> str:
+    """The line of the release's own test that a rule's signature names."""
+    shown = subprocess.run(
+        ["git", "show", f"{suite.release()['tag']}:{node.partition('::')[0]}"],
+        cwd=suite.ROOT,
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    return shown.stdout.decode().splitlines()[line - 1].strip()
+
+
+def test_two_rules_are_reviewed_each_for_its_own_test() -> None:
+    assert [rule.node for rule in suite.RERUNS] == [STALLS, DRAIN]
+    assert tagged_line(STALLS, 344).startswith("assert max(late, default=0.0) >= 0.1")
+
+
+def test_the_drain_rule_names_the_refused_read_backs_of_the_pinned_release() -> None:
+    rule = reviewed(DRAIN)
+    assert rule.release == LATEST.version == "0.5.2"
+    assert rule.attempts == 3
+    assert "d21e9ce5" in rule.reason and "ADR-0029" in rule.reason
+    assert tagged_line(DRAIN, 89) == 'assert said == {"answered": 160}, said'
+
+
+@pytest.mark.parametrize(
+    ("said", "matches"),
+    [
+        (REFUSALS, True),
+        ("Counter({'answered': 158, 'StoreBusy(connection)': 2})", True),
+        ("Counter({'answered': 159, 'StoreBusy(statement)': 1})", True),
+        ("Counter({'StoreBusy(connection)': 120, 'answered': 40})", True),
+        (
+            "Counter({'StoreBusy(statement)': 90, 'answered': 60, 'StoreBusy(connection)': 10})",
+            True,
+        ),
+        ("Counter({'answered': 150, 'none': 10})", False),
+        ("Counter({'answered': 150, 'StoreBusy(connection)': 9, 'none': 1})", False),
+        ("Counter({'answered': 150, 'StoreBusy(lock)': 10})", False),
+        ("Counter({'answered': 150, 'StoreBusy(connection)': 9, 'StoreBusy(lock)': 1})", False),
+        ("Counter({'answered': 150, 'ProviderError': 10})", False),
+        ("Counter({'StoreBusy(connection)': 160})", False),
+        ("Counter({'StoreBusy(connection)': 100, 'StoreBusy(statement)': 60})", False),
+        ("Counter({'answered': 159})", False),
+        ("Counter()", False),
+    ],
+)
+def test_the_drain_signature_is_answers_and_store_busy_refusals_alone(
+    said: str, matches: bool
+) -> None:
+    run = session()
+    run["reports"]["local"][DRAIN] = []
+    failing(run, DRAIN, text=refused(said))
+    found = suite.rerun_rule(run)
+    assert (found is not None) == matches, said
+    if found is not None:
+        assert found is reviewed(DRAIN)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["another line", "another file", "another type", "at setup", "sqlite", "the stall watch's"],
+)
+def test_the_drain_signature_is_that_assertion_of_that_test_alone(change: str) -> None:
+    text = {
+        "another line": refused(line=90),
+        "another file": refused().replace("drain.py:89", "drains.py:89"),
+        "the stall watch's": late(),
+    }.get(change, refused())
+    node = DRAIN.replace("[postgres]", "[sqlite]") if change == "sqlite" else DRAIN
+    run = session()
+    run["reports"]["local"][node] = []
+    failing(run, node, text=text)
+    (failure,) = run["failures"]
+    if change == "another type":
+        failure["type"] = "ValueError"
+    elif change == "at setup":
+        failure["phase"] = "setup"
+    assert suite.rerun_rule(run) is None
+    # Nor does the stall watch's rule take the read back's text, or the read back's rule its own.
+    stalls = session()
+    stalls["reports"]["local"][STALLS] = []
+    failing(stalls, STALLS, text=refused())
+    assert suite.rerun_rule(stalls) is None
+
+
+def two_rules(monkeypatch: pytest.MonkeyPatch) -> tuple[suite.Rerun, suite.Rerun]:
+    """Both reviewed rules, moved onto the small session's two tests."""
+    first = replace(reviewed(STALLS), node=FIRST)
+    second = replace(reviewed(DRAIN), node=SECOND)
+    monkeypatch.setattr(suite, "RERUNS", (first, second))
+    return first, second
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_either_rule_reruns_its_own_test_when_it_is_the_runs_only_failure(
+    monkeypatch: pytest.MonkeyPatch, which: int
+) -> None:
+    rules = two_rules(monkeypatch)
+    rule = rules[which]
+    run = failing(session(), rule.node, text=(late(), refused())[which])
+    assert suite.rerun_rule(run) is rule
+    failed = failing(attempt(True, rule.node), rule.node, text=(late(), refused())[which])
+    run["reruns"] = [failed, attempt(True, rule.node)]
+    clean = session()
+    clean["reports"]["local"][rule.node] = copy.deepcopy(PASSED)
+    summary = compare(run, clean)
+    assert summary["reruns"] == [
+        {
+            "node": rule.node,
+            "release": rule.release,
+            "reason": rule.reason,
+            "attempts": ["failed", "passed"],
+        },
+        None,
+    ]
+    # One rule's attempts do not stand for the other's test.
+    other = rules[1 - which]
+    run["reruns"] = [attempt(True, other.node)]
+    with pytest.raises(ValueError):
+        compare(run, clean)
+
+
+def test_both_rules_failing_in_one_run_fail_the_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each rule allows its test to be the run's only failure: two reviewed races in one run
+    are two failures, and the cell fails, whatever attempts it brings."""
+    first, second = two_rules(monkeypatch)
+    run = failing(session(), FIRST, text=late())
+    assert suite.rerun_rule(run) is first
+    alone = failing(session(), SECOND, text=refused())
+    assert suite.rerun_rule(alone) is second
+    run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
+    run["failures"] += alone["failures"]
+    assert suite.rerun_rule(run) is None
+    with pytest.raises(ValueError):
+        compare(run, session())
+    for attempts in (
+        [attempt(True, FIRST)],
+        [attempt(True, SECOND)],
+        [attempt(True, FIRST), attempt(True, SECOND)],
+    ):
+        run["reruns"] = attempts
+        with pytest.raises(ValueError, match="no reviewed rule allows"):
+            compare(run, session())
 
 
 @pytest.mark.parametrize("passes", [1, 2, 3])
@@ -1539,9 +1712,9 @@ def test_a_real_failure_is_run_again_alone_until_it_passes(
         "observer.source = source\n"
     )
     node = "test_example.py::test_one"
-    (reviewed,) = suite.RERUNS
-    signature = reviewed.signature.replace(r"tests/test_load_stalls\.py:344", r"test_example\.py:6")
-    rule = replace(reviewed, node=node, signature=signature)
+    stalls = reviewed(STALLS)
+    signature = stalls.signature.replace(r"tests/test_load_stalls\.py:344", r"test_example\.py:6")
+    rule = replace(stalls, node=node, signature=signature)
     monkeypatch.setattr(suite, "RERUNS", (rule,))
     run = subprocess.run
 
