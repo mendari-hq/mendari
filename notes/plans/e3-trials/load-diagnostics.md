@@ -332,12 +332,16 @@ rate, passes to a second set of callers that have never connected. The slots are
 are grown and the rate does not change: only the connections are new. It is an opt-in mode of
 the load driver (`--move-callers`, `tests/support/late_refusal.py`), reported and never judged.
 The ordinary job's traffic, limits and judgments are the same. The rule below was committed
-(`903b56c2`) before any run, and names itself `mendari-late-refusal/1` in each report. A change to
-it takes a new name and leaves the earlier runs out.
+(`423dbc99`) before any CI run, and names itself `mendari-late-refusal/2` in each report. A change
+to it takes a new name and leaves the earlier runs out. `/1` (`903b56c2`) was replaced after a
+review of its code and no CI run: its stopping rule was written and not enforced, and a vote could
+rest on a quicker or slower moment.
 
 **No CI run of it has been made, so the question is open.** One run on a busy Mac showed only
-that the mode does what it says: 184 of the 188 requests of the first window and 186 of the 188
-at 30 s opened their connection. It was not slow, so the rule does not read it.
+that the mode does what it says: 186 of the 188 requests of the first window and all 188 at 30 s
+opened their connection. That is the most there can be: the warm-up has used 34 of each process's
+96 callers, so 62 are left for the first window's 62 or 63 offers. It was not slow, so the rule
+does not read it.
 
 #### What is compared
 
@@ -354,9 +358,10 @@ start's offers find a free slot, so it has fewer. Late is over 100 ms, as in the
 
 A late refusal **counts** if the server's event loop was late for at least half of its time and
 its client was not stalled for half of it too. One a client or a garbage collection held up is
-neither explanation: it is shown, and its window is then not one with none. A window is **late**
-when more count in it than the job lets a whole run have (one in 1,000 of the run's refusals,
-about 12). The three failed runs above had 36, 38 and 103.
+neither explanation. It is shown, and it never makes its window look less late: each window's
+share is compared with the most the other's could be, all its late refusals counted. A window is
+**late** when more count in it than the job lets a whole run have (one in 1,000 of the run's
+refusals, about 12). The three failed runs above had 36, 38 and 103.
 
 #### What one run shows
 
@@ -365,10 +370,21 @@ level of those three. The others are listed and vote for nothing.
 
 | A slow run with | Votes |
 |---|---|
-| `moved` late, its share at least half of `start`'s, or `start` not late | **connections** |
-| `moved` late, its share under half of `start`'s | **both** |
-| `start` late, `moved` with no late refusal at all, its loop late for 336 ms or more of its 700 | **start** |
-| Anything else: a few late at 30 s, neither late, a quicker loop at 30 s, `steady` late as well (over one in 1,000), the harness behind | nothing |
+| `moved` late, its share at least half of `start`'s, the loop in `start` at least 0.8 as late as in `moved` | **connections** |
+| Both late, `moved`'s share under half of `start`'s, the loop in `moved` at least 0.8 as late as in `start` | **both** |
+| `start` late, `moved` with no late refusal at all, its loop at least 0.8 as late as in `start` and late for 336 ms or more of its 700 | **start** |
+| Anything else: a few late at 30 s, neither late, loops that differ, `steady` late as well (over one in 1,000), the harness not doing what it says | nothing |
+
+**The loop's lateness can explain a difference by itself.** It varies from second to second in one
+run: from 249 to 784 ms in `pr511-repeat-6cc19525`. So a vote that the difference favours is
+*withheld*. One it works against stands: late at 30 s on a quicker loop is still late. In the
+three failed runs 57, 21 and 32 of the 59 later seconds had a loop at least 0.8 as late as second
+0's, and second 30 did in each. So some slow runs will lose a vote for *start* or *both*.
+
+A withheld vote supports nothing and still counts against the explanations it would have opposed.
+Otherwise dropping the votes for the start would leave those for connections to win. And if the
+start is itself what makes the loop later, the trial cannot tell that from a slower moment: its
+votes are withheld and it ends undecided, with both figures in the report.
 
 - **Connections explain it**: opening one in a full, steady server is enough. The accept path is
   then worth a product decision (what uvicorn parses with and how it accepts).
@@ -382,13 +398,18 @@ level of those three. The others are listed and vote for nothing.
 Each run is one pair of windows. Ten runs make a dispatch, all of one commit and one baseline.
 Dispatch again until **five** runs were slow, or **forty** were made. When to stop rests on how
 slow the runners were, which is read without the windows, and never on a vote. Then an
-explanation holds with at least **three** votes and **four fifths** of them all, and the verdict
+explanation holds with at least **three** votes and **four fifths** of all that count, and the verdict
 is otherwise **undecided**. For *both*, the votes for connections count too, when neither
 explanation holds alone.
 
-No run is chosen after it is seen. Every report is listed with its vote and why. A slow run whose
-harness fell behind, and a run that left no report, count against every conclusion. Do not run a
-lost repeat again.
+No run is chosen after it is seen, and the command holds to that. It reads the dispatches in the
+order they were made and stops where the rule does: one made after that is listed and not read. Each
+report names its dispatch, attempt and repeat, and GitHub's own listing says how many dispatches
+there were. One whose reports are not given is ten lost runs, and those at other commits are
+named. Every report is listed with its vote and why. A slow run whose harness did not do what it
+says, and a run that left no report, count against every conclusion. A repeat run again does not
+replace its first. The command trusts the listing it is given: one edited, or cut short by
+`--limit`, can still hide a dispatch.
 
 This note first said up to ten runs. Too few of them would be slow: 3 of the 8 reports above
 were, but only 4 of the last 32 CI runs had the failure. At one in eight, ten runs give three
@@ -401,13 +422,14 @@ four agreeing) comes up 19% of the time. Say the count of votes with the verdict
 | Confound | Answer |
 |---|---|
 | The first callers' open sockets | They stay open and idle, up to 288 more than at 0 s. uvicorn closes them after 5 s idle, from about 34 s: after the window. A cost of holding them would add to `moved` and not to `start`. |
+| Who takes an offer | In this mode each caller's first offer is its own, in turn. In the ordinary job one that has answered sometimes takes an offer before a caller still to connect wakes: 184, 185 and 180 of the 188 were on new connections in three earlier runs. Both windows are offered alike. |
 | Ephemeral ports | At most 576 connections in all, none closed before its window ends, so no port waits to be used again. |
 | The client's cost of connecting | The same processes, with as many callers a process, connect in both windows. Each late refusal says what its client was stalled for, and one stalled for half of it does not count. A stall under 20 ms is not recorded. |
 | The second callers' threads | Started with the first, before the load, and idle until 30 s. None is started at 30 s. |
 | Garbage collection | Each window has the server's and the clients' pauses. A refusal a collection held up does not count. |
 | Keyed and unkeyed | The order of the offers is one sequence through both sets, so every other one is keyed throughout. Late ones are counted by it. |
 | The admission queue at 30 s | Full, where it is empty at 0 s. That is the start, the thing compared, with the growing pools. `statuses` gives what each window admitted. |
-| A slower or quicker moment | The loop's lateness in each window is reported. None late at 30 s votes only if the loop was as late there as a slow run's. |
+| A slower or quicker moment | The loop's lateness in each window is reported, and a vote it could explain is withheld (above). |
 | Something due every 30 s | None found in the served code. The time is fixed, so one in the runner would not show. |
 | The order | The moved window is always second, in a process that has served for 30 s. That warmth is part of what "the start" means here. |
 
@@ -420,13 +442,16 @@ gh workflow run load.yml --ref BRANCH -f late_refusal=true
 ```
 
 The ordinary job runs beside it, unchanged. Ten repeats run on ten runners, each keeping its
-report as `late-refusal-1` to `late-refusal-10`, and a last job reads them by the rule into the
-run's summary. Its token only reads the repository. To read several dispatches together, put
-each one's reports in a folder of its own and say how many runs were dispatched in all:
+report as `late-refusal-1-1` to `late-refusal-1-10` (the attempt, then the repeat), and a last job
+reads that dispatch alone, by the rule, into the run's summary. Its token only reads the
+repository. If the trial was dispatched before at the same commit, only all of its dispatches
+together give a verdict:
 
 ```sh
-gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID
-uv run python -m tests.support.late_refusal reports --expected 20
+gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
+  --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
+gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID   # for each of them
+uv run python -m tests.support.late_refusal reports --dispatches dispatches.json
 ```
 
 One run on a Mac, against the disposable Postgres above, says only that the code works:
