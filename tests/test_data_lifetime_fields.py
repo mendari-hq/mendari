@@ -281,7 +281,7 @@ def test_retained_version_findings(tmp_path: Path, db_target: str) -> None:
     it, after it is withdrawn and its files are gone."""
     marks = {"case": "synthetic case name lungwort"}
     root = renamed(tmp_path, AGENT)
-    tests = next(p for p in root.rglob("*.yaml") if p.name != "agent.yaml")
+    tests = root / "tests" / "cases.yaml"
     written = yaml.safe_load(tests.read_text())
     written.append(
         {"name": marks["case"], "input": {"other": 1}, "expect": {"not_outcome": "BLOCK"}}
