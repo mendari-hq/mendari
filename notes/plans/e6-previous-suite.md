@@ -403,11 +403,40 @@ check compares both databases' evidence from one kind of machine.
 [previous_suite_evidence.py](../../scripts/previous_suite_evidence.py) requires
 two equal inventories, then calls the collector's own comparison and its check
 against the ordinary pair. The eight machines must also agree on the Python build,
-SQLite, architecture, system, `pg_dump`, git, uv and Node. A runner image that
-changes one of these during the run fails the proof. The image's version is
+SQLite, architecture, system, `pg_dump`, git, uv and Node. A run whose jobs
+land on runner images that differ in one of these fails the proof. The image's version is
 reported and may differ. On the SQLite evidence of 16 December, split in two,
 this produced the two saved summaries exactly, and it refused the failed
 Postgres pair.
+
+**Every compared program that can be pinned comes from a pin, not the image.**
+[Run 50126359530](https://github.com/mendari-hq/mendari/actions/runs/50126359530)
+on `main` 78f60fb3 passed all eight cells, and `verify` refused it: "the runs were
+made on different machines: node". GitHub rolls a new runner image out gradually,
+over days, and while it does the jobs of one run land on either image at random:
+six cells ran on image 20261129.15.1 with Node v24.22.3, and `prepare` and
+`sqlite-expanded-1` on 20261214.36.1 with Node v24.24.0. The workflow took Node
+from the image. Pinning the label does not stop that mix; taking each compared
+program from a pin makes it harmless. So every job that seals a machine record
+(`prepare`, `ordinary` and `expanded`; `verify` seals none) now takes:
+
+| Compared | From |
+| --- | --- |
+| system, architecture | the runner label `ubuntu-26.04`, not `ubuntu-latest` (every job) |
+| python, build, sqlite | uv's own build of `RELEASED_PYTHON` for the pinned uv (`UV_PYTHON_PREFERENCE: only-managed`: never an interpreter the image puts on the path); its SQLite is built in |
+| uv | `setup-uv` at `version: "0.13.6"` |
+| node | `actions/setup-node`, at the SHA `ci.yml` uses, with `NODE_VERSION` `24.24.0`, without a cache |
+| pg_dump | `postgresql-client-16` at `PG_CLIENT_16`, `16.16-1.pgdg26.04+1`: the image's own only at that build, otherwise installed from apt.postgresql.org, or from its archive (which keeps every build after the pool drops it) only when the pool no longer has it. The step fails on any other build |
+| git | **the image, by choice.** GitHub's images take git from the git-core PPA, which keeps only its latest build. Ubuntu's own release-pocket build of git stays in the archive for the life of 26.04 and could be pinned with `--allow-downgrades`, but that would run older than the git CI's recorded inventory and the git `actions/checkout` is tested against, so the image's stays |
+
+The machine record also names the image (`image_os`, `image_version`, GitHub's
+`ImageOS` and `ImageVersion`). A refusal names the images the eight runs were on, as
+"the runs were made on different machines: git. The runs landed on more than one
+runner image (GitHub rolls a new one out over days): <ImageOS> 20261129.15.1,
+<ImageOS> 20261214.36.1." when they differ, and the one image when they do not.
+git's version still has to agree in all eight cells. A run whose jobs land on two
+images with different git fails the proof and says so: start a new run. The comparison is as strict
+as before.
 
 Every job, a failed one too, seals its files with their SHA-256 and hands the
 seal's digest to `verify` as a job output, outside the artifact. Evidence names

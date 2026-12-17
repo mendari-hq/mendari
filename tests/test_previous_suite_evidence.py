@@ -38,6 +38,7 @@ MACHINE = {
     "architecture": "x86_64",
     "system": "Ubuntu 24.04",
     "pg_dump": "16.16",
+    "image_os": "ubuntu26",
     "image_version": "20261214.1",
 }
 
@@ -348,6 +349,46 @@ def test_no_run_may_come_from_another_kind_of_machine(
     _reseal(proof, "paired-expanded-1", "run-1.json", lambda document: None)
     with pytest.raises(ValueError, match="machine"):
         _gather(proof)
+
+
+def test_a_refusal_names_the_runner_images_the_runs_were_made_on(
+    proof: Document, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run 50126359530: its jobs landed on two runner images, and Node differed between them."""
+    newer = {**MACHINE, "node": "v24.24.0", "image_version": "20261214.36.1"}
+    monkeypatch.setattr(evidence, "machine", lambda root: newer)
+    _reseal(proof, "sqlite-expanded-1", "run-1.json", lambda document: None)
+    with pytest.raises(ValueError) as refused:
+        _gather(proof)
+    assert str(refused.value) == (
+        "the runs were made on different machines: node. The runs landed on more than one "
+        "runner image (GitHub rolls a new one out over days): "
+        "ubuntu26 20261214.1, ubuntu26 20261214.36.1."
+    )
+
+
+def test_a_refusal_on_one_runner_image_says_so(
+    proof: Document, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(evidence, "machine", lambda root: {**MACHINE, "git": "git version 3"})
+    _reseal(proof, "paired-expanded-2", "run-2.json", lambda document: None)
+    with pytest.raises(ValueError) as refused:
+        _gather(proof)
+    assert str(refused.value) == (
+        "the runs were made on different machines: git. "
+        "Every run was on the runner image ubuntu26 20261214.1."
+    )
+
+
+def test_the_machine_record_names_the_runner_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ImageOS", "ubuntu26")
+    monkeypatch.setenv("ImageVersion", "20261214.36.1")
+    found = evidence.machine(tmp_path)
+    assert (found["image_os"], found["image_version"]) == ("ubuntu26", "20261214.36.1")
+    monkeypatch.delenv("ImageOS")
+    assert evidence.machine(tmp_path)["image_os"] == "missing"
 
 
 def test_a_newer_runner_image_is_told_and_not_refused(
