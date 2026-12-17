@@ -337,8 +337,8 @@ to it takes a new name and leaves the earlier runs out. `/1` (`903b56c2`) was re
 review of its code and no CI run: its stopping rule was written and not enforced, and a vote could
 rest on a quicker or slower moment.
 
-**No CI run of it has been made, so the question is open.** One run on a busy Mac showed only
-that the mode does what it says: 186 of the 188 requests of the first window and all 188 at 30 s
+**It has been run to its end: forty runs, undecided** ([below](#what-the-forty-runs-said)). Before
+them, one run on a busy Mac showed only that the mode does what it says: 186 of the 188 requests of the first window and all 188 at 30 s
 opened their connection. That is the most there can be: the warm-up has used 34 of each process's
 96 callers, so 62 are left for the first window's 62 or 63 offers. It was not slow, so the rule
 does not read it.
@@ -460,3 +460,63 @@ One run on a Mac, against the disposable Postgres above, says only that the code
 uv run python -m tests.support.load_job --part overload --move-callers \
   --baseline tests/baselines/bench_chain_ci.json --json var/late-refusal.json
 ```
+
+### What the forty runs said
+
+**Undecided, and final.** Four dispatches of ten, all at `61669b84` under `mendari-late-refusal/2`
+(16 December 2026), made the forty runs the rule allows. No report was lost and no slow run's
+harness failed. Four runs were slow, where the rule stops early at five. They gave **one** vote,
+for connections, of the three it takes. Nothing here says that opening a connection is the cause
+or that the start of the overload is.
+
+The trial is closed. No run is to be added to these forty, they are not to be read again by
+another rule, and one vote is not a result. The
+[compact record](results/late-refusal-2026-12-16.json) has all forty, each with the hash of its
+report, its windows, its vote and why. These are the runs that were slow or had a late refusal:
+
+| Dispatch, repeat | Processor | Decisions/s | Loop late, median second (ms) | Late at start | Late at 30 s | Late in the run | Vote | Why |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| 49956034362, 1 | AMD EPYC 7763 | 65.2 | 91.3 | 4 of 118 | 0 of 141 | 6 | none | not slow |
+| 49956034362, 2 | Xeon Platinum 8573C | 74.1 | 519.0 | 0 of 114 | 6 of 132 | 6 | none | late in neither window |
+| 49956034362, 3 | Xeon Platinum 8573C | 66.7 | 756.5 | 41 of 116 | 52 of 135 | 101 | connections | late in both windows |
+| 49956034362, 5 | AMD EPYC 7763 | 64.6 | 99.6 | 0 of 121 | 10 of 137 | 26 | none | not slow |
+| 49956034362, 10 | AMD EPYC 7763 | 58.3 | 390.9 | 24 of 125 | 42 of 145 | 101 | none | not slow |
+| 49956593721, 5 | Xeon Platinum 8573C | 71.2 | 631.1 | 18 of 117 | 11 of 133 | 54 | none | late at the start, and a few at 30 s (11) |
+| 49956593721, 6 | AMD EPYC 7763 | 60.3 | 275.2 | 35 of 124 | 0 of 140 | 62 | none | not slow |
+| 49957117667, 8 | AMD EPYC 7763 | 63.1 | 140.5 | 0 of 121 | 76 of 142 | 93 | none | not slow |
+| 49957996070, 3 | AMD EPYC 7763 | 59.9 | 295.0 | 27 of 121 | 38 of 142 | 111 | none | not slow |
+| 49957996070, 4 | AMD EPYC 9V74 | 74.0 | 426.4 | 0 of 111 | 14 of 130 | 16 | none | not slow |
+| 49957996070, 5 | Xeon Platinum 8573C | 72.0 | 548.2 | 7 of 115 | 1 of 135 | 18 | none | late in neither window |
+| 49957996070, 9 | AMD EPYC 9V74 | 77.8 | 87.8 | 0 of 107 | 0 of 131 | 74 | none | not slow |
+
+The other 28 were not slow and had no late refusal.
+
+#### Exploratory: what else is in the reports
+
+**Nothing in this part is the trial's.** It was looked for after the reports were seen, with no
+rule written before, so it can choose what to measure next and settle nothing.
+
+- **Who missed.** 12 of the 40 runs had late refusals, 668 in all. Ten of them, a quarter of the
+  runs, would have failed the ordinary job. Eight of the 12 were not slow by the rule, whose
+  480 ms came from three earlier failures: it was set too high to read most of the misses.
+- **Where.** 594 of 12,027 refusals on new connections were late, all in seconds 0, 30 and 31. On
+  open connections it was 74 of 423,779, all in second 18 of one run, where the loop stopped once
+  for 336 ms. That is another failure, and its cause is not known.
+- **On which processors.** All 6 runs on an EPYC 7763 and 4 of 5 on a Xeon 8573C had late
+  refusals, 2 of 15 on an EPYC 9V74 (one of them the stop in second 18), none of 14 on the others.
+- **Not one long stop.** The reports keep the five latest of each window and kind. All 122 of those
+  on new connections spent 90% or more of their time before the application, and every one took
+  longer than the latest single tick of its whole run. They waited through several turns of the
+  loop. No client was stalled during them and no collection covered half of one.
+- **A late loop was not enough.** In eight of the 11 runs with late refusals on new connections, 117
+  seconds other than 0, 30 and 31 had a loop at least 0.8 as late as second 30's. None of them
+  had a late refusal. Nearly every refusal there was on an open connection.
+
+#### What stays open
+
+1. What makes these refusals late. The reports fit a loop made late by many waits for the
+   interpreter's lock and a processor, with a new connection waiting through more turns of it. They
+   do not record who held the lock, so this is a reading and not a finding.
+2. The single 336 ms stop.
+3. Requirement 5 itself. On a quarter of these runners the ordinary job would have failed. The
+   100 ms limit and the job's checks stand as they are.
