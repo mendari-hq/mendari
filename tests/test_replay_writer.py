@@ -27,6 +27,7 @@ from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, message
 from tests.support.confidence_agents import REFILL as TRIAGE_REFILL
 from tests.support.otel_capture import Capture
+from tests.support.released import postgres
 from tests.support.replay_demo import projection
 from tests.test_held_texts import MODES, writing
 from tests.test_provider_accounting import reply
@@ -264,7 +265,15 @@ def test_a_record_past_the_reader_s_limits_is_kept_and_counted(
 ) -> None:
     """An input of 1,000,001 zeros (about 2 MB, within the default body limit): the record
     holds its member, but the reader cannot hold the record. The writer counts `envelope`, and
-    the scan tells it from a damaged record by its digest (`unavailable`, evidence `envelope`)."""
+    the scan tells it from a damaged record by its digest (`unavailable`, evidence `envelope`).
+
+    SQLite only: its 2 MB input is sent under the chain's lock, which on Postgres the lock's
+    ratchet holds the record's site to what the suite's records send (a member each, as section
+    5 of the plan allows), not to the largest body (`tests/test_lock_exemption_bounds.py`, on
+    SQLite too). Whether the writer finds the envelope is the same text on either database, and
+    the scan's `envelope` on Postgres is `tests/test_replay_scan.py`'s."""
+    if postgres(db_target):
+        pytest.skip("a 2 MB record under the lock: held to its bound on SQLite, not ratcheted")
     agent = load_agent(DEMO_AGENT_DIR)
     zeros = {
         "message": {"subject": "synthetic", "body": "refill please"},
