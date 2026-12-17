@@ -8,6 +8,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Replay scans.** `mendari audit replay --db` reads records of any later
+  engine that keeps the same formats. It tells an intact record past the
+  reader's limits (`unavailable`, evidence `envelope`) from a damaged one, and
+  reports an untagged record after a tagged one as `invalid`, evidence
+  `order`. Evidence `size` is gone. The new `--accept-legacy` keeps earlier
+  records from raising the exit code. A resumed scan takes `--first-tagged`
+  with the stopped scan's `first_tagged`, and exits 2 without it. No release
+  stores replay facts yet. See [offline policy replay](docs/spec/replay.md).
+
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

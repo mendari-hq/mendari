@@ -124,15 +124,16 @@ def test_first_ordinals_are_real_references_not_an_absent_choice() -> None:
     assert report.candidate == "same" and not report.authenticated
 
 
-def test_both_reviewed_engine_versions_use_the_same_offline_policy() -> None:
+def test_every_engine_version_uses_the_policy_its_member_names() -> None:
     example = member()
-    for version in ("0.5.1", "0.5.2"):
+    for version in ("0.5.1", "0.5.2", "0.5.3"):
         result = replay.verify(wire({**example, "engine": version}), candidate=True)
         assert (result.status, result.candidate) == ("same", "same")
         assert not (
             result.differences or result.candidate_differences or result.runtime_differences
         )
-    assert replay.verify(wire({**example, "engine": "0.5.3"})).status == "unsupported"
+    later = {**example, "engine": "0.5.3", "policy": "mendari.policy/2"}
+    assert replay.verify(wire(later)).status == "unsupported"
 
 
 @pytest.mark.parametrize(

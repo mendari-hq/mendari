@@ -455,6 +455,10 @@ WIRE_FIELDS: dict[str, dict[str, Any]] = {
     "Bindings.outputs[]": {"ge": 0, "le": 255},
     "Member.format": {"choices": ["mendari.policy-replay/1"]},
     "Member.policy": {"choices": ["mendari.policy/1"]},
+    "Member.engine": {
+        "max_length": 32,
+        "pattern": r"^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$",
+    },
     "Member.arithmetic": {"choices": ["left64/1", "compensated64/1"]},
     "Member.spec": {"choices": ["0.4"]},
     "Member.agent_digest": {"pattern": "^sha256:[a-f0-9]{64}$"},
@@ -979,7 +983,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_wire.MAX_RECORD": 33_554_432,
     "mendari.core.replay_wire.MAX_VALUES": 100_000,
     "mendari.core.replay_wire.MAX_DEPTH": 16,
-    "mendari.core.replay_wire.ENGINES": frozenset({"0.5.1", "0.5.2"}),
+    "mendari.core.replay_wire.ENGINE": r"^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$",
     "mendari.core.replay_wire._ATOM": re.compile(
         r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     ),
@@ -2038,6 +2042,9 @@ CLASS_BODIES: dict[str, list[str]] = {
     "mendari.core.replay_wire.Unavailable": [
         "class Unavailable(ValueError)",
     ],
+    "mendari.core.replay_wire.Outside": [
+        "class Outside(ValueError)",
+    ],
     "mendari.core.replay_wire.Record": [
         "class Record(BaseModel)",
         "model_config = ConfigDict(extra='forbid', strict=True, frozen=True, "
@@ -2203,7 +2210,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "class Member(Record)",
         "format: Literal['mendari.policy-replay/1']",
         "policy: Literal['mendari.policy/1']",
-        "engine: str",
+        "engine: Annotated[str, Field(max_length=32, pattern=ENGINE)]",
         "arithmetic: Literal['left64/1', 'compensated64/1']",
         "spec: Literal['0.4']",
         "agent_digest: Annotated[str, Field(pattern='^sha256:[a-f0-9]{64}$')]",
@@ -2641,6 +2648,12 @@ def test_each_wire_bound_holds_at_its_edge(path: str, kind: str) -> None:
         outside = edge if kind in ("gt", "lt") else step(edge, -1 if kind == "ge" else 1)
         model.model_validate(placed(inside))
         assert refused_for(model, placed(outside), field, {REFUSED_AS[kind]}), (path, outside)
+    elif held is str:  # a text its pattern takes at every length
+        longest = wire_valid(name)[field]
+        longest += "0" * (bound - len(longest))
+        model.model_validate(wire_valid(name) | {field: longest})
+        data = wire_valid(name) | {field: longest + "0"}
+        assert refused_for(model, data, field, TOO_LONG), (path, kind)
     else:
         item = sample(get_args(held)[0])
         model.model_validate(wire_valid(name) | {field: [item] * bound})
@@ -2660,6 +2673,11 @@ WIRE_PATTERNS: dict[str, tuple[list[str], list[str]]] = {
         ["sha256:" + "0" * 64, "sha256:" + "f" * 64],
         ["sha256:" + "0" * 63, "sha256:" + "0" * 65, "SHA256:" + "0" * 64, "sha256:" + "A" * 64,
          "sha256:" + "0" * 64 + "\n", "sha512:" + "0" * 64, "0" * 64],
+    ),
+    r"^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$": (
+        ["0.6.0", "12.345.6789", "0.6.0a1", "0.6.0b2", "1.0.0rc13"],
+        ["", "0.6", "0.6.0.1", "v0.6.0", "0.6.0rc", "0.6.0c1", "0.6.0.rc1", "0.6.0-rc1",
+         "0.6.0+local", "0.6.0\n", " 0.6.0", "0.x.0", "0.6.\N{ARABIC-INDIC DIGIT SIX}"],
     ),
 }  # fmt: skip
 
