@@ -4,7 +4,8 @@
 It times three things and holds each to a limit written before any was measured (`LIMITS`, the
 plan's own table): the processor time a decision would spend to capture its replay member; what
 readers fetch and how long sessions hold the chain's lock on records of both shapes; and the two
-queue indexes at a million events, with decisions a second beside them (`scripts/bench_chain.py`).
+queue indexes at a million events, with decisions a second beside them (`scripts/bench_chain.py`):
+automated ones, which write no entry of either index, and ones that wait, which write both.
 
 **The mark stays `mendari-engine/5`.** A `/6`-shaped record is made here alone (`shaped`), in a
 database this tool made and drops. No writer of the product stores one.
@@ -16,6 +17,7 @@ statement: the chain, the sealed inputs and the notes are real, and the store ve
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -37,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import db, tenancy
@@ -68,13 +71,14 @@ from tests.support.bench_data_engine import HOT, PRIORITIES, owner
 from tests.support.bench_data_fixture import _storage
 from tests.support.bench_scale_limits import Guard, Limits
 from tests.support.child_env import measured
-from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes
+from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes, settle
 from tests.support.released import execute, postgres
 
 FORMAT = "mendari-bench-engine-six/1"
 FIVE, SIX = "five", "six"
 PLAIN, INDEXED = "plain", "indexed"
-READS = ("page", "stats", "summary", "workflow", "verify")
+STAGES = ("capture", "reads", "indexes", "rates")
+READS = ("page", "stats", "summary", "workflow", "workflow_last", "verify")
 LOCKS = ("review", "ask", "start", "outcome", "erasure")
 CHAIN_BASELINE = ROOT / "tests/baselines/bench_chain.json"
 WORKER = "from tests.support.engine_six_bench import _worker; _worker()"
@@ -101,6 +105,9 @@ LIMITS: Mapping[str, float] = {
     "reads.summary.p95_ms": 2000,
     "reads.workflow.rise_p50_ms": 5,
     "reads.workflow.p95_ms": 500,
+    "reads.workflow_last.bytes_per_link": 56,
+    "reads.workflow_last.rise_p50_ms": 5,
+    "reads.workflow_last.p95_ms": 500,
     "reads.verify.rise_p50": 0.25,
     "reads.verify.p50_ms": 30000,
     "locks.rise_p50": 0.1,
@@ -112,12 +119,14 @@ LIMITS: Mapping[str, float] = {
     "indexes.page.p95_ms": 500,
     "indexes.page.rise_p50_ms": 25,
     "rates.fall": 0.05,
+    "rates.waiting_fall": 0.05,
 }
 
 # What the machine must be before a run, and what the run may take of it.
 LOAD_PER_CPU = 0.3
 FREE_GIB = 60
 SETTLE_S = 20 * 60
+USAGE_SECONDS = 30  # between two looks at the server's disk while a worker runs
 WORKER_LIMITS = Limits(
     rss_mib=3 * 1024, scratch_mib=24 * 1024, reserve_mib=FREE_GIB * 1024, worker_seconds=4 * 3600
 )
@@ -521,8 +530,10 @@ def _fetched() -> Iterator[list[int]]:
         yield total
 
 
-def _reads(store: AuditStore, agent_id: str, run: str) -> dict[str, Callable[[], int]]:
-    """Each read, and how many records it fetches."""
+def _reads(store: AuditStore, agent_id: str, first: str, last: str) -> dict[str, Callable[[], int]]:
+    """Each read, and how many records it fetches. A workflow run is opened by its `first`
+    decision, whose member is the run's smallest, and by its `last`, whose member lists every
+    other: the read fetches the record of the decision it is given."""
 
     def in_hot(read: Callable[[], int]) -> Callable[[], int]:
         def reading() -> int:
@@ -542,8 +553,8 @@ def _reads(store: AuditStore, agent_id: str, run: str) -> dict[str, Callable[[],
             raise ValueError("no statistics")
         return 0
 
-    def workflow() -> int:
-        found = store.workflow_run(run)
+    def workflow(opened: str) -> int:
+        found = store.workflow_run(opened)
         if found is None or len(found["decisions"]) < 2:
             raise ValueError("no workflow run")
         return 1
@@ -552,7 +563,8 @@ def _reads(store: AuditStore, agent_id: str, run: str) -> dict[str, Callable[[],
         "page": in_hot(lambda: len(store.pending_reviews(limit=PAGE))),
         "stats": in_hot(stats),
         "summary": in_hot(lambda: int(store.validation_summary(agent_id)["total"])),
-        "workflow": in_hot(workflow),
+        "workflow": in_hot(lambda: workflow(first)),
+        "workflow_last": in_hot(lambda: workflow(last)),
         "verify": verify,
     }
 
@@ -642,23 +654,54 @@ def _chosen(store: AuditStore, agent_id: str, where: str, count: int) -> list[st
     return [str(row["id"]) for row in found]
 
 
+def _longest_run(store: AuditStore) -> tuple[str, str, int]:
+    """The store's longest workflow run: its first decision, its last, and how many there are.
+    Each was made after the one before it, so the last follows all the others."""
+    with store._db.snapshot() as session:
+        run = session.one(
+            "SELECT workflow_run_id AS id, COUNT(*) AS n FROM decisions "
+            "WHERE workflow_run_id IS NOT NULL GROUP BY workflow_run_id ORDER BY n DESC LIMIT 1"
+        )
+        assert run is not None
+        last = session.one(
+            "SELECT id FROM decisions WHERE workflow_run_id = ? ORDER BY created_at DESC LIMIT 1",
+            (run["id"],),
+        )
+    assert last is not None
+    opened = store.get(str(last["id"]))
+    assert opened is not None
+    return str(run["id"]), str(last["id"]), len(opened["record"]["workflow_run"]["upstream"])
+
+
+def _autovacuum(target: str) -> str | None:
+    if not postgres(target):
+        return None
+    import psycopg
+
+    with psycopg.connect(target) as served:
+        row = served.execute("SHOW autovacuum").fetchone()
+    assert row is not None
+    return str(row[0])
+
+
 def compare_shapes(five: str, six: str, sizes: Sizes) -> JSON:
-    """Each read and each locked session on `/5` and `/6`-shaped rows, in alternating order."""
+    """Each read and each locked session on `/5` and `/6`-shaped rows, in alternating order.
+    Both stores are settled first: they were filled one after the other, and a server's own
+    vacuum, left to itself, has done with the first while it still works on the second."""
+    for target in (five, six):
+        settle(target)
     agent = load_agent(DEMO)
     agent_id = agent.id
     arms = (FIVE, SIX)
     with AuditStore(five, phi=PHI) as first, AuditStore(six, phi=PHI) as second:
         stores = {FIVE: first, SIX: second}
         storage = {arm: _storage(stores[arm], five if arm == FIVE else six) for arm in arms}
-        with first._db.snapshot() as session:
-            longest = session.one(
-                "SELECT workflow_run_id AS id, COUNT(*) AS n FROM decisions "
-                "WHERE workflow_run_id IS NOT NULL GROUP BY workflow_run_id ORDER BY n DESC LIMIT 1"
-            )
-        assert longest is not None
-        reads = {arm: _reads(stores[arm], agent_id, str(longest["id"])) for arm in arms}
+        root, last, links = _longest_run(first)
+        reads = {arm: _reads(stores[arm], agent_id, root, last) for arm in arms}
         counts = first._db.select(db.Read("SELECT COUNT(*) AS n FROM decisions"))
-        made: JSON = {"storage": storage, "reads": {}, "locks": {}}
+        made: JSON = {
+            "storage": storage, "autovacuum": _autovacuum(five), "reads": {}, "locks": {}
+        }  # fmt: skip
         for name in READS:
             fetched, records = {}, {}
             for arm in arms:  # unrecorded: it counts the bytes and warms both stores alike
@@ -677,6 +720,8 @@ def compare_shapes(five: str, six: str, sizes: Sizes) -> JSON:
             if name != "stats":
                 whole = int(counts[0]["n"]) if name == "verify" else records[SIX]
                 figures.update(records=whole, extra_bytes_per_record=extra / whole)
+            if name == "workflow_last":
+                figures["links"] = links
             made["reads"][name] = figures
         waiting = _chosen(
             first,
@@ -720,19 +765,6 @@ def _index_bytes(target: str, name: str) -> int:
     return int(row[0])
 
 
-def _settle(target: str) -> None:
-    """Statistics fresh and what earlier work left written out, outside every timer. No parallel
-    vacuum: its dead rows would go in shared memory, of which a container has 64 MiB."""
-    execute(
-        target,
-        *(
-            ("VACUUM (ANALYZE, PARALLEL 0) decisions", "CHECKPOINT")
-            if postgres(target)
-            else ("PRAGMA wal_checkpoint(TRUNCATE)",)
-        ),
-    )
-
-
 def build_indexes(target: str, rounds: int) -> JSON:
     """Build both, several times, each first in turn. The last pair stays, with its layout."""
     statements = dict(zip((OWNER, AGENT), indexes(target), strict=True))
@@ -740,7 +772,7 @@ def build_indexes(target: str, rounds: int) -> JSON:
     for n, order in enumerate(turns((OWNER, AGENT), rounds)):
         if n:
             execute(target, *(f"DROP INDEX {name}" for name in order))
-        _settle(target)
+        settle(target)
         built.append({})
         for name in order:
             start = time.perf_counter()
@@ -760,7 +792,7 @@ def compare_indexes(plain: str, indexed: str, made: Templates, sizes: Sizes, bas
     """Two stores of the same rows, the second given the indexes: the page and the insert."""
     found = build_indexes(indexed, sizes.builds)
     for target in (plain, indexed):
-        _settle(target)
+        settle(target)
     arms = (PLAIN, INDEXED)
     rng = random.Random(6)
     at = datetime.fromisoformat(base) + timedelta(days=DAYS, hours=1)
@@ -867,10 +899,12 @@ def _name(row: Mapping[str, Any], callers: str) -> str:
     return f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc, {callers}"
 
 
-def falls(plain: JSON, after: JSON, kept: JSON) -> list[JSON]:
+def falls(plain: JSON, after: JSON, kept: JSON, *, waiting: bool = False) -> list[JSON]:
     """How far decisions a second fell with the indexes, and how far they may (None: reported
     only). At 0 ms with 8 and 28 callers: 5%, or the plain runs' own spread where it is wider.
-    At 1 and 5 ms: the figure's own tolerance in the kept baseline."""
+    At 1 and 5 ms: the figure's own tolerance in the kept baseline, which is of automated
+    decisions. `waiting`: these are of decisions that wait for a person, under their own limit."""
+    limit = "rates.waiting_fall" if waiting else "rates.fall"
     own = {
         _name(row, callers): got.get("tolerance")
         for row in kept["rows"]
@@ -880,15 +914,16 @@ def falls(plain: JSON, after: JSON, kept: JSON) -> list[JSON]:
     for before, now in zip(plain["rows"], after["rows"], strict=True):
         for callers, was in before["callers"].items():
             name = _name(before, callers)
-            allowed = own.get(name)
+            allowed = None if waiting else own.get(name)
             if not before["delay_ms"]:
                 runs = was["decisions_per_s_runs"]
                 wide = (max(runs) - min(runs)) / was["decisions_per_s"]
-                allowed = max(LIMITS["rates.fall"], wide) if callers in ("8", "28") else None
+                allowed = max(LIMITS[limit], wide) if callers in ("8", "28") else None
             rate = now["callers"][callers]["decisions_per_s"]
             lines.append(
                 {
-                    "figure": name,
+                    "figure": f"waiting, {name}" if waiting else name,
+                    "limit": limit,
                     "plain": was["decisions_per_s"],
                     "indexed": rate,
                     "fall": 1 - rate / was["decisions_per_s"],
@@ -898,8 +933,9 @@ def falls(plain: JSON, after: JSON, kept: JSON) -> list[JSON]:
     return lines
 
 
-def judge(report: JSON) -> list[JSON]:
-    """Each figure against its limit. A figure that is missing raises: it is never a pass."""
+def judge(report: JSON, stages: Sequence[str] = STAGES) -> list[JSON]:
+    """Each of these stages' figures against its limit. A figure that is missing raises: it is
+    never a pass."""
     lines: list[JSON] = []
 
     def held(figure: str, value: float, limit: float, *names: str) -> None:
@@ -923,35 +959,39 @@ def judge(report: JSON) -> list[JSON]:
             rise = two[f"{p}_ms"] - one[f"{p}_ms"]
             held(f"{figure} {p} rise", round(rise, 6), allowed, share, floor)
 
-    for name in LIMITS:
-        if name.startswith("capture."):
-            _, case, p = name.split(".")
-            at_most(name, report["capture"][case][p], name)
-    for backend in BACKENDS:
+    def read(figure: str, name: str, got: JSON) -> None:
+        five, six = got[FIVE], got[SIX]
+        if name == "stats":
+            at_most(f"{figure} bytes", got["extra_bytes"], "reads.stats.extra_bytes")
+        elif name == "workflow_last":
+            link = f"reads.{name}.bytes_per_link"
+            allowed = LIMITS["reads.bytes_per_record"] + LIMITS[link] * got["links"]
+            held(f"{figure} bytes", got["extra_bytes_per_record"], allowed, link)
+        else:
+            at_most(f"{figure} bytes", got["extra_bytes_per_record"], "reads.bytes_per_record")
+        rise = round(six["p50_ms"] - five["p50_ms"], 6)
+        if f"reads.{name}.rise_p50" in LIMITS:
+            rise = round(rise / five["p50_ms"], 6)
+            at_most(f"{figure} p50 rise", rise, f"reads.{name}.rise_p50")
+        else:
+            at_most(f"{figure} p50 rise", rise, f"reads.{name}.rise_p50_ms")
+        for p in ("p50", "p95"):
+            if f"reads.{name}.{p}_ms" in LIMITS:
+                at_most(f"{figure} {p}", six[f"{p}_ms"], f"reads.{name}.{p}_ms")
+
+    if "capture" in stages:
+        for name in LIMITS:
+            if name.startswith("capture."):
+                _, case, p = name.split(".")
+                at_most(name, report["capture"][case][p], name)
+    for backend in BACKENDS if "reads" in stages else ():
         taken = report["reads"][backend]
-        for read in READS:
-            got = taken["reads"][read]
-            five, six = got[FIVE], got[SIX]
-            if read == "stats":
-                at_most(f"{backend} stats bytes", got["extra_bytes"], "reads.stats.extra_bytes")
-            else:
-                at_most(
-                    f"{backend} {read} bytes",
-                    got["extra_bytes_per_record"],
-                    "reads.bytes_per_record",
-                )
-            rise = round(six["p50_ms"] - five["p50_ms"], 6)
-            if f"reads.{read}.rise_p50" in LIMITS:
-                rise = round(rise / five["p50_ms"], 6)
-                at_most(f"{backend} {read} p50 rise", rise, f"reads.{read}.rise_p50")
-            else:
-                at_most(f"{backend} {read} p50 rise", rise, f"reads.{read}.rise_p50_ms")
-            for p in ("p50", "p95"):
-                if f"reads.{read}.{p}_ms" in LIMITS:
-                    at_most(f"{backend} {read} {p}", six[f"{p}_ms"], f"reads.{read}.{p}_ms")
+        for name in READS:
+            read(f"{backend} {name}", name, taken["reads"][name])
         for op in LOCKS:
             got = taken["locks"][op]
             lock(f"{backend} {op} lock", got[FIVE], got[SIX])
+    for backend in BACKENDS if "indexes" in stages else ():
         got = report["indexes"][backend]
         at_most(f"{backend} index builds", max(got["build_s"]), "indexes.build_s")
         at_most(f"{backend} index size", got["bytes_per_pending"], "indexes.bytes_per_pending")
@@ -961,11 +1001,12 @@ def judge(report: JSON) -> list[JSON]:
         at_most(f"{backend} 500-row page p95", page[INDEXED]["p95_ms"], "indexes.page.p95_ms")
         held(f"{backend} 500-row page content", int(page["same"] is not True), 0)
         lock(f"{backend} pending insert", got["insert"][PLAIN], got["insert"][INDEXED])
-    ids = report["indexes"]["postgres"]["longest_ids"]
-    held("postgres longest ids", int(ids["inserted"] is not True), 0)
-    for line in report["rates"]:
-        if line["allowed"] is not None:
-            held(f"rates {line['figure']}", line["fall"], line["allowed"], "rates.fall")
+        if backend == "postgres":
+            held("postgres longest ids", int(got["longest_ids"]["inserted"] is not True), 0)
+    for kind in ("automated", "waiting") if "rates" in stages else ():
+        for line in report["rates"][kind]:
+            if line["allowed"] is not None:
+                held(f"rates {line['figure']}", line["fall"], line["allowed"], line["limit"])
     return lines
 
 
@@ -1042,6 +1083,39 @@ def _worker() -> None:
     print(json.dumps(result))
 
 
+class _Seldom:
+    """The size and free space of this run's server, which only a `docker exec` of `du` over its
+    whole data directory tells. While a worker runs (`working`), at most every `USAGE_SECONDS`:
+    the guard asks twice a second, and the work beside it is timed."""
+
+    def __init__(self, usage: Callable[[], tuple[int, int]]) -> None:
+        self.usage = usage
+        self.working = False
+        self.at = 0.0
+        self.last: tuple[int, int] | None = None
+
+    def __call__(self) -> tuple[int, int]:
+        if not self.working or self.last is None or time.monotonic() - self.at >= USAGE_SECONDS:
+            self.last, self.at = self.usage(), time.monotonic()
+        return self.last
+
+
+def _queues(taken: Mapping[str, Sequence[JSON]], *, waiting: bool) -> dict[str, list[list[JSON]]]:
+    """What each arm's runs left in the queue, once every one is known to be what was asked for:
+    the indexes in the arm that names them alone, holding every decision that waits."""
+    for arm, runs in taken.items():
+        for one in runs:
+            if (one["queue_indexes"], one["waiting"]) != (arm == INDEXED, waiting):
+                raise ValueError("bench_chain measured not the decisions or the layout asked for")
+            for row in one["rows"] if arm == INDEXED else ():
+                if any(row["queue"][name] != row["queue"]["pending"] for name in (OWNER, AGENT)):
+                    raise ValueError("an index does not hold every decision that waits")
+    return {
+        arm: [[row["queue"] for row in one["rows"] if "queue" in row] for one in runs]
+        for arm, runs in taken.items()
+    }
+
+
 @dataclass
 class _Run:
     sizes: Sizes
@@ -1055,17 +1129,28 @@ class _Run:
         request = {
             "job": job, "targets": targets, "sizes": asdict(self.sizes), "base": self.base, **more
         }  # fmt: skip
-        output = self.guard.run(
-            [sys.executable, "-c", WORKER],
-            cwd=ROOT,
-            env=self.env(),
-            request=encoded(request),
+        output = self.watched(
+            [sys.executable, "-c", WORKER], env=self.env(), request=encoded(request)
         )
         result: JSON = json.loads(output.splitlines()[-1])
         if "worker_failed" in result:
             raise RuntimeError(result["worker_failed"])
         self.guard.check_rss(result["peak_rss_bytes"])
         return result
+
+    def watched(self, args: Sequence[str], *, env: dict[str, str], request: bytes) -> bytes:
+        """A worker under the guard, whose limits are checked whole before it and after."""
+        self.guard.check()
+        usage = self.guard.postgres
+        if isinstance(usage, _Seldom):
+            usage.working = True
+        try:
+            output = self.guard.run(args, cwd=ROOT, env=env, request=request)
+        finally:
+            if isinstance(usage, _Seldom):
+                usage.working = False
+        self.guard.check()
+        return output
 
     def env(self) -> dict[str, str]:
         """No inherited deployment, provider or credential."""
@@ -1082,11 +1167,16 @@ class _Run:
         )
 
     @contextmanager
-    def databases(self, backend: str) -> Iterator[_Targets]:
-        """A stage's own, gone with it: a server of this run's, or files in a folder."""
+    def databases(self, backend: str, *, autovacuum: bool = True) -> Iterator[_Targets]:
+        """A stage's own, gone with it: a server of this run's, or files in a folder. Without
+        `autovacuum` the server's own vacuum never starts: the stage settles its stores itself
+        (`settle`), and none is vacuumed beside its samples. A borrowed server keeps its own."""
         if backend == "postgres" and self.borrowed is None:
             name = f"mendari-engine-six-evidence-{uuid.uuid4().hex[:8]}"
-            with _postgres(self.guard, name=name) as made:
+            settings = () if autovacuum else ("autovacuum=off",)
+            with _postgres(self.guard, name=name, settings=settings) as made:
+                if self.guard.postgres is not None:
+                    self.guard.postgres = _Seldom(self.guard.postgres)
                 yield made
             return
         with (
@@ -1096,7 +1186,7 @@ class _Run:
             yield made
 
     def reads(self, backend: str) -> JSON:
-        with self.databases(backend) as made:
+        with self.databases(backend, autovacuum=False) as made:
             targets = made("seed"), made("rebuild")
             filled = [
                 self.job("fill", target, arm=arm, events=self.sizes.reads)
@@ -1106,7 +1196,7 @@ class _Run:
             return found
 
     def indexes(self, backend: str) -> JSON:
-        with self.databases(backend) as made:
+        with self.databases(backend, autovacuum=False) as made:
             plain = made("seed")
             filled = self.job("fill", plain, arm=SIX, events=self.sizes.indexes)
             indexed = made("queue")  # a copy of the seed, whose writer has exited
@@ -1117,53 +1207,95 @@ class _Run:
                 made.release("rebuild")
             return found
 
-    def rates(self) -> list[JSON]:
-        """`scripts/bench_chain.py` itself, plain and indexed in turn."""
+    def chain(
+        self, url: str, delays: Sequence[float], template: str | None = None
+    ) -> dict[str, list[JSON]]:
+        """`scripts/bench_chain.py` itself, plain and indexed in turn, one run at a time: of
+        automated decisions on new databases, or of ones that wait on copies of `template`."""
+        taken: dict[str, list[JSON]] = {PLAIN: [], INDEXED: []}
+        kind = "waiting" if template else "automated"
+        for order in turns((PLAIN, INDEXED), self.sizes.chain_runs):
+            for arm in order:
+                print(f"{datetime.now():%H:%M:%S} {kind} {arm}", file=sys.stderr, flush=True)
+                out = self.guard.root / f"chain-{kind}-{arm}-{len(taken[arm])}.json"
+                self.watched(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/bench_chain.py"),
+                        f"--delays={','.join(f'{d:g}' for d in delays)}",
+                        f"--seconds={self.sizes.chain_seconds}",
+                        f"--json={out}",
+                        *(["--waiting", f"--template={template}"] if template else []),
+                        *(["--queue-indexes"] if arm == INDEXED else []),
+                    ],
+                    env={**self.env(), "MENDARI_TEST_DATABASE_URL": url},
+                    request=b"",
+                )
+                taken[arm].append(json.loads(out.read_bytes()))
+        return taken
+
+    def rates(self) -> JSON:
+        """Decisions a second on both layouts. Automated ones, on new databases, write no entry
+        of either index: they show only that the indexes cost such a decision nothing. Ones that
+        wait for a person write both, on copies of a store of the index stage's size."""
         from scripts import bench_chain
 
-        taken: dict[str, list[JSON]] = {PLAIN: [], INDEXED: []}
+        kept = json.loads(CHAIN_BASELINE.read_bytes())
         with self.databases("postgres") as made:
-            url = made("seed")
-            for order in turns((PLAIN, INDEXED), self.sizes.chain_runs):
-                for arm in order:
-                    out = self.guard.root / f"chain-{arm}-{len(taken[arm])}.json"
-                    self.guard.run(
-                        [
-                            sys.executable,
-                            str(ROOT / "scripts/bench_chain.py"),
-                            f"--delays={','.join(f'{d:g}' for d in self.sizes.chain_delays)}",
-                            f"--seconds={self.sizes.chain_seconds}",
-                            f"--json={out}",
-                            *(["--queue-indexes"] if arm == INDEXED else []),
-                        ],
-                        cwd=ROOT,
-                        env={**self.env(), "MENDARI_TEST_DATABASE_URL": url},
-                        request=b"",
-                    )
-                    taken[arm].append(json.loads(out.read_bytes()))
-        return falls(
-            bench_chain.merge(taken[PLAIN]),
-            bench_chain.merge(taken[INDEXED]),
-            json.loads(CHAIN_BASELINE.read_bytes()),
-        )
+            automated = self.chain(made("seed"), self.sizes.chain_delays)
+        with self.databases("postgres", autovacuum=False) as made:
+            seed = made("seed")
+            filled = self.job("fill", seed, arm=SIX, events=self.sizes.indexes)
+            settle(seed)
+            name = urlsplit(seed).path.removeprefix("/")
+            waiting = self.chain(made("rebuild"), (0.0,), template=name)
+        found: JSON = {"filled": filled, "queues": {}}
+        for kind, taken in (("automated", automated), ("waiting", waiting)):
+            found["queues"][kind] = _queues(taken, waiting=kind == "waiting")
+            found[kind] = falls(
+                bench_chain.merge(taken[PLAIN]),
+                bench_chain.merge(taken[INDEXED]),
+                kept,
+                waiting=kind == "waiting",
+            )
+        return found
 
 
-def _stages(run: _Run) -> Iterator[tuple[str, Any]]:
-    yield "capture", run.job("capture")
+def _stages(run: _Run, stages: Sequence[str]) -> Iterator[tuple[str, Any, bool]]:
+    """Each of these stages in the plan's order, what it found so far, and whether that is all."""
+    if "capture" in stages:
+        yield "capture", run.job("capture"), True
     for stage, measure in (("reads", run.reads), ("indexes", run.indexes)):
         found = {}
-        for backend in BACKENDS:
+        for backend in BACKENDS if stage in stages else ():
             if run.evidence:
                 _quiet(f"{stage}, {backend}")
             found[backend] = measure(backend)
-            yield stage, dict(found)
-    if run.evidence:
-        _quiet("rates")
-    yield "rates", run.rates()
+            yield stage, dict(found), len(found) == len(BACKENDS)
+    if "rates" in stages:
+        if run.evidence:
+            _quiet("rates")
+        yield "rates", run.rates(), True
 
 
-def run(sizes: Sizes, *, evidence: bool, out: Path, borrowed: Borrowed | None) -> JSON:
-    """Every stage, the report written after each, judged only when it is evidence."""
+def _show(lines: Sequence[JSON]) -> None:
+    for line in lines:
+        if not line["holds"]:
+            print(f"OVER: {line['figure']}: {line['measured']:g}, limit {line['limit']:g}")
+
+
+def run(
+    sizes: Sizes,
+    *,
+    evidence: bool,
+    out: Path,
+    borrowed: Borrowed | None,
+    stages: Sequence[str] = STAGES,
+    repeats: JSON | None = None,
+) -> JSON:
+    """Every stage, or these, the report written after each and judged when it is evidence. The
+    report is a new file: an earlier one, whatever it says, is never written over. One that
+    stops early keeps what it had, and why."""
     report: JSON = {
         "format": FORMAT,
         "evidence": evidence,
@@ -1178,28 +1310,59 @@ def run(sizes: Sizes, *, evidence: bool, out: Path, borrowed: Borrowed | None) -
         "postgres": "a shared test container" if borrowed else "this run's own container",
         "sizes": json.loads(json.dumps(asdict(sizes))),
         "limits": dict(LIMITS),
+        "stages": list(stages),
+        **({"repeats": repeats} if repeats else {}),
         "load": [["start", *(round(n, 1) for n in os.getloadavg()[:2])]],
     }
+    if evidence:
+        report["judged"] = []
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch(exist_ok=False)
 
     def keep() -> None:
         part = out.with_name(out.name + ".part")
         part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         part.replace(out)
 
+    keep()
     base = (datetime.now(UTC) - timedelta(days=DAYS + 1)).isoformat(timespec="milliseconds")
-    with tempfile.TemporaryDirectory(prefix="mendari-engine-six-") as folder:
-        guard = Guard(Path(folder), WORKER_LIMITS)
-        guard.preflight()
-        for stage, found in _stages(_Run(sizes, evidence, guard, borrowed, base)):
-            report[stage] = found
-            report["load"].append([stage, *(round(n, 1) for n in os.getloadavg()[:2])])
-            report["observed"] = guard.observations()
-            keep()
-    if evidence:
-        report["judged"] = judge(report)
+    try:
+        with tempfile.TemporaryDirectory(prefix="mendari-engine-six-") as folder:
+            guard = Guard(Path(folder), WORKER_LIMITS)
+            guard.preflight()
+            made = _Run(sizes, evidence, guard, borrowed, base)
+            for stage, found, whole in _stages(made, stages):
+                report[stage] = found
+                report["load"].append([stage, *(round(n, 1) for n in os.getloadavg()[:2])])
+                report["observed"] = guard.observations()
+                if evidence and whole:
+                    lines = judge(report, (stage,))
+                    report["judged"] += lines
+                    _show(lines)  # now: the next stage may take an hour
+                keep()
+    except BaseException as error:
+        report["stopped"] = f"{type(error).__name__}: {error}"[:500]
         keep()
+        raise
     return report
+
+
+def _repeated(path: Path, stage: str) -> tuple[Path, JSON]:
+    """Where the second measurement of one stage of an earlier report goes, and what names that
+    report in it. Once: the file has one name, and a repeat is not itself repeated."""
+    data = path.read_bytes()
+    earlier = json.loads(data)
+    if earlier.get("format") != FORMAT or not earlier.get("evidence"):
+        raise ValueError(f"{path} is no evidence to repeat")
+    if "repeats" in earlier:
+        raise ValueError(f"{path} is itself a stage taken again")
+    if stage not in earlier:
+        raise ValueError(f"{path} holds no {stage}: take it with --stage and --out")
+    if earlier["commit"] != _git("rev-parse", "HEAD"):
+        raise ValueError(f"{path} was taken of another commit")
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    out = path.with_name(f"{path.stem}.{stage}-again.json")
+    return out, {"report": path.name, "digest": digest}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1214,13 +1377,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="with --smoke: databases of this run's own on MENDARI_TEST_DATABASE_URL's server",
     )
+    parser.add_argument(
+        "--stage", action="append", choices=STAGES, help="this stage alone (more than once: these)"
+    )
+    parser.add_argument(
+        "--repeats",
+        type=Path,
+        metavar="REPORT",
+        help="take the one --stage of this report again, once, in a file beside it",
+    )
     parser.add_argument("--check-machine", action="store_true", help="only say whether it is ready")
     args = parser.parse_args(argv)
     if args.smoke is not None and not 200 <= args.smoke <= 20_000:
         parser.error("a smoke run has 200 to 20,000 events")
     if args.borrow and args.smoke is None:
         parser.error("the evidence is taken on this run's own server")
-    if not args.check_machine and args.out is None:
+    if args.repeats is not None:
+        if args.out is not None or args.smoke is not None or len(args.stage or ()) != 1:
+            parser.error("--repeats takes one --stage of the evidence, and names its own file")
+    elif not args.check_machine and args.out is None:
         parser.error("--out names the report")
     if args.smoke is None:
         try:
@@ -1239,14 +1414,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.check_machine:
             print("ready")
             return 0
+    stages = [stage for stage in STAGES if stage in (args.stage or STAGES)]
+    out, repeats = args.out, None
+    try:
+        if args.repeats is not None:
+            out, repeats = _repeated(args.repeats, stages[0])
+        if out.exists():
+            raise FileExistsError(f"{out} exists: a report is never written over")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 2
     borrowed = Borrowed(os.environ.get("MENDARI_TEST_DATABASE_URL", "")) if args.borrow else None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that its server goes with it
     try:
         report = run(
             REAL if args.smoke is None else smoke(args.smoke),
             evidence=args.smoke is None,
-            out=args.out,
+            out=out,
             borrowed=borrowed,
+            stages=stages,
+            repeats=repeats,
         )
     except (ArithmeticError, LookupError, OSError, RuntimeError, ValueError) as error:
         print(f"not measured: {type(error).__name__}: {error}", file=sys.stderr)
@@ -1255,10 +1442,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"not measured: {type(error).__name__}", file=sys.stderr)
         return 2
     if args.smoke is not None:
-        print(f"the tool ran: {args.out} is no evidence")
+        print(f"the tool ran: {out} is no evidence")
         return 0
     over = [line for line in report["judged"] if not line["holds"]]
-    for line in over:
-        print(f"OVER: {line['figure']}: {line['measured']:g}, limit {line['limit']:g}")
-    print(f"{len(report['judged']) - len(over)} figures hold, {len(over)} do not: {args.out}")
+    print(f"{len(report['judged']) - len(over)} figures hold, {len(over)} do not: {out}")
     return int(bool(over))

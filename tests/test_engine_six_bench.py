@@ -27,6 +27,7 @@ from mendari.core.canonical import canonical
 from tests.conftest import POSTGRES_URL, ROOT, postgres_target
 from tests.support import engine_six_bench as bench
 from tests.support import stored_contracts, writer_pin
+from tests.support.bench_scale_limits import Stopped
 from tests.support.child_env import measured
 from tests.support.queue_layout import AGENT, OWNER
 from tests.support.released import execute, postgres
@@ -511,11 +512,14 @@ def test_the_capture_s_time_is_the_member_and_the_longer_record(
 
 
 def test_a_lock_s_figure_is_its_hold_and_never_its_wait() -> None:
-    assert bench._held_ms(lambda: db._lock_timed("postgres", 0.007, 0.002)) == pytest.approx(2)
+    def hold(wait_s: float) -> None:
+        db._lock_timed("postgres", wait_s, 0.002)
+
+    assert bench._held_ms(lambda: hold(0.007)) == pytest.approx(2)
     with pytest.raises(ValueError, match="one session"):
         bench._held_ms(lambda: None)
     with pytest.raises(ValueError, match="one session"):
-        bench._held_ms(lambda: [db._lock_timed("postgres", 0.001, 0.002) for _ in range(2)])
+        bench._held_ms(lambda: [held(0.001) for held in (hold, hold)])
 
 
 def test_each_read_and_lock_is_timed_on_the_arm_it_names(
@@ -690,7 +694,8 @@ def test_the_stages_fill_each_arm_with_its_own_rows(
     ]
     asked.clear()
     run.indexes(backend)
-    longest = [("longest", rebuild, {}), ("drop", "rebuild")] if backend == "postgres" else []
+    longest: list[Any] = [("longest", rebuild, {}), ("drop", "rebuild")]
+    longest = longest if backend == "postgres" else []
     assert asked == [
         quiet,
         ("fill", seed, {"arm": "six", "events": TINY.indexes}),
@@ -837,6 +842,7 @@ def test_the_server_s_disk_is_inspected_around_the_timed_work_and_seldom_during_
     monkeypatch: pytest.MonkeyPatch, clock: Clock, tmp_path: Path
 ) -> None:
     looked: list[float] = []
+    given: list[dict[str, Any]] = []
 
     def usage() -> tuple[int, int]:
         looked.append(clock.perf_counter())
@@ -849,13 +855,12 @@ def test_the_server_s_disk_is_inspected_around_the_timed_work_and_seldom_during_
         yield bench._Targets(str, lambda _: None)
         guard.postgres = None
 
-    given: list[dict[str, Any]] = []
     monkeypatch.setattr(bench, "_postgres", server)
     limits = replace(bench.WORKER_LIMITS, scratch_mib=1, reserve_mib=1)
     guard = bench.Guard(tmp_path, limits)
 
     def worked(*_: Any, **__: Any) -> bytes:
-        for _ in range(200):  # 100 seconds, a look each half second
+        for _half in range(200):  # 100 seconds, a look each half second
             clock.sleep(0.5)
             guard.check()
         return b"{}"
@@ -878,10 +883,16 @@ def test_a_stage_waits_for_the_last_one_s_load_and_the_rates_come_last(
 ) -> None:
     asked: list[Any] = []
     monkeypatch.setattr(bench, "_quiet", lambda stage: asked.append(("quiet", stage)))
+
+    def noting(name: str) -> Callable[..., str]:
+        def noted(_: bench._Run, *args: str) -> str:
+            asked.append((name, *args))
+            return name
+
+        return noted
+
     for name in ("job", "reads", "indexes", "rates"):
-        monkeypatch.setattr(
-            bench._Run, name, lambda _, *args, name=name: asked.append((name, *args)) or name
-        )
+        monkeypatch.setattr(bench._Run, name, noting(name))
     stages = list(bench._stages(_run(Worked(tmp_path, lambda _: b""), evidence=True), bench.STAGES))
     assert asked == [
         ("job", "capture"),
@@ -973,7 +984,7 @@ def test_the_exit_code_says_whether_every_figure_held(
 
     def failing(*_: Any) -> Iterator[tuple[str, Any, bool]]:
         yield "capture", over["capture"], True
-        raise bench.Stopped("scratch-limit")
+        raise Stopped("scratch-limit")
 
     monkeypatch.setattr(bench, "_stages", failing)
     assert bench.main(["--out", str(tmp_path / "cut.json")]) == 2

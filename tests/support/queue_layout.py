@@ -27,3 +27,25 @@ def indexes(target: str) -> tuple[str, str]:
 def prepare(target: str) -> None:
     """No writable open or ordinary migration may create these objects."""
     execute(target, "BEGIN", *indexes(target), MARKER, "COMMIT")
+
+
+def settle(target: str) -> None:
+    """Every table vacuumed and its statistics fresh, and what earlier work left written out: two
+    stores timed against each other start alike, whatever autovacuum had reached. No parallel
+    vacuum: its dead rows would go in shared memory, of which a container has 64 MiB. SQLite
+    keeps no statistics of its own accord, and is given none."""
+    if not postgres(target):
+        execute(target, "PRAGMA wal_checkpoint(TRUNCATE)")
+        return
+    import psycopg
+
+    with psycopg.connect(target, autocommit=True) as served:
+        tables = served.execute(
+            "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables "
+            "WHERE schemaname = current_schema() ORDER BY tablename"
+        ).fetchall()
+    execute(
+        target,
+        *(f"VACUUM (ANALYZE, PARALLEL 0) {table}" for (table,) in tables),
+        "CHECKPOINT",
+    )

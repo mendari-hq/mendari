@@ -329,7 +329,10 @@ refused by the site, which takes three numbers only (`mendari-site:266-268`).
 
 No figure below had been measured when this was committed. The one earlier number is a
 reviewer's informal 0.3 ms for a demo decision, which is **over** the first limit: the limit
-comes from the allowed fall, not from the probe, and is not raised to fit it. "Rise" compares
+comes from the allowed fall, not from the probe, and is not raised to fit it. A review of the
+tool then added four limits (`reads.workflow_last.*` and `rates.waiting_fall`) and changed none.
+Still nothing had been measured on a quiet machine, but a smoke run and the reviewer's own
+counts were known: see "What may fail". "Rise" compares
 `/6`-shaped rows with `/5`-shaped ones, or indexed stores with plain ones, in one run. The
 tool holds the same numbers (`LIMITS` in `tests/support/engine_six_bench.py`), and a test fails
 when this table and the tool differ.
@@ -348,8 +351,11 @@ when this table and the tool differ.
 | `reads.stats.rise_p50` | 0.25 | It reads no record, but a full scan passes over larger rows |
 | `reads.summary.rise_p50` | 0.5 | It parses every record of 30 days, and records more than double |
 | `reads.summary.p95_ms` | 2000 | A person waits for this console page |
-| `reads.workflow.rise_p50_ms` | 5 | One record is fetched, whatever the run's length |
+| `reads.workflow.rise_p50_ms` | 5 | A run opened by its first decision. One record is fetched, the opened decision's, and this one's member is the run's smallest |
 | `reads.workflow.p95_ms` | 500 | As the queue's page |
+| `reads.workflow_last.bytes_per_link` | 56 | The same run opened by its last decision, whose member lists every decision it follows. Allowed extra bytes: `reads.bytes_per_record` and this for each one. The longest entry without a shared prefix, `{"position":198,"state":"settled","version":"other"},`, is 53 bytes. At a run's most, 200 decisions, 13,448 bytes in all. More means the record is fetched twice |
+| `reads.workflow_last.rise_p50_ms` | 5 | As the first decision's: it is still one record |
+| `reads.workflow_last.p95_ms` | 500 | As the queue's page |
 | `reads.verify.rise_p50` | 0.25 | Twice the bytes to hash and parse, among work that does not change |
 | `reads.verify.p50_ms` | 30000 | 100,000 events, at the proposed 300 s for a million |
 | `locks.rise_p50` | 0.1 | For each of a review, an ask, a start, an outcome and an erasure: the larger of this share and `locks.rise_p50_ms`. One such session for five decisions then costs the chain 2%, inside the 5% allowed |
@@ -360,7 +366,8 @@ when this table and the tool differ.
 | `indexes.bytes_per_pending` | 400 | Two entries of about 100 bytes, in pages half full |
 | `indexes.page.p95_ms` | 500 | The 500-row page, as above |
 | `indexes.page.rise_p50_ms` | 25 | As above. The one earlier sample was 78 ms slower, so this can fail |
-| `rates.fall` | 0.05 | **Section 5's,** 0 ms away, 8 and 28 callers: the larger of this and the spread of the plain runs |
+| `rates.fall` | 0.05 | **Section 5's,** 0 ms away, 8 and 28 callers: the larger of this and the spread of the plain runs. Automated decisions |
+| `rates.waiting_fall` | 0.05 | The same rule where every decision waits for a person, in a store of 1M events. The strictest reading of section 5's allowed fall: in traffic where two in ten wait, such a fall is about 1% |
 
 - **A pending insert** is held to the four `locks` rows: the hold of a decision that waits for a
   person, with both indexes against none, in a store of 1M events.
@@ -371,28 +378,41 @@ when this table and the tool differ.
 - **Decisions a second, 1 and 5 ms away:** the indexed runs against the plain runs beside
   them, each figure within its own tolerance in `tests/baselines/bench_chain.json`. Figures
   that file does not hold are reported only. Pooled rows are not measured here.
+- **What each rate can show.** Both indexes hold only decisions that wait
+  (`WHERE review_status = 'pending'`). The benchmark's own decisions are all automated and start
+  on an empty database, so `rates.fall` shows **only** that the indexes cost an automated
+  decision nothing. It says nothing of their upkeep. `rates.waiting_fall` does: every decision
+  waits, and each run starts on its own copy of one store of 1M `/6`-shaped events. After each
+  run the tool counts the entries of both indexes in the database (`pgstattuple`). It fails
+  unless each holds every waiting decision, and as many more wait as were answered. The indexes
+  are kept only if both rates hold. The decisions these servers record are `/5`-shaped, since
+  no writer makes the other: the entries are the same.
 - **The 0 ms gate of section 5 for the writer** needs the writer, so batch 4 takes it. Here it
   compares the two layouts.
 
 **What the rows are.** The demo's own decisions, made by the real engine, copied with new ids,
 organizations and times and written by the store's own `_prepared` and `_write`, many to a
-statement. The chain, the sealed inputs and the notes are real and the store verifies. A
-`/6`-shaped record differs by the two keys alone, with the member `from_attempt` made of that
-decision. Two in ten wait for a person, as in the E7 recipe. The mark stays `/5`. Only
-databases the tool makes are written, and it drops them.
-One workflow run of 200 decisions is kept for the `workflow` read. A member lists every decision
-its own follows, about 50 bytes each, so the run's last members are several times larger than the
-2,046 bytes above. Their priority keeps them off the first page of 500: `reads.bytes_per_record`
-says nothing of a queue full of long runs. One in ten is an input a standards check refused,
-since no rule of the demo blocks: its member holds no evaluation and is smaller.
+statement. The chain, the sealed inputs and the notes are real and the store verifies. A `/6`-shaped
+record differs by the two keys alone, with the member `from_attempt` made of that decision. Two in
+ten wait for a person, as in the E7 recipe. The mark stays `/5`. Only databases the tool makes are
+written, and it drops them. One workflow run of 200 decisions, the most a run holds, is kept for the
+two `workflow` reads. A member lists every decision its own follows, about 50 bytes each, so the
+run's last members are several times larger than the 2,046 bytes above. The read fetches the record
+of the decision it is opened by, so it is timed on the run's first decision and on its last. Their
+priority keeps them off the first page of 500: `reads.bytes_per_record` says nothing of a queue full
+of long runs. One in ten is an input a standards check refused, since no rule of the demo blocks:
+its member holds no evaluation and is smaller.
 
-**Order of runs.** First the capture: the demo and the 255-label agent in turn, the largest
-after every fiftieth pair. Then, for SQLite and after it Postgres, the reads and locks at
-100,000 events: `/5` and `/6` stores are filled side by side, each figure is taken in the order
-5, 6, 6, 5, and one unrecorded round warms both. Then the indexes at 1M events of `/6`-shaped
-rows, on two copies of one store, in the same alternating order. Last the decisions a second:
-plain, indexed, indexed, plain, for six runs of each. Before each stage the tool waits, at most 20 minutes, for the load
-its last stage left to fall.
+**Order of runs.** First the capture: the demo and the 255-label agent in turn, the largest after
+every fiftieth pair. Then, for SQLite and after it Postgres, the reads and locks at 100,000 events:
+`/5` and `/6` stores are filled side by side, each figure is taken in the order 5, 6, 6, 5, and one
+unrecorded round warms both. Both stores are vacuumed, analyzed and checkpointed before the first
+sample, and the run's own Postgres has autovacuum off in this stage and in every other that uses a
+filled store. Otherwise the server finishes with the store filled first and works on the second
+during its samples, which no order of samples removes. Then the indexes at 1M events of `/6`-shaped
+rows, on two copies of one store, in the same alternating order. Last the decisions a second: plain,
+indexed, indexed, plain, for six runs of each, first automated decisions and then ones that wait.
+Before each stage the tool waits, at most 20 minutes, for the load its last stage left to fall.
 
 **One command,** from a clean checkout, with nothing else running:
 
@@ -401,16 +421,46 @@ caffeinate -is uv run --frozen python scripts/bench_engine_six.py \
   --out var/qualification/engine-6-evidence.json
 ```
 
-It refuses, before it makes anything, a dirty checkout, a one or five-minute load over 3 on
-ten cores (0.3 for each core), and less than 60 GiB free. It then keeps 60 GiB free beside up to 24 GiB of its own,
-so it needs 84 GiB at the start. Each worker stops at 3 GiB of memory, and the tool's own
-Postgres container is held to the same. It exits 1 when a figure passes its limit, 2 when it
-could not measure. `--check-machine` only says whether the machine is ready.
+It refuses, before it makes anything, a dirty checkout, a one or five-minute load over 3 on ten
+cores (0.3 for each core), and less than 60 GiB free. It then keeps 60 GiB free beside up to 24 GiB
+of its own, so it needs 84 GiB at the start. Each worker stops at 3 GiB of memory, and the tool's
+own Postgres container is held to the same. The guard asks twice a second for the worker's memory
+and this machine's free space. The server's own disk takes a `du` inside its container, so it is
+read before and after each worker and at most every 30 seconds while one runs. The report is a new
+file: the tool refuses a name that exists. Each stage is judged, and what is over its limit printed,
+as soon as the stage ends. It exits 1 when a figure passes its limit, 2 when it could not measure.
+`--check-machine` only says whether the machine is ready.
 
 **One run decides.** A figure over its limit is over. It may be taken again once, whole stage,
-only where the report shows the machine was busy, and both results are kept. Cache state is not
+only where the report shows the machine was busy, and both results are kept:
+
+```sh
+caffeinate -is uv run --frozen python scripts/bench_engine_six.py \
+  --stage indexes --repeats var/qualification/engine-6-evidence.json
+```
+
+This writes `engine-6-evidence.indexes-again.json` beside the first report, which it names with
+its digest. It refuses a second repeat, a repeat of a repeat, and a report of another commit.
+`--stage` with `--out` takes one stage or several by themselves, so the run may be split, each
+stage still taken once for a commit. Cache state is not
 controlled, so first reads after a restart are not covered, nor is a pooler or a distant database
 for the reads and locks.
+
+**What may fail.** Smoke runs on a busy machine (load about 18) are no evidence, but they warn:
+
+| Figure | Smoke, busy | Limit |
+|---|---:|---:|
+| `capture.many` p50 | 5.01 ms, and 6.78 in the reviewer's 600 samples | 2.5 |
+| `capture.many` p95 | 6.19 ms, and 10.90 | 5 |
+| `capture.demo` p50 | 0.37 ms, and 0.48 | 0.25 |
+| `capture.demo` p95 | 0.56 ms | 0.5 |
+
+The 255-label capture is furthest over, at twice its limit or more, and it is processor time.
+The indexed page (78 ms slower in one earlier sample) may fail too. **If a capture figure
+fails,** its limit stays. Batch 4 does not start until capture is made cheaper and the stage
+passes at the new commit. If it cannot be made to pass, the owner decides with the figures.
+Capture takes seconds, so it may be taken first, by itself (`--stage capture --out ...`), and
+the other three stages after it. The index decision does not depend on it.
 
 `--smoke N` makes the same stages at N events with a few samples, on any machine. Its report says
 `"evidence": false`, judges nothing, and proves only that the tool runs.
