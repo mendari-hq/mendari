@@ -1627,6 +1627,20 @@ def _missing(statements: Sequence[str], read: SchemaRead) -> list[str]:
     ]
 
 
+def refuse_dropped(kind: str, baseline: Baseline, manifest: layout.Manifest) -> None:
+    """Refuse to migrate a store that holds what this release's mark does not: no migration
+    drops an object, so marked, the store would match no catalog and no release could open it
+    again. The migration (`_open_schema`), `mendari migrate --check` and the preflight say it
+    alike, before any change."""
+    target = layout.declared(kind, baseline.mark, None)
+    kept = manifest.objects.keys() - target.objects.keys() if target is not None else ()
+    if kept:
+        raise layout.LayoutError(
+            f"{manifest.writer} layout {manifest.revision} holds what {baseline.mark} does "
+            f"not: {', '.join(sorted(kept)[:4])} ({len(kept)}). Nothing was migrated."
+        )
+
+
 def _open_schema(
     db: Session,
     kind: str,
@@ -1663,14 +1677,7 @@ def _open_schema(
     if manifest is not None and found is not None:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version), manifest
-        kept = manifest.objects.keys() - target.objects.keys() if target is not None else ()
-        if kept:
-            # No migration drops an object: marked, this store would match no catalog, and no
-            # release could open it again.
-            raise layout.LayoutError(
-                f"{manifest.writer} layout {manifest.revision} holds what {baseline.mark} does "
-                f"not: {', '.join(sorted(kept)[:4])} ({len(kept)}). Nothing was migrated."
-            )
+        refuse_dropped(kind, baseline, manifest)
         bound_waits()
         after = migration(db, found)
         statements = _missing(statements, read)

@@ -14,7 +14,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   reads, writes nothing and says `not_migrated` until you run the step by name and
   start it again. An empty database is still made at the first start. If you set
   `MENDARI_MIGRATE=on` on Vercel or in the sandbox's `docker-compose.yml`, take it
-  out and follow [Upgrades and going back](docs/operations/upgrades.md).
+  out and follow [Upgrades and going back](docs/operations/upgrades.md). The sandbox's
+  registry no longer runs the step each time it starts: its command is in the file's
+  header with the engines'. The security log no longer has `store.migrated`, because no
+  start migrates; `mendari migrate` prints what it did.
 
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After

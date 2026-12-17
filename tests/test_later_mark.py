@@ -223,7 +223,7 @@ def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
             assert "decisions_pending_org" in said.err and "Nothing was migrated" in said.err
         assert main(["migrate", "--db", db_target, "--check", "--json"]) == 1
         report = json.loads(capsys.readouterr().out)
-        assert "layout:mendari-engine" in report["problems"]
+        assert report["blockers"] == ["layout:mendari-engine"]
         with pytest.raises(LayoutError, match="decisions_pending_org"):
             AuditStore(db_target, migrate=True)
     assert state(db_target) == before

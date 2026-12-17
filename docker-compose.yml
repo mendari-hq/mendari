@@ -2,13 +2,15 @@
 #
 #   docker compose up --build
 #
-# No engine migrates its database when it starts (ADR-0028). One an older release left in the
-# volumes is read only, `not_migrated`, until it is migrated by name with the new image:
+# No server migrates its database when it starts (ADR-0028), neither an engine nor the registry.
+# One an older release left in the volumes is read only, `not_migrated`, until it is migrated by
+# name with the new image:
 #   docker compose stop
 #   docker compose build engine
 #   docker compose run --rm --no-deps engine mendari migrate --db /data/mendari.db
+#   docker compose run --rm --no-deps registry mendari migrate --db /data/registry.db
 #   docker compose --profile signin run --rm --no-deps engine-signin mendari migrate --db /data/mendari.db
-# (the second only if you use that profile), then `docker compose up` again.
+# (the last only if you use that profile), then `docker compose up` again.
 #
 # Dashboard: http://localhost:8000   FHIR: http://localhost:8080/fhir
 # The engines serve the agent the image bundles, the demo agent (agents/portal-message-agent):
@@ -132,14 +134,8 @@ services:
     depends_on:
       engine:
         condition: service_healthy
-    # Its database, when an older release left one in the volume, is migrated before it serves
-    # (ADR-0028: a registry server never migrates by itself).
-    command:
-      - sh
-      - -c
-      - >-
-        if [ -f /data/registry.db ]; then mendari migrate --db /data/registry.db || exit 1; fi;
-        exec mendari registry serve --host 0.0.0.0 --port 8100 --db /data/registry.db
+    # Its database, when an older release left one in the volume, is migrated by name (above).
+    command: [mendari, registry, serve, --host, 0.0.0.0, --port, "8100", --db, /data/registry.db]
     ports:
       - "127.0.0.1:8100:8100"
     volumes:

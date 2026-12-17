@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore, check_engine_opening
-from mendari.core.db import Baseline, Session, found_layouts, schema_snapshot
+from mendari.core.db import Baseline, Session, found_layouts, refuse_dropped, schema_snapshot
 from mendari.errors import MendariError
 
 # The site helper also runs inside older images. Advertise the two checks
@@ -153,6 +153,8 @@ def migrate_database(
             if manifest is None:
                 continue
             check_opening(db, baseline, manifest.version)
+            if manifest.version < baseline.version:
+                refuse_dropped(db.kind, baseline, manifest)
     held = any(manifest is not None for manifest in found)
     states = []
     for (baseline, opener), manifest in zip(stores, found, strict=True):
