@@ -35,6 +35,7 @@ import pytest
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import replay, replay_arithmetic, replay_capture, replay_wire, telemetry
 from mendari.core.actions import Proposed
+from mendari.core.audit import _retention
 from mendari.core.canonical import canonical
 from mendari.core.decision import ApprovedOverride, DecisionResult
 from mendari.core.phi import PhiPolicy, key_id
@@ -292,7 +293,10 @@ def test_a_member_outlasts_erasure_purge_and_a_key_s_retirement(
     if mode != "hash":  # under `hash` nothing is kept apart from the chain to erase
         store.erase_input(kept[0].result.id, erased_by="dpo", reason="request")
     assert members(store) == before
-    store.purge(0, source="command")
+    # In batches of four, each in a session of its own, as a larger store purges: what one
+    # session sends under the chain's lock stays what the suite's other purges send.
+    with patch.object(_retention, "PURGE_BATCH", 4):
+        store.purge(0, source="command")
     assert members(store) == before
     if mode == "encrypt":
         old = MODES["encrypt"]

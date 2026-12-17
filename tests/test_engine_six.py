@@ -26,7 +26,7 @@ from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.migration import migrate_database
 from mendari.errors import NotMigrated
 from tests.conftest import message, postgres_target
-from tests.support import stored_contracts
+from tests.support import round_trips, stored_contracts
 from tests.support.queue_layout import AGENT, OWNER, prepare
 from tests.support.released import catalog, downgrade, mark_of, postgres
 from tests.test_held_texts import writing
@@ -242,7 +242,10 @@ def test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five(
         monkeypatch.setattr(db_module, "_mark", ends_after)
         while not reached:
             ran.clear()
-            with pytest.raises(Exception, match="no_such_table"):
+            # The statement a test injects under the lock is not this release's work: the lock's
+            # ratchet leaves these failed opens out, as it does a made-up release's (the named
+            # step below is held as every migration is).
+            with pytest.raises(Exception, match="no_such_table"), round_trips.another_release():
                 AuditStore(target, migrate=True)
             assert (catalog(target), _held(target)) == before, at
             assert mark_of(target, "engine") == "mendari-engine/5"
