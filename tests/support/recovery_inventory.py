@@ -524,7 +524,7 @@ _add(
         "and an advance before it finds the job as the copy left it"
     ),
     """
-    core.agent_store:AgentStore._end_idle_jobs store_jobs
+    core.agent_store:AgentStore.end_idle_jobs store_jobs
     """,
 )
 _add(

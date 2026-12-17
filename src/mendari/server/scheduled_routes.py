@@ -274,10 +274,11 @@ def add_scheduled_routes(
         chains a summary (`retention.purged`); then removes the agent stores' files no version
         names at all (`store_files`: what a request refused under the chain's lock, or a
         process that died, left after its files were kept before it, ADR-0038 point 6), never a
-        withdrawn version's. The separate upload sweep uses its own 24-hour lifetime, and the sweep
-        of sign-in rows and machine tokens each row's own expiry (`expired_access`).
-        All three run after the kept-input purge commits and its summary is chained. A
-        failed one is named in the response and the run is recorded as partial, as it is
+        withdrawn version's. The separate upload sweep uses its own 24-hour lifetime, the idle job
+        sweep fails an evaluation job still running 30 days after it was made (`idle_jobs`), and
+        the sweep of sign-in rows and machine tokens uses each row's own expiry
+        (`expired_access`). All four run after the kept-input purge commits and its summary is
+        chained. A failed one is named in the response and the run is recorded as partial, as it is
         before they start, for a call its host ends during them. Only with
         `Authorization: Bearer $CRON_SECRET`; without CRON_SECRET set it
         is not found."""
@@ -315,6 +316,15 @@ def add_scheduled_routes(
                 "retention.store_uploads", outcome="error", reason=type(error).__name__
             )
             failed.append("store_uploads")
+        try:
+            with repeatable():
+                idle = AgentStore(store).end_idle_jobs()
+                if idle:
+                    summary["idle_jobs"] = idle
+        except Exception as error:  # the next run finds the same jobs, older still
+            summary["idle_jobs"] = "failed"
+            security_log.event("retention.idle_jobs", outcome="error", reason=type(error).__name__)
+            failed.append("idle_jobs")
         try:
             with repeatable():
                 expired = store.purge_access()

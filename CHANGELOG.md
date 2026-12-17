@@ -8,16 +8,18 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
-- **An evaluation job nobody finishes ends.** The retention command and the
-  scheduled route fail an evaluation job still running 30 days after it was
-  made, and empty the partial results its row held (each decided case's
+- **An evaluation job nobody finishes ends.** At each retention run, the
+  retention command and the scheduled route fail an evaluation job still
+  running 30 days after it was made (counted as `idle_jobs`, and named apart
+  when that step fails), and empty the partial results its row held (each decided case's
   answers and subgroup values), as any failed job's. The age counts from when
   the job was made, since nothing records when it last moved: a job whose
   cases were all decided and whose report was never written is lost with the
   rest. A queued, finished or failed job is untouched, a job whose time cannot
   be read is passed over, and nothing new is recorded in the audit chain. A
   retried request whose key was left on such a job is answered `409`, as for
-  any job failed meanwhile.
+  any job failed meanwhile. Until a retention run reaches it, such a job can
+  still be advanced: where nothing schedules retention, run `mendari phi purge`.
 
 - **Checking an engine's log from outside.** `scripts/check_engine_log.py follow`
   gives each head an engine serves to both verifiers, keeps it, and refuses a log
