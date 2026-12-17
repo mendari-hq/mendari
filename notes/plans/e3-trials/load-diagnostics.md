@@ -331,9 +331,13 @@ It separates the two in one run. At 30 s into the same overload the whole schedu
 rate, passes to a second set of callers that have never connected. The slots are full, the pools
 are grown and the rate does not change: only the connections are new. It is an opt-in mode of
 the load driver (`--move-callers`, `tests/support/late_refusal.py`), reported and never judged.
-The ordinary job's traffic, limits and judgments are the same. **No figure of it exists yet**: the
-rule below was written and committed before any run, and names itself `mendari-late-refusal/1` in
-each report. A change to it takes a new name and leaves the earlier runs out.
+The ordinary job's traffic, limits and judgments are the same. The rule below was committed
+(`903b56c2`) before any run, and names itself `mendari-late-refusal/1` in each report. A change to
+it takes a new name and leaves the earlier runs out.
+
+**No CI run of it has been made, so the question is open.** One run on a busy Mac showed only
+that the mode does what it says: 184 of the 188 requests of the first window and 186 of the 188
+at 30 s opened their connection. It was not slow, so the rule does not read it.
 
 #### What is compared
 
@@ -369,8 +373,8 @@ level of those three. The others are listed and vote for nothing.
 - **Connections explain it**: opening one in a full, steady server is enough. The accept path is
   then worth a product decision (what uvicorn parses with and how it accepts).
 - **The start explains it**: new connections alone are not enough, and work on the accept path
-  could miss it. It does not say an open connection would be late at the start. No offer there
-  is sent on one, and this trial does not change that.
+  could miss it. It does not say an open connection would be late at the start. Almost no offer
+  there is sent on one, and this trial does not change that.
 - **Both**: connections are enough to be late, and the start makes it worse.
 
 #### How many runs, and the slow ones
@@ -425,7 +429,7 @@ gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID
 uv run python -m tests.support.late_refusal reports --expected 20
 ```
 
-One run here, against the disposable Postgres above, says only that the code works:
+One run on a Mac, against the disposable Postgres above, says only that the code works:
 
 ```sh
 uv run python -m tests.support.load_job --part overload --move-callers \

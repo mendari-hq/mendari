@@ -20,7 +20,7 @@ lateness, the level of the three failed CI runs the note reads. A slow run votes
   the start makes it worse.
 - `start`: late at the start and none at 30 s, with a loop as late there as a slow run's. New
   connections alone are not enough. It does not say that an open connection would be late at the
-  start: no refusal there is sent on one.
+  start: almost no refusal there is sent on one.
 
 A window is late when the late refusals on its new connections outnumber what the ordinary job
 lets a whole run have (`LATE_SHARE`). Only one that the server's loop held up for half of its time
