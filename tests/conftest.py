@@ -10,6 +10,7 @@ import importlib
 import json
 import os
 import pkgutil
+import random
 import re
 import secrets
 import shutil
@@ -186,6 +187,11 @@ if "MUTANT_UNDER_TEST" in os.environ:
         suppress_health_check=[HealthCheck.too_slow],
     )
     hypothesis_settings.load_profile("mutation")
+# A Postgres pool opens connections in a thread of its own and draws each one's age from the
+# process's `random`. Hypothesis fails a property whose inputs were being drawn at that moment, as
+# one that reads `random` itself. In the tests the pool draws from a generator of its own.
+if _BASE_POSTGRES_URL:
+    vars(importlib.import_module("psycopg_pool.base"))["random"] = random.Random().random
 # An input hash key (MENDARI_INPUT_HASH_KEY), which PHI modes hash and encrypt require.
 INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()
