@@ -227,9 +227,30 @@ Both inventories named the same cases in the same order once those native
 numbers were mapped to their symbols. The development tree now uses the
 symbols as test IDs. The published files and raw digests are unchanged.
 
-This verifies collection and template recognition. A future expansion must
-still run the tagged tests twice on their own stores and twice under the
-proposed template for each backend, then compare the observed results.
+On 16 December 2026 the two ordinary and two expanded SQLite runs of
+the tag agreed on every outcome and skip reason. Each passed 21,645
+tests, skipped 5,153, deselected 668 and emitted no warnings. The driver,
+two worker processes and pytest sessions exited successfully each time.
+The results digest was
+`478fdac8d549e66e3423180d87fd516aee59d84ae6e3a3d2f7d00aadb49731cb`.
+These runs used Linux ARM64, Python 3.12.16, SQLite 3.46.1 and an isolated
+network namespace. An earlier ordinary run using SQLite 3.40.1 on a
+different image failed 92 tests. That failure remains part of the history.
+
+The independent recheck counted 7,496 preparations in each expanded
+SQLite run. There were 11,521 and 11,522 engine opens on the template
+and 2,532 registry opens in each run. One timed retry of a busy hold
+accounted for the difference. That test opened the expected engine
+five times and then six times. Its outcome, cohort and observed catalog
+agreed. The 76 fixture records had the same open counts.
+
+Both SQLite runs recorded 387 child launches. There were 57 direct
+reports and 330 launches without a report, including eight launches from
+shared fixtures. Exactly the same 331 tests depended on those launches.
+Some children run pure checks and some open their own stores. The
+published reasons describe the intended use. They cannot establish which
+catalog a process actually read. The [supplemental cases](#published-controls-and-supplemental-command-checks)
+below remain separate.
 
 ### Published controls and supplemental command checks
 
