@@ -4,6 +4,7 @@ ratings, never an input."""
 
 from __future__ import annotations
 
+import re
 import statistics
 from collections.abc import Mapping
 from datetime import timedelta
@@ -14,6 +15,33 @@ from mendari.core.audit._base import _Base, _record, _scope
 from mendari.core.audit._decisions import _REFUSED
 from mendari.core.audit._schema import MONITOR_KEPT_DAYS
 from mendari.core.spec import Outcome
+
+# What the validation summary looks for in a record's reasons: a decision held in shadow, and one
+# that would have been automated but for a hold.
+_SHADOW = ("shadow mode:", "shadow pilot:")
+_ON_HOLD = "automation is on hold:"
+# An escape that can write a character of those phrases (each is ASCII from the space to `z`).
+# The store writes canonical JSON, which escapes none of them: a text with no phrase and no such
+# escape holds no reason the summary counts, and is not parsed.
+_ESCAPED = re.compile(r"\\u00[2-7]")
+
+
+def _reasons(text: Any) -> list[str]:
+    """A record's reasons, as the summary reads them: none for a record that is not a JSON
+    object, or whose text cannot hold a phrase it looks for."""
+    if (
+        isinstance(text, str)
+        and not any(phrase in text for phrase in (*_SHADOW, _ON_HOLD))
+        and not _ESCAPED.search(text)
+    ):
+        return []
+    try:
+        parsed = _record(text)
+    except (TypeError, ValueError):
+        return []
+    found = parsed.get("reasons") if isinstance(parsed, dict) else None
+    return [str(reason) for reason in found] if isinstance(found, list) else []
+
 
 # The runs of the audit chain's own jobs the service levels report (`system_runs`).
 _CHAIN_JOBS = {"audit.verify": "verified", "checkpoint": "checkpointed"}
@@ -133,18 +161,11 @@ class _Statistics(_Base):
                 stat_cases += 1
             latencies.append(float(row["latency_ms"]))
             costs.append(row["cost_usd"])
-            reasons: list[str] = []
-            try:
-                parsed = _record(row["record"])
-                raw_reasons = parsed.get("reasons") if isinstance(parsed, dict) else None
-                if isinstance(raw_reasons, list):
-                    reasons = [str(r) for r in raw_reasons]
-            except (TypeError, ValueError):
-                reasons = []
-            held_shadow = any("shadow mode:" in r or "shadow pilot:" in r for r in reasons)
+            reasons = _reasons(row["record"])
+            held_shadow = any(_SHADOW[0] in r or _SHADOW[1] in r for r in reasons)
             if held_shadow:
                 shadow_decisions += 1
-            if out == Outcome.AUTO.value or any("automation is on hold:" in r for r in reasons):
+            if out == Outcome.AUTO.value or any(_ON_HOLD in r for r in reasons):
                 would_automate += 1
             if row["human_override"] is not None:
                 reviewed += 1
