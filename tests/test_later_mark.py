@@ -36,7 +36,9 @@ from mendari import AuditStore, Decision
 from mendari.cli import main
 from mendari.core import db as db_module
 from mendari.core import tenancy
+from mendari.core.db import SCHEMA_ROW
 from mendari.core.layout import LayoutError, manifests
+from mendari.core.log import REGISTRY, identity
 from mendari.core.log.identity import IdentityError
 from mendari.core.log.integrator import Integrator
 from mendari.errors import NotMigrated
@@ -199,17 +201,31 @@ DROP_QUEUE = ("DROP INDEX decisions_pending_org", "DROP INDEX decisions_pending_
 
 
 def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
-    db_target: str, triage_agent: Any, empty: Empty
+    db_target: str,
+    triage_agent: Any,
+    empty: Empty,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A later mark whose catalog lacks the queue indexes cannot take a store that holds them:
-    migrated, it would match no catalog and no release could open it. Refused before any change."""
+    migrated, it would match no catalog and no release could open it. Refused before any change,
+    and said so already by `--check` and the preflight, which an operator runs first."""
     without = describe({"engine": empty()}, queue=False)
     with AuditStore(db_target) as store:
         Decision(triage_agent, store=store)(message("refill please"))
     prepare(db_target)
     before = state(db_target)
-    with released(without), pytest.raises(LayoutError, match="decisions_pending_org"):
-        AuditStore(db_target, migrate=True)
+    capsys.readouterr()
+    with released(without):
+        for told in ([], ["--check"]):
+            assert main(["migrate", "--db", db_target, *told]) == 1, told
+            said = capsys.readouterr()
+            assert "would be migrated" not in said.out, told
+            assert "decisions_pending_org" in said.err and "Nothing was migrated" in said.err
+        assert main(["migrate", "--db", db_target, "--check", "--json"]) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert "layout:mendari-engine" in report["problems"]
+        with pytest.raises(LayoutError, match="decisions_pending_org"):
+            AuditStore(db_target, migrate=True)
     assert state(db_target) == before
 
 
@@ -276,6 +292,53 @@ def test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark(
     assert state(db_target) == before
     with released(next_release), RegistryStore(db_target) as registry:
         assert registry.verify()["ok"]
+
+
+@pytest.mark.parametrize("path", ["read", "initial"])
+def test_a_peer_at_a_mark_this_release_does_not_know_is_refused_after_open(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A store already open signs its first head, or rotates, beside a peer that a newer release
+    raised since: no layout check stands between them then (`Integrator._separate`, preflight),
+    and the identity check alone refuses a peer mark this release has no catalog of. Both ways
+    it reads the peer: in its own session, and from the opening's reads (`initial`, Postgres)."""
+    engine_seed = os.urandom(32)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "example.org/engine")
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(engine_seed).decode())
+    own = (os.urandom(32),)
+
+    def separate(store: AuditStore) -> None:
+        with store._db.session(exclusive=False) as db:
+            initial = None
+            if path == "initial":
+                meta = {
+                    row["name"]: row["value"]
+                    for row in db.all(
+                        "SELECT name, value FROM settings WHERE name IN (?, ?, ?)",
+                        (SCHEMA_ROW, "log.origin", "log.root"),
+                    )
+                }
+                head = db.one("SELECT note FROM log_heads ORDER BY size DESC, time DESC LIMIT 1")
+                leaves = db.all(
+                    "SELECT leaf, introduction FROM log_leaves "
+                    "WHERE seq IS NULL AND leaf > 0 ORDER BY leaf"
+                )
+                initial = (
+                    "present",
+                    json.dumps(meta),
+                    None if head is None else head["note"],
+                    json.dumps([dict(row) for row in leaves]),
+                )
+            identity.separate(db, REGISTRY, "example.org/registry", own, initial=initial)
+
+    with AuditStore(db_target) as store:
+        assert Integrator(store, engine_seed, origin="example.org/engine").turn().signed
+        separate(store)  # this release's mark: read, and nothing in common
+        unknown = f"mendari-engine/{BASELINES['engine'].version + 4}"
+        assert not any(mark == unknown for _, mark, _ in manifests())
+        execute(db_target, f"UPDATE settings SET value = '{unknown}' WHERE name = 'schema'")
+        with pytest.raises(IdentityError, match="metadata is incomplete"):
+            separate(store)
 
 
 # -- a server start --------------------------------------------------------------------------------
