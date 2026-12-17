@@ -158,6 +158,14 @@ released process can extend both chains. No writer mark changes in this trial.
   A missing worker, duplicate node, missing phase, failure, unexpected xfail,
   no passes or nonzero exit prevents a summary. An interrupted run may leave
   diagnostic files. Never reuse their directory.
+- `failures` in a run's own report names each failed phase, up to 100: worker,
+  node, phase, the exception's type and at most 4,000 characters of the end
+  of pytest's text. URLs, credentials, keys and the test database's password
+  are removed first. The observer reads pytest's finished report, so no test
+  sees a difference, and neither a comparison nor `summary.json` uses the
+  field. It is a best effort for synthetic data and no promise for other data.
+  The reports made before this, every local one of 16 December among them,
+  lack it.
 - `summary.json` is written only after both runs agree on source, collection,
   every node's phases, skip reasons and pytest warnings including multiplicity.
   Work can move between workers. A skip counts separately from a pass. Skip

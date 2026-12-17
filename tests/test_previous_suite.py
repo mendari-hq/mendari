@@ -7,6 +7,7 @@ import copy
 import json
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
@@ -20,6 +21,7 @@ from scripts import previous_suite as suite
 from tests.support import layout_hook
 from tests.support import previous_suite as observe
 from tests.support.older import LATEST
+from tests.support.timing import time_bound
 
 MODULE = "tests/test_example.py"
 FIRST, SECOND, OTHER = [f"{MODULE}::test_{name}" for name in ("one", "two", "browser")]
@@ -346,6 +348,135 @@ def test_observer_sees_real_pytest_skips_exclusions_and_warning_without_free_tex
     assert seen["reports"]["local"][f"{MODULE}::test_three"][0][:2] == ["setup", "skipped"]
     assert len(seen["warnings"]) == 1
     assert "private-sentinel" not in json.dumps(seen)
+
+
+SENTINELS = (
+    "postgresql://owner:hunter2@db.invalid:5432/mendari_test?sslmode=require",
+    "password=hunter3",
+    "Authorization: Bearer abcdefghijklmnop",
+    "aB3dE5gH7jK9mN1pQ3sT5vW7",
+    "0123456789abcdef0123456789abcdef",
+)
+
+
+def test_a_failed_phase_keeps_its_exception_and_a_bounded_redacted_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real failures at setup, call and teardown. The phases that are compared do not change."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.delenv("PYTEST_PLUGINS", raising=False)
+    monkeypatch.setenv(
+        "MENDARI_TEST_DATABASE_URL", "postgresql://postgres:plain-word@127.0.0.1:5432/mendari_test"
+    )
+    monkeypatch.setattr(observe, "source", lambda config: SOURCE)
+    (tmp_path / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    path = tmp_path / "tests/test_failing_example.py"
+    path.parent.mkdir()
+    (path.parent / "secrets.json").write_text(json.dumps([*SENTINELS, "plain-word"]))
+    path.write_text(
+        "import json, pathlib, pytest\n"
+        "TEXT = ' '.join(json.loads(pathlib.Path('tests/secrets.json').read_text()))\n"
+        "class StoreBusy(Exception): pass\n"
+        "@pytest.fixture\n"
+        "def broken(): raise StoreBusy('setup ' + TEXT)\n"
+        "@pytest.fixture\n"
+        "def late():\n"
+        "    yield\n"
+        "    raise LookupError('teardown ' + TEXT)\n"
+        "def test_setup(broken): pass\n"
+        "def test_call(): raise StoreBusy('x ' * 50_000 + 'a transaction left idle ' + TEXT)\n"
+        "def test_teardown(late): pass\n"
+        "def test_assertion(): assert 1 == 2\n"
+        "def test_passes(): print(TEXT)\n"
+    )
+    observer = observe.Observer()
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    try:
+        assert pytest.main(["-q", "-p", "no:cacheprovider"], plugins=[observer]) == 1
+    finally:
+        sys.modules.pop(path.stem, None)
+    seen = observer.report()
+    name = "tests/test_failing_example.py::test_"
+    assert [(f["node"], f["phase"], f["type"].rpartition(".")[2]) for f in seen["failures"]] == [
+        (f"{name}setup", "setup", "StoreBusy"),
+        (f"{name}call", "call", "StoreBusy"),
+        (f"{name}teardown", "teardown", "LookupError"),
+        (f"{name}assertion", "call", "AssertionError"),
+    ]
+    assert seen["failures_omitted"] == 0
+    assert "a transaction left idle" in seen["failures"][1]["text"]
+    assert "assert 1 == 2" in seen["failures"][3]["text"]
+    assert all(0 < len(f["text"]) <= observe.FAILURE_TEXT for f in seen["failures"])
+    kept = json.dumps(seen)
+    for secret in (*SENTINELS, "hunter", "db.invalid", "abcdefghijklmnop", "plain-word"):
+        assert secret not in kept, secret
+    assert seen["reports"]["local"][f"{name}call"] == [
+        ["setup", "passed"],
+        ["call", "failed"],
+        ["teardown", "passed"],
+    ]
+    assert seen["reports"]["local"][f"{name}passes"] == PASSED
+
+
+def test_redaction_keeps_names_and_drops_what_could_open_something() -> None:
+    kept = (
+        "tests/test_log_scheduled.py::test_the_scheduled_integration_is_bounded_in_time[postgres] "
+        "mendari.errors.StoreBusy: the database is busy at src/mendari/core/db.py:3774"
+    )
+    assert observe.redact(kept) == kept
+    key = "-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----"
+    for secret, gone in (
+        (key, "MIIabc"),
+        ("{'api_key': 'abc123'}", "abc123"),
+        ('{"client_secret": "two words"}', "two words"),
+        ("host=10.0.0.1 password='a b' user=x", "a b"),
+        ("redis://:pw@cache", "pw"),
+        ("\x1b[31mred\x00", "\x1b"),
+    ):
+        assert gone not in observe.redact(f"before {secret} after"), secret
+    assert observe.redact(f"before {key} after").startswith("before ")
+    started = time.perf_counter()
+    observe.redact("aB3" * 400_000)  # one long word costs no more than its length
+    assert time.perf_counter() - started < time_bound(5)
+
+
+def test_failures_are_counted_past_the_limit_and_a_crashed_worker_is_named() -> None:
+    observer = observe.Observer()
+    observer.source = SOURCE
+    for number in range(observe.FAILURES + 2):
+        report = pytest.TestReport(
+            nodeid=f"{MODULE}::test_{number}",
+            location=(MODULE, 1, "example"),
+            keywords={},
+            outcome="failed",
+            when="call",
+            longrepr="worker 'gw0' crashed while running the test",
+        )
+        observer.pytest_runtest_logreport(report)
+    seen = observer.report()
+    assert len(seen["failures"]) == observe.FAILURES and seen["failures_omitted"] == 2
+    assert seen["failures"][0]["type"] == "unknown"
+    assert seen["failures"][0]["text"] == "worker 'gw0' crashed while running the test"
+    assert len(seen["reports"]["local"]) == observe.FAILURES + 2
+
+
+def test_the_failure_text_stays_in_the_private_run_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It neither enters a summary nor decides one. The reports of a passing pair are unchanged."""
+    ordinary = compare(session(), session())
+    noted = session()
+    noted.update(failures=[], failures_omitted=0)
+    assert compare(noted, session()) == ordinary
+    assert "failures" not in ordinary
+    broken = session()
+    broken["reports"]["local"][FIRST][1][1] = "failed"
+    broken["failures"] = [{"node": FIRST, "phase": "call", "type": "X", "text": "private text"}]
+    with pytest.raises(ValueError) as refused:
+        compare(broken, copy.deepcopy(broken))
+    assert "private" not in str(refused.value)
 
 
 def test_a_collection_skip_is_not_a_node_skip() -> None:
@@ -722,6 +853,42 @@ def test_final_command_status_includes_late_session_finish_failures(
         "controller": int(late in ("controller", "masked-controller")),
         "gw0": int(late in ("worker", "masked-worker")),
     }
+
+
+def test_a_failure_on_a_worker_reaches_the_run_report_the_refused_run_leaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "example"
+    root.mkdir()
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (root / "test_example.py").write_text(
+        "class StoreBusy(Exception): pass\n"
+        "def test_one():\n"
+        "    raise StoreBusy('a transaction left idle past its bound, password=hunter2')\n"
+    )
+    (root / "conftest.py").write_text(
+        "import _previous_suite_observer as observer\n"
+        f"observer.source = lambda config: {SOURCE!r}\n"
+    )
+    run = subprocess.run
+
+    def local(command: list[str], **options: Any) -> Any:
+        return run([sys.executable, *command[1:]], **options)
+
+    monkeypatch.setattr(subprocess, "run", local)
+    output = tmp_path / "run-2.json"
+    with pytest.raises(ValueError, match="failed or unfinished") as refused:
+        suite._run(root, output, 1, postgres=False)
+    assert "idle" not in str(refused.value)
+    (failure,) = json.loads(output.read_bytes())["failures"]
+    assert (failure["worker"], failure["node"], failure["phase"], failure["type"]) == (
+        "gw0",
+        "test_example.py::test_one",
+        "call",
+        "test_example.StoreBusy",
+    )
+    assert "a transaction left idle past its bound" in failure["text"]
+    assert "hunter2" not in failure["text"]
 
 
 def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(

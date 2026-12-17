@@ -1277,6 +1277,7 @@
    "tests/test_mutation_score.py::test_a_session_under_a_mutant_reports_what_pytest_says_of_it",
    "tests/test_mutation_score.py::test_a_session_under_mutation_testing_keeps_its_temporary_files_apart[False]",
    "tests/test_mutation_score.py::test_a_session_under_mutation_testing_keeps_its_temporary_files_apart[True]",
+   "tests/test_previous_suite.py::test_a_failure_on_a_worker_reaches_the_run_report_the_refused_run_leaves",
    "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[command]",
    "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[controller]",
    "tests/test_previous_suite.py::test_final_command_status_includes_late_session_finish_failures[exception]",
