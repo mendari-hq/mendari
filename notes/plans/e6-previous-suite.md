@@ -468,7 +468,9 @@ serially, in the same checkout and settings, at most three times and stopping at
 the first pass. Each attempt's report is kept beside the run's, as
 `run-N.rerun-K.json`, and sealed with it. A pass counts as the test's pass, in
 ordinary and expanded cells alike, so the pairs and the recorded digests compare as
-before. The summaries, `proof.json` and `verified.json` name the test, why it ran
+before. In an expanded cell an attempt's layout report must name the same template
+and the test's cohort, with no problem; its opens and catalogs are not reconciled as
+the whole run's are, since the test makes its own store. The summaries, `proof.json` and `verified.json` name the test, why it ran
 again and how each attempt ended. Any other failure, the same test failing another
 way, three failed attempts or a missing attempt report fails the cell. The rule is
 for 0.5.2 alone: with another release pinned in `tests/support/older.py` the proof

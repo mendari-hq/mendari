@@ -1260,6 +1260,8 @@ def test_the_rule_names_one_test_of_the_pinned_release_its_reason_and_its_signat
         "an omitted failure",
         "no text",
         "setup failed too",
+        "another worker",
+        "another test failed unrecorded",
     ],
 )
 def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(change: str) -> None:
@@ -1289,6 +1291,11 @@ def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(cha
         del failure["text"]
     elif change == "setup failed too":
         run["reports"]["local"][STALLS][0][1] = "failed"
+    elif change == "another worker":
+        failure["worker"] = "gw0"
+    elif change == "another test failed unrecorded":
+        # One failure record still, should the observer ever miss another test's failure.
+        run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
     found = suite.rerun_rule(run)
     assert (found is not None) == (change in ("server", "client")), change
     if found is not None:
@@ -1343,6 +1350,8 @@ def test_a_rerun_that_passes_within_three_attempts_counts_once_and_says_so(
         "a warning",
         "on a worker",
         "failed session",
+        "a failed attempt's session",
+        "a failed attempt's channel",
     ],
 )
 def test_a_rerun_without_one_full_pass_of_that_test_fails_the_cell(
@@ -1368,6 +1377,12 @@ def test_a_rerun_without_one_full_pass_of_that_test_fails_the_cell(
         attempts[0]["warnings"] = [WARNING]
     elif problem == "on a worker":
         attempts[0]["reports"] = {"gw0": attempts[0]["reports"]["local"]}
+    elif problem == "a failed attempt's session":
+        attempts = [attempt(False), attempt(True)]
+        attempts[0]["controller_returncode"] = 2
+    elif problem == "a failed attempt's channel":
+        attempts = [attempt(False), attempt(True)]
+        attempts[0]["worker_channel_errors"] = ["local"]
     else:
         attempts[0]["controller_returncode"] = 1
     run["reruns"] = attempts
@@ -1511,9 +1526,17 @@ def test_a_real_failure_is_run_again_alone_until_it_passes(
         "    assert max(late, default=0.0) >= 0.1, ('server', late, 80)\n"
         "def test_two(): pass\n"
     )
+    # The source is simulated; what pytest itself was asked to run is kept, to be read below.
     (root / "conftest.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
         "import _previous_suite_observer as observer\n"
-        f"observer.source = lambda config: {SOURCE!r}\n"
+        "def source(config):\n"
+        "    alone = getattr(config.option, 'previous_suite_rerun', '')\n"
+        "    with Path(__file__).with_name('asked.jsonl').open('a') as stream:\n"
+        "        stream.write(json.dumps([alone, config.args]) + '\\n')\n"
+        f"    return {SOURCE!r}\n"
+        "observer.source = source\n"
     )
     node = "test_example.py::test_one"
     (reviewed,) = suite.RERUNS
@@ -1539,6 +1562,10 @@ def test_a_real_failure_is_run_again_alone_until_it_passes(
         for n in (1, 2)
     ]
     assert [a["collection"]["selected"] for a in found["reruns"]] == [[node], [node]]
+    # Each attempt's pytest was given that test alone, the one shape the observer accepts.
+    asked = [json.loads(line) for line in (root / "asked.jsonl").read_text().splitlines()]
+    alone = [entry for entry in asked if entry[0]]
+    assert alone and all(entry == [node, [node]] for entry in alone)
     results = suite._results(reference, found, 1)
     assert results == {node: PASSED, "test_example.py::test_two": PASSED}
     record = suite.rerun_record(found)
