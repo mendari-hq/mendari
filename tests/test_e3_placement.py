@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,58 @@ from typing import Any
 import pytest
 
 from tests.support import e3_placement as trial
-from tests.support.e3_latency import A, B
+from tests.support.e3_latency import KEYS, A, B
 from tests.test_e3_latency_pair import run
+
+
+def test_the_reduced_rate_results_keep_every_pair_and_both_latency_limits() -> None:
+    """A matched pair can still fail isolation. It cannot replace a full-rate screen."""
+    folder = Path(__file__).resolve().parents[1] / "notes/plans/e3-trials/results"
+    report = json.loads((folder / "matched-rates-2026-12-16.json").read_bytes())
+    schedule = (folder / "matched-plan-2026-12-16.json").read_bytes()
+    assert hashlib.sha256(schedule).hexdigest() == report["plan_sha256"]
+    plan = json.loads(schedule)
+    assert report["qualification"] is plan["qualification"] is False
+    assert all(
+        plan[key] == report[key]
+        for key in ("product", "driver", "baseline_sha256", "previous_sha256")
+    )
+    runs = report["runs"]
+    assert len(runs) == len({r["sha256"] for r in runs}) == 40
+    for step, row in zip(plan["trials"], runs, strict=True):
+        assert all(
+            row[key] == step[key]
+            for key in (
+                "name",
+                "arm",
+                "target",
+                "shape",
+                "mirror",
+                "block",
+                "factor",
+                "A_rate",
+                "B_rate",
+            )
+        )
+        assert step["factor"] == (0.625 if step["shape"] == "two" else 0.875)
+        assert row["planned"] == row["confirmed"] > 0
+        assert row["valid"] and row["verified"] and not row["unrecorded"]
+        limit = 6 * row["alone_p99_ns"]
+        assert row["p99_held"] is (5 * row["p99_ns"] <= limit)
+        assert row["first_held"] is (5 * row["first_ns"] <= limit)
+        assert row["isolation_pass"] is (row["first_held"] and row["p99_held"])
+    assert sum(row["planned"] for row in runs) == report["planned"] == report["confirmed"]
+    assert sum(row["isolation_pass"] for row in runs) == report["isolation_pass"] == 36
+    assert len(report["pairs"]) == 20
+    for pair, one, two in zip(report["pairs"], runs[::2], runs[1::2], strict=True):
+        a, b = (two, one) if pair["mirrored"] else (one, two)
+        assert (a["arm"], b["arm"]) == ("same-skew", "skewed")
+        assert all(a[k] == b[k] == pair[k] for k in ("block", "target", "shape"))
+        assert pair["matched"] and not pair["withheld"]
+        for key in KEYS:
+            before, after = a["a_successes"][key], b["a_successes"][key]
+            assert before > 0 and 20 * abs(after - before) <= before
+        assert pair["both_lower"] is all(b[k] < a[k] for k in ("p99_ns", "combined_wait_p99_ns"))
 
 
 def sample(*, wins: int = 4) -> list[dict[str, Any]]:

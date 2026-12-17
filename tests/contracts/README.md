@@ -130,12 +130,14 @@ observations remain unchanged. A reviewed difference is a file of its own, its d
 pinned in the baseline's `transitions`. Each field in it has an exact path and before and
 after values, with an absent side for an addition or removal, under a reason. Duplicate,
 wildcard, stale and unclassified differences fail. The candidate and the pinned release currently
-agree on all four surfaces. The transition used to review the change in
+agree on all four surfaces, but for one entry of the engine's pin (below). The transition used to review the change in
 registry publication metadata is preserved in the release tag. It is no
 longer an allowed difference. Two independent registry publications with
 the same engine version must produce the same rows and event digests.
 
 The engine /5 pin's metadata also lists five interval fields already understood by 0.5.2.
+This tree's pin adds the four fields of a version's findings (`store_versions.validation`), which
+0.5.2 already writes and reads too: the one reviewed difference, `version-findings-pin.json`.
 The observation requires their exact declaration and the pin's digest. The physical
 catalog, event payloads and value sets must match the predecessor. A changed constraint or
 unknown keyword also changes its operation digest. Phase 0 makes no inference that an
@@ -208,11 +210,14 @@ column without a default must have that same engine test refused at the open, by
 layout error, with zero committed events. A skip, no result, another
 failure or a passing negative control fails the check.
 
-This evidence does not establish expanded-layout compatibility. The full
-predecessor suite, Postgres and in-memory coverage, migration and rollback
-proofs, mixed-version client
-tests, independent release signatures, policy replay and recovery drills remain
-separate work. Existing writer-pin, latest-release and E5 checks still apply.
+The two-test snapshot checks only that control. The
+[full released suite](../../notes/plans/e6-previous-suite.md#version-052)
+uses the tag's own hook. The independent check rebuilds all four summaries
+from collection, phase and worker reports. It checks file, memory and
+Postgres witnesses and lists child launches without direct reports.
+The [signed-image return](../../notes/plans/e6-previous-suite.md#signed-image-and-two-store-return)
+rehearses two-store restore at the same marks. A change of writer generation,
+policy replay and off-machine recovery each need separate evidence.
 
 ## The stored record and the chained events
 

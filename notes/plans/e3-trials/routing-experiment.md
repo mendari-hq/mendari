@@ -297,3 +297,48 @@ pairs matched A's keyed and unkeyed throughput within 5%. All five had
 lower B p99 and combined wait with opposite skew. No path met the
 five-pair comparison rule. Keep the defaults and the isolation target
 unchanged. The next comparison needs equal useful rates in both classes.
+
+## Comparing the same amount of completed work
+
+The [follow-up plan](results/matched-plan-2026-12-16.json) fixed 40 runs
+before measurement. The [results](results/matched-rates-2026-12-16.json)
+cover all 20 pairs. The product was still the unmodified `v0.5.2` tag.
+The driver's tree is the one merged in [#509](https://github.com/mendari-hq/mendari/pull/509).
+The separate release suite was idle for these measurements on the shared Mac.
+PostgreSQL 16.16 used synchronous commit, fsync and full-page writes. The
+pooled path used transaction-mode PgBouncer 1.26.1.
+
+This is a lower-rate diagnostic. It cannot qualify the full-rate screen.
+In each of the four previous screens, take the smallest observed success
+rate for either busy-tenant key class in either skew arm across all five
+blocks. Divide twice that minimum by the original combined offer rate,
+then round down to an eighth. The factors were 0.625 at 1 ms and 0.875
+at 5 ms on both paths. This keeps the same number of client processes.
+
+Use the measurement command above with `--tree` pointing at the tag and
+the corresponding `--factor`. Run only the two skew arms, in the order and
+orientation specified in the plan. A and the stranger stream both use
+the factor. B still offers C/10. Each pair uses the
+[original comparison](../../../tests/support/e3_latency_pair.py), including a
+5% match separately for keyed and unkeyed successes and the 1.20× bound
+on B's first response and p99. Count each phase's p99 separately.
+
+All 286,520 scheduled requests were accounted for. All 40 chains verified,
+with zero missing successful decisions. Every pair matched in both key
+classes. The largest difference was 0.191% rounded up. Each latency entry
+is the median of five per-run p99 values in milliseconds for the smaller
+tenant B alongside A. Same and opposite describe whether the tenants
+send most requests to the same worker or to different workers.
+
+| Path | A offered/s | Same worker | Opposite worker | Opposite lowered both B latency and combined wait |
+| --- | ---: | ---: | ---: | ---: |
+| Direct, 1 ms | 156.10 | 78.44 | 60.78 | 5 of 5 |
+| Pooler, 1 ms | 150.00 | 67.97 | 67.48 | 3 of 5 |
+| Direct, 5 ms | 70.01 | 193.42 | 163.88 | 5 of 5 |
+| Pooler, 5 ms | 69.37 | 164.89 | 199.54 | 0 of 5 |
+
+Thirty-six runs met both latency limits. All four misses were in the
+same-worker arm at 1 ms. Opposite placement lowered the median wait on
+direct connections, but at 5 ms through the pooler it rose from 40.26
+to 50.67 ms. Keep the routing defaults. The two paths do not support a
+single placement rule, and the full-pressure isolation target remains open.

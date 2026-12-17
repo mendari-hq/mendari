@@ -174,7 +174,7 @@ def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -
     assert len(paths["audit_events.payload"]) == 65
     assert len(paths["hub_events.payload"]) == 29
     assert len(paths) - 2 == 21
-    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1473
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1477
 
 
 def test_every_compatible_grading_path_is_required_in_the_reviewed_inventory() -> None:
@@ -242,7 +242,7 @@ def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() ->
         table, column = field.split(".")
         rule = rules[table, column]
         assert rule.check == "content" and rule.paths == variants
-    assert not rules["hub_site_reports", "body"].evidence
+    assert not rules["hub_tickets", "digest"].evidence  # no operation looked at it
     assert rules["notes", "id"].retention != rules["notes", "sealed"].retention
     assert rules["written_items", "id"].retention != rules["written_items", "body"].retention
 
@@ -251,34 +251,34 @@ def test_evidence_counts_distinguish_observations_links_and_distinct_fields() ->
     data = lifetime.read()
     rules = lifetime.checked(data)
     observed = {key: rule for key, rule in rules.items() if rule.evidence}
-    assert (len(observed), len(rules) - len(observed)) == (116, 476)
-    assert len({table for table, _ in observed}) == 35
+    assert (len(observed), len(rules) - len(observed)) == (348, 244)
+    assert len({table for table, _ in observed}) == 75
     assert Counter(r.check for r in observed.values()) == {
-        "content": 39,
-        "identity": 24,
-        "scalar": 44,
+        "content": 91,
+        "identity": 112,
+        "scalar": 136,
         "number": 9,
     }
     assert Counter(tuple(r.stores) for r in observed.values()) == {
-        ("engine",): 103,
-        ("registry",): 10,
+        ("engine",): 249,
+        ("registry",): 96,
         ("engine", "registry"): 3,
     }
     # A field can have several observations under one status and several statuses.
     assert Counter(o["status"] for o in data["observations"].values()) == {
-        "covered": 16,
-        "retained": 22,
+        "covered": 24,
+        "retained": 47,
         "unsupported": 1,
     }
     assert Counter(o.status for r in observed.values() for o in r.evidence) == {
-        "covered": 53,
-        "retained": 112,
+        "covered": 84,
+        "retained": 320,
         "unsupported": 1,
     }
     assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
-        ("covered",): 26,
-        ("retained",): 85,
-        ("covered", "retained"): 4,
+        ("covered",): 56,
+        ("retained",): 286,
+        ("covered", "retained"): 5,
         ("covered", "retained", "unsupported"): 1,
     }
 

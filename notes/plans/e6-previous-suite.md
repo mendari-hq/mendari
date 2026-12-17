@@ -39,12 +39,13 @@ set -eu
 : "${PREVIOUS:?set PREVIOUS to the local v0.5.2 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
+workers=2
 printf 'Evidence directory %s\n' "$evidence"
 unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV PYTHONPATH PYTHONHOME PYTEST_ADDOPTS PYTEST_PLUGINS
 (cd "$PREVIOUS" && uv sync --offline --frozen --python 3.12)
 uv run --offline --frozen python scripts/previous_suite.py \
-  --checkout "$PREVIOUS" --workers 6 --out "$evidence/sqlite"
-cat "$evidence/sqlite/summary.json"
+  --checkout "$PREVIOUS" --workers "$workers" --out "$evidence/sqlite-ordinary"
+cat "$evidence/sqlite-ordinary/summary.json"
 ```
 
 The default strips database settings. To repeat with SQLite and Postgres together,
@@ -53,13 +54,15 @@ Set `MENDARI_TEST_DATABASE_URL` for that server only. The optional flag allows
 a direct `postgresql` URL to loopback by IP, an explicit port and database
 `mendari_test`, without connection options. The tag checks the server and
 creates and drops its own worker databases and temporary schemas. The URL is
-never written to the evidence. No pooler setting is forwarded.
+never written to the evidence. No pooler setting is forwarded, so this command
+skips the 347 tests that need one. `--pooler` adds a PgBouncer on loopback, named
+by `MENDARI_TEST_POOLER_URL`, and the lock check, as candidate CI runs the suite.
 
 ```sh
 : "${MENDARI_TEST_DATABASE_URL:?set only for the isolated project test server}"
 uv run --offline --frozen python scripts/previous_suite.py \
-  --checkout "$PREVIOUS" --workers 6 --postgres --out "$evidence/paired"
-cat "$evidence/paired/summary.json"
+  --checkout "$PREVIOUS" --workers "$workers" --postgres --out "$evidence/paired-ordinary"
+cat "$evidence/paired-ordinary/summary.json"
 ```
 
 Use `--workers 0` for serial execution. One invocation runs a serial
@@ -69,6 +72,52 @@ timeout. Only the observer is copied to scratch. The tag supplies pytest, its
 plugins and configuration, the application, conftest, tests and fixtures. The
 environment disables dependency downloads and strips inherited selectors,
 credentials and pin-writing controls. The operator provides network isolation.
+
+### Repeat on the proposed queue layout
+
+Keep the same release checkout, lock, interpreter and worker count. Generate the
+two templates using the candidate. Their checked digests name the exact DDL
+and objects supplied to the tag. Nothing is applied to a deployment. The
+SQLite-only template must be made without the Postgres setting.
+
+```sh
+sqlite=$(unset MENDARI_TEST_DATABASE_URL
+  uv run --offline --frozen python -m tests.support.layout_hook \
+    --revision 1 --out "$evidence/sqlite-queue.json")
+paired=$(uv run --offline --frozen python -m tests.support.layout_hook \
+  --revision 1 --out "$evidence/paired-queue.json")
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers "$workers" --out "$evidence/sqlite-expanded" \
+  --layout "$sqlite" --ordinary "$evidence/sqlite-ordinary/summary.json"
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers "$workers" --postgres --out "$evidence/paired-expanded" \
+  --layout "$paired" --ordinary "$evidence/paired-ordinary/summary.json"
+uv run --offline --frozen python scripts/check_previous_layout.py \
+  --checkout "$PREVIOUS" --workers "$workers" --reports "$evidence" \
+  --out "$evidence/verified.json"
+```
+
+The independent check rebuilds each summary from the raw phases and process
+returns. It reads the published exception list in the tagged interpreter,
+checks the installed layout manifests, matches the interpreter and installed
+dependencies across all four cells and checks selected file, memory and
+Postgres writes by their exact test ids. Both repetitions need complete
+coverage. Keep all four inventories and all eight session reports.
+
+The report distinguishes a process launch from a report of the child's
+own reads. It counts a shared fixture once and names each affected test.
+`unreported_launches` groups missing reports by the reasons declared in
+the tagged tests. The count for a shared fixture belongs to one group
+even if several tests depend on it through different paths. A test may
+use several fixtures. Sum the launch counts and use the separate unique
+node list to count affected tests. A declared reason alone cannot establish
+what the child opened. These checks do not authenticate the origin of copied files.
+
+The independent wheel tests in [test_layout_releases.py](../../tests/test_layout_releases.py)
+verify an interrupted and a complete return from layout 1 using a populated
+database. They compare all rows across each layout change, compare the original
+catalog after removing the two test indexes and marker, and check that a fresh
+released process can extend both chains. No writer mark changes in this trial.
 
 ## Reading the evidence
 
@@ -111,6 +160,17 @@ credentials and pin-writing controls. The operator provides network isolation.
   A missing worker, duplicate node, missing phase, failure, unexpected xfail,
   no passes or nonzero exit prevents a summary. An interrupted run may leave
   diagnostic files. Never reuse their directory.
+- `failures` in a run's own report names each failed phase, up to 100: worker,
+  node, phase, the exception's type and at most 4,000 characters of the end
+  of pytest's text. The test database's password, URLs, PEM keys, long random
+  values and credentials printed as a name and its value (`name=value`, a JSON
+  member, a header line or a pair in a header list) are removed first. A secret
+  written any other way can remain, for example in a sentence ("the token is
+  abc") or under a name that does not say what it holds. The observer reads pytest's finished report, so no test
+  sees a difference, and neither a comparison nor `summary.json` uses the
+  field. It suits synthetic data only.
+  The reports made before this, every local one of 16 December among them,
+  lack it.
 - `summary.json` is written only after both runs agree on source, collection,
   every node's phases, skip reasons and pytest warnings including multiplicity.
   Work can move between workers. A skip counts separately from a pass. Skip
@@ -180,9 +240,241 @@ Both inventories named the same cases in the same order once those native
 numbers were mapped to their symbols. The development tree now uses the
 symbols as test IDs. The published files and raw digests are unchanged.
 
-This verifies collection and template recognition. A future expansion must
-still run the tagged tests twice on their own stores and twice under the
-proposed template for each backend, then compare the observed results.
+On 16 December 2026 the two ordinary and two expanded SQLite runs of
+the tag agreed on every outcome and skip reason. Each passed 21,645
+tests, skipped 5,153, deselected 668 and emitted no warnings. The driver,
+two worker processes and pytest sessions exited successfully each time.
+The results digest was
+`478fdac8d549e66e3423180d87fd516aee59d84ae6e3a3d2f7d00aadb49731cb`.
+These runs used Linux ARM64, Python 3.12.16, SQLite 3.46.1 and an isolated
+network namespace. An earlier ordinary run using SQLite 3.40.1 on a
+different image failed 92 tests. That failure remains part of the history.
+
+The independent recheck counted 7,496 preparations in each expanded
+SQLite run. There were 11,521 and 11,522 engine opens on the template
+and 2,532 registry opens in each run. One timed retry of a busy hold
+accounted for the difference. That test opened the expected engine
+five times and then six times. Its outcome, cohort and observed catalog
+agreed. The 76 fixture records had the same open counts.
+
+Both SQLite runs recorded 387 child launches. There were 57 direct
+reports and 330 launches without a report, including eight launches from
+shared fixtures. Exactly the same 331 tests depended on those launches.
+Some children run pure checks and some open their own stores. The
+published reasons describe the intended use. They cannot establish which
+catalog a process actually read. The [supplemental cases](#published-controls-and-supplemental-command-checks)
+below remain separate.
+
+#### The first Postgres pair failed
+
+On the evening of 16 December 2026 (US Eastern) the ordinary pair with
+direct PostgreSQL 16.16 ran on the same Linux ARM64 image with two workers.
+**The pair failed, so no expanded run with Postgres was started.**
+
+| Run | Took about | Passed | Skipped | Failed | SHA-256 of the raw report |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 73 minutes | 26,300 | 498 | 0 | `d135b565f1825e31e740eb1d5b8fc51a5c0c1e63e60c4c9943eb3e3bdf7f72af` |
+| 2 | 90 minutes | 26,299 | 498 | 1 | `13bb7dee59bcb7b039614e9c6494646fbe2fe9678bda167d78f288059c13ad1e` |
+
+The failed test was
+`tests/test_log_scheduled.py::test_the_scheduled_integration_is_bounded_in_time[postgres]`,
+in its call phase on worker `gw0`. The other 26,797 tests had the same
+phases and skip reasons in both runs. The report kept only the word
+`failed`: at that time no local report held a failure's type or text, so
+**the reason of this failure is unknown.**
+
+What was tried afterwards, on the same image and server:
+
+- The test alone passed 13 times, eight of them started under added CPU load.
+- It passed nine times beside a script that took the log identity lock in
+  another session. That lock is scoped to the schema. The script took it in the
+  database's default schema and each test has a schema of its own, so it held
+  another lock than the test's. **These runs never contended with the test and
+  rule nothing out.** The script is kept. Its arguments, one of which would make
+  it hold nothing, and its output were not.
+- `tests/test_log_*.py` with two workers sharing one database ran six times.
+  Five passed whole (3,082 passed, 156 skipped). The sixth took 24 minutes
+  where the others took four to five, during a severe stall of the Mac, and
+  failed six tests. This test was among them, with `StoreBusy` ("a transaction
+  left idle past its bound, which the database ended") raised in its own setup.
+
+The server's log shows three sessions ended for an idle transaction during
+run 1, which passed, and four during run 2. A stall of the machine is the
+likely cause of the original failure. **It is not proven.** The failed pair
+stays in the record and no later run replaces it. The raw reports, the server's
+log and the trials are in the owner's local evidence folder, not in this
+repository.
+
+### Published controls and supplemental command checks
+
+The [published controls](e6-trials/released-0.5.2/published-controls.json)
+ran a decision and a registry publication on each backend. With the proposed
+indexes, both passed. With either an undeclared nullable column or an
+undeclared required column, the engine refused the catalog and pytest
+exited 1. The registry still passed. This exercises the shipped reader's
+refusal. The [separate insert control](../../tests/test_layout_hook.py)
+also tests a reader that accepts an unknown column.
+
+Six additional cases ran in a disposable checkout of `78deca90` with
+its source and dependencies unchanged. The candidate supplied the five
+test files for the commands and workers in `scripts/check_layout_suite.py`,
+the checker, `tests/support/bench_mounted.py` and
+`tests/support/load_stalls.py`. The first ordinary trial used the tagged
+stall observer and missed the injected pause in the server. Five cases
+passed and the stall check failed. Adding the observer from
+[#509](https://github.com/mendari-hq/mendari/pull/509) made that pause
+visible. All six then passed on ordinary fixtures, [layout zero](e6-trials/released-0.5.2/commands-layout-0.json)
+and [layout one](e6-trials/released-0.5.2/commands-layout-1.json).
+
+In each layout run, the observer counted 16 preparations, 28 engine opens
+and 14 registry opens. Eight of 13 launches returned their own catalog
+evidence. Four commands account for the other five launches. For those
+commands the parent prepared and reopened the same file, and no child
+report is credited. [The evidence test](../../tests/test_previous_layout.py)
+requires both reports to remain marked as subsets. These cases cannot
+change the results or child counts of the original tagged suite.
+
+### Signed image and two-store return
+
+On 16 December 2026 the [signed release](https://github.com/mendari-hq/mendari/actions/runs/49776946310)
+ran twice on Linux ARM64 in a network namespace with only loopback. The
+[observations](e6-trials/released-0.5.2/signed-layout.json) include both dump
+digests and the digests of the business rows. Each run used a new PostgreSQL
+16.16 server. Cosign 3.1.6 verified the index, release workflow identity,
+tag and build provenance. Every open used a fresh process in that image.
+
+| Point of observation | Engine layout | Engine events | Registry events |
+| --- | ---: | ---: | ---: |
+| Before expansion | 0 | 3 | 1 |
+| After new work on both stores | 1 | 6 | 2 |
+| After removal and new work | 0 | 9 | 3 |
+
+Both stopped dumps, one from each layout, restored into separate empty
+databases. Both reopened with the original rows and chains. Disconnecting
+after dropping the first index left the entire expansion in place. The
+complete reversal changed only the two indexes and the layout marker. Both
+histories retained their exact prefixes through all three writes.
+
+The [rehearsal](../../tests/test_upgrade_rehearsal.py) uses no host port or
+mount. To reproduce it with Docker, Cosign and the locked dependencies, run
+
+```sh
+MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_REPORT="$evidence/signed.jsonl" \
+  uv run --frozen pytest -n0 -p no:cacheprovider tests/test_upgrade_rehearsal.py \
+  -k signed_reader_extends_and_restores
+```
+
+The wheel also wrote and verified both histories across expansion and return
+on SQLite, PostgreSQL 16.16 and PostgreSQL 18.7. The latest-release job ran
+locally on both Postgres versions with transaction pooling. Each had 72
+passes and ten skips for a writer-mark crossing. The first 18.7 attempt
+used a 16.x dump client and failed its two Postgres backup cases. Both those
+cases and the full rerun passed with 18.7 dump and restore clients.
+
+The signed image kept engine `/5` and registry `/4`. This is a layout change
+within one writer generation. A signed migration across writer marks is
+still required when a new generation is proposed. The synthetic registry
+had no external signing history. This exercise cannot establish off-machine
+recovery time, loss limits or permission to restore a live registry.
+
+## The proof on GitHub
+
+[previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the release's
+default suite, without its 668 browser, slow and older tests, on GitHub's Ubuntu
+runners. The paired sessions have the direct server, PgBouncer and the lock check,
+as the CI jobs that recorded the same tree did. **It has not been run yet.** Only a person
+starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
+once the file is on `main`. It takes no input and changes nothing.
+
+| Job | What it does | Cut at |
+| --- | --- | ---: |
+| `prepare` | Makes the normal, proposed, nullable and required templates for SQLite alone and with Postgres. The tag must pass a decision and a publication on the first two and refuse the engine on the other two, with the exact layout message, on each backend. | 40 min |
+| `ordinary` | Four jobs: SQLite and the paired databases, each twice, on the tag's own stores. | 170 min |
+| `expanded` | The same four on the proposed layout. It starts only after every ordinary job passed. | 170 min |
+| `verify` | Checks every seal, compares the four pairs, then runs `check_previous_layout.py` over all the raw reports. | 45 min |
+
+One session took 51 to 74 minutes with Postgres on these runners
+([run 49747331351](https://github.com/mendari-hq/mendari/actions/runs/49747331351))
+and GitHub cuts a job at six hours. So each session has a job of its own, ended
+at 140 minutes. The SQLite sessions run again there because the independent
+check compares both databases' evidence from one kind of machine.
+
+**A pair split over two jobs is compared as strictly as one capture.**
+[previous_suite_evidence.py](../../scripts/previous_suite_evidence.py) requires
+two equal inventories, then calls the collector's own comparison and its check
+against the ordinary pair. The eight machines must also agree on the Python build,
+SQLite, architecture, system, `pg_dump`, git, uv and Node. A runner image that
+changes one of these during the run fails the proof. The image's version is
+reported and may differ. On the SQLite evidence of 16 December, split in two,
+this produced the two saved summaries exactly, and it refused the failed
+Postgres pair.
+
+Every job, a failed one too, seals its files with their SHA-256 and hands the
+seal's digest to `verify` as a job output, outside the artifact. Evidence names
+the run, the attempt, the commit and the earlier attempts and dispatches.
+Nothing is started again automatically, and one attempt cannot use another's
+evidence. After "Re-run failed jobs" the proof fails by design. Use "Re-run all
+jobs" or a new run, and record what failed here. The artifacts are kept for 90
+days and anyone signed in to GitHub can download them from a public repository.
+They hold synthetic test data only, the redacted failure texts, the server's
+settings and its log lines without statements.
+
+### Every skip is reviewed
+
+Runs that agree with each other can all skip the same test for want of a program
+or a server. So each session, and `verify` again, is held to the
+[reviewed list](e6-trials/released-0.5.2/skips.json): for each backend every skip
+reason, how many tests it covers and the digest of their ids, with the ids
+themselves for the paired run. A test more, fewer or skipped for another reason
+fails and is named. The digest of every test's phases must then equal the
+[recorded CI report's](e6-trials/candidate-0.5.2/). `verify` also refuses a
+machine without `pg_dump`, git, uv or Node, even if all eight lack it.
+
+The list was rebuilt from the local raw reports of 16 December and checked
+against CI's digests, because CI kept no test ids. These differences gave exactly
+the recorded SQLite digest `71ec2ae1` and paired digest `c3184cab`:
+
+- rsync and Docker are on the runner, so four tests run that the local image skipped.
+- `verifiers/log` was built locally and is not built in CI. Ten paired tests
+  (five on SQLite alone) pass their Python part there, then skip before the
+  TypeScript verifier reads the result. This workflow does not build it either.
+- With PgBouncer, 346 of the 347 tests that the local paired run skipped for
+  want of it run and pass. The other one, the pooled case of a crash while
+  signing without a key, skips because nothing is signed without a key.
+
+That leaves 158 paired skips, none for want of a server or a pooler. Most are
+the SQLite half of a Postgres test, or the reverse. These are not, and this
+proof does not run them: the five that start the one-machine install or need
+Cosign, the three that need HL7's cached packages, the last part of the ten
+above, the two that need LangGraph, the five that need a file system that
+ignores case and the three that need PostgreSQL 18.
+
+### What the runner must match, and what differs
+
+Before its hour of tests each job refuses any other interpreter, installed
+dependency or test than the [recorded CI inventory](e6-trials/candidate-0.5.2/)
+of the same tree. Its source digest is reproduced by the
+[values seen on 16 December](e6-trials/released-0.5.2/environment.json) in the
+local container, Python 3.12.16 among them, so the two environments had the same
+interpreter version, packages and 26,798 tests. macOS names nine tests
+otherwise. The Postgres client is 16.x, as the server: an 18.x server or a 16.x
+client beside one is another environment.
+
+| | Recorded CI inventory | Local runs of 16 December | This workflow |
+| --- | --- | --- | --- |
+| System | `ubuntu-latest` | Debian, Linux ARM64 | `ubuntu-latest` |
+| Workers | 4 | 2 | 4 |
+| Network | Open | Isolated namespace | Open |
+| Docker on the machine | Yes | Not recorded | Yes |
+| PgBouncer and lock check | Yes | No | Yes |
+| SQLite alone, passed and skipped | 21,644 and 5,154 | 21,645 and 5,153 | Not run yet |
+| With Postgres, passed and skipped | 26,640 and 158 | 26,300 and 498 (run 1) | Not run yet |
+
+Postgres is the image the installs ship, by digest, with the settings of CI's
+job `test` (`fsync`, `synchronous_commit`, `full_page_writes` and `autovacuum`
+off, 400 connections). The local container's settings were not saved with its
+evidence, so they cannot be compared. The workflow keeps its own. The results
+digest differs from the local one for the reasons above.
 
 ## Focused checks
 

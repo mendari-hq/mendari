@@ -386,7 +386,9 @@ def test_a_line_that_is_not_utf_8_is_a_parse_error_and_the_session_goes_on(
     ]
 
 
-def test_mendari_mcp_answers_every_message_whatever_one_holds(tmp_path: Path) -> None:
+def test_mendari_mcp_answers_every_message_whatever_one_holds(
+    tmp_path: Path, prepare_child_store: Callable[[str | Path], None]
+) -> None:
     """The command itself, its standard input and output the process's own: the message of
     the finding (a key that is half a character), a line that is not UTF-8, then a decision."""
     sent = (
@@ -398,8 +400,10 @@ def test_mendari_mcp_answers_every_message_whatever_one_holds(tmp_path: Path) ->
         ).encode()
         + b"\n"
     )
+    db = tmp_path / "mcp.db"
+    prepare_child_store(db)
     done = subprocess.run(
-        [sys.executable, "-m", "mendari.cli", "mcp", "--db", str(tmp_path / "mcp.db")],
+        [sys.executable, "-m", "mendari.cli", "mcp", "--db", str(db)],
         input=sent,
         capture_output=True,
         check=False,
@@ -413,6 +417,10 @@ def test_mendari_mcp_answers_every_message_whatever_one_holds(tmp_path: Path) ->
     assert answers[0]["result"]["isError"] is True
     assert answers[1]["error"]["code"] == -32700
     assert answers[2]["result"]["structuredContent"]["outcome"] == "HUMAN_REVIEW"
+    with AuditStore(db, read_only=True) as store:
+        recorded = store.get(answers[2]["result"]["structuredContent"]["id"])
+        assert recorded is not None and recorded["outcome"] == "HUMAN_REVIEW"
+        assert store.verify()["ok"]
 
 
 # -- actions (spec §13): what the agent proposed, and authorize_action ----------------------------

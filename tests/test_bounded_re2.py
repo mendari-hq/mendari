@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -23,7 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
 
-from mendari import Decision, load_agent
+from mendari import AuditStore, Decision, load_agent
 from mendari.core import caps, input_schema, patterns, re2_syntax
 from mendari.core.agent import authored_patterns
 from mendari.core.re2_syntax import translate
@@ -256,7 +256,9 @@ def test_a_refused_pattern_says_what_to_write_instead(pattern: str, says: str, n
     assert problem.endswith('(see "Patterns run on RE2" in docs/guides/authoring-an-agent.md)')
 
 
-def test_a_deployment_without_bounded_agents_never_imports_re2(tmp_path: Path) -> None:
+def test_a_deployment_without_bounded_agents_never_imports_re2(
+    tmp_path: Path, prepare_child_store: Callable[[str | Path], None]
+) -> None:
     """RE2, the rewriting and the caps are imported only for an agent the deployment does not
     own: the Vercel function (and every deployment until it runs one) loads none of them."""
     code = (
@@ -264,10 +266,14 @@ def test_a_deployment_without_bounded_agents_never_imports_re2(tmp_path: Path) -
         "print(sorted(m for m in ('re2', 'mendari.core.re2_syntax', 'mendari.core.caps') "
         "if m in sys.modules))"
     )
+    target = tmp_path / "var" / "mendari.db"
+    prepare_child_store(target)
     ran = subprocess.run(  # in a scratch folder: the entrypoint's app opens var/mendari.db there
         [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=True
     )
     assert ran.stdout.strip() == "[]"
+    with AuditStore(target, read_only=True) as store:
+        assert store.verify()["ok"]
 
 
 def test_a_bounded_agents_validator_checks_keys_and_texts_on_re2(tmp_path: Path) -> None:

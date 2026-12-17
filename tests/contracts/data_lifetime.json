@@ -121,8 +121,8 @@
       "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
     },
     "job": {
-      "clock": "Creation, lease, progression and completion. No general purge demonstrated",
-      "erasure": "Failure or completion changes state. Source checks can prevent further work",
+      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job. Nothing ends a job that nobody advances",
+      "erasure": "Completion and failure each empty the case lines and the claim. Source checks can prevent further work",
       "residual": "Job definitions, partial results and earlier reports need independent review"
     },
     "upload": {
@@ -254,7 +254,7 @@
     },
     "proposal": {
       "status": "retained",
-      "fields": ["store_datasets.id", "store_proposals.dataset_id", "store_proposals.case_id", "audit_events.decision_id", "audit_events.payload"],
+      "fields": ["store_datasets.id", "store_proposals.dataset_id", "store_proposals.case_id", "audit_events.decision_id", "audit_events.payload", "store_proposals.org", "store_proposals.decided_by"],
       "scope": "The dataset id survives source erasure in both subject and payload of the creation and proposal events. The proposal retains the case and dataset ids. Both dataset readers refuse access. The input text remains only in the sealed dataset in this fixture"
     },
     "registry": {
@@ -359,7 +359,7 @@
     },
     "invitation_address": {
       "status": "retained",
-      "fields": ["invitations.email", "invitations.token_sha256", "invitations.accepted_at", "invitations.accepted_by", "invitations.revoked_at", "invitations.revoked_by", "invitations.created_by", "users.email"],
+      "fields": ["invitations.email", "invitations.token_sha256", "invitations.accepted_at", "invitations.accepted_by", "invitations.revoked_at", "invitations.revoked_by", "invitations.created_by", "users.email", "invitations.org", "invitations.roles"],
       "scope": "An accepted and a revoked invitation each kept the invited address, the token's digest and who ended it, after a zero-day purge and reopening. The person who accepted kept the same address on their own row. Neither token was stored and neither address reached an event"
     },
     "bound_address": {
@@ -399,7 +399,7 @@
     },
     "alerts": {
       "status": "retained",
-      "fields": ["alert_deliveries.body", "alert_deliveries.last_error", "alert_deliveries.status", "alert_deliveries.attempts", "alert_deliveries.last_status"],
+      "fields": ["alert_deliveries.body", "alert_deliveries.last_error", "alert_deliveries.status", "alert_deliveries.attempts", "alert_deliveries.last_status", "alert_deliveries.event", "alert_deliveries.org"],
       "scope": "A delivered and a failed alert each kept the whole body sent, with its status, count and answer code, 400 days on and through a scheduled purge. Success cleared the last failure. Neither the recipient's answer nor the address was stored"
     },
     "rotation_settings": {
@@ -416,7 +416,580 @@
       "status": "retained",
       "fields": ["decision_inputs.ciphertext", "notes.sealed"],
       "scope": "A backup made before the erasure, restored, opened both texts and passed the full verification with no sign of the erasure. The same held for a raw copy of the SQLite files. Erasing again in the copy removed both. There is no independent denial replay"
+    },
+    "connection": {
+      "status": "covered",
+      "fields": ["agent_connections.endpoint", "agent_connections.token", "agent_connections.token_set_by", "agent_connections.token_set_at", "agent_connections.allowed_origin", "agent_connections.allowed_by", "agent_connections.allowed_at"],
+      "scope": "Clearing a connection emptied its address, its sealed token, who set it, and the origin an operator allowed with who allowed it. The events kept the origin and who set it"
+    },
+    "cleared_connection": {
+      "status": "retained",
+      "fields": ["agent_connections.org", "agent_connections.agent_id", "agent_connections.changed_by"],
+      "scope": "The row of a cleared connection kept its organization, its agent and who cleared it after a zero-day purge and reopening"
+    },
+    "retry_keys": {
+      "status": "covered",
+      "fields": ["idempotency_keys.org", "idempotency_keys.principal", "idempotency_keys.route", "idempotency_keys.ids", "idempotency_keys.result_kind", "idempotency_parts.org", "idempotency_parts.principal", "idempotency_parts.id"],
+      "scope": "The retention job's purge removed a retry key past its day with both its parts, and left another organization's live key with its own"
+    },
+    "monitor_days": {
+      "status": "covered",
+      "fields": ["monitor_days.day", "monitor_days.org", "monitor_days.claimed_by"],
+      "scope": "Listing a day removed the finished day eight days before it, with its organization and the run that claimed it. A day exactly a week old stayed"
+    },
+    "job_lines": {
+      "status": "covered",
+      "fields": ["store_jobs.lines"],
+      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines"
+    },
+    "client": {
+      "status": "retained",
+      "fields": ["oauth_clients.name", "oauth_clients.org", "oauth_clients.scopes", "oauth_clients.jwks", "oauth_clients.created_by", "oauth_clients.revoked_at", "oauth_clients.revoked_by"],
+      "scope": "A revoked client's token was refused. Its name, organization, scope, public keys, and who made and revoked it stayed after a zero-day purge and reopening"
+    },
+    "person": {
+      "status": "retained",
+      "fields": ["users.id", "users.name", "users.issuer", "users.subject", "organizations.id", "organizations.name", "organizations.created_by", "memberships.org", "memberships.user_id", "memberships.created_by", "memberships.removed_by", "access_requests.user_id", "access_requests.org", "access_requests.handled_by"],
+      "scope": "After the only membership a person had was removed, their row kept the name, issuer and subject, and the organization, membership and handled request kept the links and who acted"
+    },
+    "replaced_key": {
+      "status": "retained",
+      "fields": ["api_keys.id", "api_keys.org", "api_keys.created_by", "api_keys.replaced_by", "api_keys.preset"],
+      "scope": "A rotated key past its overlap was refused. Its row kept the organization, who made it, its preset and the id of the key that replaced it"
+    },
+    "promotion": {
+      "status": "retained",
+      "fields": ["store_promotions.org", "store_promotions.agent_id", "store_promotions.version", "store_promotions.digest", "store_promotions.authors", "store_promotions.approver", "store_promotions.reports", "store_promotions.reference", "store_promotions.note", "store_promotions.retired_by", "store_versions.org", "store_versions.agent_id", "store_versions.version", "store_versions.created_by", "store_datasets.org", "store_datasets.agent_id", "store_datasets.digest", "store_datasets.created_by", "store_jobs.org", "store_jobs.config", "store_jobs.latencies", "store_jobs.created_by", "store_jobs.report_id", "store_keys.org", "store_keys.key_id", "store_keys.public_pem", "store_keys.added_by", "store_keys.revoked_at", "eval_reports.id", "eval_reports.org", "eval_reports.agent_id", "eval_reports.created_at", "store_usage.org"],
+      "scope": "Retiring a promotion ended its service. The reference, the note, the authors, approver and retirer stayed, as did the version, dataset, job and report behind it and a revoked signing key"
+    },
+    "governance_names": {
+      "status": "retained",
+      "fields": ["automation_holds.id", "automation_holds.org", "automation_holds.agent_id", "automation_holds.agent_digest", "automation_holds.set_by", "automation_holds.lifted_by", "governance_approvals.org", "governance_approvals.agent_id", "governance_approvals.agent_digest", "governance_approvals.approver", "governance_approvals.expires_at", "governance_approvals.revoked_by", "registry_approvals.org", "registry_approvals.agent_id", "registry_approvals.agent_digest", "registry_approvals.approver", "registry_approvals.revoked_by"],
+      "scope": "A lifted hold and two revoked approvals kept the organization, the agent, its digest and each person who acted, on their rows and in their events"
+    },
+    "deployment": {
+      "status": "retained",
+      "fields": ["deployments.environment", "deployments.release", "deployments.agent_id", "deployments.agent_version", "deployments.agent_digest", "deployments.providers", "capability_versions.environment", "capability_versions.version"],
+      "scope": "A deployment replaced by a later one kept its environment, release, agent and provider names after a scheduled purge, and a replaced capability statement its version"
+    },
+    "decision_names": {
+      "status": "retained",
+      "fields": ["decisions.org", "decisions.agent_id", "decisions.agent_version", "decisions.recommendation", "decisions.observed_label", "decisions.workflow_run_id", "decisions.after_ids", "notes.org", "notes.erased_by", "feedback.agent_id"],
+      "scope": "Erasing two linked decisions kept their organization, agent, recommendation, reported outcome, workflow run and links, and who erased the notes. The input was on no row"
+    },
+    "round_names": {
+      "status": "retained",
+      "fields": ["written_rounds.org", "written_rounds.agent_id", "written_rounds.rubric", "written_rounds.created_by", "written_items.org", "written_assignments.org"],
+      "scope": "A closed round erased its texts and kept its organization, agent, rubric and maker"
+    },
+    "version_checks": {
+      "status": "retained",
+      "fields": ["store_versions.copied_from", "store_versions.checks", "store_versions.created_by"],
+      "scope": "30 days after withdrawal the private files were gone. The version's row kept its datasets' labels, the agent it was copied from and its author"
+    },
+    "usage": {
+      "status": "retained",
+      "fields": ["principal_usage.principal", "provider_usage.provider", "org_usage.org", "org_usage.metric", "usage_ledger.org", "usage_ledger.provider_type"],
+      "scope": "400 days on, each retention sweep left a day's counts under the caller's, the organization's and the provider's names"
+    },
+    "pins": {
+      "status": "retained",
+      "fields": ["store_pins.org", "store_pins.registry", "store_pins.name", "store_pins.value", "store_pins.pinned_by"],
+      "scope": "A changed pin replaced the key and who pinned it. The registry's address, the publisher's name, the new key and who pinned it stayed after a zero-day purge"
+    },
+    "log_stream": {
+      "status": "retained",
+      "fields": ["log_leaves.org"],
+      "scope": "A leaf of the signed log kept the organization of a decision whose input was erased"
+    },
+    "job_error": {
+      "status": "retained",
+      "fields": ["store_jobs.error"],
+      "scope": "A job whose version was withdrawn first ended as failed and kept the reason, which named the version's digest alone"
+    },
+    "run_detail": {
+      "status": "covered",
+      "fields": ["system_runs.detail"],
+      "scope": "A maintenance job's next run replaced the detail code its last run left"
+    },
+    "registry_retry_keys": {
+      "status": "covered",
+      "fields": ["hub_idempotency.org", "hub_idempotency.principal", "hub_idempotency.route", "hub_idempotency.ids", "hub_idempotency.result_kind", "hub_idempotency_parts.org", "hub_idempotency_parts.principal", "hub_idempotency_parts.id"],
+      "scope": "The registry's purge removed a retry key past its day with both its parts, and left another organization's live key with its own"
+    },
+    "site_nonces": {
+      "status": "covered",
+      "fields": ["hub_site_nonces.site", "hub_site_nonces.nonce"],
+      "scope": "Keeping a site's next signed record removed another site's one-time value older than the accepted time, and left the new one"
+    },
+    "publisher": {
+      "status": "retained",
+      "fields": ["hub_namespaces.name", "hub_namespaces.display_name", "hub_claims.namespace", "hub_claims.org", "hub_claims.claimed_by", "hub_claims.decided_by", "hub_keys.namespace", "hub_keys.public_pem", "hub_key_revocations.namespace", "hub_key_revocations.reason", "hub_key_revocations.revoked_by", "hub_publisher_tokens.namespace", "hub_publisher_tokens.org", "hub_publisher_tokens.owner", "hub_publisher_tokens.name", "hub_publisher_tokens.revoked_at", "hub_publisher_tokens.revoked_by"],
+      "scope": "A refused claim, a revoked token and a revoked key kept the publisher's name, the token's label and owner, the public key, the reason and each person who acted. The token itself was on no row"
+    },
+    "site": {
+      "status": "retained",
+      "fields": ["hub_sites.id", "hub_sites.org", "hub_sites.name", "hub_sites.note", "hub_sites.status", "hub_sites.created_by", "hub_sites.decided_by", "hub_sites.closed_at", "hub_sites.closed_by", "hub_site_keys.site", "hub_site_keys.public_pem", "hub_site_keys.added_by", "hub_site_keys.revoked_at", "hub_site_keys.revoked_by"],
+      "scope": "A closed site kept its organization, name, review note and each person who acted. Its revoked key kept the public key and who added and revoked it"
+    },
+    "recall": {
+      "status": "retained",
+      "fields": ["hub_yanks.namespace", "hub_yanks.name", "hub_yanks.version", "hub_yanks.record", "hub_deletions.namespace", "hub_deletions.name", "hub_deletions.version", "hub_deletions.reason", "hub_deletions.deleted_by", "hub_versions.namespace", "hub_versions.name", "hub_versions.version", "hub_reviews.namespace", "hub_reviews.name", "hub_reviews.version", "hub_evaluations.namespace", "hub_evaluations.name", "hub_evaluations.version", "hub_evaluations.configuration", "hub_evaluations.dataset", "hub_evaluations.body"],
+      "scope": "A recalled and deleted version lost its archive. The signed recall with its reason, the deletion's reason and actor, and the publisher's whole signed evaluation stayed under the version's name"
+    },
+    "site_report": {
+      "status": "retained",
+      "fields": ["hub_tickets.site", "hub_tickets.namespace", "hub_tickets.name", "hub_tickets.version", "hub_tickets.configuration", "hub_tickets.commitment", "hub_tickets.nonce", "hub_site_reports.site", "hub_site_reports.namespace", "hub_site_reports.name", "hub_site_reports.version", "hub_site_reports.configuration", "hub_site_reports.body"],
+      "scope": "Deleting the version and closing the site left the ticket, its commitment and one-time value, and the site's signed report whole"
+    },
+    "registry_log": {
+      "status": "retained",
+      "fields": ["hub_log_heads.note", "hub_log_leaves.introduction", "hub_log_leaves.org", "hub_log_walked.walk", "hub_meta.key", "hub_meta.value"],
+      "scope": "Deleting a version and replacing the log's key left every signed head, the successor's introduction and the stored walk, each under the log's own name. Leaves and the walk kept the publisher's namespace, and the control entries kept the log's name"
+    },
+    "engine_log": {
+      "status": "retained",
+      "fields": ["log_heads.note", "log_leaves.introduction", "log_walked.walk"],
+      "scope": "Erasing a decision's input and replacing the log's key left every signed head, the successor's introduction and the stored walk under the log's own name. The walk named the decision's organization"
+    },
+    "checkpoint_statement": {
+      "status": "retained",
+      "fields": ["checkpoint_statements.statement"],
+      "scope": "Two days' signed statements outlived the erased input, every scheduled purge and the replacement of the key that signed the first"
+    },
+    "acceptance": {
+      "status": "retained",
+      "fields": ["hub_acceptances.namespace", "hub_acceptances.name", "hub_acceptances.version", "hub_acceptances.record"],
+      "scope": "A counter-signed version was recalled and deleted and lost its archive. The registry's signed statement stayed as it was, under the version's name"
+    },
+    "publisher_use": {
+      "status": "retained",
+      "fields": ["hub_namespaces.publisher_type", "hub_token_use.token_id"],
+      "scope": "A namespace's only token and key were revoked and it could publish nothing more. Its publisher type and the last use of that token stayed"
+    },
+    "job_claim": {
+      "status": "covered",
+      "fields": ["store_jobs.claim"],
+      "scope": "A slice that dropped a paid case left its refusal's words on the job's row. Going on with a person's confirmation, to the report or to a failure, cleared them. A pause nobody confirms stays"
+    },
+    "version_findings": {
+      "status": "retained",
+      "fields": ["store_versions.validation"],
+      "scope": "30 days after withdrawal the private files were gone. The version's row kept what its validation found, with the name its author gave a test"
+    },
+    "pull_record": {
+      "status": "retained",
+      "fields": ["store_versions.pulled"],
+      "scope": "30 days after withdrawal a pulled version's files were gone. Its row kept the registry's address, the publisher's namespace and its key"
     }
+  },
+  "text": {
+    "holds": ["alert_deliveries.body", "api_keys.name", "audit_events.payload", "automation_holds.reason", "decision_inputs.ciphertext", "decision_inputs.details", "decisions.record", "eval_reports.dataset", "eval_reports.ledger", "eval_reports.report", "feedback.expected_label", "governance_approvals.reference", "hub_archives.data", "hub_claims.note", "hub_deletions.reason", "hub_evaluations.body", "hub_evaluations.dataset", "hub_events.payload", "hub_key_revocations.reason", "hub_namespaces.display_name", "hub_publisher_tokens.name", "hub_reviews.note", "hub_site_reports.body", "hub_sites.name", "hub_sites.note", "hub_versions.metadata", "hub_yanks.record", "invitations.email", "memberships.pending_email", "notes.sealed", "oauth_clients.name", "organizations.name", "registry_approvals.reference", "smart_sessions.data", "store_datasets.data", "store_datasets.name", "store_datasets.report", "store_files.data", "store_jobs.header", "store_jobs.lines", "store_promotions.note", "store_promotions.reference", "store_upload_parts.data", "users.email", "users.name", "written_items.body", "written_rounds.header", "written_rounds.ledger", "written_rounds.report"],
+    "reviewed": [
+      {
+        "shape": "time",
+        "why": "Set from the engine's clock by its only writers, or copied from the row's own earlier value",
+        "fields": {
+          "access_requests.handled_at": {"code": "944a3385350a", "through": [
+            "mendari.core.audit._accounts._Accounts._settled"
+          ]},
+          "agent_connections.allowed_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "agent_connections.changed_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "agent_connections.token_set_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "alert_deliveries.created_at": {"code": "33935c07ecda", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "alert_deliveries.next_attempt_at": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "alert_deliveries.updated_at": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "api_keys.expires_at": {"code": "88535c6d11eb"},
+          "audit_checkpoints.created_at": {"code": "cc70f25d555a"},
+          "automation_holds.lifted_at": {"code": "16ccaead5c6e"},
+          "automation_holds.set_at": {"code": "0f5fa16ef0c5"},
+          "hub_acceptances.created_at": {"code": "86f8f4372d34", "through": [
+            "mendari.hub.registry._countersign"
+          ]},
+          "hub_reviews.created_at": {"code": "2a8bd0ed800c"},
+          "hub_sites.closed_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "hub_sites.created_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "hub_sites.decided_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "memberships.created_at": {"code": "bdcc92faa966"},
+          "monitor_days.claimed_at": {"code": "73550b815ae9"},
+          "monitor_days.done_at": {"code": "caf1d8c3a7dc"},
+          "notes.created_at": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "notes.erased_at": {"code": "fb9f0e3d28da", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "store_jobs.claimed_until": {"code": "c287622074f8"},
+          "store_jobs.created_at": {"code": "44acabd3ffe9"},
+          "store_jobs.finished_at": {"code": "9c4575470cf0"},
+          "store_pins.pinned_at": {"code": "85abb6fcef0d"},
+          "store_versions.created_at": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "store_versions.state_at": {"code": "4c40de724161", "through": [
+            "mendari.core.agent_store.AgentStore.promote",
+            "mendari.core.agent_store.AgentStore.retire",
+            "mendari.core.agent_store.AgentStore.withdraw"
+          ]},
+          "users.last_sign_in_at": {"code": "40ea85cdf0af", "through": [
+            "mendari.core.audit._accounts._Accounts.record_user"
+          ]}
+        }
+      },
+      {
+        "shape": "time",
+        "why": "The chain's stamp, the database's or the engine's clock",
+        "fields": {
+          "audit_events.created_at": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_events.created_at": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "store_uploads.created_at": {"code": "e8f6ee6b7f82", "through": [
+            "mendari.core.upload_lease.pending"
+          ]}
+        }
+      },
+      {
+        "shape": "time",
+        "why": "The decision's own clock, read as it is made",
+        "fields": {
+          "decision_inputs.created_at": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "decisions.created_at": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]}
+        }
+      },
+      {
+        "shape": "time",
+        "why": "A signed record's time, parsed and refused unless it is now",
+        "fields": {
+          "hub_evaluations.created_at": {"code": "3bbbc1b22696", "through": [
+            "mendari.hub.evaluations.parse",
+            "mendari.hub.evaluations.skewed"
+          ]}
+        }
+      },
+      {
+        "shape": "day",
+        "why": "The local calendar day of the engine's clock, or one its writer parses as a date",
+        "fields": {
+          "checkpoint_statements.day": {"code": "845bf7824711", "through": [
+            "mendari.core.checkpoint.sign"
+          ]},
+          "monitor_days.day": {"code": "115feffe2f60"},
+          "org_usage.day": {"code": "7c600312a71b", "through": [
+            "mendari.core.audit._usage._Usage.consume_call",
+            "mendari.core.audit._usage._Usage.consume_org"
+          ]},
+          "principal_usage.day": {"code": "f8ddad86cda0"},
+          "provider_usage.day": {"code": "55e358dd8e7a", "through": [
+            "mendari.core.audit._usage._Usage.consume_call"
+          ]},
+          "usage_ledger.day": {"code": "e8e97fe4738c", "through": [
+            "mendari.core.audit._decisions._Decisions._write"
+          ]}
+        }
+      },
+      {
+        "shape": "digest",
+        "why": "A SHA-256 or keyed hash the engine computes",
+        "fields": {
+          "audit_checkpoints.hash": {"code": "0193fbeebc5f", "through": [
+            "mendari.core.audit._verify._Verification._verify"
+          ]},
+          "audit_events.hash": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "audit_events.prev_hash": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_archives.archive_sha256": {"code": "9722952564ca", "through": [
+            "mendari.hub.registry.RegistryStore.publish",
+            "mendari.hub.archive.verify"
+          ]},
+          "hub_evaluations.id": {"code": "7d5623f13b97"},
+          "hub_events.hash": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "hub_events.prev_hash": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "hub_idempotency.fingerprint": {"code": "b5b528909dcc", "through": [
+            "mendari.core.request_key.fingerprint"
+          ]},
+          "hub_idempotency.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "hub_idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "hub_versions.archive_sha256": {"code": "f2b75f0fb35b", "through": [
+            "mendari.hub.archive.verify"
+          ]},
+          "idempotency_keys.fingerprint": {"code": "2e337c07a639", "through": [
+            "mendari.core.request_key.fingerprint"
+          ]},
+          "idempotency_keys.key_hash": {"code": "3628648dc517", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "store_datasets.sha256": {"code": "b18d4ddadc6b", "through": [
+            "mendari.evals.harness.load_dataset"
+          ]},
+          "store_files.sha256": {"code": "3687955f9d3a", "through": [
+            "mendari.core.agent_store.AgentStore._insert",
+            "mendari.core.agent_store._prepare"
+          ]},
+          "store_jobs.dataset_sha256": {"code": "2d18891c7dcf", "through": [
+            "mendari.evals.harness.load_dataset"
+          ]},
+          "written_rounds.rubric_sha256": {"code": "1769a4328440", "through": [
+            "mendari.core.written.rubric_header"
+          ]}
+        }
+      },
+      {
+        "shape": "digest",
+        "why": "A version's digest, computed from its files or matched to a version that is there",
+        "fields": {
+          "decisions.agent_digest": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "hub_reviews.digest": {"code": "2a8bd0ed800c"},
+          "hub_site_reports.digest": {"code": "822f2ac2ab02"},
+          "hub_tickets.digest": {"code": "8e1c2e658348"},
+          "store_promotions.digest": {"code": "cedaa49d7702"},
+          "store_proposals.digest": {"code": "540063373a2b"},
+          "store_versions.digest": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "store_versions.parent_digest": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "written_rounds.agent_digest": {"code": "2169b21fb8f9"}
+        }
+      },
+      {
+        "shape": "id",
+        "why": "Drawn at random by the engine, or copied from the row that was",
+        "fields": {
+          "agent_connections.id": {"code": "0edc1020e665", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "alert_deliveries.id": {"code": "33935c07ecda", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "decision_inputs.decision_id": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "decisions.id": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "hub_idempotency.claim": {"code": "288a02ceaff0"},
+          "hub_reviews.id": {"code": "2a8bd0ed800c"},
+          "hub_sites.id": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "idempotency_keys.claim": {"code": "78a49ae3e946"},
+          "memberships.id": {"code": "bdcc92faa966"},
+          "notes.decision_id": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "notes.id": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "store_promotions.version_id": {"code": "cedaa49d7702"},
+          "store_upload_parts.upload_id": {"code": "2d93465185a4"},
+          "store_uploads.id": {"code": "3e17ac5bd5dc", "through": [
+            "mendari.core.upload_lease.new_id"
+          ]},
+          "store_versions.id": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "written_assignments.item_id": {"code": "e6310bc62ab4"},
+          "written_assignments.membership_id": {"code": "e6310bc62ab4"},
+          "written_assignments.round_id": {"code": "e6310bc62ab4"}
+        }
+      },
+      {
+        "shape": "id",
+        "why": "A key's id, the start of its SHA-256, matched by a pattern or to a key that is there",
+        "fields": {
+          "hub_evaluations.key_id": {"code": "7d5623f13b97"},
+          "hub_key_revocations.key_id": {"code": "0db60d31dcfc"},
+          "hub_site_reports.key_id": {"code": "822f2ac2ab02"},
+          "hub_tickets.key_id": {"code": "8e1c2e658348"}
+        }
+      },
+      {
+        "shape": "id",
+        "why": "The id of a ticket or a report, matched to one that is there",
+        "fields": {
+          "hub_site_reports.supersedes": {"code": "822f2ac2ab02"},
+          "hub_site_reports.ticket": {"code": "822f2ac2ab02"},
+          "hub_ticket_corrections.supersedes": {"code": "75d4ec269d87", "through": [
+            "mendari.hub.site_reports.SiteReportStore.correction_target"
+          ]}
+        }
+      },
+      {
+        "shape": "id",
+        "why": "A hash of the person's issuer and subject",
+        "fields": {
+          "users.id": {"code": "32fb2239f58d", "through": [
+            "mendari.core.audit._accounts._Accounts.record_user",
+            "mendari.core.accounts.person_id"
+          ]}
+        }
+      },
+      {
+        "shape": "kind",
+        "why": "A kind each store lists, which the inspector refuses any other of",
+        "fields": {
+          "audit_events.event": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_events.event": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "notes.event": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]}
+        }
+      },
+      {
+        "shape": "word",
+        "why": "One of a list of the code's own",
+        "fields": {
+          "access_requests.outcome": {"code": "944a3385350a", "through": [
+            "mendari.core.audit._accounts._Accounts._settled"
+          ]},
+          "alert_deliveries.status": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "decisions.held_from": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.outcome": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.priority": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.review_status": {"code": "84c4b5837fa0", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "hub_evaluations.rerun": {"code": "7d5623f13b97"},
+          "hub_evaluations.status": {"code": "7d5623f13b97"},
+          "hub_idempotency.state": {"code": "288a02ceaff0"},
+          "hub_idempotency_parts.state": {"code": "288a02ceaff0"},
+          "hub_sites.status": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "idempotency_keys.state": {"code": "11a18f9d6ddc"},
+          "idempotency_parts.state": {"code": "288a02ceaff0"},
+          "store_jobs.state": {"code": "3fbefa696ae1"},
+          "store_versions.source": {"code": "636799a2dae7", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put",
+            "mendari.core.agent_store._check_source"
+          ]},
+          "store_versions.state": {"code": "4c40de724161", "through": [
+            "mendari.core.agent_store.AgentStore.promote",
+            "mendari.core.agent_store.AgentStore.retire",
+            "mendari.core.agent_store.AgentStore.withdraw"
+          ]},
+          "usage_ledger.purpose": {"code": "4c6dc9462d54", "through": [
+            "mendari.core.audit._usage.usage_rows",
+            "mendari.core.audit._write._summed",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]}
+        }
+      },
+      {
+        "shape": "bytes",
+        "why": "Hashes, a random nonce or a keyed seal the log computes",
+        "fields": {
+          "hub_log_heads.root": {"code": "86c532ae798a"},
+          "hub_log_leaves.nonce": {"code": "f51fa4d604b8"},
+          "hub_log_tiles.hashes": {"code": "86c532ae798a"},
+          "hub_log_walked.mac": {"code": "bdbdacb0e698"},
+          "log_heads.root": {"code": "86c532ae798a"},
+          "log_leaves.nonce": {"code": "14e38f0b5797"},
+          "log_tiles.hashes": {"code": "86c532ae798a"},
+          "log_walked.mac": {"code": "bdbdacb0e698"}
+        }
+      }
+    ]
   },
   "writes": {
     "case_off": {
@@ -488,11 +1061,11 @@
       "unknowns": "Unresolved requests and historical applicant identity",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "user_id": {"sql": "TEXT", "check": "identity"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "handled_at": {"sql": "TEXT", "check": "scalar"},
-        "handled_by": {"sql": "TEXT", "check": "identity"},
+        "handled_by": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "outcome": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -508,15 +1081,16 @@
       "unknowns": "Endpoint history, reset races and recipient token disposal",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["cleared_connection"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["cleared_connection"]},
         "endpoint": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "2048 ASCII characters at validation. Stored normalization requires review",
-          "variants": {"value": "Bound URL including path"}
+          "variants": {"value": "Bound URL including path"},
+          "proofs": ["connection"]
         },
         "token": {
           "sql": "TEXT",
@@ -525,11 +1099,12 @@
           "key": "Connection seal bound to row, organization and agent",
           "max_bytes": "4096 ASCII bytes before sealing. Stored envelope limit unknown",
           "variants": {"value": "Write-only service credential"},
-          "copies": ["@provider"]
+          "copies": ["@provider"],
+          "proofs": ["connection"]
         },
-        "token_set_by": {"sql": "TEXT", "check": "identity"},
-        "token_set_at": {"sql": "TEXT", "check": "scalar"},
-        "changed_by": {"sql": "TEXT", "check": "identity"},
+        "token_set_by": {"sql": "TEXT", "check": "identity", "proofs": ["connection"]},
+        "token_set_at": {"sql": "TEXT", "check": "scalar", "proofs": ["connection"]},
+        "changed_by": {"sql": "TEXT", "check": "identity", "proofs": ["cleared_connection"]},
         "changed_at": {"sql": "TEXT", "check": "scalar"},
         "allowed_origin": {
           "sql": "TEXT",
@@ -537,10 +1112,11 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Operator-authorized origin, excluding endpoint path"}
+          "variants": {"value": "Operator-authorized origin, excluding endpoint path"},
+          "proofs": ["connection"]
         },
-        "allowed_by": {"sql": "TEXT", "check": "identity"},
-        "allowed_at": {"sql": "TEXT", "check": "scalar"}
+        "allowed_by": {"sql": "TEXT", "check": "identity", "proofs": ["connection"]},
+        "allowed_at": {"sql": "TEXT", "check": "scalar", "proofs": ["connection"]}
       }
     },
     "alert_deliveries": {
@@ -557,8 +1133,8 @@
         "id": {"sql": "TEXT", "check": "scalar"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "updated_at": {"sql": "TEXT", "check": "scalar"},
-        "event": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "event": {"sql": "TEXT", "check": "scalar", "proofs": ["alerts"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["alerts"]},
         "body": {
           "sql": "TEXT",
           "check": "content",
@@ -597,7 +1173,7 @@
       "copies": ["audit_events.payload", "@api", "@auth"],
       "unknowns": "Revocations, rotation overlap and previous external holders",
       "columns": {
-        "id": {"sql": "TEXT", "check": "identity"},
+        "id": {"sql": "TEXT", "check": "identity", "proofs": ["replaced_key"]},
         "key_sha256": {
           "sql": "TEXT",
           "check": "identity",
@@ -616,8 +1192,8 @@
           "proofs": ["api_keys"]
         },
         "role": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["replaced_key"]},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["replaced_key"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["api_keys"]},
         "scopes": {
@@ -631,8 +1207,8 @@
         },
         "expires_at": {"sql": "TEXT", "check": "scalar"},
         "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["api_keys"]},
-        "replaced_by": {"sql": "TEXT", "check": "identity"},
-        "preset": {"sql": "TEXT", "check": "scalar"}
+        "replaced_by": {"sql": "TEXT", "check": "identity", "proofs": ["replaced_key"]},
+        "preset": {"sql": "TEXT", "check": "scalar", "proofs": ["replaced_key"]}
       }
     },
     "audit_checkpoints": {
@@ -765,11 +1341,12 @@
             "audit_events.decision_id": "Hold subject on creation and lift",
             "audit_events.payload": "Id in the original hold and lift",
             "decisions.record": "Serving uses the hold id in the reason for a capped decision"
-          }
+          },
+          "proofs": ["governance_names"]
         },
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
+        "agent_digest": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
         "reason": {
           "sql": "TEXT",
           "check": "content",
@@ -779,9 +1356,9 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {"value": "Free-form reason, including deployment-wide stops"}
         },
-        "set_by": {"sql": "TEXT", "check": "identity"},
+        "set_by": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
         "set_at": {"sql": "TEXT", "check": "scalar"},
-        "lifted_by": {"sql": "TEXT", "check": "identity"},
+        "lifted_by": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
         "lifted_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -796,8 +1373,8 @@
       "copies": ["@api", "@fhir"],
       "unknowns": "Environment and version labels and old capability dates",
       "columns": {
-        "environment": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "environment": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
         "since": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -820,7 +1397,8 @@
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Daily signed checkpoint document including time and digest"}
+          "variants": {"value": "Daily signed checkpoint document including time and digest"},
+          "proofs": ["checkpoint_statement"]
         }
       }
     },
@@ -888,10 +1466,10 @@
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "agent_version": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
+        "agent_version": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
         "outcome": {"sql": "TEXT", "check": "scalar"},
-        "recommendation": {"sql": "TEXT", "check": "scalar"},
+        "recommendation": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
         "priority": {"sql": "TEXT", "check": "scalar"},
         "confidence": {"sql": "REAL", "check": "number"},
         "latency_ms": {"sql": "REAL", "check": "number"},
@@ -915,18 +1493,19 @@
         "human_override": {"sql": "INTEGER", "check": "number"},
         "reviewer": {"sql": "TEXT", "check": "identity", "proofs": ["feedback"]},
         "resolved_at": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["decision_names"]},
         "refused": {"sql": "INTEGER", "check": "number"},
         "provider_errors": {"sql": "INTEGER", "check": "number"},
-        "observed_label": {"sql": "TEXT", "check": "scalar"},
-        "workflow_run_id": {"sql": "TEXT", "check": "scalar"},
+        "observed_label": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
+        "workflow_run_id": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
         "after_ids": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Ordered predecessor decision identifiers"}
+          "variants": {"value": "Ordered predecessor decision identifiers"},
+          "proofs": ["decision_names"]
         },
         "agent_digest": {"sql": "TEXT", "check": "scalar"},
         "held_from": {"sql": "TEXT", "check": "scalar"}
@@ -944,18 +1523,19 @@
       "unknowns": "Provider labels and older deployment metadata",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "environment": {"sql": "TEXT", "check": "scalar"},
-        "release": {"sql": "TEXT", "check": "scalar"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "agent_version": {"sql": "TEXT", "check": "scalar"},
-        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "environment": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
+        "release": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
+        "agent_version": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
+        "agent_digest": {"sql": "TEXT", "check": "scalar", "proofs": ["deployment"]},
         "providers": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Slot names mapped to the chosen provider variants"}
+          "variants": {"value": "Slot names mapped to the chosen provider variants"},
+          "proofs": ["deployment"]
         },
         "started_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -978,9 +1558,9 @@
       ],
       "unknowns": "The channel subgroup prefix survived in a report key and ledger value. Other subgroups, errors and published results remain unmeasured",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup"]},
-        "created_at": {"sql": "TEXT", "check": "scalar"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup", "promotion"]},
+        "created_at": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
         "dataset": {
           "sql": "TEXT",
           "check": "content",
@@ -1001,7 +1581,7 @@
             "value": "Result, optional comparison, labels, subgroups, counts, errors, case references and provider metadata"
           }
         },
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "ledger": {
           "sql": "TEXT",
           "check": "content",
@@ -1037,7 +1617,7 @@
         },
         "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["decision_names"]},
         "rating": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "reporter": {"sql": "TEXT", "check": "identity", "proofs": ["feedback"]},
         "expected_question": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
@@ -1057,11 +1637,11 @@
       "unknowns": "Expiry or revocation ends eligibility without proving reference deletion",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
+        "agent_digest": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
         "risk_level": {"sql": "INTEGER", "check": "number"},
-        "approver": {"sql": "TEXT", "check": "identity"},
+        "approver": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
         "reference": {
           "sql": "TEXT",
           "check": "content",
@@ -1072,9 +1652,9 @@
           "variants": {"value": "Approver's governance or minutes reference"}
         },
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
         "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"}
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]}
       }
     },
     "hub_acceptances": {
@@ -1088,16 +1668,17 @@
       "copies": ["hub_events.payload", "@registry", "@api", "@export"],
       "unknowns": "Signed legacy statement and recipient copies",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
         "record": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Signed version, archive and publisher key binding"}
+          "variants": {"value": "Signed version, archive and publisher key binding"},
+          "proofs": ["acceptance"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -1146,12 +1727,12 @@
       "copies": ["hub_events.payload", "@api"],
       "unknowns": "Old claimant prose and unlisted identities can remain",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "claimed_by": {"sql": "TEXT", "check": "identity"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
+        "claimed_by": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "status": {"sql": "TEXT", "check": "scalar"},
-        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "decided_by": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
         "decided_at": {"sql": "TEXT", "check": "scalar"},
         "note": {
           "sql": "TEXT",
@@ -1175,18 +1756,19 @@
       "copies": ["hub_events.payload", "@registry", "@api"],
       "unknowns": "Deletion reason, metadata and earlier downloads survive archive removal",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
         "reason": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Deletion prose copied to version event"}
+          "variants": {"value": "Deletion prose copied to version event"},
+          "proofs": ["recall"]
         },
-        "deleted_by": {"sql": "TEXT", "check": "identity"},
+        "deleted_by": {"sql": "TEXT", "check": "identity", "proofs": ["recall"]},
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -1202,16 +1784,17 @@
       "unknowns": "Signer fields, configuration labels and prior signed versions",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
         "configuration": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Declared slots mapped to variants"}
+          "variants": {"value": "Declared slots mapped to variants"},
+          "proofs": ["recall"]
         },
         "dataset": {
           "sql": "TEXT",
@@ -1219,7 +1802,8 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public evaluation dataset name"}
+          "variants": {"value": "Public evaluation dataset name"},
+          "proofs": ["recall"]
         },
         "status": {"sql": "TEXT", "check": "scalar"},
         "rerun": {"sql": "TEXT", "check": "scalar"},
@@ -1230,7 +1814,8 @@
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "256000 per submitted evaluation record",
-          "variants": {"value": "Signed publisher evaluation with dataset attribution, configuration and measures"}
+          "variants": {"value": "Signed publisher evaluation with dataset attribution, configuration and measures"},
+          "proofs": ["recall"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -1311,8 +1896,8 @@
       "copies": ["hub_idempotency_parts.key_hash", "@api", "@worker"],
       "unknowns": "Route-specific references, interrupted generations and cleanup scheduling",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
-        "principal": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["registry_retry_keys"]},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["registry_retry_keys"]},
         "key_hash": {
           "sql": "TEXT",
           "check": "identity",
@@ -1325,7 +1910,7 @@
           "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
         },
-        "route": {"sql": "TEXT", "check": "scalar"},
+        "route": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_retry_keys"]},
         "state": {"sql": "TEXT", "check": "scalar"},
         "generation": {"sql": "INTEGER", "check": "number"},
         "claim": {"sql": "TEXT", "check": "identity"},
@@ -1340,10 +1925,11 @@
             "empty": "No assigned reference",
             "single": "One stable operation or result id",
             "multiple": "Ordered ids, digests and route-specific recovery references. No response body"
-          }
+          },
+          "proofs": ["registry_retry_keys"]
         },
         "parts": {"sql": "INTEGER", "check": "number"},
-        "result_kind": {"sql": "TEXT", "check": "scalar"},
+        "result_kind": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_retry_keys"]},
         "status": {"sql": "INTEGER", "check": "number"},
         "created_at": {"sql": "BIGINT", "check": "number"},
         "expires_at": {"sql": "BIGINT", "check": "number"}
@@ -1360,8 +1946,8 @@
       "copies": ["hub_idempotency.state", "@worker"],
       "unknowns": "Presence of columns does not prove use on any route or expiry of every part",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
-        "principal": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["registry_retry_keys"]},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["registry_retry_keys"]},
         "key_hash": {
           "sql": "TEXT",
           "check": "identity",
@@ -1369,7 +1955,7 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
         },
         "part": {"sql": "INTEGER", "check": "number"},
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_retry_keys"]},
         "state": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -1385,16 +1971,17 @@
       "unknowns": "Reason text and previously published signatures",
       "columns": {
         "key_id": {"sql": "TEXT", "check": "scalar"},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
         "reason": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Reason copied to key revocation event"}
+          "variants": {"value": "Reason copied to key revocation event"},
+          "proofs": ["publisher"]
         },
-        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -1410,14 +1997,15 @@
       "unknowns": "Historical signing evidence and withdrawn versions",
       "columns": {
         "key_id": {"sql": "TEXT", "check": "scalar"},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
         "public_pem": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "PEM text",
           "key": "Public verification key only",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Publisher or site verification material"}
+          "variants": {"value": "Publisher or site verification material"},
+          "proofs": ["publisher"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -1450,7 +2038,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
-          }
+          },
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -1467,7 +2056,7 @@
       "columns": {
         "leaf": {"sql": "BIGINT", "check": "number"},
         "seq": {"sql": "BIGINT", "check": "number"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["registry_log"]},
         "org_prev": {"sql": "BIGINT", "check": "number"},
         "org_n": {"sql": "BIGINT", "check": "number"},
         "nonce": {
@@ -1483,7 +2072,8 @@
           "encoding": "Signed note text",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"},
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -1530,7 +2120,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Streams, counts, keys, tree edge, size, time and chain cursor, plus registry recalls"
-          }
+          },
+          "proofs": ["registry_log"]
         },
         "mac": {
           "sql": "BLOB",
@@ -1552,7 +2143,7 @@
       "copies": ["@registry", "@api", "@archive"],
       "unknowns": "Exact historical identity and key introductions remain under review",
       "columns": {
-        "key": {"sql": "TEXT", "check": "scalar"},
+        "key": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_log"]},
         "value": {
           "sql": "TEXT",
           "check": "content",
@@ -1567,7 +2158,8 @@
             "log.acceptance": "Public acceptance key",
             "log.expected": "Expected public log identity",
             "log.root-introduction": "Signed initial key binding"
-          }
+          },
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -1582,12 +2174,12 @@
       "copies": ["hub_events.payload", "hub_versions.namespace", "@registry", "@api"],
       "unknowns": "Legacy owner derivation and public visibility of display labels",
       "columns": {
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "publisher_type": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
+        "publisher_type": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher_use"]},
         "display_name": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["registry"],
+          "proofs": ["registry", "publisher"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "200 characters in claim. Full writer byte limit unverified",
@@ -1615,21 +2207,22 @@
           "max_bytes": "64 hex characters for SHA-256",
           "encoding": "SHA-256 text"
         },
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "owner": {"sql": "TEXT", "check": "identity"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
+        "owner": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]},
         "name": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Publisher grant label"}
+          "variants": {"value": "Publisher grant label"},
+          "proofs": ["publisher"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "expires_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"}
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["publisher"]}
       }
     },
     "hub_reviews": {
@@ -1644,9 +2237,9 @@
       "unknowns": "Note prose, reviewer identity and prior public views",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_deletion"]},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
         "digest": {"sql": "TEXT", "check": "scalar"},
         "risk_level": {"sql": "INTEGER", "check": "number"},
         "reviewer": {"sql": "TEXT", "check": "identity", "proofs": ["registry_deletion"]},
@@ -1675,19 +2268,20 @@
       "unknowns": "Compromise flags and prior signed material",
       "columns": {
         "key_id": {"sql": "TEXT", "check": "scalar"},
-        "site": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar", "proofs": ["site"]},
         "public_pem": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "PEM text",
           "key": "Public verification key only",
           "max_bytes": "2000 bytes for site registration",
-          "variants": {"value": "Publisher or site verification material"}
+          "variants": {"value": "Publisher or site verification material"},
+          "proofs": ["site"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "added_by": {"sql": "TEXT", "check": "identity"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "added_by": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["site"]},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
         "compromised": {"sql": "INTEGER", "check": "number"}
       }
     },
@@ -1702,8 +2296,8 @@
       "copies": ["@worker"],
       "unknowns": "Cleanup can wait for a later record and skip busy rows",
       "columns": {
-        "site": {"sql": "TEXT", "check": "scalar"},
-        "nonce": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar", "proofs": ["site_nonces"]},
+        "nonce": {"sql": "TEXT", "check": "scalar", "proofs": ["site_nonces"]},
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -1719,12 +2313,12 @@
       "unknowns": "Signed body, consent groups, prior reports and recipient copies",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "site": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "key_id": {"sql": "TEXT", "check": "scalar"},
         "ticket": {"sql": "TEXT", "check": "scalar"},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "digest": {"sql": "TEXT", "check": "scalar"},
         "configuration": {
           "sql": "TEXT",
@@ -1732,7 +2326,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Configuration copied from the related ticket"}
+          "variants": {"value": "Configuration copied from the related ticket"},
+          "proofs": ["site_report"]
         },
         "body_sha256": {"sql": "TEXT", "check": "scalar"},
         "body": {
@@ -1743,7 +2338,8 @@
           "max_bytes": "2000000 on report submission route, independent stored limit unknown",
           "variants": {
             "value": "Signed report envelope and aggregate evidence. Inspect site name, configuration and consent"
-          }
+          },
+          "proofs": ["site_report"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "supersedes": {"sql": "TEXT", "check": "scalar"}
@@ -1760,31 +2356,33 @@
       "copies": ["hub_events.payload", "hub_site_reports.site", "@api"],
       "unknowns": "Names, decision notes, closure and prior site disclosures",
       "columns": {
-        "id": {"sql": "TEXT", "check": "identity"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "id": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
         "name": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Site display label, also copied to registry history"}
+          "variants": {"value": "Site display label, also copied to registry history"},
+          "proofs": ["site"]
         },
-        "status": {"sql": "TEXT", "check": "scalar"},
+        "status": {"sql": "TEXT", "check": "scalar", "proofs": ["site"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
         "decided_at": {"sql": "TEXT", "check": "scalar"},
-        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "decided_by": {"sql": "TEXT", "check": "identity", "proofs": ["site"]},
         "note": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Decision note on approval or refusal, separate from site closure event"}
+          "variants": {"value": "Decision note on approval or refusal, separate from site closure event"},
+          "proofs": ["site"]
         },
-        "closed_at": {"sql": "TEXT", "check": "scalar"},
-        "closed_by": {"sql": "TEXT", "check": "identity"}
+        "closed_at": {"sql": "TEXT", "check": "scalar", "proofs": ["site"]},
+        "closed_by": {"sql": "TEXT", "check": "identity", "proofs": ["site"]}
       }
     },
     "hub_ticket_corrections": {
@@ -1815,11 +2413,11 @@
       "unknowns": "Submission digest, identifying commitments and expired ticket history",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "site": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "key_id": {"sql": "TEXT", "check": "scalar"},
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "digest": {"sql": "TEXT", "check": "scalar"},
         "configuration": {
           "sql": "TEXT",
@@ -1827,12 +2425,13 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Requested slot to variant mapping, checked with remote consent"}
+          "variants": {"value": "Requested slot to variant mapping, checked with remote consent"},
+          "proofs": ["site_report"]
         },
         "remote_consent": {"sql": "INTEGER", "check": "number"},
-        "commitment": {"sql": "TEXT", "check": "scalar"},
+        "commitment": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "n": {"sql": "INTEGER", "check": "number"},
-        "nonce": {"sql": "TEXT", "check": "scalar"},
+        "nonce": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "expires_at": {"sql": "TEXT", "check": "scalar"},
         "status": {"sql": "TEXT", "check": "scalar"},
@@ -1856,7 +2455,7 @@
       "copies": ["@api"],
       "unknowns": "Stale usage can outlive the grant",
       "columns": {
-        "token_id": {"sql": "TEXT", "check": "identity"},
+        "token_id": {"sql": "TEXT", "check": "identity", "proofs": ["publisher_use"]},
         "last_used_day": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -1878,9 +2477,9 @@
       ],
       "unknowns": "One version retained its metadata and summary after archive deletion. Other publication formats and mirrors remain open",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "archive_sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_deletion"]},
         "metadata": {
@@ -1907,16 +2506,17 @@
       "copies": ["hub_events.payload", "@registry", "@api", "@export"],
       "unknowns": "Signed reason remains in withdrawal history",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["recall"]},
         "record": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Signed recall with reason, severity, signer, digest, version and time"}
+          "variants": {"value": "Signed recall with reason, severity, signer, digest, version and time"},
+          "proofs": ["recall"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -1932,8 +2532,8 @@
       "copies": ["idempotency_parts.key_hash", "@api", "@worker"],
       "unknowns": "Route-specific references, interrupted generations and cleanup scheduling",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
-        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["uploaded_cases"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["retry_keys"]},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["uploaded_cases", "retry_keys"]},
         "key_hash": {
           "sql": "TEXT",
           "check": "identity",
@@ -1946,7 +2546,7 @@
           "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
         },
-        "route": {"sql": "TEXT", "check": "scalar"},
+        "route": {"sql": "TEXT", "check": "scalar", "proofs": ["retry_keys"]},
         "state": {"sql": "TEXT", "check": "scalar"},
         "generation": {"sql": "INTEGER", "check": "number"},
         "claim": {"sql": "TEXT", "check": "identity"},
@@ -1961,10 +2561,11 @@
             "empty": "No assigned reference",
             "single": "One stable operation or result id",
             "multiple": "Ordered ids, digests and route-specific recovery references. No response body"
-          }
+          },
+          "proofs": ["retry_keys"]
         },
         "parts": {"sql": "INTEGER", "check": "number"},
-        "result_kind": {"sql": "TEXT", "check": "scalar"},
+        "result_kind": {"sql": "TEXT", "check": "scalar", "proofs": ["retry_keys"]},
         "status": {"sql": "INTEGER", "check": "number"},
         "created_at": {"sql": "BIGINT", "check": "number"},
         "expires_at": {"sql": "BIGINT", "check": "number"}
@@ -1981,8 +2582,8 @@
       "copies": ["idempotency_keys.state", "@worker"],
       "unknowns": "Presence of columns does not prove use on any route or expiry of every part",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
-        "principal": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["retry_keys"]},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["retry_keys"]},
         "key_hash": {
           "sql": "TEXT",
           "check": "identity",
@@ -1990,7 +2591,7 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
         },
         "part": {"sql": "INTEGER", "check": "number"},
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["retry_keys"]},
         "state": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2014,7 +2615,7 @@
           "encoding": "SHA-256 text",
           "proofs": ["invitation_address"]
         },
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
         "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
         "roles": {
           "sql": "TEXT",
@@ -2022,7 +2623,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"}
+          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"},
+          "proofs": ["invitation_address"]
         },
         "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
@@ -2061,7 +2663,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
-          }
+          },
+          "proofs": ["engine_log"]
         }
       }
     },
@@ -2078,7 +2681,7 @@
       "columns": {
         "leaf": {"sql": "BIGINT", "check": "number"},
         "seq": {"sql": "BIGINT", "check": "number"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["log_stream"]},
         "org_prev": {"sql": "BIGINT", "check": "number"},
         "org_n": {"sql": "BIGINT", "check": "number"},
         "nonce": {
@@ -2094,7 +2697,8 @@
           "encoding": "Signed note text",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"},
+          "proofs": ["engine_log"]
         }
       }
     },
@@ -2139,7 +2743,8 @@
           "encoding": "Canonical JSON bytes",
           "key": "Authenticated by companion MAC derived from log key. Not encrypted",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Streams, counts, keys, tree edge, size, time and chain cursor"}
+          "variants": {"value": "Streams, counts, keys, tree edge, size, time and chain cursor"},
+          "proofs": ["engine_log"]
         },
         "mac": {
           "sql": "BLOB",
@@ -2162,8 +2767,8 @@
       "unknowns": "Pending addresses, history and prior role copies",
       "columns": {
         "id": {"sql": "TEXT", "check": "identity"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
+        "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership", "person"]},
         "pending_email": {"sql": "TEXT", "check": "identity", "proofs": ["bound_address", "removed_membership"]},
         "roles": {
           "sql": "TEXT",
@@ -2174,10 +2779,10 @@
           "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"},
           "proofs": ["removed_membership"]
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "removed_at": {"sql": "TEXT", "check": "scalar", "proofs": ["removed_membership"]},
-        "removed_by": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership"]}
+        "removed_by": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership", "person"]}
       }
     },
     "monitor_days": {
@@ -2191,10 +2796,10 @@
       "copies": ["settings.value", "alert_deliveries.body", "@api"],
       "unknowns": "Backlog and skipped scheduler days",
       "columns": {
-        "day": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "day": {"sql": "TEXT", "check": "scalar", "proofs": ["monitor_days"]},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["monitor_days"]},
         "claimed_at": {"sql": "TEXT", "check": "scalar"},
-        "claimed_by": {"sql": "TEXT", "check": "identity"},
+        "claimed_by": {"sql": "TEXT", "check": "identity", "proofs": ["monitor_days"]},
         "done_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2218,7 +2823,7 @@
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "event": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["decision_names"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "sealed": {
           "sql": "TEXT",
@@ -2242,7 +2847,7 @@
           }
         },
         "erased_at": {"sql": "TEXT", "check": "scalar"},
-        "erased_by": {"sql": "TEXT", "check": "identity"}
+        "erased_by": {"sql": "TEXT", "check": "identity", "proofs": ["decision_names"]}
       }
     },
     "oauth_clients": {
@@ -2263,9 +2868,10 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Machine display label also present in registration history"}
+          "variants": {"value": "Machine display label also present in registration history"},
+          "proofs": ["client"]
         },
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["client"]},
         "role": {"sql": "TEXT", "check": "scalar"},
         "scopes": {
           "sql": "TEXT",
@@ -2273,7 +2879,8 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Space-separated scope names, potentially resource-specific"}
+          "variants": {"value": "Space-separated scope names, potentially resource-specific"},
+          "proofs": ["client"]
         },
         "jwks": {
           "sql": "TEXT",
@@ -2281,12 +2888,13 @@
           "encoding": "JSON",
           "key": "Verification material only. Review every JWK field",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public key set with key ids and algorithm-specific fields"}
+          "variants": {"value": "Public key set with key ids and algorithm-specific fields"},
+          "proofs": ["client"]
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["client"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["client"]},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["client"]},
         "keys_version": {"sql": "INTEGER", "check": "number"},
         "keys_replaced_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -2328,8 +2936,8 @@
       "unknowns": "Daily reset does not establish row removal",
       "columns": {
         "day": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "metric": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["usage"]},
+        "metric": {"sql": "TEXT", "check": "scalar", "proofs": ["usage"]},
         "count": {"sql": "INTEGER", "check": "number"}
       }
     },
@@ -2344,16 +2952,17 @@
       "copies": ["audit_events.payload", "memberships.org", "invitations.org", "@api"],
       "unknowns": "Claims-only owners may lack a row here",
       "columns": {
-        "id": {"sql": "TEXT", "check": "identity"},
+        "id": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "name": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Organization label. The event can carry its digest"}
+          "variants": {"value": "Organization label. The event can carry its digest"},
+          "proofs": ["person"]
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2369,7 +2978,7 @@
       "unknowns": "External identity mapping and shared budget history",
       "columns": {
         "day": {"sql": "TEXT", "check": "scalar"},
-        "principal": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["usage"]},
         "count": {"sql": "INTEGER", "check": "number"}
       }
     },
@@ -2385,7 +2994,7 @@
       "unknowns": "Provider labels and accounting history",
       "columns": {
         "day": {"sql": "TEXT", "check": "scalar"},
-        "provider": {"sql": "TEXT", "check": "scalar"},
+        "provider": {"sql": "TEXT", "check": "scalar", "proofs": ["usage"]},
         "calls": {"sql": "INTEGER", "check": "number"}
       }
     },
@@ -2429,9 +3038,9 @@
       "unknowns": "Revocation, earlier decision copies and free-form references",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
+        "agent_digest": {"sql": "TEXT", "check": "scalar", "proofs": ["governance_names"]},
         "registry": {
           "sql": "TEXT",
           "check": "content",
@@ -2441,7 +3050,7 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {"value": "Registry identifier or address"}
         },
-        "approver": {"sql": "TEXT", "check": "identity"},
+        "approver": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]},
         "reference": {
           "sql": "TEXT",
           "check": "content",
@@ -2453,7 +3062,7 @@
         },
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"}
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["governance_names"]}
       }
     },
     "settings": {
@@ -2577,7 +3186,7 @@
             "store_proposals.dataset_id": "Parent dataset id for the proposed case"
           }
         },
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "name": {
           "sql": "TEXT",
           "check": "content",
@@ -2588,8 +3197,8 @@
           "variants": {"value": "Local dataset name repeated in checks and run references"},
           "copies": ["store_datasets.report", "store_jobs.header", "eval_reports.dataset", "eval_reports.report", "eval_reports.ledger", "@api", "@export"]
         },
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "digest": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
+        "digest": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
         "sha256": {
           "sql": "TEXT",
           "check": "scalar",
@@ -2631,7 +3240,7 @@
         },
         "size": {"sql": "INTEGER", "check": "number"},
         "kind": {"sql": "TEXT", "check": "scalar"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "state": {"sql": "TEXT", "check": "scalar"}
       }
@@ -2673,7 +3282,7 @@
       "stores": ["engine"],
       "purpose": "Run a version against a named or stored dataset",
       "source": "Job creation, case slices and finalization",
-      "writers": ["evals/store_jobs.py"],
+      "writers": ["evals/store_jobs.py", "core/agent_store.py"],
       "owner": "Recorded organization checked against version, dataset and report",
       "readers": "Job creator, scoped operators and evaluation worker",
       "lifetime": "job",
@@ -2688,7 +3297,7 @@
       "unknowns": "Intermediate fields, paid in-flight results and earlier exports",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup"]},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "target": {
           "sql": "TEXT",
           "check": "content",
@@ -2722,7 +3331,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Slot to variant overrides and configuration"}
+          "variants": {"value": "Slot to variant overrides and configuration"},
+          "proofs": ["promotion"]
         },
         "state": {"sql": "TEXT", "check": "scalar"},
         "done": {"sql": "INTEGER", "check": "number"},
@@ -2735,7 +3345,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Ordered array of case results including truth, predictions, subgroups, model names and usage"
-          }
+          },
+          "proofs": ["job_lines"]
         },
         "latencies": {
           "sql": "TEXT",
@@ -2743,7 +3354,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Ordered milliseconds per completed case"}
+          "variants": {"value": "Ordered milliseconds per completed case"},
+          "proofs": ["promotion"]
         },
         "header": {
           "sql": "TEXT",
@@ -2761,19 +3373,21 @@
           "check": "identity",
           "key": "Opaque worker claim, also records reviewed or payment pause state. No body seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "encoding": "Nullable claim string"
+          "encoding": "Nullable claim string",
+          "proofs": ["job_claim"]
         },
         "claimed_until": {"sql": "TEXT", "check": "scalar"},
-        "report_id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup"]},
+        "report_id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup", "promotion"]},
         "error": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Terminal explanation, failure reason or recovery code"}
+          "variants": {"value": "Terminal explanation, failure reason or recovery code"},
+          "proofs": ["job_error"]
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "finished_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -2790,19 +3404,20 @@
       "unknowns": "Retired public keys and earlier signatures",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
+        "key_id": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
         "public_pem": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "PEM text",
           "key": "Public key, no private signing material expected",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Author verification key"}
+          "variants": {"value": "Author verification key"},
+          "proofs": ["promotion"]
         },
-        "added_by": {"sql": "TEXT", "check": "identity"},
+        "added_by": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "added_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"}
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]}
       }
     },
     "store_pins": {
@@ -2816,14 +3431,15 @@
       "copies": ["settings.value", "@registry", "@api"],
       "unknowns": "Local pin replacement does not revoke external copies",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["pins"]},
         "registry": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Registry name or address"}
+          "variants": {"value": "Registry name or address"},
+          "proofs": ["pins"]
         },
         "name": {
           "sql": "TEXT",
@@ -2831,7 +3447,8 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Namespace, registry key name or log pin discriminator"}
+          "variants": {"value": "Namespace, registry key name or log pin discriminator"},
+          "proofs": ["pins"]
         },
         "value": {
           "sql": "TEXT",
@@ -2843,9 +3460,10 @@
             "namespace": "Publisher key ids",
             "registry": "Registry key id",
             "log": "Log binding, head and key history"
-          }
+          },
+          "proofs": ["pins"]
         },
-        "pinned_by": {"sql": "TEXT", "check": "identity"},
+        "pinned_by": {"sql": "TEXT", "check": "identity", "proofs": ["pins"]},
         "pinned_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2861,10 +3479,10 @@
       "unknowns": "Notes, references, named authors and superseded approvals",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "digest": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
+        "digest": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
         "version_id": {"sql": "TEXT", "check": "scalar"},
         "authors": {
           "sql": "TEXT",
@@ -2872,16 +3490,18 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "List of attributed author identifiers"}
+          "variants": {"value": "List of attributed author identifiers"},
+          "proofs": ["promotion"]
         },
-        "approver": {"sql": "TEXT", "check": "identity"},
+        "approver": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "reports": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "List of supporting evaluation report ids"}
+          "variants": {"value": "List of supporting evaluation report ids"},
+          "proofs": ["promotion"]
         },
         "reference": {
           "sql": "TEXT",
@@ -2889,7 +3509,8 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Sign-off or governance reference"}
+          "variants": {"value": "Sign-off or governance reference"},
+          "proofs": ["promotion"]
         },
         "note": {
           "sql": "TEXT",
@@ -2897,12 +3518,13 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Optional approval prose"}
+          "variants": {"value": "Optional approval prose"},
+          "proofs": ["promotion"]
         },
         "automate": {"sql": "INTEGER", "check": "number"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "retired_at": {"sql": "TEXT", "check": "scalar"},
-        "retired_by": {"sql": "TEXT", "check": "identity"}
+        "retired_by": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]}
       }
     },
     "store_proposals": {
@@ -2917,12 +3539,12 @@
       "unknowns": "Historical decisions and case identifiers may outlive source access",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["proposal"]},
         "digest": {"sql": "TEXT", "check": "scalar"},
         "dataset_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
         "case_id": {"sql": "TEXT", "check": "identity", "proofs": ["proposal"]},
         "state": {"sql": "TEXT", "check": "scalar"},
-        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "decided_by": {"sql": "TEXT", "check": "identity", "proofs": ["proposal"]},
         "decided_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2993,7 +3615,7 @@
       "copies": ["@api"],
       "unknowns": "Unused or superseded counts and old days",
       "columns": {
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "day": {"sql": "TEXT", "check": "scalar"},
         "uploads": {"sql": "INTEGER", "check": "number"},
         "bytes": {"sql": "INTEGER", "check": "number"},
@@ -3030,10 +3652,10 @@
             "store_promotions.version_id": "Parent version row of the promotion"
           }
         },
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["promotion"]},
         "digest": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["promotion"]},
         "files": {
           "sql": "TEXT",
           "check": "content",
@@ -3051,7 +3673,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Original agent id, digest and version for copied drafts"}
+          "variants": {"value": "Original agent id, digest and version for copied drafts"},
+          "proofs": ["version_checks"]
         },
         "validation": {
           "sql": "TEXT",
@@ -3059,7 +3682,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Validation findings including strings, problem descriptions and paths"}
+          "variants": {"value": "Validation findings including strings, problem descriptions and paths"},
+          "proofs": ["version_findings"]
         },
         "checks": {
           "sql": "TEXT",
@@ -3067,9 +3691,10 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Per-dataset statistics, labels, detector results and problems"}
+          "variants": {"value": "Per-dataset statistics, labels, detector results and problems"},
+          "proofs": ["version_checks"]
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["promotion", "version_checks"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "state": {"sql": "TEXT", "check": "scalar"},
         "state_at": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
@@ -3081,7 +3706,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Pull record including registry, namespace, version digest, signature and withdrawal references"
-          }
+          },
+          "proofs": ["pull_record"]
         }
       }
     },
@@ -3105,7 +3731,8 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "64 ASCII bytes in record_run",
-          "variants": {"value": "Bounded operational result code"}
+          "variants": {"value": "Bounded operational result code"},
+          "proofs": ["run_detail"]
         }
       }
     },
@@ -3121,8 +3748,8 @@
       "unknowns": "Retention of historical provider and purpose breakdowns",
       "columns": {
         "day": {"sql": "TEXT", "check": "scalar"},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "provider_type": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["usage"]},
+        "provider_type": {"sql": "TEXT", "check": "scalar", "proofs": ["usage"]},
         "purpose": {"sql": "TEXT", "check": "scalar"},
         "calls": {"sql": "INTEGER", "check": "number"},
         "priced_calls": {"sql": "INTEGER", "check": "number"},
@@ -3142,11 +3769,11 @@
       "copies": ["audit_events.payload", "memberships.user_id", "smart_sessions.data", "@auth", "@api"],
       "unknowns": "Name and email changes, prior identity disclosures",
       "columns": {
-        "id": {"sql": "TEXT", "check": "identity"},
-        "issuer": {"sql": "TEXT", "check": "identity"},
-        "subject": {"sql": "TEXT", "check": "identity"},
+        "id": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
+        "issuer": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
+        "subject": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address", "removed_membership"]},
-        "name": {"sql": "TEXT", "check": "identity"},
+        "name": {"sql": "TEXT", "check": "identity", "proofs": ["person"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "last_sign_in_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -3163,7 +3790,7 @@
       "unknowns": "Purging a draft blocks new grades but retains assignment ids and grader links. Closing ends the historical rows. Expiry of these identifiers remains unmeasured",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history", "open_assignment"]},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["round_names"]},
         "round_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
         "item_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
         "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["grade_history", "open_assignment"]},
@@ -3205,7 +3832,7 @@
           "references": {"written_assignments.item_id": "The item row id an assignment joins to its grading body"}
         },
         "round_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["round_names"]},
         "item": {
           "sql": "TEXT",
           "check": "scalar",
@@ -3254,10 +3881,10 @@
       "unknowns": "Close removes item bodies, not definitions, evidence, grades or the result",
       "columns": {
         "id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
-        "org": {"sql": "TEXT", "check": "identity"},
-        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["round_names"]},
+        "agent_id": {"sql": "TEXT", "check": "scalar", "proofs": ["round_names"]},
         "agent_digest": {"sql": "TEXT", "check": "scalar"},
-        "rubric": {"sql": "TEXT", "check": "scalar"},
+        "rubric": {"sql": "TEXT", "check": "scalar", "proofs": ["round_names"]},
         "rubric_sha256": {"sql": "TEXT", "check": "scalar"},
         "header": {
           "sql": "TEXT",
@@ -3278,7 +3905,7 @@
           "variants": {"value": "Written ledger header and cases, judge evidence and case hashes"}
         },
         "state": {"sql": "TEXT", "check": "scalar"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["round_names"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "closed_at": {"sql": "TEXT", "check": "scalar"},
         "report": {

@@ -619,6 +619,8 @@ uploads after consumption or expiry, including when no one starts another upload
 Their 24-hour lifetime uses the database clock and is independent of `--days`.
 A live lease or row lock can defer cleanup to a later sweep. Each batch removes
 the parent and its parts together and leaves the retry receipts alone.
+The same sweep empties the partial results that an earlier release left on a failed
+evaluation job. An evaluation that can still go on is left alone, however old it is.
 The scheduled response includes `store_uploads` when a batch removed uploads
 and `expired_access` when expired sign-in or token rows went, each `"failed"` when
 its cleanup failed. A failure of either leaves the other to run and is recorded as

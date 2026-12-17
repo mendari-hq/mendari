@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,7 +16,6 @@ import tempfile
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -35,18 +33,26 @@ POOLER_CASE = (
     "test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
 )
 Document = dict[str, Any]
+MOUNTED_COMMANDS = {
+    # Seed and rebuild in each opening order, then verify two independent copies.
+    "tests/test_bench_mounted.py::"
+    "test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned": 6,
+    # A change in registry input must be detected at the first rebuild.
+    "tests/test_bench_mounted.py::test_changing_just_the_registry_stream_stops_before_handoff": 2,
+}
+SHARED_COMMANDS = (
+    "tests/test_mcp.py::test_mendari_mcp_answers_every_message_whatever_one_holds",
+    "tests/test_bounded_re2.py::test_a_deployment_without_bounded_agents_never_imports_re2",
+    "tests/test_load_stalls.py::"
+    "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen",
+    "tests/test_telemetry_canary.py::"
+    "test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others",
+)
 
 
 def environment(home: Path, *, postgres: bool) -> dict[str, str]:
     """Candidate CI adds the pooler and the lock check only on disposable Postgres."""
-    env = collector.environment(ROOT, home, postgres=postgres)
-    if postgres:
-        direct = urlsplit(env["MENDARI_TEST_DATABASE_URL"])
-        pool = os.environ.get("MENDARI_TEST_POOLER_URL", "")
-        if not collector.LOCAL_DATABASE.fullmatch(pool) or urlsplit(pool).port == direct.port:
-            raise ValueError("use a distinct loopback pooler for mendari_test")
-        env.update(MENDARI_TEST_POOLER_URL=pool, MENDARI_LOCK_RATCHET="check")
-    return env
+    return collector.environment(ROOT, home, postgres=postgres, pooler=postgres)
 
 
 def summarize(
@@ -91,7 +97,14 @@ def _git(*args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
-def check_coverage(evidence: Document, template: Document, mode: str, *, postgres: bool) -> None:
+def check_coverage(
+    evidence: Document,
+    template: Document,
+    mode: str,
+    *,
+    postgres: bool,
+    declarations_sha256: str | None = None,
+) -> None:
     """Check both stores on every requested backend after reconciling the raw observations.
 
     An unreached connection did not read a catalog. The SQLite suite deliberately tries
@@ -103,7 +116,9 @@ def check_coverage(evidence: Document, template: Document, mode: str, *, postgre
     catalogs = {key.split()[0] for key in evidence["catalogs"]}
     if (reached | catalogs) - expected:
         raise ValueError("unexpected backend in layout observations")
-    if digest(evidence["declared"]) != digest(layout_hook.declared()):
+    if declarations_sha256 is None:
+        declarations_sha256 = digest(layout_hook.declared())
+    if digest(evidence["declared"]) != declarations_sha256:
         raise ValueError("incomplete layout exception inventory")
     for kind in sorted(expected):
         for store in layout_hook.HELD:
@@ -112,6 +127,38 @@ def check_coverage(evidence: Document, template: Document, mode: str, *, postgre
             wanted = "1" if mode == "1" and store == "engine" else None
             if template["stores"][f"{store}-{kind}"]["layout"] != wanted:
                 raise ValueError(f"wrong layout for {kind} {store}")
+
+
+def check_mounted_workers(evidence: Document) -> None:
+    """The hook accepts a worker's ticket only with both stores on the same template."""
+    for node, count in MOUNTED_COMMANDS.items():
+        row = evidence["nodes"].get(node, {})
+        if (
+            row.get("outcome") != "passed"
+            or row.get("children") != count
+            or row.get("observed_children") != count
+            or not row.get("prepared")
+            or any(
+                row["opens"].get(f"sqlite {store} template", 0) < count
+                for store in layout_hook.HELD
+            )
+        ):
+            raise ValueError(f"missing mounted worker evidence: {node}")
+
+
+def check_command_stores(evidence: Document) -> None:
+    """The candidate prepares the file, starts the real command and reopens the same store.
+    A recorded launch alone says nothing about the database the child used.
+    """
+    for node in SHARED_COMMANDS:
+        record = evidence["nodes"].get(node, {})
+        if (
+            record.get("outcome") != "passed"
+            or not record["children"]
+            or not record["prepared"]
+            or record["opens"].get("sqlite engine template", 0) < 2
+        ):
+            raise ValueError(f"missing command setup or verification: {node}")
 
 
 def capture(backend: str, mode: str, workers: int) -> Document:
@@ -150,6 +197,8 @@ def capture(backend: str, mode: str, workers: int) -> Document:
         summary = summarize(reference, run, workers, template)
         if template is not None:
             check_coverage(run["layout"], template, mode, postgres=postgres)
+            check_command_stores(run["layout"])
+            check_mounted_workers(run["layout"])
     if _git("rev-parse", "HEAD") != commit or _git("status", "--porcelain"):
         raise ValueError("candidate checkout changed during verification")
     return {"commit": commit, "backend": backend, "mode": mode, **summary}

@@ -6,7 +6,7 @@ itself needs Postgres and real servers: CI's `round-trips` job runs it."""
 from __future__ import annotations
 
 import copy
-import importlib.util
+import importlib
 import json
 import sys
 from collections.abc import Sequence
@@ -24,18 +24,10 @@ BASELINE = ROOT / "tests" / "baselines" / "bench_chain.json"
 CI_BASELINE = ROOT / "tests" / "baselines" / "bench_chain_ci.json"
 
 
-def _script() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "bench_chain", ROOT / "scripts" / "bench_chain.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # its dataclasses look their own module up by name
-    spec.loader.exec_module(module)
-    return module
-
-
-bench = _script()
+# The one module of the process, as the load job imports it: a second copy registered under its
+# name would leave the first's functions unable to be sent to a process they start.
+sys.path.insert(0, str(ROOT / "scripts"))
+bench: Any = importlib.import_module("bench_chain")
 
 
 def caller(per_s: float) -> dict[str, Any]:
