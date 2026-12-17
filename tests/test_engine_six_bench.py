@@ -284,6 +284,10 @@ def test_a_smoke_run_is_small_and_never_the_evidence(events: str) -> None:
 
 def test_a_smoke_report_judges_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(bench, "_stages", lambda *_: iter([("capture", report()["capture"], True)]))
+    # The real run's room on disk is no question here, and a runner has less of it than a Mac.
+    monkeypatch.setattr(
+        bench, "WORKER_LIMITS", replace(bench.WORKER_LIMITS, scratch_mib=1, reserve_mib=1)
+    )
     made = bench.run(TINY, evidence=False, out=tmp_path / "r.json", borrowed=None)
     assert made["evidence"] is False and "judged" not in made
     assert json.loads((tmp_path / "r.json").read_bytes()) == made
