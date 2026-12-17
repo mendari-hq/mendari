@@ -849,15 +849,17 @@ def test_a_scheduled_purge_whose_store_files_fail_keeps_its_purge_and_says_so(
 
 SWEEPS = {
     "store_uploads": (AgentStore, "purge_uploads"),
+    "idle_jobs": (AgentStore, "end_idle_jobs"),
     "expired_access": (AuditStore, "purge_access"),
 }
 SAID = {
     "store_uploads": "temporary upload cleanup failed",
+    "idle_jobs": "idle evaluation job cleanup failed",
     "expired_access": "expired sign-in and token cleanup failed",
 }
 
 
-@pytest.mark.parametrize("failing", [["store_uploads"], ["expired_access"], list(SWEEPS)])
+@pytest.mark.parametrize("failing", [*([name] for name in SWEEPS), list(SWEEPS)])
 def test_manual_retention_reports_a_failed_sweep_without_its_contents(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -887,6 +889,9 @@ def test_manual_retention_reports_a_failed_sweep_without_its_contents(
     assert sorted(ran) == sorted(SWEEPS)
     assert {name for name in SWEEPS if SAID[name] in said.err} == set(failing)
     assert ("2 temporary upload(s) removed" in said.out) is ("store_uploads" not in failing)
+    assert ("2 evaluation job(s) failed, unfinished 30 days" in said.out) is (
+        "idle_jobs" not in failing
+    )
     assert ("2 expired sign-in or token row(s) removed" in said.out) is (
         "expired_access" not in failing
     )
@@ -896,7 +901,7 @@ def test_manual_retention_reports_a_failed_sweep_without_its_contents(
         assert store.last_purge() and store.verify()["ok"]
 
 
-@pytest.mark.parametrize("failing", ["store_uploads", "expired_access"])
+@pytest.mark.parametrize("failing", list(SWEEPS))
 @pytest.mark.parametrize("files_failed", [False, True])
 def test_a_failed_sweep_preserves_the_completed_retention_summary(
     tmp_path: Path,
@@ -924,6 +929,22 @@ def test_a_failed_sweep_preserves_the_completed_retention_summary(
         assert run["outcome"] == "partial"
         assert run["detail"] == (f"store_files:{failing}" if files_failed else failing)
         assert store.last_purge() and store.verify()["ok"]
+
+
+def test_a_scheduled_retention_counts_the_idle_jobs_it_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The jobs the idle sweep failed are counted in the answer, apart from the uploads, and
+    neither figure is chained."""
+    client = cron_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(AgentStore, "end_idle_jobs", lambda self: 2)
+    ran = client.get("/api/internal/retention", headers={"authorization": f"Bearer {CRON}"})
+    assert ran.status_code == 200 and ran.json()["idle_jobs"] == 2
+    assert "store_uploads" not in ran.json()
+    with AuditStore(tmp_path / "a.db", phi=policy("encrypt")) as store:
+        assert store.runs()["retention"]["outcome"] == "ok"
+        summary = store.last_purge()
+        assert summary and "idle_jobs" not in summary
 
 
 def test_a_scheduled_purge_cut_in_its_sweeps_is_already_chained_and_recorded(

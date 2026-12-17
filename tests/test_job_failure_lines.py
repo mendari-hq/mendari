@@ -260,8 +260,8 @@ def test_a_call_whose_lease_was_taken_over_leaves_the_lines_to_the_next(
 def test_a_job_that_can_go_on_keeps_its_lines_through_every_purge(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A job nobody advances is not failed by any purge but the upload sweep, however old it
-    is, and not by that one before its thirtieth day (`tests/test_job_expiry.py`)."""
+    """A job nobody advances is failed by no purge but the idle job sweep, and not by that one
+    before its thirtieth day (`tests/test_job_expiry.py`)."""
     ident = _partly(world, monkeypatch)
     with world.db._db.session(exclusive=False) as db:
         db.all("UPDATE store_jobs SET created_at='2000-01-01T00:00:00+00:00' WHERE id=?", (ident,))
@@ -276,6 +276,7 @@ def test_a_job_that_can_go_on_keeps_its_lines_through_every_purge(
     _set(world, ident, created_at=young)
     before = stored(world, ident)
     agents.purge_uploads()
+    assert agents.end_idle_jobs() == 0
     assert stored(world, ident) == before
     assert advance(world, ident, "two").json()["done"] == 2
     assert advance(world, ident, "three").json()["state"] == "done"

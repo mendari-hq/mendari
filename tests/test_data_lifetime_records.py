@@ -226,8 +226,8 @@ def test_covered_job_lines(
     tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch, ended: str
 ) -> None:
     """Between two slices a job's row holds its cases' ledger lines, a subgroup in clear among
-    them. Writing the report empties them, and so does failing, and so does the upload sweep
-    once the job is more than thirty days old. The report keeps its own copy."""
+    them. Writing the report empties them, and so does failing, and so does retention's idle
+    job sweep once the job is more than thirty days old. The report keeps its own copy."""
     marks = {"group": GROUP}
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", -1.0)  # one case a slice
     with encrypted_store(db_target) as store:
@@ -248,7 +248,7 @@ def test_covered_job_lines(
         if ended == "idle":
             later = clock.utc_now() + timedelta(days=30, seconds=1)
             with clock.override(utc=lambda: later, monotonic=time.monotonic):
-                agents.purge_uploads()
+                assert agents.end_idle_jobs() == 1
         while state["state"] == "running":
             state = jobs.advance(ORG, job["id"], reader="reader")
         assert state["state"] == ("failed" if ended == "idle" else ended)

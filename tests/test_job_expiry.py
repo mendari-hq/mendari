@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """An evaluation job nobody finishes does not hold its cases' ledger lines forever
-(docs/engineering-standard.md, statement 11): the upload sweep (`AgentStore.purge_uploads`) fails
-a job still running `IDLE_JOB_DAYS` after it was made, with the write `JobStore._fail` makes for
-a failed job. Its age counts from `created_at`, since nothing records when it last moved.
+(docs/engineering-standard.md, statement 11): retention's own sweep (`AgentStore.end_idle_jobs`,
+apart from the upload sweep) fails a job still running `IDLE_JOB_DAYS` after it was made, with
+the write `JobStore._fail` makes for a failed job, and counts the jobs it failed. Its age counts
+from `created_at`, since nothing records when it last moved.
 
 What it never ends: a job younger than that, to the millisecond, whatever precision its time was
 stored with; a queued, finished or failed job; a row whose time it cannot read. None of those
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import psycopg
 import pytest
 
 from mendari.core import agent_store, clock
@@ -36,7 +38,7 @@ MADE = "2026-01-01T00:00:00+00:00"
 
 def _sweep_at(world: Store, at: datetime) -> int:
     with clock.override(utc=lambda: at, monotonic=time.monotonic):
-        return AgentStore(world.db).purge_uploads()
+        return AgentStore(world.db).end_idle_jobs()
 
 
 def _past_its_days(made: str = MADE) -> datetime:
@@ -63,7 +65,7 @@ def test_a_running_job_ends_the_millisecond_after_its_thirtieth_day(
     assert _sweep_at(world, boundary) == 0
     assert stored(world, ident) == before  # exactly thirty days: still its own
     ended = boundary + timedelta(milliseconds=1)
-    assert _sweep_at(world, ended) == 0  # the count stays the uploads'
+    assert _sweep_at(world, ended) == 1
     row = _emptied(world, ident, 1)
     # What `JobStore._fail` changes, and nothing else: no event, no new key.
     assert {name for name in row if row[name] != before[name]} == {
@@ -94,7 +96,7 @@ def test_only_a_running_job_ends(world: Store, monkeypatch: pytest.MonkeyPatch) 
         _set(world, ident, created_at=MADE)
     before = {ident: stored(world, ident) for ident in (queued, done, failed)}
     assert before[queued]["state"] == "queued"
-    _sweep_at(world, _past_its_days())
+    assert _sweep_at(world, _past_its_days()) == 1
     assert stored(world, going)["state"] == "failed"
     assert {ident: stored(world, ident) for ident in before} == before
 
@@ -106,7 +108,8 @@ def test_a_row_whose_time_cannot_be_read_neither_stops_nor_stalls_the_sweep(
     world: Store, monkeypatch: pytest.MonkeyPatch, malformed: str
 ) -> None:
     """A batch of one: every page is read, each once, and the readable rows on either side of
-    the one that is not are ended."""
+    the one that is not are ended, each in its own transaction; the broken row's page and the
+    empty last page open none."""
     monkeypatch.setattr(agent_store, "STALE_BATCH", 1)
     jobs = [_partly(world, monkeypatch)] + [job(world, name=f"router-{n}") for n in range(4)]
     for ident in jobs:
@@ -125,8 +128,8 @@ def test_a_row_whose_time_cannot_be_read_neither_stops_nor_stalls_the_sweep(
             yield db
 
     monkeypatch.setattr(backend, "unchained", counted)
-    assert _sweep_at(world, _past_its_days()) == 0
-    assert len(sessions) <= 2 * len(jobs) + 2
+    assert _sweep_at(world, _past_its_days()) == len(jobs) - 1
+    assert len(sessions) == len(jobs) - 1
     assert stored(world, broken) == kept
     for ident in jobs:
         if ident != broken:
@@ -190,6 +193,42 @@ def test_the_boundary_is_the_engine_s_clock_now(
     _set(world, young, created_at=(now - timedelta(days=29)).isoformat(timespec="milliseconds"))
     _set(world, old, state="running")
     _set(world, old, created_at=(now - timedelta(days=30, seconds=1)).isoformat())
-    AgentStore(world.db).purge_uploads()
+    assert AgentStore(world.db).end_idle_jobs() == 1
     assert stored(world, young)["state"] == "running"
     assert stored(world, old)["state"] == "failed"
+
+
+def test_the_upload_sweep_ends_no_job(world: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two sweeps fail apart: the upload sweep's count and its outcome are its own, and an
+    idle job is ended only by `end_idle_jobs`, which retention runs in a step of its own."""
+    ident = _partly(world, monkeypatch)
+    _set(world, ident, created_at=MADE)
+    before = stored(world, ident)
+    with clock.override(utc=lambda: _past_its_days(), monotonic=time.monotonic):
+        assert AgentStore(world.db).purge_uploads() == 0
+    assert stored(world, ident) == before
+
+
+def test_a_job_another_connection_holds_is_passed_over_and_its_end_stands(
+    db_target: str, world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race: the job finishes while the sweep runs. Another connection holds the row (as the
+    report's write does), so the sweep's locked read finds nothing and ends nothing; that
+    connection writes the job done; the next sweep finds it done and leaves it so."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("Postgres row locks")
+    ident = _partly(world, monkeypatch)
+    _set(world, ident, created_at=MADE)
+    with psycopg.connect(db_target) as owner:
+        owner.execute("SELECT id FROM store_jobs WHERE id = %s FOR UPDATE", (ident,))
+        assert _sweep_at(world, _past_its_days()) == 0
+        assert stored(world, ident)["state"] == "running"
+        owner.execute(
+            "UPDATE store_jobs SET state = 'done', lines = '[]', claim = NULL, "
+            "claimed_until = NULL WHERE id = %s",
+            (ident,),
+        )
+    done = stored(world, ident)
+    assert (done["state"], done["error"]) == ("done", None)
+    assert _sweep_at(world, _past_its_days()) == 0
+    assert stored(world, ident) == done
