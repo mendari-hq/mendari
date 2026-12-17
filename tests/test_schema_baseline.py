@@ -162,7 +162,7 @@ def test_a_store_marks_the_schema_it_makes_and_opens_it_again(kind: str, db_targ
 
 
 def test_the_mark_names_each_store_and_this_release() -> None:
-    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/5", "mendari-registry/4")
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/6", "mendari-registry/4")
     assert (ENGINE_SCHEMA.anchor, ENGINE_SCHEMA.table) == ("audit_events", "settings")
     assert (REGISTRY_SCHEMA.anchor, REGISTRY_SCHEMA.table) == ("hub_events", "hub_meta")
 

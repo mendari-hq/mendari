@@ -82,20 +82,46 @@ def test_a_record_of_the_largest_body_and_texts_is_within_its_bound(
     made = replace(Decision(triage_agent)(inputs), outcome=Outcome.HUMAN_REVIEW)
     texts = {f"text_{k}": "\U0001f48a" * MAX_OUTPUT_CHARS for k in range(MAX_OUTPUTS)}
 
-    def written(outputs: dict[str, str], name: str) -> int:
+    # A replay member of exactly the most its reader takes (`replay_wire.MAX_BYTES`, 1 MiB), sent
+    # as `Decision._record` sends one (ADR-0040; notes/plans/e6-engine-6.md, section 5).
+    member = _member_of(1024 * 1024)
+
+    def written(outputs: dict[str, str], name: str, replay: bytes | None = None) -> int:
         with AuditStore(str(tmp_path / f"{name}.db"), phi=MODES["encrypt"]) as store:
             result = replace(made, outputs=outputs)
-            (sent,) = sent_by(lambda: store.record(result, inputs), monkeypatch)
+            (sent,) = sent_by(lambda: store.record(result, inputs, replay=replay), monkeypatch)
         return sent
 
-    largest, bare = written(texts, "texts"), written({}, "bare")
+    largest, bare = written(texts, "texts", member), written({}, "bare")
+    texts_only = written(texts, "texts-only")
     bound = bound_of(RECORD)
-    print(f"record: {largest:,} bytes, its texts {largest - bare:,}, its bound {bound:,}")
+    print(f"record: {largest:,} bytes, its texts {texts_only - bare:,}, its bound {bound:,}")
     assert largest > db_module.LOCK_WRITE_BYTES  # held to its own bound, not the default
     assert largest <= bound, (largest, bound)
-    assert largest - bare <= db_module.RECORD_BESIDE_INPUT_BYTES - 256 * 1024
+    assert texts_only - bare <= db_module.RECORD_BESIDE_INPUT_BYTES - 256 * 1024
+    assert largest - texts_only <= db_module.REPLAY_MEMBER_BYTES
     assert bare <= limit * db_module.SEALED_EXPANSION + 64 * 1024
     assert not db_module.BYTES_OVER
+
+
+def _member_of(size: int) -> bytes:
+    """Canonical JSON of exactly `size` bytes, standing in for a replay member."""
+    from mendari.core.canonical import canonical
+
+    head = canonical({"format": "mendari.policy-replay/1", "padding": ""})
+    data = canonical({"format": "mendari.policy-replay/1", "padding": "x" * (size - len(head))})
+    assert len(data) == size
+    return data.encode()
+
+
+def test_the_member_s_bytes_are_a_record_s_own_and_no_re_sealed_value_s() -> None:
+    """A record's bound holds its member (`REPLAY_MEMBER_BYTES`, 1 MiB and 1 KiB for its two
+    keys); a key rotation's part re-seals a kept input, which holds none."""
+    assert db_module.REPLAY_MEMBER_BYTES == 1024 * 1024 + 1024
+    body = settings.max_body_bytes() * db_module.SEALED_EXPANSION
+    beside = db_module.RECORD_BESIDE_INPUT_BYTES
+    assert db_module._record_bytes() == body + beside + db_module.REPLAY_MEMBER_BYTES
+    assert db_module._reseal_bytes() == body + beside + db_module.RESEAL_SPARE_BYTES
 
 
 def largest_dataset(limit: int) -> bytes:

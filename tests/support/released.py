@@ -39,6 +39,9 @@ LOG_TABLES = {
     "registry": ("hub_log_heads", "hub_log_tiles", "hub_log_leaves", "hub_log_walked"),
 }
 BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
+# The pending queue's two partial indexes, which `mendari-engine/6` makes (and `/5` only at its
+# layout revision 1): a store taken back before `/6` has neither.
+QUEUE_INDEXES = ("decisions_pending_org", "decisions_pending_org_agent")
 
 
 def postgres(target: str) -> bool:
@@ -98,7 +101,8 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
     columns added since dropped, mark `/1`); for the engine, `to=2` is the `/2` shape (0.2.1 and
     0.2.2: the workflow-run index and four columns dropped), `to=3` the `/3` shape (0.3.0 to
     0.3.3: the idempotency keys' tables dropped, ADR-0037) and `to=4` the `/4` shape (0.4.0 to
-    0.4.2: the log dropped, ADR-0039); for the registry, `to=2` is the `/2`
+    0.4.2: the log dropped, ADR-0039) and `to=5` the `/5` shape (0.5.0 to 0.5.2: the pending queue's
+    two indexes dropped, ADR-0040); for the registry, `to=2` is the `/2`
     shape (its idempotency tables dropped) and `to=3` drops just the log. A mark below this
     release's has `writer` set back to it, with its fence. Its chain verifies as it did
     (`writer` is no part of an event's hash)."""
@@ -119,9 +123,21 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
                 "DROP INDEX hub_events_statement",
             )
         )
+    # The pending queue's two indexes (engine /6, ADR-0040): no mark before it makes them.
+    drop_queue = [f"DROP INDEX {index}" for index in QUEUE_INDEXES] if kind == "engine" else []
+    if kind == "engine" and to == 5:
+        name = mark.rpartition("/")[0]
+        execute(
+            target,
+            *drop_queue,
+            f"UPDATE {chain} SET writer = 5 WHERE writer > 5 AND writer <= {current}",
+            f"UPDATE {table} SET value = '{name}/5' WHERE {key} = 'schema'",
+        )
+        raise_rule(target, kind, 5)
+        return
     keyed = to == (4 if kind == "engine" else 3)
     kept = () if keyed else reversed(KEY_TABLES[kind])
-    drop_keys = [*drop_log, *(f"DROP TABLE {added}" for added in kept)]
+    drop_keys = [*drop_queue, *drop_log, *(f"DROP TABLE {added}" for added in kept)]
     drop_mark_3: list[str] = []
     if kind == "engine":
         if to not in (1, 2, 3, 4):

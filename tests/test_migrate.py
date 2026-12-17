@@ -133,7 +133,7 @@ def without_writer(rows: dict[str, list[str]]) -> dict[str, list[str]]:
 
 
 def test_the_marks_for_this_release() -> None:
-    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/5", "mendari-registry/4")
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/6", "mendari-registry/4")
 
 
 def test_a_store_taken_back_to_mark_2_has_the_catalog_the_mark_2_pin_holds(
@@ -207,13 +207,15 @@ def test_migrate_check_says_2_would_be_migrated_to_this_mark(
 
 
 @pytest.mark.parametrize(
-    ("kind", "mark"), [("engine", 4), ("engine", 3), ("registry", 3), ("registry", 2)]
+    ("kind", "mark"),
+    [("engine", 5), ("engine", 4), ("engine", 3), ("registry", 3), ("registry", 2)],
 )
 def test_a_store_taken_back_to_a_mark_before_has_the_catalog_its_pin_holds(
     kind: str, mark: int, tmp_path: Path
 ) -> None:
     """`downgrade(..., to=mark)` turns a store of this mark into the exact schema the released
-    pin of a mark before holds (0.4.0 to 0.4.2: `mendari-engine/4`; 0.3.0 to 0.3.3:
+    pin of a mark before holds (0.5.0 to 0.5.2: `mendari-engine/5`; 0.4.0 to 0.4.2:
+    `mendari-engine/4`; 0.3.0 to 0.3.3:
     `mendari-engine/3`, `mendari-registry/2`)."""
     target = str(tmp_path / f"{kind}-{mark}.db")
     (AuditStore if kind == "engine" else RegistryStore)(target).close()
