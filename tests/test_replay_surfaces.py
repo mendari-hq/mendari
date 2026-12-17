@@ -21,9 +21,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore
-from mendari.core import replay_wire
+from mendari.core import nesting, replay_wire
 from mendari.core.audit import _base, _verify
 from mendari.core.canonical import canonical
+from mendari.core.nesting import MAX_DEPTH
 from mendari.evals.corrections import corrections_dataset
 from mendari.evals.feedback import feedback_dataset, reviewed_dataset
 from mendari.server.app import create_app
@@ -236,6 +237,47 @@ def test_only_the_roots_keys_are_dropped_and_the_chains_check_keeps_them() -> No
     assert _base._record(kept) == {"id": "x", "input": inner}
     assert _verify._kept(kept) == record
     assert _base._record("[1]") == [1] and _base._record("null") is None
+
+
+def _holds_a_store_only_key(value: Any) -> bool:
+    return isinstance(value, dict) and any(key in value for key in _base.STORE_ONLY)
+
+
+# A member of many brackets: a record that holds it has more than the bound's opening brackets.
+WIDE = {"format": replay_wire.FORMAT, "facts": [[index] for index in range(200)]}
+DEEP = "[" * 70 + "]" * 70  # an input kept before the bound: shown cut
+
+
+@pytest.mark.parametrize("given", ["wide member", "deep input", "both", "deep member"])
+def test_what_is_shown_of_a_record_is_judged_without_the_store_only_keys(
+    monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """The bound's walk (`nesting.shown`, `too_deep`) never meets the member: it is dropped
+    first, and the rest is what it was (the record read as before, the keys then dropped)."""
+    member = json.loads(DEEP) if given == "deep member" else WIDE
+    record = {
+        "id": "x",
+        "input": json.loads(DEEP) if given in ("deep input", "both") else {"a": [1]},
+        "policy_replay": member,
+        "record_format": "y",
+    }
+    kept = canonical(record)
+    assert kept.count("[") + kept.count("{") > MAX_DEPTH + 1
+    before = nesting.shown(json.loads(kept), MAX_DEPTH + 1)
+    for key in _base.STORE_ONLY:
+        before.pop(key)
+    seen: list[bool] = []  # whether each value held a key when it was given
+    for name in ("shown", "too_deep"):
+        real = getattr(nesting, name)
+
+        def spy(value: Any, *args: Any, real: Callable[..., Any] = real) -> Any:
+            seen.append(_holds_a_store_only_key(value))
+            return real(value, *args)
+
+        monkeypatch.setattr(nesting, name, spy)
+        monkeypatch.setattr(_base, name, spy, raising=False)
+    assert _base._record(kept) == before
+    assert not any(seen)
 
 
 def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
