@@ -8,7 +8,12 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
+import signal
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -19,10 +24,10 @@ import pytest
 from mendari import cli
 from mendari.server import security_log
 from mendari.server.app import create_app
-from tests.conftest import TRIAGE_DIR, message
+from tests.conftest import ROOT, TRIAGE_DIR, message
 from tests.test_capacity import DECIDE
 from tests.test_limits import service_key, sign_in_on
-from tests.test_stop import uvicorn_in_a_thread
+from tests.test_stop import free_port, uvicorn_in_a_thread
 
 
 class Written(io.StringIO):
@@ -206,6 +211,60 @@ def test_a_stdout_that_fails_stops_no_request_and_no_later_line(
     security_log.one_write_a_turn(None)
     assert not raised and ids(out) == [2]
     assert "no space left" in capsys.readouterr().err
+
+
+def test_the_turns_end_while_stdout_fails_and_raise_to_nobody(
+    out: Written, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With a line held, and with none: the end of the stop writes nothing then."""
+
+    def full(*_: str) -> int:
+        raise OSError("no space left")
+
+    async def last() -> None:
+        security_log.event("auth.logout", count=1)
+        monkeypatch.setattr(out, "write", full)
+        monkeypatch.setattr(out, "flush", full)
+        security_log.one_write_a_turn(None)
+        assert "no space left" in capsys.readouterr().err
+        security_log.one_write_a_turn(None)
+        assert capsys.readouterr().err == ""
+
+    in_a_loop(last)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX signal")
+def test_a_server_whose_stdout_is_closed_still_stops_cleanly(
+    tmp_path: Path, prepare_child_store: Callable[[str | Path], None]
+) -> None:
+    """`mendari serve` in a process of its own, its log's reader gone, then SIGTERM: it ends with
+    the signal after uvicorn's own last line, as it did when each line was written at once."""
+    port, db, said = free_port(), tmp_path / "closed.db", tmp_path / "stderr"
+    prepare_child_store(db)
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "MENDARI_PHI_MODE": "off"}
+    command = [sys.executable, "-m", "mendari.cli", "serve", "--port", str(port), "--db", str(db)]
+    with said.open("w") as err:
+        served = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=err)
+    try:
+        until = time.monotonic() + 60
+        while True:
+            assert served.poll() is None and time.monotonic() < until, said.read_text()
+            try:
+                httpx.get(f"http://127.0.0.1:{port}/api/health/live")
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        assert served.stdout is not None
+        served.stdout.close()
+        for _ in range(2):
+            assert httpx.get(f"http://127.0.0.1:{port}/api/agents").status_code == 200
+        served.send_signal(signal.SIGTERM)
+        assert served.wait(60) == -signal.SIGTERM, said.read_text()
+    finally:
+        served.kill()
+        served.wait(30)
+    assert "Finished server process" in said.read_text()
+    assert "BrokenPipeError" in said.read_text()  # the lines it could not write, said
 
 
 def test_mendari_serve_writes_by_turns_and_stops_with_every_line_written(

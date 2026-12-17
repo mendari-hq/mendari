@@ -209,10 +209,15 @@ jobs:
           done
           export MENDARI_TEST_LOAD_CPUS="$cpus"
           arms=$(uv run --frozen python -c 'import os; from tests.support import late_refusal_pairs as pairs; print(*pairs.order(int(os.environ["MENDARI_LATE_REFUSAL_REPEAT"])))')
+          # An arm whose run ends in an error leaves no report, which the rule counts against that
+          # arm: the other still runs.
+          failed=0
           for arm in $arms; do
             uv run python -m tests.support.load_job --part overload --move-callers \
-              --log-writes "$arm" --json "late-refusal-$arm.json" --summary "$GITHUB_STEP_SUMMARY"
+              --log-writes "$arm" --json "late-refusal-$arm.json" \
+              --summary "$GITHUB_STEP_SUMMARY" || failed=1
           done
+          exit "$failed"
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

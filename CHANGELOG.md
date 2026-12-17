@@ -9,8 +9,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 ## Unreleased
 
 - **Fewer log writes under load.** `mendari serve` writes the security log once for
-  each turn of its event loop, where each line was a write of its own. A burst of
-  refusals no longer gives up the interpreter's lock twice for each one. The lines
+  each turn of its event loop, where each line was a write of its own: about half
+  as many writes in two local runs at twice the load the server can take. The lines
   and their order are the same and a stop writes them all. A process killed
   outright can lose the lines of its last turn. Whether refusals come sooner on a
   slow machine is not yet measured.

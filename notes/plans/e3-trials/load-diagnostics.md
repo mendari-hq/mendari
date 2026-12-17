@@ -527,6 +527,20 @@ write, where they were twenty (`tests/test_log_turns.py`). In one pair of runs o
 server made 12,840 writes for 30,137 lines, against 30,324 for 30,324. Its answers, the lines
 and their order are the same. The cost: a process killed outright can lose its last turn's lines.
 
+**The same count shows no benefit on new connections**, where 594 of the 668 late refusals of
+the forty runs were. What was counted is how often another thread held the interpreter's lock
+before a refusal was answered, each run's mean:
+
+| Refusals on | Each line written at once | One write a turn |
+|---|---|---|
+| open connections | 12.0, 11.0, 12.8, 10.2, 7.4, 9.3 | 9.7, 7.7, 7.1 |
+| new connections | 26, 57, 37, 71, 8.5, 6 | 35, 26, 13 |
+
+On new connections the ranges overlap. On open ones they do too, by less. Nor were the arms
+balanced: the runs with one write a turn were made beside the first three of the six others,
+while the machine's speed drifted. Of the two changes counted, this was the weaker: the other
+also sent a refusal's head and body together.
+
 **It is not shown to be the cause, or a cure.** The log's two writes are part of what a refusal
 waits for. The wait for a processor, the sends and a new connection's five turns stay. In the
 count above the loop lost the lock less in the log and more in `select`, so some of the wait moves.
@@ -542,15 +556,23 @@ server as it ships, and `line`, the same server with each line written at once. 
 `line` by undoing the change inside the server's process: the product has no setting for it, and
 each server reports how it wrote. Odd repeats run `line` first, even ones `turn`.
 
-The rule is `mendari-late-refusal-pairs/1` (`tests/support/late_refusal_pairs.py`). It and its
-stopping rule were written and tested before any run on CI, and the command enforces both.
+The rule is `mendari-late-refusal-pairs/2` (`tests/support/late_refusal_pairs.py`). It and its
+stopping rule were written and tested before any run on CI, and the command enforces both. (`/1`,
+never run on CI, spoiled a pair for what a server failed, so it could hide harm by `turn`.)
 
 | A pair | When | Counts |
 |---|---|---|
 | **telling** | The ordinary job would have failed either run for its late refusals | A vote: `fewer` if `turn`'s share of late refusals is at most half of `line`'s, `more` the other way round, else `alike` |
 | quiet | It would have passed both | For accepted decisions only |
-| spoiled | The harness did not do what it says, the order or the processor was not one pair's, or a run failed anything else the job holds | Against every conclusion |
-| lost | Either report is missing, or the repeat was run again | Against every conclusion |
+| spoiled | The harness did not do what it says (it fell behind, did not count, or a server wrote its log the wrong way), the order or the processor was not one pair's, or a run refused nothing | Against every conclusion from late refusals or accepted decisions |
+| lost | Either report is missing, or the repeat was run again | The same |
+
+What a server **failed** of the job's other checks is an outcome of its arm. It spoils nothing, and
+it is counted in every pair read, a spoiled one too. The graver is **broken**: a decision answered
+and not recorded, a chain that does not verify, or an answer that is neither a success nor a refusal
+with `Retry-After`. The other is any other check (a probe, the connections, no decision accepted),
+or no report where the other arm left one, for that run ended in an error. `turn` did **worse** in a
+pair where what it failed is graver than what `line` did.
 
 All late refusals count, on new connections or open, in any second. Nothing is asked of how slow the
 runner was: the first trial's 480 ms left out most of the runs that missed.
@@ -565,13 +587,17 @@ most 2.5% of the time: 12 of 15, 15 of 20, 39 of 60.
 
 | Verdict | Needs |
 |---|---|
-| **helps** | `fewer` shown among the telling pairs, and `turn` accepting over 98% of `line`'s decisions shown among all pairs and true of over half of the telling ones, and nothing of the next row |
-| **hurts** | `more` shown, or `turn` accepting less than `line`, by however little, shown among all pairs |
+| **helps** | `fewer` shown among the telling pairs, and `turn` accepting over 98% of `line`'s decisions shown among all pairs and true of over half of the telling ones, and `turn` broke nothing in any pair and failed in no more pairs than `line`, and nothing of the next row |
+| **hurts** | `more` shown, or `turn` accepting less than `line`, by however little, shown among all pairs, or `turn` doing worse shown among the pairs where the two arms differ (6 of 6, 12 of 15) |
 | **undecided** | Anything else |
 
 So a fall in accepted decisions a second stops it from ever helping: one seen in most pairs is
 `hurts`, and one that could be over 2% leaves it undecided. The 2% is there because no number of
 pairs can show that two rates are equal.
+
+`hurts` can be reached in three ways. Each would come by chance at most 2.5% of the time if the
+arms were alike, so it is the easier of the two to reach, on purpose. The verdict's line says how
+many pairs each arm failed in, and each pair's row what it failed.
 
 `helps` would say late refusals were at least halved in most telling pairs. It would not say
 requirement 5 holds. The command also says how many runs of each arm the job would have failed, and
@@ -579,8 +605,9 @@ only none, over enough runs, would be that.
 
 **No run of it has been made on CI.** Two pairs on a busy Mac, one of each order, show that the
 harness and the command work, and nothing else. In the first, `turn` had more late refusals (176
-against 30) and failed two probes, which spoils the pair. In the second it had none against 37.
-That machine's load changes from minute to minute, so neither is evidence.
+against 30) and failed two probes: by this rule a vote for `more` and a pair where `turn` did worse.
+In the second it had none against 37. That machine's load changes from minute to minute, so
+neither is evidence.
 
 To run it, by hand, from a branch that has been pushed (about 5 minutes; the ordinary job runs
 beside it, unchanged):

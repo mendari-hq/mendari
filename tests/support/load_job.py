@@ -429,24 +429,35 @@ def judge_overload(found: dict[str, Any]) -> list[str]:
                 f"the probe {name}: p99 {probe['p99_s'] * 1000:.0f} ms, over "
                 f"{PROBE_S * 1000:.0f} ms"
             )
-    if found["unrecorded"]:
-        said.append(f"{found['unrecorded']} decision(s) answered and not recorded")
-    if not found["verified"]:
-        said.append("the chain does not verify")
+    said += judge_kept(found)
     said += judge_connections(found["connections"])
-    counter = found["counter"]
-    for index, timed in enumerate(
-        zip(counter["sessions_by_process"], counter["holds_by_process"], strict=True)
-    ):
-        if not all(timed):
-            said.append(
-                f"server {index} timed {timed[0]} session(s) and {timed[1]} hold(s) of the "
-                "chain's lock: the lock's share was not measured"
-            )
+    said += judge_counted(found["counter"])
     said += judge_offered("the load", found)
     if not found.get("successes"):
         said.append("no decision succeeded")
     return said
+
+
+def judge_kept(found: dict[str, Any]) -> list[str]:
+    """Whether every decision answered was recorded, in a chain that verifies."""
+    said = []
+    if found["unrecorded"]:
+        said.append(f"{found['unrecorded']} decision(s) answered and not recorded")
+    if not found["verified"]:
+        said.append("the chain does not verify")
+    return said
+
+
+def judge_counted(counter: dict[str, Any]) -> list[str]:
+    """Whether the harness timed each server's sessions and holds of the chain's lock."""
+    return [
+        f"server {index} timed {timed[0]} session(s) and {timed[1]} hold(s) of the "
+        "chain's lock: the lock's share was not measured"
+        for index, timed in enumerate(
+            zip(counter["sessions_by_process"], counter["holds_by_process"], strict=True)
+        )
+        if not all(timed)
+    ]
 
 
 def judge_connections(connections: dict[str, Any]) -> list[str]:

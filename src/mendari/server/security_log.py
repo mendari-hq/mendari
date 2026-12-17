@@ -200,7 +200,7 @@ class _Stdout(logging.StreamHandler[TextIO]):
 
     def __init__(self) -> None:
         super().__init__(sys.stdout)
-        self.held: list[str] = []
+        self.held: list[tuple[str, logging.LogRecord]] = []
         # The loop whose lines are held, and its thread.
         self.turns: tuple[asyncio.AbstractEventLoop, int] | None = None
 
@@ -214,20 +214,24 @@ class _Stdout(logging.StreamHandler[TextIO]):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self.held.append(self.format(record) + self.terminator)
+            self.held.append((self.format(record) + self.terminator, record))
             loop, thread = self.turns or (None, None)
             if loop is None or thread != threading.get_ident() or not loop.is_running():
                 self.flush()
             elif len(self.held) == 1:
-                loop.call_soon(self._turn_over, record)
+                loop.call_soon(self.write_held)
         except Exception:
             self.handleError(record)
 
-    def _turn_over(self, record: logging.LogRecord) -> None:
-        try:
-            self.flush()
-        except Exception:  # said on stderr, as a line written at once says it
-            self.handleError(record)
+    def write_held(self) -> None:
+        """Write what is held, if anything is. A stdout that fails is said on stderr and raised
+        to nobody, as for a line written at once: neither the loop nor the server's stop is to
+        end for it."""
+        if held := self.held:  # `flush` takes the list and never empties it
+            try:
+                self.flush()
+            except Exception:
+                self.handleError(held[0][1])
 
     def flush(self) -> None:
         """Write what is held (`logging.shutdown` calls it as the process exits)."""
@@ -235,7 +239,7 @@ class _Stdout(logging.StreamHandler[TextIO]):
         try:
             held, self.held = self.held, []
             if held:
-                self.stream.write("".join(held))
+                self.stream.write("".join(line for line, _ in held))
             super().flush()
         finally:
             self.release()
@@ -277,7 +281,7 @@ def one_write_a_turn(loop: asyncio.AbstractEventLoop | None) -> None:
     for handler in logger.handlers:
         if isinstance(handler, _Stdout):
             handler.turns = None if loop is None else (loop, threading.get_ident())
-            handler.flush()
+            handler.write_held()
 
 
 def event(

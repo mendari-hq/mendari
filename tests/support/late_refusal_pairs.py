@@ -12,10 +12,18 @@ Odd repeats run `line` first and even ones `turn`, so each dispatch has five pai
 The rule was written before any run, judges no job, and changes only with `RULE`. It reads no
 run of the first trial (`late_refusal.py`), whose verdict is final, nor does that one read these.
 
-**A pair is spoiled** if it did not do what it says: the harness fell behind or its callers had
-connected before, a server wrote its log as the other arm does, the pair ran in the other order
-or on two processors, or a run failed anything the ordinary job holds besides how soon its
-refusals came (a decision lost, the chain, a probe, the connections).
+**A pair is spoiled** if the harness did not do what it says: it fell behind, did not count, or
+its callers had connected before; a server wrote its log as the other arm does; the pair ran in the
+other order or on two processors; or a run refused nothing.
+
+**What a server failed is an outcome of its arm, and spoils nothing.** It is counted in every pair
+read, a spoiled one too, and is either of:
+
+- broken (2): a decision answered and not recorded, a chain that does not verify, or an answer
+  that is neither a success nor a refusal with `Retry-After`.
+- failed (1): anything else the ordinary job holds besides how soon its refusals came (a probe,
+  the connections, no decision accepted), or no report where the other arm left one: its run ended
+  in an error.
 
 **A pair is telling** if the ordinary job would have failed either run for its late refusals. Then,
 by the share of each run's refusals that were later than 100 ms, whatever connection they were on:
@@ -30,12 +38,17 @@ by the share of each run's refusals that were later than 100 ms, whatever connec
 until `ENOUGH_TELLING` were telling or `MOST_PAIRS` were made. When to stop rests on how many
 pairs had a late run, never on which run it was. A dispatch made after that is not read. A count of
 pairs **shows** something when a fair coin would give as many or more at most `CHANCE` of the time.
-A pair lost (either report missing, or its repeat run again) and one spoiled count in every total
-and for nothing. Then the verdict is:
+A pair lost (either report missing, or its repeat run again) and one spoiled count in the totals of
+late refusals and of accepted decisions, and for nothing there. `turn` did **worse** in a pair
+where what it failed is the higher of the two above, and that is shown among the pairs where the
+two differ. Then the verdict is:
 
 - `helps`: the telling pairs show `fewer`, *and* all pairs show `turn` accepting over `HELD` of what
-  `line` did, *and* so do over half of the telling ones, *and* nothing below is shown.
-- `hurts`: the telling pairs show `more`, or all pairs show `turn` accepting less than `line`.
+  `line` did, *and* so do over half of the telling ones, *and* `turn` broke nothing in any pair and
+  failed in no more pairs than `line`, *and* nothing below is shown.
+- `hurts`: the telling pairs show `more`, or all pairs show `turn` accepting less than `line`, or
+  `turn` is shown to have done worse. With no difference at all, chance gives each at most `CHANCE`
+  of the time.
 - `undecided`: anything else.
 
 `helps` says late refusals were at least halved in most telling pairs. It does not say that a
@@ -53,7 +66,8 @@ from typing import Any
 from tests.support import late_refusal as first
 from tests.support import load_job as job
 
-RULE = "mendari-late-refusal-pairs/1"
+# /1 was never run on CI. It spoiled a pair for what a server failed, and so hid it.
+RULE = "mendari-late-refusal-pairs/2"
 # The title of a dispatch of the trial (`run-name` in load.yml).
 TITLE = "load: late refusal pairs"
 PART = "late_refusal_pair"
@@ -63,6 +77,7 @@ MOST_PAIRS = 60
 ENOUGH_TELLING = 15
 CHANCE = 0.025
 HELD = 0.98
+FAILED, BROKEN = 1, 2
 
 Found = dict[str, Any]
 Pair = dict[str, Found]  # a repeat's reports by arm, either of which may be missing
@@ -86,8 +101,17 @@ def run_found(
     reads alike. `logs`: how each server wrote its log, counted inside it."""
     wrong = job.misanswered(answers)
     too_late = [each for each in wrong if each.status == 503 and each.retry_after]
-    others = {**overload["misanswered"], "count": len(wrong) - len(too_late), "examples": []}
-    harness = list(windows["harness"])
+    neither = [each for each in wrong if not (each.status == 503 and each.retry_after)]
+    unmeasured = [*job.judge_offered("the load", overload), *job.judge_counted(overload["counter"])]
+    harness = [*windows["harness"], *unmeasured]
+    broken = job.judge_kept(overload)
+    judged = job.judge_overload({**overload, "misanswered": {"count": 0}})
+    failures = [each for each in judged if each not in (*unmeasured, *broken)]
+    if neither:
+        how = dict(Counter(str(each.status or each.error) for each in neither))
+        broken.append(
+            f"{len(neither)} answer(s) neither a success nor a refusal with Retry-After: {how}"
+        )
     if not logs or any(each["by_turns"] is not (arm == "turn") for each in logs):
         harness.append(f"a server did not write its log by the {arm}")
     return {
@@ -103,39 +127,56 @@ def run_found(
         "late": overload["misanswered"]["late"],
         "latest_ms": overload["misanswered"]["latest_ms"],
         "too_late_for_the_job": bool(too_late),
-        "other_failures": job.judge_overload({**overload, "misanswered": others}),
+        "broken": broken,
+        "failures": failures,
     }
 
 
 def _spoiled(repeat: int, pair: Pair) -> str | None:
-    """Why the pair did not do what it says, or None."""
-    for arm in ARMS:
-        if wrong := [*pair[arm]["harness"], *pair[arm]["other_failures"]]:
-            return f"{arm}: {'; '.join(wrong)}"
+    """Why the harness did not do what it says, or None."""
+    if wrong := [
+        f"{arm}: {'; '.join(pair[arm]['harness'])}" for arm in ARMS if pair[arm]["harness"]
+    ]:
+        return "; ".join(wrong)
     if sorted(ARMS, key=lambda arm: pair[arm]["started"]) != list(order(repeat)):
         return "its runs were not in their order"
     if pair["line"]["processor"] != pair["turn"]["processor"]:
         return "its runs were on two processors"
-    if not all(pair[arm]["accepted"] and pair[arm]["refused"] for arm in ARMS):
-        return "a run accepted or refused nothing"
+    if not all(pair[arm]["refused"] for arm in ARMS):
+        return "a run refused nothing"
     return None
 
 
+def _failed(arm: str, pair: Pair) -> int:
+    """How badly this arm's server failed what the job holds besides late refusals: 0, `FAILED`
+    or `BROKEN`. With no report of either arm, nothing says whose run it was."""
+    if arm not in pair:
+        return FAILED if pair else 0
+    return BROKEN if pair[arm]["broken"] else FAILED if pair[arm]["failures"] else 0
+
+
 def reading(repeat: int, pair: Pair) -> Found:
-    """What one pair shows, by the rule above: its vote if it is telling, and what `turn` accepted
-    over what `line` did."""
+    """What one pair shows, by the rule above: its vote if it is telling, what `turn` accepted over
+    what `line` did, and what each server failed."""
     read: Found = {"spoiled": False, "telling": False, "vote": None, "ratio": None, "lost": False}
+    read["failed"] = {arm: _failed(arm, pair) for arm in ARMS}
+    also = "".join(
+        f"; {arm} failed: {'; '.join([*pair[arm]['broken'], *pair[arm]['failures']])}"
+        for arm in ARMS
+        if arm in pair and read["failed"][arm]
+    )
     if missing := [arm for arm in ARMS if arm not in pair]:
-        return {**read, "lost": True, "why": f"lost: no report of {' or '.join(missing)}"}
+        return {**read, "lost": True, "why": f"lost: no report of {' or '.join(missing)}{also}"}
     if why := _spoiled(repeat, pair):
-        return {**read, "spoiled": True, "why": f"spoiled: {why}"}
+        return {**read, "spoiled": True, "why": f"spoiled: {why}{also}"}
     line, turn = (pair[arm] for arm in ARMS)
-    read["ratio"] = turn["accepted"] / line["accepted"]
+    if line["accepted"]:
+        read["ratio"] = turn["accepted"] / line["accepted"]
     if not (line["too_late_for_the_job"] or turn["too_late_for_the_job"]):
-        return {**read, "why": "not telling: the job would have passed both"}
+        return {**read, "why": f"not telling: neither was too late for the job{also}"}
     by_line, by_turn = (each["late"] / each["refused"] for each in (line, turn))
     vote = "fewer" if 2 * by_turn <= by_line else "more" if 2 * by_line <= by_turn else "alike"
-    return {**read, "telling": True, "vote": vote, "why": "telling"}
+    return {**read, "telling": True, "vote": vote, "why": f"telling{also}"}
 
 
 def shown(count: int, of: int) -> bool:
@@ -161,13 +202,23 @@ def verdict(dispatches: Sequence[dict[int, Pair]]) -> Found:
     ratios = [each["ratio"] for each in read if each["ratio"] is not None]
     asked = len(telling) + lost + spoiled
     held, fell = sum(each > HELD for each in ratios), sum(each < 1 for each in ratios)
-    held_telling = sum(each["ratio"] > HELD for each in telling)
+    held_telling = sum((each["ratio"] or 0) > HELD for each in telling)
+    failed, broken = (
+        {arm: sum(each["failed"][arm] >= least for each in read) for arm in ARMS}
+        for least in (FAILED, BROKEN)
+    )
+    worse, better = (
+        sum(each["failed"][arm] > each["failed"][other] for each in read)
+        for arm, other in (("turn", "line"), ("line", "turn"))
+    )
     said = "undecided"
     if not more:
-        if shown(votes["more"], asked) or shown(fell, len(read)):
+        if shown(votes["more"], asked) or shown(fell, len(read)) or shown(worse, worse + better):
             said = "hurts"
         elif (
-            shown(votes["fewer"], asked)
+            not broken["turn"]
+            and failed["turn"] <= failed["line"]
+            and shown(votes["fewer"], asked)
             and shown(held, len(read))
             and 2 * held_telling > len(telling)
         ):
@@ -176,7 +227,10 @@ def verdict(dispatches: Sequence[dict[int, Pair]]) -> Found:
         f"late refusals in {len(telling)} telling pair(s): {votes['fewer']} fewer, "
         f"{votes['more']} more, {votes['alike']} alike; accepted decisions in {len(read)} "
         f"pair(s): {held} over {HELD:.0%} of what they were ({held_telling} of the telling), "
-        f"{fell} under all of it; {spoiled} spoiled and {lost} lost"
+        f"{fell} under all of it; what else the job holds failed by the line in {failed['line']} "
+        f"({broken['line']} of them a lost decision, a wrong answer or a broken chain) and by the "
+        f"turn in {failed['turn']} ({broken['turn']} of them), the turn worse in {worse} and "
+        f"better in {better}; {spoiled} spoiled and {lost} lost"
     )
     if more:
         why = f"{ENOUGH_TELLING} telling pairs are to be read: dispatch again. {why}"
@@ -190,6 +244,8 @@ def verdict(dispatches: Sequence[dict[int, Pair]]) -> Found:
         "votes": dict(votes),
         "lost": lost,
         "spoiled": spoiled,
+        "failed": failed,
+        "broken": broken,
         "median_ratio": round(statistics.median(ratios), 4) if ratios else None,
         "pairs": read,
     }

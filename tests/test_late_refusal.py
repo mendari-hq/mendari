@@ -692,6 +692,9 @@ def test_every_pair_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read()
     assert "late_refusal_pairs as pairs; print(*pairs.order(int(os.environ" in script
     assert "for arm in $arms; do" in script and script.count("--part overload") == 1
     assert '--log-writes "$arm" --json "late-refusal-$arm.json"' in script
+    # An arm that ends in an error keeps the other from neither running nor being reported.
+    assert '--summary "$GITHUB_STEP_SUMMARY" || failed=1' in script
+    assert script.rstrip().endswith('exit "$failed"')
     (kept,) = [step for step in repeats if "upload-artifact" in step.get("uses", "")]
     assert kept["if"] == "always()"
     assert kept["with"]["name"] == "late-refusal-${{ github.run_attempt }}-${{ matrix.repeat }}"

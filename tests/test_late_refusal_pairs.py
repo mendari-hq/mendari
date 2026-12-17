@@ -34,7 +34,8 @@ def a_run(arm: str, late: int = 0, accepted: int = 4000, **changed: Any) -> Foun
         "started": 1.0 if arm == "line" else 2.0,
         "processor": "unit",
         "harness": [],
-        "other_failures": [],
+        "broken": [],
+        "failures": [],
         "log": [{"by_turns": arm == "turn", "writes": 10, "lines": 20}],
         "accepted": accepted,
         "accepted_per_s": round(accepted / 60, 1),
@@ -49,6 +50,10 @@ def a_run(arm: str, late: int = 0, accepted: int = 4000, **changed: Any) -> Foun
 def a_pair(line: int = 0, turn: int = 0, accepted: int = 4000, **of_turn: Any) -> trial.Pair:
     """`line` and `turn` late refusals, `turn` accepting `accepted` against 4,000."""
     return {"line": a_run("line", line), "turn": a_run("turn", turn, accepted, **of_turn)}
+
+
+def failing(pair: trial.Pair, arm: str, failed: Found) -> trial.Pair:
+    return {**pair, arm: {**pair[arm], **failed}}
 
 
 FEWER, MORE, ALIKE, QUIET = a_pair(60, 10), a_pair(10, 60), a_pair(60, 50), a_pair(0, 3)
@@ -107,10 +112,9 @@ def test_late_refusals_are_compared_as_shares_of_the_refusals() -> None:
     ("changed", "why"),
     [
         ({"harness": ["its client processes fell behind"]}, "turn: its client"),
-        ({"other_failures": ["1 decision(s) answered and not recorded"]}, "not recorded"),
         ({"started": 0.0}, "not in their order"),
         ({"processor": "another"}, "two processors"),
-        ({"accepted": 0}, "accepted or refused nothing"),
+        ({"refused": 0}, "refused nothing"),
     ],
 )
 def test_a_pair_that_did_not_do_what_it_says_votes_for_nothing(
@@ -130,6 +134,38 @@ def test_a_pair_with_one_report_is_lost() -> None:
     for pair in ({}, {"turn": a_run("turn")}):
         read = trial.reading(1, pair)
         assert read["lost"] and "line" in read["why"] and read["vote"] is None
+
+
+LOST_ONE = {"broken": ["1 decision(s) answered and not recorded"]}
+PROBED = {"failures": ["the probe live failed 2 time(s)"]}
+
+
+@pytest.mark.parametrize("failed", [LOST_ONE, PROBED])
+def test_a_servers_failure_spoils_nothing_and_is_its_arms(failed: Found) -> None:
+    """The pair keeps its vote and its accepted decisions: what the server did is what is read."""
+    read = trial.reading(1, failing(a_pair(10, 600, 3000), "turn", failed))
+    assert (read["vote"], read["ratio"], read["spoiled"]) == ("more", 0.75, False)
+    assert read["failed"] == {"line": 0, "turn": 2 if failed is LOST_ONE else 1}
+    assert f"turn failed: {next(iter(failed.values()))[0]}" in read["why"]
+
+
+def test_a_server_that_accepts_nothing_fell_and_one_compared_with_nothing_did_not() -> None:
+    assert trial.reading(1, a_pair(60, 0, 0))["ratio"] == 0
+    nothing = {"line": a_run("line", 60, 0), "turn": a_run("turn")}
+    assert trial.reading(1, nothing)["ratio"] is None
+    trial.verdict(dispatched(*[nothing] * 15))
+
+
+def test_a_spoiled_pair_still_says_what_its_servers_failed() -> None:
+    read = trial.reading(1, failing(a_pair(60, 0, harness=["behind"]), "turn", LOST_ONE))
+    assert read["spoiled"] and read["failed"]["turn"] == 2 and "not recorded" in read["why"]
+
+
+def test_an_arm_that_left_no_report_beside_the_other_failed() -> None:
+    """Its run ended in an error: the server's end is one. With no report at all nothing says."""
+    line = {"line": a_run("line")}
+    assert trial.reading(1, line)["failed"] == {"line": 0, "turn": 1}
+    assert trial.reading(1, {})["failed"] == {"line": 0, "turn": 0}
 
 
 # -- the rule for all of them ------------------------------------------------------------------
@@ -152,15 +188,58 @@ def test_a_count_is_shown_when_a_coin_would_rarely_give_it() -> None:
         ([ALIKE] * 15, "undecided"),
         ([MORE] * 12 + [FEWER] * 3, "hurts"),
         # One that is spoiled or lost counts against, as one that votes the other way does.
-        ([FEWER] * 15 + [{"line": a_run("line", 60)}] * 5, "helps"),
+        ([FEWER] * 15 + [{}] * 5, "helps"),
         ([FEWER] * 15 + [a_pair(60, 0, harness=["behind"])] * 5, "helps"),
-        ([FEWER] * 14 + [ALIKE] + [{"line": a_run("line", 60)}] * 5, "undecided"),
+        ([FEWER] * 14 + [ALIKE] + [{}] * 5, "undecided"),
         ([FEWER] * 14 + [ALIKE] + [a_pair(60, 0, harness=["behind"])] * 5, "undecided"),
     ],
 )
 def test_fewer_late_refusals_are_to_be_shown(pairs: list[trial.Pair], said: str) -> None:
     found = trial.verdict(dispatched(*pairs))
     assert found["verdict"] == said and not found["more_pairs_wanted"], found["why"]
+
+
+BY_TURN, BY_LINE = (failing(FEWER, arm, PROBED) for arm in ("turn", "line"))
+
+
+@pytest.mark.parametrize(
+    ("pairs", "said"),
+    [
+        # One decision lost, wrong answer or broken chain by what ships is one too many, whatever
+        # `line` did and whether or not its pair is spoiled.
+        ([FEWER] * 14 + [failing(FEWER, "turn", LOST_ONE)], "undecided"),
+        ([FEWER] * 13 + [failing(BY_LINE, "turn", LOST_ONE)] * 2, "undecided"),
+        (
+            [FEWER] * 15 + [failing(a_pair(60, 0, harness=["behind"]), "turn", LOST_ONE)] * 5,
+            "undecided",
+        ),
+        ([failing(FEWER, "line", LOST_ONE)] * 15, "helps"),
+        # Any other check, in more pairs than `line`.
+        ([FEWER] * 15 + [failing(a_pair(10, 600), "turn", PROBED)] * 5, "undecided"),
+        ([FEWER] * 11 + [BY_TURN] * 2 + [BY_LINE] * 2, "helps"),
+        ([FEWER] * 10 + [BY_TURN] * 3 + [BY_LINE] * 2, "undecided"),
+        ([FEWER] * 15 + [{"line": a_run("line", 60)}] * 5, "undecided"),
+        # Worse in more pairs than a coin would give: six of six, not five of five.
+        ([FEWER] * 10 + [BY_TURN] * 5, "undecided"),
+        ([FEWER] * 9 + [BY_TURN] * 6, "hurts"),
+        ([FEWER] * 8 + [BY_TURN] * 6 + [BY_LINE], "undecided"),
+        # A lost decision is worse than a slow probe, and as many of each is no difference.
+        ([FEWER] * 9 + [failing(BY_LINE, "turn", LOST_ONE)] * 6, "hurts"),
+        ([failing(BY_LINE, "turn", PROBED)] * 15, "helps"),
+        ([{"line": a_run("line", 60)}] * 60, "hurts"),
+    ],
+)
+def test_what_the_shipped_server_fails_is_never_hidden(pairs: list[trial.Pair], said: str) -> None:
+    found = trial.verdict(dispatched(*pairs))
+    assert found["verdict"] == said and not found["more_pairs_wanted"], found["why"]
+
+
+def test_the_verdict_says_which_arm_failed_and_in_how_many_pairs() -> None:
+    lost = failing(FEWER, "turn", LOST_ONE)
+    found = trial.verdict(dispatched(*[FEWER] * 11, lost, BY_TURN, BY_TURN, BY_LINE))
+    assert found["failed"] == {"line": 1, "turn": 3}
+    assert found["broken"] == {"line": 0, "turn": 1}
+    assert "line in 1 (0 of them" in found["why"] and "turn in 3 (1 of them" in found["why"]
 
 
 def slower(pair: trial.Pair, accepted: int) -> trial.Pair:
@@ -280,6 +359,7 @@ def test_what_is_missing_or_run_again_is_lost(tmp_path: Path) -> None:
         keep(tmp_path, run_id, pairs)
     said = said_of(tmp_path, "--dispatches", listing(tmp_path, 1, 2, 3))
     assert "0 spoiled and 12 lost" in said and "undecided" in said
+    assert "turn in 1 (0 of them" in said
     assert "a repeat run again" in said and "lost: no report of turn" in said
 
 
@@ -294,7 +374,7 @@ def test_neither_trial_reads_the_others_reports(tmp_path: Path) -> None:
     path = next((tmp_path / "reports").rglob("*.json"))
     of_first = {"late_refusal_trial": {"rule": first.RULE}}
     path.write_text(json.dumps({"parts": {"overload": of_first}}))
-    with pytest.raises(SystemExit, match="no report of the rule mendari-late-refusal-pairs/1"):
+    with pytest.raises(SystemExit, match="no report of the rule mendari-late-refusal-pairs/2"):
         trial.main([folder, "--this-dispatch"])
 
 
@@ -325,9 +405,11 @@ def test_a_run_records_its_arm_and_what_the_rule_reads(
     assert (run["accepted"], run["refused"], run["late"]) == (1, 1, 1)
     assert run["too_late_for_the_job"]  # one of one
     assert not any("write its log" in each for each in run["harness"])
-    # The late refusal is what is compared. The decision nobody recorded spoils the run.
-    assert any("not recorded" in each for each in run["other_failures"])
-    assert not any("Retry-After" in each for each in run["other_failures"])
+    # The late refusal is compared by itself. The decision nobody recorded is the server's, and
+    # what the harness did not measure (the stand-ins offer next to nothing) is not.
+    assert run["broken"] == ["1 decision(s) answered and not recorded"]
+    assert run["failures"] == []
+    assert any("it offers" in each for each in run["harness"])
     report = {"minutes": 1, "load": [1], "tree": "t", "baseline": "b"}
     said = "\n".join(job.summary_lines({**report, "parts": {"overload": found}}))
     assert "not judged" in said and "late refusal trial" in said
@@ -349,7 +431,49 @@ def test_an_answer_that_is_no_refusal_is_another_failure(
     answers = [refusal(100.0, 0.01), Answer("o", 100.0, 100.0, 0.01, 500)]
     run = trial.run_found(found[trial.PART], found, answers, "turn", 1.0, [log])
     assert not run["too_late_for_the_job"]
-    assert any(each.startswith("1 answer(s) neither") for each in run["other_failures"])
+    assert any(each.startswith("1 answer(s) neither") for each in run["broken"])
+
+
+def test_late_refusals_the_job_allows_are_still_counted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two of 4,000, each within the job's longer allowance: the job passes the run."""
+    log = {"by_turns": True, "writes": 3, "lines": 6}
+    found, _, _ = _overload(monkeypatch, tmp_path, log=log, move_callers=True, log_writes="turn")
+    answers = [refusal(100.0, 0.2 if n < 2 else 0.01) for n in range(4000)]
+    found["misanswered"] = job.misanswered_summary(answers)
+    run = trial.run_found(found[trial.PART], found, answers, "turn", 1.0, [log])
+    assert (run["late"], run["latest_ms"], run["too_late_for_the_job"]) == (2, 200.0, False)
+
+
+def test_a_failed_check_and_a_count_never_made_are_told_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    log = {"by_turns": True, "writes": 3, "lines": 6}
+    found, _, _ = _overload(monkeypatch, tmp_path, log=log, move_callers=True, log_writes="turn")
+    probe = {"failed": 2, "why": "timed out", "count": 9, "p99_s": 0.01}
+    found |= {"probes": {"live": probe}, "unrecorded": 0, "verified": False}
+    found["counter"] = {"sessions_by_process": [0], "holds_by_process": [0]}
+    run = trial.run_found(found[trial.PART], found, [refusal(100.0, 0.01)], "turn", 1.0, [log])
+    assert run["broken"] == ["the chain does not verify"]
+    assert run["failures"] == ["the probe live failed 2 time(s): timed out"]
+    assert any("was not measured" in each for each in run["harness"])
+
+
+def test_two_runs_one_after_the_other_read_in_the_order_they_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for repeat in (1, 2):
+        pair: trial.Pair = {}
+        for arm in trial.order(repeat):
+            log = {"by_turns": arm == "turn", "writes": 3, "lines": 6}
+            found, asked, _ = _overload(
+                monkeypatch, tmp_path, log=log, move_callers=True, log_writes=arm
+            )
+            assert found[trial.PART]["started"] == asked["moved_at"] - job.MOVE_S
+            pair[arm] = {**found[trial.PART], "harness": []}  # the stand-ins' own
+        assert not trial.reading(repeat, pair)["spoiled"]
+        assert "not in their order" in trial.reading(repeat + 1, pair)["why"]
 
 
 @pytest.mark.skipif(not POSTGRES, reason="set MENDARI_TEST_DATABASE_URL for Postgres")

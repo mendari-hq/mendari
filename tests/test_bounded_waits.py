@@ -154,6 +154,12 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "an agent's service reached on the public internet: read only by `_post_once`'s "
         "stream, as the providers' pooled client",
     ),
+    ("server/security_log.py", "_Stdout.flush", "acquire", "self.acquire()"): (
+        1,
+        "the log handler's own lock, which `logging` takes the same way for every line: held only "
+        "while the lines of one line or one turn are written, so as long as a write to stdout "
+        "takes, as it was when each line was written at once",
+    ),
     ("standards/bulk.py", "_wait", "sleep", "sleep(pause)"): (
         1,
         "a Bulk Data export's poll, its pause the server's `Retry-After` or the backoff, "
