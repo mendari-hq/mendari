@@ -1817,7 +1817,7 @@ class JobStore:
             _job_steps.settling(step),
             self.store._db.unchained([_locked(org, job_id)]) as db,
         ):
-            if _found(db) != row:
+            if _job_steps.without_swept(_found(db)) != _job_steps.without_swept(row):
                 raise StoreError("the completed job changed", 409)
             step.write(db, step.settle(answer, terminal=proof))
         return answer

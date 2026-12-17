@@ -410,9 +410,12 @@ Two findings came out of this. Neither is asserted as right by a test.
   step read them afterwards: a repeated request compares the row with the one it saw. Where the
   lines are gone it now holds the job to having every case kept, beside the checks it already made
   of the failure itself. [Tests](../../tests/test_job_failure_lines.py) on both databases cover a
-  lost answer, a `COMMIT` cut before and after it lands, a taken-over lease and two processes
-  failing one job at once. The sweep of abandoned uploads, which retention runs, empties the lines
-  that an earlier release left on failed jobs. It needs no migration.
+  lost answer, a taken-over lease and two processes failing one job at once. On Postgres, direct
+  and pooled, they cut the connection while the `COMMIT` runs, where nothing is kept, and after
+  it lands. The sweep of abandoned uploads, which retention runs, empties the lines that an
+  earlier release left on failed jobs. It needs no migration. An advance under way then, or sent
+  again after a crash, still answers the job's end: the lines of a failed job are left out of
+  what a retry key is held to, and every other change is still refused.
 - **A job nobody advances again keeps its lines, and nothing ends it.** Only an advance ends a job:
   it finishes it, or fails it when its version is withdrawn or its agent or dataset has changed or
   gone. A claim's expiry frees the slice alone, a retry key's expiry leaves the job as it is, and

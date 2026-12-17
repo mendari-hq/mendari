@@ -277,8 +277,16 @@ def immutable(row: Mapping[str, Any]) -> str:
     )
 
 
+def without_swept(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The row as no sweep can change it. A failed job's ledger lines are no part of its end:
+    the upload sweep empties those an earlier release left (`AgentStore.purge_uploads`), and
+    may do so during an advance. Any other job's lines are its work, and stay."""
+    return {**row, "lines": "[]"} if row["state"] == "failed" else dict(row)
+
+
 def position(row: Mapping[str, Any]) -> str:
     """The precise work a retry may resume, including the identity of a paid pause."""
+    row = without_swept(row)
     return _sha(
         [
             immutable(row),

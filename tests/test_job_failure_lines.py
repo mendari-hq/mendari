@@ -26,6 +26,7 @@ from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
+from mendari.server.security_log import InternalError
 from tests.conftest import INPUT_HASH_KEY, PHI_KEY, member, postgres_target
 from tests.test_idempotency import pooled_database
 from tests.test_job_advance_recovery import interrupt_at, prepare
@@ -36,6 +37,7 @@ from tests.test_record_write import cut
 from tests.test_store_jobs import _author
 from tests.test_store_uploads import ORG_A, Store, store_world
 from tests.test_store_uploads import world as world
+from tests.test_usage_counted_once import slow_commit
 
 ROOT = Path(__file__).resolve().parents[1]
 WHY = "synthetic job error"
@@ -160,6 +162,38 @@ def test_postgres_a_commit_with_no_answer_ends_the_job_once(
         assert stored(site, ident) == row
 
 
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("key", ["the-failure", None])
+def test_postgres_a_commit_cut_while_it_runs_keeps_the_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pooled: bool, key: str | None
+) -> None:
+    """The server's connection is cut while the database still commits the failure. The look-up
+    ends that backend and finds nothing kept: the job goes on with each of its lines."""
+    target = pooled_database if pooled else postgres_target
+    with target() as url, contextmanager(store_world)(url, tmp_path, monkeypatch) as site:
+        ident = _partly(site, monkeypatch)
+        before = stored(site, ident)
+        cuts = 0
+        with slow_commit(url, "store_jobs") as pids, monkeypatch.context() as patch:
+            prepare("fail", patch)
+            lose = cut(completed=False, url=url, pids=pids)
+
+            def after_submit(name: str, context: Mapping[str, Any]) -> None:
+                nonlocal cuts
+                sql = context["session"].last_sql
+                if not cuts and "store_jobs" in sql and "error" in sql:
+                    cuts += 1
+                    lose(name, context)
+
+            with failpoints.install({"db.commit.sent": after_submit}):
+                first = advance(site, ident, key)
+        assert cuts == 1 and first.status_code == 503, first.text
+        assert stored(site, ident) == before  # whole again, its claim given back
+        for done in (2, 3):
+            assert advance(site, ident, f"on-{done}").json()["done"] == done
+        assert reports(site) == 1 and site.db.verify(notes=True)["ok"]
+
+
 def test_a_report_step_sent_again_answers_the_failure_another_call_wrote(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -262,6 +296,97 @@ def test_the_upload_sweep_empties_the_lines_an_earlier_release_left(
         assert stored(world, ident) == {**before[ident], "lines": "[]"}
     assert stored(world, going) == before[going]
     assert AgentStore(world.db).purge_uploads() == 0
+
+
+def _failed_by_an_earlier_release(world: Store, monkeypatch: pytest.MonkeyPatch, step: str) -> str:
+    """A failed job with its lines still on it, `KEY` unused or left at the report's step."""
+    waiting = step == "report"
+    ident = (_waiting_for_its_report if waiting else _partly)(world, monkeypatch)
+    lines = stored(world, ident)["lines"]
+    with monkeypatch.context() as patch:
+        prepare("fail", patch)
+        assert advance(world, ident, None).json()["state"] == "failed"
+    _set(world, ident, lines=lines)
+    return ident
+
+
+def _set(world: Store, ident: str, **values: str) -> None:
+    with world.db._db.session(exclusive=False) as db:
+        for name, value in values.items():
+            db.all(f"UPDATE store_jobs SET {name}=? WHERE id=?", (value, ident))
+
+
+@pytest.mark.parametrize("step", ["slice", "report"])
+@pytest.mark.parametrize("window", ["before the call reads it", "before it settles the key"])
+@pytest.mark.parametrize("change", [None, "error"])
+def test_the_sweep_during_an_advance_does_not_refuse_the_job_s_end(
+    world: Store, monkeypatch: pytest.MonkeyPatch, step: str, window: str, change: str | None
+) -> None:
+    """The sweep is the one write a failed job's row still takes, and it changes nothing an
+    answer says. Any other change met in the same places is refused as before."""
+    ident = _failed_by_an_earlier_release(world, monkeypatch, step)
+    swept: list[str] = []
+
+    def sweep() -> None:
+        if not swept:
+            swept.append(window)
+            AgentStore(world.db).purge_uploads()
+            assert stored(world, ident)["lines"] == "[]"
+            if change is not None:
+                _set(world, ident, **{change: "another reason"})
+
+    run, verify = JobStore.advance, JobStore._verified_job
+
+    def advanced(self: JobStore, *args: Any, **kw: Any) -> Any:
+        sweep()
+        return run(self, *args, **kw)
+
+    def verified(self: JobStore, *args: Any, **kw: Any) -> Any:
+        found = verify(self, *args, **kw)
+        sweep()
+        return found
+
+    with monkeypatch.context() as patch:
+        if window.startswith("before the call"):
+            patch.setattr(JobStore, "advance", advanced)
+        else:
+            patch.setattr(JobStore, "_verified_job", verified)
+        first = advance(world, ident)
+    assert swept == [window]
+    # A report's step is bound to the job as it ran: it learns the end, and its reason, here.
+    learns = step == "report" and window.startswith("before the call")
+    if change is not None and not learns:
+        assert first.status_code == 409, first.text
+        return
+    assert first.status_code == 200, first.text
+    assert first.json()["state"] == "failed"
+    same(first, advance(world, ident))
+
+
+def test_a_key_left_by_a_crash_on_a_failed_job_survives_the_sweep(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process died after it reserved the key and before it settled it. The sweep runs, and
+    the key sent again once its lease ran out answers the job's end."""
+    ident = _failed_by_an_earlier_release(world, monkeypatch, "slice")
+
+    def crashed(*args: Any, **kw: Any) -> None:
+        raise RuntimeError("synthetic interruption before settlement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "advance", crashed)
+        with pytest.raises(InternalError, match="RuntimeError"):
+            advance(world, ident)
+    (left,) = [row for row in keys(world) if row["state"] == "reserved"]
+    with world.db._db.session(exclusive=False) as db:
+        db.all("UPDATE idempotency_keys SET lease_until=0 WHERE state='reserved'")
+    AgentStore(world.db).purge_uploads()
+    first = advance(world, ident)
+    assert first.status_code == 200 and first.json()["state"] == "failed", first.text
+    assert [row["state"] for row in keys(world) if row["key_hash"] == left["key_hash"]] == [
+        "committed"
+    ]
+    same(first, advance(world, ident))
 
 
 # One process: the job's agent is gone, as each finds by itself, and both write its end.
