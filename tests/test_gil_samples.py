@@ -270,6 +270,83 @@ def test_a_window_sampled_is_read_from_its_file(tmp_path: Path) -> None:
     assert found["harness"] == []
 
 
+def _writing(tmp_path: Path, printed: str) -> str:
+    """A py-spy that writes, as its output, what `printf` makes of `printed`."""
+    tool = tmp_path / "py-spy"
+    tool.write_text(
+        '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done\n'
+        f"printf '{printed}' > \"$out\"\n"
+    )
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def test_a_torn_stack_is_counted_and_its_window_kept(tmp_path: Path) -> None:
+    """Run 3 and 4 of the first dispatch (50186513172): `--nonblocking` read one stack of each
+    while its thread changed it, and wrote bytes that are no UTF-8. The window was lost with
+    nothing said. A torn stack is still its thread's sample: counted, and how many were torn
+    recorded."""
+    torn = (
+        r"thread (3599): AnyIO worker thread;\372\251\247\260 (\360\231\266\200);"
+        r"pipeline (psycopg/connection.py:447) 1\n"
+    )
+    whole = r"thread (4102): AnyIO worker thread;decide (mendari/server/routes.py:400) 25\n"
+    sampler = gil.Sampler(
+        _writing(tmp_path, whole + torn),
+        [1],
+        time.perf_counter(),
+        tmp_path,
+        windows={"start": (0.0, 1)},
+    )
+    sampler.start()
+    found = sampler.join()
+    (record,) = found["samples"]
+    assert (record["samples"], record["torn"]) == (26, 1)
+    assert {each["thread"] for each in record["by_thread"]} == {
+        "3599: AnyIO worker thread",
+        "4102: AnyIO worker thread",
+    }
+    assert found["harness"] == []
+
+
+def test_output_it_cannot_read_is_said_and_the_next_window_still_sampled(tmp_path: Path) -> None:
+    sampler = gil.Sampler(
+        _writing(tmp_path, r"not a stack\n"),
+        [1],
+        time.perf_counter(),
+        tmp_path,
+        windows={"start": (0.0, 1), "steady": (0.0, 1)},
+    )
+    sampler.start()
+    found = sampler.join()
+    assert [each["window"] for each in found["samples"]] == ["start", "steady"]
+    assert all("a line py-spy's raw format" in each["unread"] for each in found["samples"])
+    assert found["harness"] == [
+        "py-spy's output of server 0 in the window start could not be read",
+        "py-spy's output of server 0 in the window steady could not be read",
+    ]
+
+
+def test_a_sampler_that_stops_says_why_and_each_window_it_left(tmp_path: Path) -> None:
+    sampler = gil.Sampler(
+        str(tmp_path / "no-py-spy"),
+        [1, 2],
+        time.perf_counter(),
+        tmp_path,
+        windows={"start": (0.0, 1), "steady": (0.0, 1)},
+    )
+    sampler.start()
+    found = sampler.join()
+    assert found["samples"] == []
+    (stopped, *left) = found["harness"]
+    assert stopped.startswith("the sampler stopped: FileNotFoundError")
+    assert left == [
+        f"server {server} recorded nothing in the window {window}"
+        for window in ("start", "steady")
+        for server in (0, 1)
+    ]
+
+
 # -- the workflow ------------------------------------------------------------------------------
 
 

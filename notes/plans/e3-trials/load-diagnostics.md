@@ -681,6 +681,17 @@ and time with stand-ins. Before the counted runs, each runs once for real, and o
   costs only its minutes; py-spy needs Linux's ptrace, which the job sets, and root on a Mac):
   every window has samples and no `harness`, before its runs are read for anything.
 
+**The first GIL dispatch** (run 50186513172, at `1bdee3fe`, 2026-12-17): ten runs, every job green,
+no `harness` in any report, and yet runs 3 and 4 had no `steady` window. In each, `--nonblocking`
+had torn one stack of about 2,000 lines into bytes that are no UTF-8; the strict read raised inside
+the sampler's thread, the thread ended, and `join` said nothing, since it listed only what was
+recorded. The criterion above caught it only by reading the windows. Now a torn line is counted
+as its thread's sample (`torn` says how many), output that cannot be read is said under `harness`
+as `unread`, and a sampler that stops says why and each window it left
+(`tests/test_gil_samples.py`). Read again from their kept raw files, all twenty windows have samples
+(run 3's `steady` 3,004 with one torn line, run 4's 2,760 with one). The criterion is met again only
+by a dispatch at the fixed commit; until then these ten runs are read for nothing.
+
 ### Who holds the lock
 
 The forty runs fit a loop made late by many waits for the interpreter's lock with a new
