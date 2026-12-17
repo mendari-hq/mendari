@@ -68,8 +68,8 @@ def test_a_chain_migrates_behind_its_bridge(
     downgrade(db_target, "engine", to=found)
     before = chain(db_target)
     assert main(["migrate", "--db", db_target]) == 0
-    assert f"migrated from /{found} to /5" in capsys.readouterr().out
-    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark == "mendari-engine/5"
+    assert f"migrated from /{found} to /{ENGINE_SCHEMA.version}" in capsys.readouterr().out
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
     assert catalog(db_target) == made
     assert chain(db_target) == before
     seq, _, _, _, time, _, head = before[-1]

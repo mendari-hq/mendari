@@ -623,11 +623,14 @@ def test_the_commands_own_connections_are_never_counted_as_others(
         assert "engine other connections: 0 (" in text
         assert "registry other connections: 0 (" in text
         with AuditStore(made):  # a server's store, still open: its connections are others
-            opened = named_mendari(made)
-            assert opened >= 1
+            # Its pools open and add connections in the background, so the figure is held
+            # between counts taken just before and just after the report, never above them.
+            before = named_mendari(made)
+            assert before >= 1
             code, found = report(read, capsys)
-        assert found["engine"]["backends"]["others"] == opened
-        assert found["registry"]["backends"]["others"] == opened
+            after = named_mendari(made)
+        for store in (found["engine"], found["registry"]):
+            assert before <= store["backends"]["others"] <= after
 
 
 # -- an older release's store ---------------------------------------------------------------------

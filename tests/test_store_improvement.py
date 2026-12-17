@@ -412,9 +412,9 @@ def test_a_draft_s_tests_are_one_request_with_one_patience_for_its_model_account
     tested = world.client.post(f"/api/store/versions/{digest}/tests", headers=reader)
     assert tested.status_code == 200, tested.text
     assert len(opened) == 2  # its behaviour tests, and its one dataset of accepted proposals
-    (shared,) = {id(patience) for patience in opened}
-    assert opened[0] is not None and id(opened[0]) == shared
-    assert opened[0].total_s == REQUEST_PATIENCE_S
+    shared = opened[0]  # held: an id alone may be another object's once this one is freed
+    assert shared is not None and all(patience is shared for patience in opened)
+    assert shared.total_s == REQUEST_PATIENCE_S
     # The proposed tests asked for alone are a request of their own, with a patience of its own.
     opened.clear()
     alone = world.client.get(
@@ -424,7 +424,7 @@ def test_a_draft_s_tests_are_one_request_with_one_patience_for_its_model_account
     )
     assert alone.status_code == 200, alone.text
     (own,) = opened
-    assert own is not None and own.total_s == REQUEST_PATIENCE_S and id(own) != shared
+    assert own is not None and own.total_s == REQUEST_PATIENCE_S and own is not shared
 
 
 def test_no_chained_event_or_log_holds_an_input(

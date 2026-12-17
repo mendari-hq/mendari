@@ -362,9 +362,10 @@ def test_the_live_probe_reports_the_installed_version_and_only_a_request_key_com
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from mendari import AuditStore, __version__
+    from mendari.core.audit import ENGINE_SCHEMA
     from mendari.core.db import schema_snapshot
 
-    target = str(tmp_path / "engine.db")
+    target, mark = str(tmp_path / "engine.db"), str(ENGINE_SCHEMA.version)
     AuditStore(target).close()
     helper = runpy.run_path(str(SITE / "upgrade.py"))
     probe = helper["probe"]
@@ -382,7 +383,7 @@ def test_the_live_probe_reports_the_installed_version_and_only_a_request_key_com
         result = capsys.readouterr().out.strip()
         assert key not in result
         fields = result.split()
-        assert fields[:5] == ["site/3", "123-42", "5", "0", "5"]
+        assert fields[:5] == ["site/3", "123-42", mark, "0", mark]
         assert fields[-2] == __version__ and re.fullmatch("[a-f0-9]{64}", fields[-1])
         seen.append(fields[-1])
     assert seen[0] != seen[1]

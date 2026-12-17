@@ -185,7 +185,7 @@ def test_a_schema_and_its_mark_are_made_in_one_transaction(db_target: str) -> No
         )
     assert snapshot(db_target) == {}
     opened("engine", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/5"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", ENGINE_SCHEMA.mark))]
 
 
 def test_a_read_only_open_never_waits_for_a_writer(db_target: str) -> None:
@@ -303,7 +303,7 @@ def test_the_engine_and_the_registry_share_one_database(db_target: str) -> None:
     for _ in range(2):  # each start finds the other's schema and its own
         opened("engine", db_target)
         opened("registry", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/5"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", ENGINE_SCHEMA.mark))]
     assert marks(db_target, REGISTRY_SCHEMA) == [repr(("schema", "mendari-registry/4"))]
     with RegistryStore(db_target) as registry:
         registry.create_namespace("acme", "community", "Acme")

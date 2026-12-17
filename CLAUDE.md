@@ -138,8 +138,9 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
 - **An older writer is refused by the database** (ADR-0028). Every chained insert names the
   mark its engine writes (`writer`, never hashed) and a trigger on the chain's table refuses
   another or none: a newer release's migration fences a running older one (`WriterFenced`: 503,
-  readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`,
-  `MENDARI_MIGRATE=on`); an open that was not told to runs no DDL and writes nothing
+  readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`),
+  never a server's start (`MENDARI_MIGRATE=on` has no effect on an existing store,
+  `tests/test_later_mark.py`); an open that was not told to runs no DDL and writes nothing
   (`NotMigrated`). Every change of a table, an event kind or a payload key raises the mark,
   with a migration (`_migrate`, told the version it found): the pin (`tests/pins/`,
   `tests/test_writer_pin.py`, the keys checked at the end of a run) fails one that does not,

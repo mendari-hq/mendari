@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from mendari.core.audit import ENGINE_SCHEMA
 from tests.support import e6_replay_trial as trial
 
 
@@ -63,7 +64,12 @@ def test_cold_reader_separates_synthetic_agreement_from_writer_coverage(
     report = trial.run(cases, sys.executable, seed)
     assert report["scope"] == "synthetic" and report["release_evidence"] is False
     assert report["target"]["seed"] == seed
-    assert report["bridge"] == {"writer": 5, "rows": 4, "legacy": 4, "replayed": 0}
+    assert report["bridge"] == {
+        "writer": ENGINE_SCHEMA.version,
+        "rows": 4,
+        "legacy": 4,
+        "replayed": 0,
+    }
     assert report["detached"] == {"rows": 4, "same": 4, "policy_changes": 0, "runtime_changes": 0}
     assert report["controls"]["reordered"] == ["reasons"]
     assert report["controls"]["bad_mass"] == "invalid"

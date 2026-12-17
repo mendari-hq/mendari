@@ -154,7 +154,7 @@ class _Base(RateBuckets):
         organization, whoever opens the database (`_bound`).
 
         `migrate` brings a store an older release made up to this one's schema (ADR-0028: only
-        a named step does, `mendari migrate`, the site's, or a server told to). Without it such
+        a named step does, `mendari migrate` or the site's, never a server). Without it such
         a store is opened to read only: nothing is written to it, not even a mark, and every
         write raises `NotMigrated` (`writes_refused`).
         """
