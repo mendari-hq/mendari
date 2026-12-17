@@ -603,11 +603,22 @@ many pairs each arm failed in, and each pair's row what it failed.
 requirement 5 holds. The command also says how many runs of each arm the job would have failed, and
 only none, over enough runs, would be that.
 
-**No run of it has been made on CI.** Two pairs on a busy Mac, one of each order, show that the
-harness and the command work, and nothing else. In the first, `turn` had more late refusals (176
-against 30) and failed two probes: by this rule a vote for `more` and a pair where `turn` did worse.
-In the second it had none against 37. That machine's load changes from minute to minute, so
-neither is evidence.
+**Undecided, and final** (2026-12-17). Six dispatches at `2856df5b`, under
+`mendari-late-refusal-pairs/2`: 49985774077, whose ten pairs were lost (every pair job but one
+failed pulling Postgres, Docker Hub's pull limit), then 50106588517, 50107590205, 50108568644,
+50109552475 and 50126388275. Sixty pairs were made and fifteen were telling, so it stopped there.
+
+- Late refusals, in the fifteen telling pairs: `turn` had **fewer in 11**, more in 1, alike in 3.
+  Shown needs 12 of 15, so it is one short.
+- Accepted decisions: `turn` accepted over 98% of `line`'s in 36 of the 60 pairs (39 are needed),
+  and in 11 of the 15 telling ones. The median pair: 0.9975.
+- What else the job holds: each arm failed in 2 pairs, none of them broken; `turn` was worse in none.
+- The ordinary job would have failed 14 runs of `line` and 8 of `turn` for late refusals.
+
+So the rule says neither `helps` nor `hurts`. Writing the log once a turn leans towards fewer late
+refusals, and it is not shown; it does not land on `main` on this evidence, and requirement 5 stays
+open. The reports, GitHub's listing and the command's summary are kept with the qualification's
+records (`late-refusal/pairs/`).
 
 To run it, by hand, from a branch that has been pushed (about 5 minutes; the ordinary job runs
 beside it, unchanged):
