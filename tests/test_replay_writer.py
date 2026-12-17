@@ -22,11 +22,14 @@ from mendari.core import clock, replay, replay_arithmetic, replay_capture, repla
 from mendari.core.audit import _schema
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
+from mendari.errors import StoreBusy
 from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, message
+from tests.support.confidence_agents import REFILL as TRIAGE_REFILL
 from tests.support.otel_capture import Capture
 from tests.support.replay_demo import projection
 from tests.test_held_texts import MODES, writing
+from tests.test_provider_accounting import reply
 from tests.test_stops_moved import LETTER, REFILL, RUDE
 
 BOUNDS = canonical({"format": replay_wire.FORMAT, "branch": "unavailable", "code": "bounds"})
@@ -270,8 +273,6 @@ def test_a_record_retried_after_a_lost_commit_is_counted_once(
 ) -> None:
     """A write busy after its own COMMIT committed: whether the decision answers with that
     commit or a later try meets it, its member is counted once, and every try sent the same."""
-    from mendari.errors import StoreBusy
-
     with AuditStore(db_target) as store:
         engine = Decision(load_agent(writing(tmp_path)), store=store)
         record, write = store.record, store._write
@@ -291,6 +292,53 @@ def test_a_record_retried_after_a_lost_commit_is_counted_once(
         monkeypatch.setattr(store, "_write", lost)
         made = engine.decide(message(REFILL))
         assert sent and set(sent) == {member_of(store, made.id)}
+    assert tally() == {"decisions": 1, "omitted": {}}
+
+
+@pytest.mark.parametrize("where", ["commit", "session"])
+def test_a_paid_decision_busy_after_its_own_commit_is_counted_once(
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tally: Callable[[], dict[str, Any]],
+    where: str,
+) -> None:
+    """A decision whose model calls were paid for (so its try carries its usage, `attempt`),
+    refused as busy after its own COMMIT committed, on its last try: it answers with that commit
+    and is never tried again (`Decision._record`), and its member is counted once, as sent.
+    `commit`: the refusal comes from the COMMIT's reply, which the write absorbs. `session`: it
+    leaves the store's session after the write confirmed its commit (`attempt.confirmed`)."""
+    from mendari.core import failpoints
+    from tests.test_provider_settlement import at_record_commit
+    from tests.test_usage_ledger import gateway
+
+    gateway(monkeypatch, reply)
+    monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
+    with AuditStore(db_target) as store:
+        subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+        record, write = store.record, store._write
+        sent: list[bytes] = []
+
+        def sending(*args: Any, **kwargs: Any) -> str:
+            sent.append(kwargs["replay"].data)
+            return record(*args, **kwargs)
+
+        def confirmed_then_busy(*args: Any, **kwargs: Any) -> Any:
+            write(*args, **kwargs)
+            assert kwargs["attempt"].confirmed is not None
+            raise StoreBusy("statement")
+
+        monkeypatch.setattr(store, "record", sending)
+        points = {}
+        if where == "commit":
+            points = at_record_commit("db.commit.after", StoreBusy("statement"))
+        else:
+            monkeypatch.setattr(store, "_write", confirmed_then_busy)
+        with failpoints.install(points):
+            made = subject(TRIAGE_REFILL)
+        assert made.usage and made.event_hash
+        assert sent == [member_of(store, made.id)]
+        assert len(store.query()) == 1 and store.verify()["ok"]
     assert tally() == {"decisions": 1, "omitted": {}}
 
 

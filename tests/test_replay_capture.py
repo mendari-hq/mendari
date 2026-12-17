@@ -232,6 +232,9 @@ def test_one_or_two_approval_replacements_then_the_rebuild_limit(
 def test_commit_response_lost_then_hold_keeps_the_original_member(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The members only: the reply is lost after `store.record` returned (and counted), a path
+    the real writer cannot take, so this harness counts the decision twice and is no measure of
+    the tally (`tests/test_replay_writer.py` holds that)."""
     with AuditStore(db_target) as store:
         engine = served(store, load_agent(writing(tmp_path)))
         record = store.record
