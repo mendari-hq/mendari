@@ -477,7 +477,12 @@ for the stall watch `('server', [], N)` or `('client', [], N)` at
 `tests/test_load_stalls.py:344`; for the read back a `Counter` that holds
 `'answered'` and one or both of `'StoreBusy(connection)'` and
 `'StoreBusy(statement)'`, in any order and nothing else (no `'none'`, no other
-error), at `tests/test_read_back_after_the_drain.py:89`. When that is a run's only
+error), at `tests/test_read_back_after_the_drain.py:89`. That signature cannot tell
+a stall of more than two seconds from the regression the test was written to catch
+(most reads refused as `StoreBusy(connection)` within a millisecond): 0.5.2's test
+records no timing, and a cap on the refusals would be arbitrary, since one stall can
+span several waves of reads. It is accepted because the code under proof is the
+fixed 0.5.2, and a test that fails every time still fails all three attempts. When that is a run's only
 failure, in that way, the job runs the test again alone and
 serially, in the same checkout and settings, at most three times and stopping at
 the first pass. Each attempt's report is kept beside the run's, as
@@ -485,7 +490,8 @@ the first pass. Each attempt's report is kept beside the run's, as
 ordinary and expanded cells alike, so the pairs and the recorded digests compare as
 before. In an expanded cell an attempt's layout report must name the same template
 and the test's cohort, with no problem; its opens and catalogs are not reconciled as
-the whole run's are. The summaries, `proof.json` and `verified.json` name the test, why it ran
+the whole run's are, because the hook already reports an open off the template as a
+problem or as another cohort, which that check refuses. The summaries, `proof.json` and `verified.json` name the test, why it ran
 again and how each attempt ended. Any other failure, the same test failing another
 way, three failed attempts or a missing attempt report fails the cell. The rules are
 for 0.5.2 alone: with another release pinned in `tests/support/older.py` the proof

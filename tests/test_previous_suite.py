@@ -1374,6 +1374,10 @@ def test_the_drain_rule_names_the_refused_read_backs_of_the_pinned_release() -> 
         ("Counter({'StoreBusy(connection)': 100, 'StoreBusy(statement)': 60})", False),
         ("Counter({'answered': 159})", False),
         ("Counter()", False),
+        # A Counter orders its keys by count, so another key can come first.
+        ("Counter({'none': 100, 'answered': 50, 'StoreBusy(connection)': 10})", False),
+        ("Counter({'StoreBusy(lock)': 100, 'answered': 50, 'StoreBusy(connection)': 10})", False),
+        ("Counter({'ProviderError': 100, 'StoreBusy(statement)': 50, 'answered': 10})", False),
     ],
 )
 def test_the_drain_signature_is_answers_and_store_busy_refusals_alone(
