@@ -8,6 +8,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Checking an engine's log from outside.** `scripts/check_engine_log.py follow`
+  gives each head an engine serves to both verifiers, keeps it, and refuses a log
+  that was rewritten, cut short or forked, or an export left behind. `coverage`
+  measures the longest time nothing outside the operator's hands covered the log
+  and prints its clock assumptions. Both were tested on a local engine with
+  synthetic data. No deployment has been checked this way yet. Tests on a served
+  engine also hold what each kind of caller can learn from the log's routes.
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

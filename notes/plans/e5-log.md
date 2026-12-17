@@ -846,3 +846,60 @@ percent. All measured; what is computed or scaled says so.
   re-check's 7.7 s, 0.57 GB, 25 s and 1.07 GB again.
 - **One receipt checked** (pending receipt and answer with it, load 2.8): 0.198 ms in Python,
   0.408 ms in Node, 0.2 ms in Chromium 153 (its clock in steps of 0.1 ms), p50 of 200.
+
+### The engine's log checked from outside, locally, 2026-12-16
+
+Development observations, on a shared machine under load, with synthetic data. No hosted engine or
+archive was asked anything.
+
+**What was run.** `scripts/check_engine_log.py` against a real `mendari serve` process on SQLite and on
+Postgres 16, sign-in on, organizations `north` and `south` both deciding
+(`tests/support/served_engine.py`, `tests/test_engine_log_check.py`). The follower holds north's viewer
+key and the trust entry, and never reads the database. `mendari.log_format` and `verifiers/log` get the
+same bytes and keep a state each. What both said:
+
+| The operator's act | Both verifiers |
+|---|---|
+| Two heads, a rotation, a third head, an export after each | valid, with the receipts of a decision before and after it |
+| Every event after a head deleted, the log's tables put back | `consistency`; the script adds that the head is smaller than before |
+| The same, then other decisions past the old size | `fork`, and `fork` from then on |
+| The first decision's event changed, the chain and the log made again | `fork` |
+| An export an hour and a minute behind a newer head | `stale_export` (valid within the hour) |
+| No head signed for over two hours | valid, and late (exit 22) |
+| Another decision's valid receipt served for the one asked | `event_hash` |
+
+The engine itself refuses to sign over a rewrite that leaves the first key written down
+(`log.untrusted`), so the rewriting operator in the test deletes that too. From a kept size that is a
+power of two no proof shows a fork (section 6.4), and the head is refused as `consistency`: the test goes
+past such sizes.
+
+**What a caller learns** (`tests/test_log_isolation.py`, every route of the log by every caller):
+
+- Nobody signed in, or a wrong key: `401`, the same for every address, existing or not.
+- A viewer, a service key, a reviewer: the heads, keys, proofs, hash tiles and receipts of their own
+  organization's decisions. Not the stream, the bundles or the archive (`403`).
+- An administrator: those too, its own organization's alone, whatever `?org=` says.
+- A decide-scoped key: the receipts of the decisions it asked for (each carries the head it is proved
+  in). A FHIR-scoped key: nothing.
+- Another organization's decision or event is answered exactly as one that does not exist: status, body
+  and headers. Time to answer was not measured.
+
+No leak was found that a small change closes. Recorded, and open:
+
+1. **The others' count, together.** Sizes and indexes count every organization's events (section 12).
+   A tree for each organization would hide it and is another format.
+2. **`prev_hash`.** An entry carries the hash of the event before it, whoever's. No route answers for
+   another organization's hash. Whether some kind of event has fields guessable enough to confirm a guess
+   by its hash was not examined.
+3. **The health page's lag.** In `claims` mode `GET /api/health` shows any reader how many of the
+   deployment's events no head covers yet. The heads say as much a moment later.
+4. **No credential for the log alone.** A follower's key is a viewer's, and reads its organization's
+   whole audit trail. Proposed, not built: a permission `log`, held by each role that has `read`, that the
+   routes `head`, `keys`, `proof/consistency` and `tile/<L>/...` ask for, and a scope that grants it
+   and nothing else (no receipt, no health details). It needs no table, event kind or payload key. Before
+   building it: what a running 0.5.2 does with a key that holds a scope it does not know, and the owner's
+   yes to a new kind of credential.
+
+**Still open for requirement 6:** the same follower on the hosted engine, with a key the owner makes; a
+whole live export with the bucket's own listing, for the longest gap; retention and access tried on the
+live bucket (`e5-hosted-archive.md`). None of it is claimed here.

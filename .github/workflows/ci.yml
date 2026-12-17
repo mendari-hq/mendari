@@ -994,6 +994,33 @@ jobs:
         working-directory: verifiers/log
       - run: npm run test:browser
         working-directory: verifiers/log
+      # A served engine's log, followed from outside by this verifier and the Python one together
+      # (scripts/check_engine_log.py), on SQLite and Postgres. `npm test` built the command line;
+      # in the jobs that did not, these tests skip.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Start disposable Postgres 16
+        run: |
+          docker run -d --rm --name mendari-pg -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          exit 1
+      - run: uv sync --locked
+      - name: Both verifiers follow a served engine's log, and refuse a changed one
+        env:
+          MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+        run: uv run pytest -n 2 tests/test_engine_log_check.py tests/test_log_coverage.py
 
   hub-e2e:
     # The v0.5 exit: on a clean machine, `pip install mendari && mendari pull

@@ -335,3 +335,9 @@ Open acceptance work includes an authorized disposable-prefix drill, independent
 inspection of locked versions and custodian policies, CloudFront delivery,
 organization-scoped access, the first deployed checkpoint and the longest
 measured gap to external coverage. No live resources were created in these trials.
+
+The tool for the last of these exists since 2026-12-16: `scripts/check_engine_log.py coverage --export
+<whole copy> --listing <aws s3api list-object-versions>` checks a copy of the archive with both verifiers
+and measures the longest time between two heads by the bucket's own clock
+(`docs/operations/log-export.md`). It was tested on synthetic exports and listings with known gaps
+(`tests/test_log_coverage.py`). It has read no bucket.
