@@ -93,6 +93,66 @@ def test_a_run_is_read_by_the_rule_written_before_it(found: Found, vote: str, wh
 
 
 @pytest.mark.parametrize(
+    ("start", "moved", "vote"),
+    [
+        # (late, the loop's lateness in ms) in each window, of 120 refusals and of 700 ms.
+        ((100, 680.0), (20, 60.0), None),  # a quicker moment at 30 s is no smaller effect
+        ((30, 200.0), (30, 690.0), None),  # nor a slower one an equal effect
+        ((40, 680.0), (0, 336.0), None),
+        ((0, 200.0), (40, 690.0), None),
+        # At four fifths of the other window's, or more, they are comparable.
+        ((100, 600.0), (20, 480.0), "both"),
+        ((100, 600.0), (20, 479.0), None),
+        ((40, 600.0), (0, 480.0), "start"),
+        ((40, 600.0), (0, 479.0), None),
+        ((40, 480.0), (40, 600.0), "connections"),
+        ((40, 479.0), (40, 600.0), None),
+        # A difference that works against what is said takes nothing from it.
+        ((40, 680.0), (40, 100.0), "connections"),
+        ((100, 100.0), (20, 680.0), "both"),
+        ((40, 100.0), (0, 680.0), "start"),
+    ],
+)
+def test_no_vote_rests_on_a_loop_later_in_the_window_it_speaks_against(
+    start: tuple[int, float], moved: tuple[int, float], vote: str | None
+) -> None:
+    found = a_run()
+    found["windows"].update(
+        {
+            name: window(late=late, loop=loop)
+            for name, (late, loop) in (("start", start), ("moved", moved))
+        }
+    )
+    read = trial.reading(found)
+    assert read["vote"] == vote, read
+    assert (read["withheld"] is None) is (vote is not None)
+    assert vote or "loop" in read["why"]
+
+
+@pytest.mark.parametrize(
+    ("start", "moved", "vote", "why"),
+    [
+        # Late at the start, put down to nothing: neither "not late there" nor a smaller effect.
+        ({"undetermined": 100}, {"server_loop": 13}, None, "something else"),
+        ({"undetermined": 100}, {"server_loop": 50}, "connections", "100 at the start"),
+        ({"undetermined": 1}, {"server_loop": 13}, "connections", "1 at the start"),
+        ({}, {"server_loop": 13}, "connections", "none at the start"),
+        # The same the other way: the rest at 30 s could make it as late as the start.
+        ({"server_loop": 60}, {"server_loop": 13}, "both", "under half"),
+        ({"server_loop": 60}, {"server_loop": 13, "client": 17}, None, "something else"),
+    ],
+)
+def test_what_the_loop_did_not_hold_up_never_makes_a_window_look_less_late(
+    start: dict[str, int], moved: dict[str, int], vote: str | None, why: str
+) -> None:
+    found = a_run()
+    for name, causes in (("start", start), ("moved", moved)):
+        found["windows"][name]["new"].update(causes=causes, late=sum(causes.values()))
+    read = trial.reading(found)
+    assert read["vote"] == vote and why in read["why"], read
+
+
+@pytest.mark.parametrize(
     ("cause", "counts"),
     [
         ("server_loop", True),
@@ -112,88 +172,226 @@ def test_only_what_the_servers_loop_held_up_counts_as_late(cause: str, counts: b
 # -- the rule for all of them ------------------------------------------------------------------
 
 
+def dispatched(*runs: Found, lost: int = 0) -> list[Found]:
+    """One dispatch's reports: `runs`, and runs that were not slow for the rest of the ten."""
+    quick = a_run(loop_median_ms=0.0)
+    return [*runs, *[quick] * (trial.RUNS_A_DISPATCH - lost - len(runs))]
+
+
+CONNECTIONS, START, BOTH = a_run(40, 40), a_run(40, 0), a_run(40, 15)
+QUICKER = with_window("moved", window(late=0, loop=100.0))  # would have said the start
+SLOWER = with_window("start", window(late=40, loop=100.0), moved=40)  # ... the connections
+
+
 @pytest.mark.parametrize(
-    ("runs", "expected", "verdict"),
+    ("runs", "verdict"),
     [
-        ([a_run(40, 40)] * 5, 10, "connections"),
-        ([a_run(40, 0)] * 5, 10, "start"),
-        ([a_run(40, 15)] * 5, 10, "both"),
-        ([a_run(40, 40)] * 4 + [a_run(40, 0)], 10, "connections"),  # four in five
-        ([a_run(40, 40)] * 3 + [a_run(40, 0)] * 2, 10, "undecided"),
-        ([a_run(40, 40)] * 3 + [a_run(40, 15)] * 2, 10, "both"),
-        # Fewer than five slow runs: not read yet, whatever they say, until the forty are made.
-        ([a_run(40, 40)] * 4, 10, "undecided"),
-        ([a_run(40, 40)] * 3, 40, "connections"),
-        ([a_run(40, 40)] * 2, 40, "undecided"),
+        ([CONNECTIONS] * 5, "connections"),
+        ([START] * 5, "start"),
+        ([BOTH] * 5, "both"),
+        ([CONNECTIONS] * 4 + [START], "connections"),  # four in five
+        ([CONNECTIONS] * 3 + [START] * 2, "undecided"),
+        ([CONNECTIONS] * 3 + [BOTH] * 2, "both"),
         # Slow runs that vote for nothing are not replaced by others.
-        ([a_run(40, 40)] * 2 + [a_run(40, 3)] * 3, 10, "undecided"),
+        ([CONNECTIONS] * 2 + [a_run(40, 3)] * 3, "undecided"),
         # A slow run the harness spoiled counts against every conclusion.
-        ([a_run(40, 40)] * 3 + [a_run(harness=["late"])] * 2, 10, "undecided"),
+        ([CONNECTIONS] * 3 + [a_run(harness=["late"])] * 2, "undecided"),
+        # A vote the loop's lateness withholds supports nothing, and opposes the others.
+        ([CONNECTIONS] * 3 + [QUICKER] * 2, "undecided"),
+        ([START] * 3 + [QUICKER] * 2, "start"),
+        ([START] * 3 + [SLOWER] * 2, "undecided"),
+        ([BOTH] * 3 + [SLOWER] * 2, "both"),
+        ([START] * 2 + [QUICKER] * 3, "undecided"),
     ],
 )
-def test_the_verdict_needs_enough_slow_runs_that_agree(
-    runs: list[Found], expected: int, verdict: str
-) -> None:
-    quick = [a_run(loop_median_ms=0.0)] * (expected - len(runs))
-    assert trial.verdict([*runs, *quick], expected)["verdict"] == verdict
+def test_the_verdict_needs_enough_slow_runs_that_agree(runs: list[Found], verdict: str) -> None:
+    said = trial.verdict([dispatched(*runs)])
+    assert said["verdict"] == verdict and said["more_runs_wanted"] is False
+
+
+def test_fewer_than_five_slow_runs_are_not_read_until_the_forty_are_made() -> None:
+    first = dispatched(*[CONNECTIONS] * 3)
+    for more in range(3):
+        said = trial.verdict([first, *[dispatched()] * more])
+        assert said["verdict"] == "undecided" and said["more_runs_wanted"] is True
+    said = trial.verdict([first, *[dispatched()] * 3])
+    assert said["verdict"] == "connections" and said["more_runs_wanted"] is False
+    two = trial.verdict([dispatched(*[CONNECTIONS] * 2), *[dispatched()] * 3])
+    assert two["verdict"] == "undecided" and two["more_runs_wanted"] is False
 
 
 def test_a_lost_run_counts_against_every_conclusion() -> None:
-    runs = [a_run(40, 40)] * 5
-    assert trial.verdict(runs, 6)["verdict"] == "connections"  # five in six
-    found = trial.verdict(runs, 7)  # five in seven
+    assert trial.verdict([dispatched(*[CONNECTIONS] * 5, lost=1)])["verdict"] == "connections"
+    found = trial.verdict([dispatched(*[CONNECTIONS] * 5, lost=2)])  # five in seven
     assert found["verdict"] == "undecided" and found["lost"] == 2
 
 
-def test_stopping_rests_on_how_many_runs_were_slow_never_on_what_they_showed() -> None:
-    for runs in ([a_run(40, 40)] * 4, [a_run(40, 0)] * 4, [a_run(0, 0)] * 4):
-        assert trial.verdict(runs, 4)["more_runs_wanted"] is True
-    for runs in ([a_run(40, 40)] * 5, [a_run(40, 0)] * 5, [a_run(0, 0)] * 5):
-        assert trial.verdict(runs, 5)["more_runs_wanted"] is False
-    assert trial.verdict([], 40)["more_runs_wanted"] is False
+@pytest.mark.parametrize("run", [CONNECTIONS, START, a_run(0, 0)])
+def test_stopping_rests_on_how_many_runs_were_slow_never_on_what_they_showed(run: Found) -> None:
+    assert trial.verdict([dispatched(*[run] * 4)])["more_runs_wanted"] is True
+    assert trial.verdict([dispatched(*[run] * 5)])["more_runs_wanted"] is False
 
 
-# -- the command that reads a dispatch's reports -----------------------------------------------
+def test_nothing_dispatched_after_the_trial_stopped_changes_its_verdict() -> None:
+    """Five slow runs that did not agree: one more vote, read with them, would make four in five."""
+    stopped = dispatched(*[CONNECTIONS] * 3, START, a_run(0, 0))
+    one_more = dispatched(CONNECTIONS)
+    said = trial.verdict([stopped])
+    assert said["verdict"] == "undecided" and said["dispatches_read"] == 1
+    assert trial.verdict([stopped, one_more]) == said
+    forty = [dispatched(CONNECTIONS)] * 2 + [dispatched()] * 2
+    assert trial.verdict([*forty, dispatched(*[CONNECTIONS] * 5)]) == trial.verdict(forty)
 
 
-def a_report(found: Found, commit: str = "abc1234", minutes: float = 1.0) -> str:
-    part = {"late_refusal_trial": found}
-    report = {"commit": commit, "baseline": "ci", "minutes": minutes, "parts": {"overload": part}}
-    return json.dumps(report)
+# -- the command that reads the trial's reports ------------------------------------------------
+
+SHA = "abc1234" + "0" * 33
+
+
+def keep(
+    folder: Path, found: Found, run_id: int = 1, repeat: int = 1, attempt: int = 1, **changed: Any
+) -> None:
+    """One report where `gh run download` puts it."""
+    of = {"run_id": run_id, "attempt": attempt, "repeat": repeat}
+    part = {"late_refusal_trial": {"dispatch": of, **found}}
+    report = {"commit": SHA[:7], "baseline": "ci", "parts": {"overload": part}, **changed}
+    path = folder / str(run_id) / f"late-refusal-{attempt}-{repeat}" / "late-refusal.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(report))
+
+
+def listing(tmp_path: Path, *run_ids: int, **changed: Any) -> str:
+    """What `gh run list` says of these dispatches of the trial, newest first as it does."""
+    entry = {
+        "displayTitle": trial.TITLE,
+        "event": "workflow_dispatch",
+        "headSha": SHA,
+        "status": "completed",
+    }
+    runs = [{**entry, "databaseId": each, "number": 100 + each, **changed} for each in run_ids]
+    other = {**entry, "databaseId": 99, "number": 199, "displayTitle": "load"}
+    path = tmp_path / "dispatches.json"
+    path.write_text(json.dumps([other, *reversed(runs)]))
+    return str(path)
+
+
+def said_of(tmp_path: Path, *asked: str) -> str:
+    out = tmp_path / "summary.md"
+    out.unlink(missing_ok=True)
+    assert trial.main([str(tmp_path / "reports"), *asked, "--summary", str(out)]) == 0
+    return out.read_text()
 
 
 def test_the_reports_of_a_dispatch_are_read_together(tmp_path: Path) -> None:
-    for index in range(5):
-        (tmp_path / f"late-refusal-{index}").mkdir()
-        (tmp_path / f"late-refusal-{index}" / "late-refusal.json").write_text(
-            a_report(a_run(40, 40), minutes=index)
-        )
-    out = tmp_path / "summary.md"
-    assert trial.main([str(tmp_path), "--expected", "5", "--summary", str(out)]) == 0
-    said = out.read_text()
-    assert "connections" in said and said.count("late in both") == 5
+    for index, run in enumerate(dispatched(*[CONNECTIONS] * 5), 1):
+        keep(tmp_path / "reports", run, repeat=index)
+    said = said_of(tmp_path, "--this-dispatch")
+    assert "this dispatch alone: connections" in said and said.count("late in both") == 5
+    assert "no verdict" in said  # if another came before it
+    said = said_of(tmp_path, "--dispatches", listing(tmp_path, 1))
+    assert "### Late refusals: connections" in said and "no verdict" not in said
+
+
+def test_dispatches_are_read_in_order_up_to_where_the_rule_stops(tmp_path: Path) -> None:
+    """Their number's order, not their folders' (10 sorts before 9)."""
+    for run_id, runs in ((9, [CONNECTIONS] * 3 + [START] * 2), (10, [CONNECTIONS] * 10)):
+        for index, run in enumerate(dispatched(*runs), 1):
+            keep(tmp_path / "reports", run, run_id, index)
+    said = said_of(tmp_path, "--dispatches", listing(tmp_path, 9, 10))
+    assert "### Late refusals: undecided" in said and "10 of 10 reports" in said
+    assert said.count("dispatched after the trial stopped") == 10
+
+
+def test_a_dispatch_left_out_is_ten_lost_runs(tmp_path: Path) -> None:
+    for index, run in enumerate(dispatched(*[CONNECTIONS] * 5), 1):
+        keep(tmp_path / "reports", run, 2, index)
+    said = said_of(tmp_path, "--dispatches", listing(tmp_path, 1, 2))
+    assert "### Late refusals: undecided" in said and "10 of 20 reports" in said
+
+
+def test_a_repeat_run_again_is_still_lost(tmp_path: Path) -> None:
+    runs = dispatched(*[CONNECTIONS] * 5)
+    for index, run in enumerate(runs, 1):
+        keep(tmp_path / "reports", run, repeat=index, attempt=2 if index <= 2 else 1)
+    said = said_of(tmp_path, "--this-dispatch")
+    assert "undecided" in said and "8 of 10 reports, 3 slow" in said
+    assert said.count("run again") == 2
+
+
+def test_the_trials_dispatches_at_other_commits_are_said(tmp_path: Path) -> None:
+    keep(tmp_path / "reports", CONNECTIONS)
+    path = Path(listing(tmp_path, 1))
+    runs = json.loads(path.read_text())
+    path.write_text(json.dumps([*runs, {**runs[-1], "number": 55, "headSha": "f" * 40}]))
+    assert "other commits: 55" in said_of(tmp_path, "--dispatches", str(path))
 
 
 @pytest.mark.parametrize(
     ("second", "refused"),
     [
-        (a_report(a_run()), "twice"),
-        (a_report(a_run(), commit="other", minutes=2), "one commit"),
-        (a_report({**a_run(), "rule": "another"}, minutes=2), "rule"),
-        (json.dumps({"commit": "abc1234", "parts": {"overload": {}}}), "rule"),
+        ({"commit": "other"}, "one commit"),
+        ({"baseline": "other"}, "one commit"),
+        ({"parts": {"overload": {}}}, "rule"),
+        ({"found": {**a_run(), "rule": "mendari-late-refusal/1"}}, "rule"),
+        ({"found": {**a_run(), "dispatch": None}}, "outside a dispatch"),
+        ({"repeat": 11}, "repeat 11"),
+        ({"run_id": 2}, "not one dispatch's"),
     ],
 )
 def test_reports_that_do_not_belong_together_are_refused(
-    tmp_path: Path, second: str, refused: str
+    tmp_path: Path, second: dict[str, Any], refused: str
 ) -> None:
-    (tmp_path / "1.json").write_text(a_report(a_run()))
-    (tmp_path / "2.json").write_text(second)
+    keep(tmp_path / "reports", a_run())
+    keep(tmp_path / "reports", **{"found": a_run(), "repeat": 2, **second})
     with pytest.raises(SystemExit, match=refused):
-        trial.main([str(tmp_path), "--expected", "10"])
-    if refused == "twice":
-        (tmp_path / "2.json").unlink()
-        with pytest.raises(SystemExit, match="more reports"):
-            trial.main([str(tmp_path), "--expected", "0"])
+        trial.main([str(tmp_path / "reports"), "--this-dispatch"])
+
+
+def test_a_report_given_twice_is_refused(tmp_path: Path) -> None:
+    for folder in ("a", "b"):
+        keep(tmp_path / "reports" / folder, a_run())
+    with pytest.raises(SystemExit, match="twice"):
+        trial.main([str(tmp_path / "reports"), "--this-dispatch"])
+
+
+@pytest.mark.parametrize(
+    ("listed", "changed", "refused"),
+    [
+        ((2,), {}, "not in"),  # the report's own dispatch is not listed
+        ((1,), {"displayTitle": "load"}, "not in"),
+        ((1,), {"headSha": "f" * 40}, "not in"),
+        ((1, 2), {"status": "in_progress"}, "not finished"),
+    ],
+)
+def test_a_listing_that_does_not_fit_the_reports_is_refused(
+    tmp_path: Path, listed: tuple[int, ...], changed: dict[str, Any], refused: str
+) -> None:
+    keep(tmp_path / "reports", a_run())
+    with pytest.raises(SystemExit, match=refused):
+        trial.main(
+            [str(tmp_path / "reports"), "--dispatches", listing(tmp_path, *listed, **changed)]
+        )
+
+
+def test_a_listing_cannot_be_read_without_a_report_to_name_the_commit(tmp_path: Path) -> None:
+    listed = listing(tmp_path, 1)
+    with pytest.raises(SystemExit, match="no report given"):
+        trial.main([str(tmp_path / "reports"), "--dispatches", listed])
+    with pytest.raises(SystemExit, match=r"dispatches\.json is no report of the rule"):
+        trial.main([str(tmp_path), "--dispatches", listed])  # kept among the reports
+
+
+def test_a_report_names_its_dispatch_only_where_one_made_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told = {"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "2", trial.REPEAT: "10"}
+    for name, value in told.items():
+        monkeypatch.setenv(name, value)
+    found = trial.windows_found([], [], [], watched(), 100.0, 10.0, 500.0)
+    assert found["dispatch"] == {"run_id": 7, "attempt": 2, "repeat": 10}
+    monkeypatch.delenv(trial.REPEAT)
+    found = trial.windows_found([], [], [], watched(), 100.0, 10.0, 500.0)
+    assert found["dispatch"] is None
 
 
 # -- what a run records ------------------------------------------------------------------------
@@ -264,8 +462,10 @@ def test_a_window_whose_callers_had_connected_before_is_the_harnesss_failure(
 # -- the driver --------------------------------------------------------------------------------
 
 
-def _sent(moved_after: float | None) -> tuple[list[tuple[int, bool]], list[Answer]]:
-    """What a stream of three callers sends in 0.6 s to a server that tells connections apart."""
+def _sent(
+    moved_after: float | None, rate: float = 50.0, callers: int = 3
+) -> tuple[list[tuple[int, bool]], list[Answer]]:
+    """What a stream of `callers` sends in 0.6 s to a server that tells connections apart."""
     seen: list[tuple[int, bool]] = []
 
     class Server(BaseHTTPRequestHandler):
@@ -287,7 +487,7 @@ def _sent(moved_after: float | None) -> tuple[list[tuple[int, bool]], list[Answe
         now = time.perf_counter() + 0.1
         moved_at = None if moved_after is None else now + moved_after
         stream = job._Stream([server.server_address[1]], "synthetic", "org", b"{}")
-        answers = stream.run([(now, 50.0)], now + 0.6, 3, moved_at=moved_at)
+        answers = stream.run([(now, rate)], now + 0.6, callers, moved_at=moved_at)
         server.shutdown()
     return seen, sorted(answers, key=lambda each: each.ordinal)
 
@@ -311,6 +511,15 @@ def test_the_schedule_moves_to_callers_that_never_connected_and_changes_in_nothi
     ports = {port for port, _ in seen}
     assert len(ports) == sum(each.opened for each in answers) <= 6
     assert len({port for port, _ in unmoved}) == sum(each.opened for each in plain) <= 3
+
+
+def test_no_caller_takes_a_second_offer_while_another_of_its_set_has_had_none() -> None:
+    """Else how many of a window's requests are on new connections rests on who wakes first."""
+    _, answers = _sent(0.3, rate=1000.0, callers=40)
+    for first in (0, 300):
+        assert [each.opened for each in answers[first : first + 41]] == [True] * 40 + [False]
+    _, few = _sent(0.3, rate=20.0, callers=40)  # the callers no offer reached end all the same
+    assert len(few) == 12 and all(each.opened for each in few)
 
 
 def _overload(
@@ -441,6 +650,11 @@ def test_the_experiment_runs_by_hand_only_and_leaves_the_ordinary_job_alone() ->
     triggers = workflow["on"] if "on" in workflow else workflow[True]
     assert "late_refusal" not in triggers["workflow_call"]["inputs"]
     assert triggers["workflow_dispatch"]["inputs"]["late_refusal"]["default"] is False
+    # The title the listing of every dispatch is read by: no dispatch of it can be left out.
+    assert workflow["run-name"] == (
+        "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal"
+        f" && '{trial.TITLE}' || 'load' }}}}"
+    )
     load, repeats, verdict = (
         workflow["jobs"][name] for name in ("load", "late-refusal", "late-refusal-verdict")
     )
@@ -458,6 +672,7 @@ def test_every_repeat_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read
         jobs[name]["steps"] for name in ("load", "late-refusal", "late-refusal-verdict")
     )
     matrix = jobs["late-refusal"]["strategy"]
+    assert jobs["late-refusal"]["env"][trial.REPEAT] == "${{ matrix.repeat }}"
     assert matrix["matrix"] == {"repeat": list(range(1, trial.RUNS_A_DISPATCH + 1))}
     assert matrix["fail-fast"] is False  # no run is dropped for what another did
     ordinary = [i for i, step in enumerate(load) if "--part overload" in step.get("run", "")]
@@ -470,7 +685,7 @@ def test_every_repeat_is_the_ordinary_jobs_site_and_each_report_is_kept_and_read
     assert "--part overload --move-callers" in script and "--baseline" not in script
     (kept,) = [step for step in repeats if "upload-artifact" in step.get("uses", "")]
     assert kept["if"] == "always()"
-    assert kept["with"]["name"] == "late-refusal-${{ matrix.repeat }}"
+    assert kept["with"]["name"] == "late-refusal-${{ github.run_attempt }}-${{ matrix.repeat }}"
     (fetched,) = [step for step in verdict if "download-artifact" in step.get("uses", "")]
     assert fetched["with"]["pattern"] == "late-refusal-*"
-    assert f"--expected {trial.RUNS_A_DISPATCH}" in verdict[-1]["run"]
+    assert "--this-dispatch" in verdict[-1]["run"]

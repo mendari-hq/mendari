@@ -1,4 +1,6 @@
 name: load
+# tests/support/late_refusal.py finds every dispatch of its trial by this title.
+run-name: "${{ github.event_name == 'workflow_dispatch' && inputs.late_refusal && 'load: late refusal trial' || 'load' }}"
 
 # Statement 5 of the engineering standard under load (docs/engineering-standard.md; E3's batch
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the
@@ -25,7 +27,7 @@ name: load
 # a runner of its own, at the install's shape straight to Postgres whatever the other inputs say:
 # at 30 s the same rate passes to callers that have never connected. Reported and never judged,
 # read by a rule written before any run (tests/support/late_refusal.py; notes/plans/e3-trials/
-# load-diagnostics.md). Do not run a lost repeat again: the rule counts it.
+# load-diagnostics.md). Do not run a lost repeat again: the rule counts it as lost all the same.
 on:
   workflow_call:
     inputs:
@@ -152,6 +154,7 @@ jobs:
         repeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_LATE_REFUSAL_REPEAT: ${{ matrix.repeat }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -209,7 +212,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: late-refusal-${{ matrix.repeat }}
+          # The attempt too: a repeat run again never replaces the report of its first.
+          name: late-refusal-${{ github.run_attempt }}-${{ matrix.repeat }}
           path: late-refusal.json
           if-no-files-found: ignore
       - name: Container logs on failure
@@ -240,4 +244,4 @@ jobs:
         run: |
           mkdir -p late-refusal-reports
           uv run --frozen python -m tests.support.late_refusal late-refusal-reports \
-            --expected 10 --summary "$GITHUB_STEP_SUMMARY"
+            --this-dispatch --summary "$GITHUB_STEP_SUMMARY"

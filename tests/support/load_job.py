@@ -792,15 +792,26 @@ class _Stream:
         moved_at: float | None = None,
     ) -> list[Answer]:
         """Offer `schedule` from `workers` callers. From `moved_at` on, the same offers go to as
-        many other callers, started with the first and idle until then (`late_refusal.py`)."""
+        many other callers, started with the first and idle until then (`late_refusal.py`).
+        Each caller's first offer is then its own, in turn: otherwise one that has answered can
+        take an offer before a caller still to connect wakes, and how many of a window's requests
+        open a connection rests on that race."""
         # Do not send a burst of connection closes to the server while another caller
         # is timing its last response. Keep each idle socket until this entire stream,
         # including its other client processes, has finished reading its replies.
         idle: list[http.client.HTTPConnection] = []
         offers = [self._due] if moved_at is None else [self._due, queue.Queue()]
+        firsts: list[list[queue.Queue[tuple[float, int] | None]]] = [
+            [] if moved_at is None else [queue.Queue() for _ in range(workers)] for _ in offers
+        ]
+        unused = [iter(each) for each in firsts]
         callers = [
-            threading.Thread(target=self._caller, args=(index, idle, due), daemon=True)
-            for due in offers
+            threading.Thread(
+                target=self._caller,
+                args=(index, idle, due, own[index] if own else None),
+                daemon=True,
+            )
+            for due, own in zip(offers, firsts, strict=True)
             for index in range(workers)
         ]
         for caller in callers:
@@ -810,10 +821,10 @@ class _Stream:
             if due > now:
                 time.sleep(due - now)
             moved = moved_at is not None and due >= moved_at
-            offers[moved].put((due, index))
-        for waiting in offers:
+            next(unused[moved], offers[moved]).put((due, index))
+        for own, waiting in zip(unused, offers, strict=True):
             for _ in range(workers):
-                waiting.put(None)
+                next(own, waiting).put(None)
         try:
             for caller in callers:
                 caller.join(90)
@@ -831,6 +842,7 @@ class _Stream:
         index: int,
         idle: list[http.client.HTTPConnection] | None = None,
         offers: queue.Queue[tuple[float, int] | None] | None = None,
+        first: queue.Queue[tuple[float, int] | None] | None = None,
     ) -> None:
         offers = self._due if offers is None else offers
         metered = self.diagnostics is not None or (self.trial is not None and self.trial.observe)
@@ -844,7 +856,8 @@ class _Stream:
         last_read: dict[int, int] = {}  # this caller's last full read on each connection
         # No timeout: the stream puts one `None` for each caller when its schedule ends, however
         # long before its first decision a caller starts.
-        while (item := offers.get()) is not None:
+        while (item := (first or offers).get()) is not None:
+            first = None
             due, ordinal = item
             keyed = ordinal % KEYED_EVERY == 0
             if routing and routing != "natural":

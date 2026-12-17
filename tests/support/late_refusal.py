@@ -3,7 +3,7 @@
 start of the overload (notes/plans/e3-trials/load-diagnostics.md, "The trial")?
 
     uv run python -m tests.support.load_job --part overload --move-callers --json 1.json
-    uv run python -m tests.support.late_refusal DIRECTORY --expected 10
+    uv run python -m tests.support.late_refusal DIRECTORY --dispatches dispatches.json
 
 `--move-callers` is the ordinary overload run with one difference: at 30 s the same schedule, at
 the same rate, passes to a second set of callers, none of which has connected. By then the slots
@@ -25,29 +25,46 @@ lateness, the level of the three failed CI runs the note reads. A slow run votes
 A window is late when the late refusals on its new connections outnumber what the ordinary job
 lets a whole run have (`LATE_SHARE`). Only one that the server's loop held up for half of its time
 counts, and not if its client was stalled for half of it too. One a client or a collection held up
-is neither explanation; it still keeps its window from being one with none. A slow run votes for
-nothing if its harness fell behind, if its steady seconds are late as well, if neither window is
-late, or if 30 s has only a few late ones.
+is neither explanation, and never makes its window look less late: it keeps it from being one with
+none, and a vote that would change if it had counted is not given.
 
-**All runs**, in dispatches of `RUNS_A_DISPATCH` at one commit, until `ENOUGH_SLOW` were slow or
-`MOST_RUNS` were made: when to stop rests on how slow the runners were, never on a vote. Then an
-explanation holds with `VOTES` votes or more and `AGREE` of them all. A lost run, and a slow one
-whose harness fell behind, count in that total and for nothing."""
+**The loop's lateness** in the two windows can explain the difference by itself, so a vote is
+withheld when it could: `both` and `start` when the loop was less late at 30 s than `COMPARABLE`
+of the start's, `connections` when it was less late at the start than that of 30 s's. If the
+start is what makes the loop later, that hides it: the trial then says nothing, never the
+opposite, for a vote withheld still counts against the explanations it would have opposed.
+
+A slow run also votes for nothing if its harness did not do what it says, if its steady seconds
+are late as well, if neither window is late, or if 30 s has only a few late ones.
+
+**All runs**, in dispatches of `RUNS_A_DISPATCH` at one commit, in the order they were made, until
+`ENOUGH_SLOW` were slow or `MOST_RUNS` were made: when to stop rests on how slow the runners
+were, never on a vote. A dispatch made after that is not read. Then an explanation holds with
+`VOTES` votes or more and `AGREE` of them all. A lost run, and a slow one whose harness did not do
+what it says, count in that total and for nothing. A repeat run again does not replace its first.
+
+GitHub's listing of the dispatches says how many there were (the note has the command), so one
+whose reports are not given is ten lost runs, and not left out unseen."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import os
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from tests.support import load_job as job
 from tests.support.load_stalls import Span, Watched, attribute, overlap
 
-RULE = "mendari-late-refusal/1"
+RULE = "mendari-late-refusal/2"
+# The title of a dispatch of the trial (`run-name` in load.yml), and the variable its job names
+# its repeat in.
+TITLE = "load: late refusal trial"
+REPEAT = "MENDARI_LATE_REFUSAL_REPEAT"
 SECONDS = 60.0
 MOVE_S = job.MOVE_S
 WINDOW_S = 0.7
@@ -61,6 +78,7 @@ WINDOWS: dict[str, Span] = {
 COMPARED = ("start", "moved")
 NEW_SHARE = 0.95
 SLOW_MS = 480.0
+COMPARABLE = 0.8
 RUNS_A_DISPATCH = 10
 MOST_RUNS = 40
 ENOUGH_SLOW = 5
@@ -140,15 +158,27 @@ def windows_found(
         if name in COMPARED:
             harness += job.judge_offered(f"the window {name}", told)
             if new < NEW_SHARE * len(sent) or not sent:
-                harness.append(f"the window {name}: {new} of {len(sent)} opened a connection")
+                harness.append(
+                    f"the window {name}: {new} of {len(sent)} opened a connection, under "
+                    f"{NEW_SHARE:.0%}: its callers were not new"
+                )
     return {
         "rule": RULE,
+        "dispatch": _dispatch(),
         "processor": _processor(),
         "loop_median_ms": round(loop_median_ms, 1),
         "allowed_late": round(job.LATE_SHARE * len(refused), 3),
         "harness": harness,
         "windows": windows,
     }
+
+
+def _dispatch() -> dict[str, int] | None:
+    """Which run of which dispatch this is, or None where no dispatch made it."""
+    told = [os.environ.get(x, "") for x in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", REPEAT)]
+    if not all(told):
+        return None
+    return dict(zip(("run_id", "attempt", "repeat"), map(int, told), strict=True))
 
 
 def _processor() -> str | None:
@@ -170,128 +200,229 @@ def _servers_own(causes: dict[str, int]) -> int:
     )
 
 
+def _leaning(start: dict[str, Any], moved: dict[str, Any], allowed: float) -> tuple[Any, str]:
+    """What the two windows' refusals on new connections alone would say, or None, and why."""
+    counted = [_servers_own(each["causes"]) for each in (start, moved)]
+    late_start, late_moved = (count > allowed for count in counted)
+    (share_start, share_moved), (most_start, most_moved) = (
+        [
+            count / each["refused"] if each["refused"] else 0.0
+            for count, each in zip(counts, (start, moved), strict=True)
+        ]
+        for counts in (counted, (start["late"], moved["late"]))
+    )
+    # Each share is compared with the most the other window's could be, whatever its late ones
+    # were put down to.
+    if late_moved and share_moved >= most_start / 2:
+        if late_start:
+            return "connections", "late in both windows"
+        return "connections", f"late at 30 s, and {start['late'] or 'none'} at the start"
+    if late_moved and late_start and most_moved < share_start / 2:
+        return "both", "late at 30 s, at under half the start's share"
+    if late_moved:
+        return None, "late at 30 s, and something else than the server's loop could be the rest"
+    if not late_start:
+        return None, "late in neither window"
+    if moved["late"]:
+        return None, f"late at the start, and a few at 30 s ({moved['late']})"
+    return "start", "late at the start, none at 30 s"
+
+
+def _loops_differ(vote: str, start_ms: float, moved_ms: float) -> str | None:
+    """Why the loop's lateness in the two windows could explain `vote` by itself, or None."""
+    if vote == "connections":
+        if start_ms < COMPARABLE * moved_ms:
+            return "the loop was less late at the start"
+    elif moved_ms < COMPARABLE * start_ms:
+        return "the loop was less late at 30 s"
+    elif vote == "start" and moved_ms < SLOW_MS * WINDOW_S:
+        return "the loop was less late at 30 s than a slow run's"
+    return None
+
+
 def reading(found: dict[str, Any]) -> dict[str, Any]:
-    """What one run shows, by the rule above: its vote, or None, and why."""
-    windows, allowed = found["windows"], found["allowed_late"]
+    """What one run shows, by the rule above: its vote, or None, and why. `withheld` is the vote
+    it would have had, were the loop as late in both windows."""
+    windows = found["windows"]
     start, moved = (windows[name]["new"] for name in COMPARED)
     steady = [windows["steady"][which] for which in ("new", "open")]
     steady_late, steady_refused = (sum(each[of] for each in steady) for of in ("late", "refused"))
-    counted = [_servers_own(each["causes"]) for each in (start, moved)]
-    share = [
-        count / each["refused"] if each["refused"] else 0.0
-        for count, each in zip(counted, (start, moved), strict=True)
-    ]
-    late_start, late_moved = (count > allowed for count in counted)
     slow = found["loop_median_ms"] >= SLOW_MS
-    vote = None
+    vote = withheld = None
     if found["harness"]:
-        why = f"the harness fell behind: {'; '.join(found['harness'])}"
+        why = f"the harness did not do what it says: {'; '.join(found['harness'])}"
     elif not slow:
         why = "not slow"
     elif steady_late > job.LATE_SHARE * steady_refused:
         why = f"the steady seconds were late too ({steady_late} of {steady_refused})"
-    elif late_moved and share[1] >= share[0] / 2:
-        vote = "connections"
-        why = "late in both windows" if late_start else "late at 30 s and not at the start"
-    elif late_moved:
-        vote, why = "both", "late at 30 s, at under half the start's share"
-    elif not late_start:
-        why = "late in neither window"
-    elif moved["late"]:
-        why = f"late at the start, and a few at 30 s ({moved['late']})"
-    elif windows["moved"]["loop_late_ms"] < SLOW_MS * WINDOW_S:
-        why = "late at the start and not at 30 s, where the loop was less late than a slow run's"
     else:
-        vote, why = "start", "late at the start, none at 30 s"
+        vote, why = _leaning(start, moved, found["allowed_late"])
+        loops = [windows[name]["loop_late_ms"] for name in COMPARED]
+        if vote and (differ := _loops_differ(vote, *loops)):
+            vote, withheld, why = None, vote, f"{why}, but {differ}"
     return {
         "slow": slow,
+        "spoiled": slow and bool(found["harness"]),
         "vote": vote,
+        "withheld": withheld,
         "why": why,
-        "counted": dict(zip(COMPARED, counted, strict=True)),
-        "share": dict(zip(COMPARED, (round(each, 3) for each in share), strict=True)),
+        "counted": {
+            name: _servers_own(each["causes"])
+            for name, each in zip(COMPARED, (start, moved), strict=True)
+        },
     }
 
 
-def verdict(runs: Sequence[dict[str, Any]], expected: int) -> dict[str, Any]:
-    """What `runs` show together, of the `expected` ones dispatched."""
-    read = [reading(found) for found in runs]
-    slow = [each for each in read if each["slow"]]
-    votes = Counter(each["vote"] for each in slow if each["vote"])
-    lost = expected - len(runs)
-    spoiled = sum(
-        each["slow"] and bool(found["harness"]) for each, found in zip(read, runs, strict=True)
-    )
-    asked = votes.total() + lost + spoiled
-    more = len(slow) < ENOUGH_SLOW and expected < MOST_RUNS
+def verdict(dispatches: Sequence[Sequence[dict[str, Any]]]) -> dict[str, Any]:
+    """What the trial shows: the reports of each dispatch, in the order they were made. Those
+    after the one where the rule stops are not read."""
+    read: list[dict[str, Any]] = []
+    used, more = 0, True
+    for found in dispatches:
+        read += map(reading, found)
+        used += 1
+        more = sum(each["slow"] for each in read) < ENOUGH_SLOW
+        more = more and used * RUNS_A_DISPATCH < MOST_RUNS
+        if not more:
+            break
+    slow = sum(each["slow"] for each in read)
+    votes = Counter(each["vote"] for each in read if each["vote"])
+    withheld = Counter(each["withheld"] for each in read if each["withheld"])
+    lost = used * RUNS_A_DISPATCH - len(read)
+    spoiled = sum(each["spoiled"] for each in read)
     said = "undecided"
     if more:
-        why = f"{len(slow)} slow run(s) of the {ENOUGH_SLOW} to read: dispatch again"
-    elif votes.total() < VOTES:
-        why = f"{votes.total()} vote(s), under {VOTES}"
+        why = f"{slow} slow run(s) of the {ENOUGH_SLOW} to read: dispatch again"
     else:
-        for explanation, count in (
-            ("connections", votes["connections"]),
-            ("start", votes["start"]),
-            ("both", votes["connections"] + votes["both"]),
-        ):
-            if count >= AGREE * asked:
-                said = explanation
-                break
-        why = f"votes {dict(votes)} of {asked}"
+        if votes.total() >= VOTES:
+            for explanation, for_it in (
+                ("connections", ("connections",)),
+                ("start", ("start",)),
+                ("both", ("connections", "both")),
+            ):
+                opposed = sum(count for vote, count in withheld.items() if vote not in for_it)
+                asked = votes.total() + lost + spoiled + opposed
+                if sum(votes[vote] for vote in for_it) >= AGREE * asked:
+                    said = explanation
+                    break
+        why = (
+            f"votes {dict(votes)}, withheld {dict(withheld)}, {spoiled} spoiled and {lost} lost; "
+            f"it takes {VOTES} votes and {AGREE:.0%} of them all"
+        )
     return {
         "rule": RULE,
         "verdict": said,
         "why": why,
         "more_runs_wanted": more,
-        "expected": expected,
+        "dispatches_read": used,
+        "expected": used * RUNS_A_DISPATCH,
         "lost": lost,
-        "slow": len(slow),
+        "slow": slow,
         "slow_and_spoiled": spoiled,
         "votes": dict(votes),
+        "withheld": dict(withheld),
         "runs": read,
     }
 
 
-def reports(folders: Sequence[Path]) -> dict[str, dict[str, Any]]:
-    """Every report under `folders`, by its path: of this rule, one commit and one baseline, and
-    none twice."""
-    found, seen, of = {}, set(), set()
+@dataclass(frozen=True)
+class Report:
+    run_id: int
+    attempt: int
+    repeat: int
+    commit: str
+    baseline: str
+    found: dict[str, Any]
+
+
+def reports(folders: Sequence[Path]) -> list[Report]:
+    """Every report under `folders`, in order: of this rule, one commit and one baseline, each
+    made by a dispatch and none given twice."""
+    kept: dict[tuple[int, int, int], Report] = {}
     for path in sorted(each for folder in folders for each in folder.rglob("*.json")):
-        raw = path.read_bytes()
-        report = json.loads(raw)
-        trial = report.get("parts", {}).get("overload", {}).get("late_refusal_trial", {})
-        if trial.get("rule") != RULE:
+        report = json.loads(path.read_bytes())
+        parts = report.get("parts", {}) if isinstance(report, dict) else {}
+        found = parts.get("overload", {}).get("late_refusal_trial", {})
+        if found.get("rule") != RULE:
             raise SystemExit(f"{path} is no report of the rule {RULE}")
-        digest = hashlib.sha256(raw).hexdigest()
-        if digest in seen:
+        if not (of := found["dispatch"]):
+            raise SystemExit(f"{path} was made outside a dispatch: it is no run of the trial")
+        if not 1 <= of["repeat"] <= RUNS_A_DISPATCH:
+            raise SystemExit(f"{path} is repeat {of['repeat']}, of {RUNS_A_DISPATCH}")
+        name = (of["run_id"], of["attempt"], of["repeat"])
+        if name in kept:
             raise SystemExit(f"{path} is a report given twice")
-        seen.add(digest)
-        of.add((report["commit"], report["baseline"]))
-        found[str(path)] = trial
-    if len(of) > 1:
-        raise SystemExit(f"the reports are not of one commit and one baseline: {sorted(of)}")
-    return found
+        kept[name] = Report(*name, report["commit"], report["baseline"], found)
+    of_one = {(each.commit, each.baseline) for each in kept.values()}
+    if len(of_one) > 1:
+        raise SystemExit(f"the reports are not of one commit and one baseline: {sorted(of_one)}")
+    return [kept[name] for name in sorted(kept)]
 
 
-def lines(paths: Sequence[str], found: Sequence[dict[str, Any]], said: dict[str, Any]) -> list[str]:
-    """The verdict as Markdown: every run in it, whatever it showed."""
-    counts = f"{len(found)} of {said['expected']} reports, {said['slow']} slow"
+def dispatches(listing: Path, given: Sequence[Report]) -> tuple[list[int], list[int]]:
+    """From GitHub's listing, the trial's dispatches at the reports' commit, in the order they
+    were made, and the numbers of those at other commits."""
+    if not given or not given[0].commit:
+        raise SystemExit("no report given names the commit whose dispatches are to be read")
+    listed = [
+        each
+        for each in json.loads(listing.read_bytes())
+        if each["displayTitle"] == TITLE and each["event"] == "workflow_dispatch"
+    ]
+    here, others = [], []
+    for each in sorted(listed, key=lambda each: each["number"]):
+        if not each["headSha"].startswith(given[0].commit):
+            others.append(each["number"])
+            continue
+        if each["status"] != "completed":
+            raise SystemExit(f"the dispatch {each['databaseId']} has not finished")
+        here.append(each["databaseId"])
+    if unknown := sorted({each.run_id for each in given} - set(here)):
+        raise SystemExit(f"the dispatches {unknown} of the reports are not in {listing}")
+    return here, others
+
+
+def lines(
+    given: Sequence[Report], made: Sequence[int], others: Sequence[int], alone: bool
+) -> list[str]:
+    """The verdict as Markdown: every report given is in it, whatever it showed."""
+    first = [[x for x in given if x.run_id == run_id and x.attempt == 1] for run_id in made]
+    said = verdict([[each.found for each in of] for of in first])
+    count = sum(map(len, first[: said["dispatches_read"]]))
+    counts = f"{count} of {said['expected']} reports, {said['slow']} slow"
     out = [
-        f"### Late refusals: {said['verdict']}",
+        f"### Late refusals{', this dispatch alone' if alone else ''}: {said['verdict']}",
         "",
         f"{said['why']} ({counts}). Reported, not judged.",
         "",
-        "| Report | Processor | Loop late, median second (ms) | Late at start | Late at 30 s "
-        "| Loop late in each (ms) | Vote | Why |",
+    ]
+    if alone:
+        out += [
+            "If the trial was dispatched before at this commit, this is no verdict: read every "
+            "dispatch together, with `--dispatches`.",
+            "",
+        ]
+    if others:
+        out += [f"Not read, dispatches of it at other commits: {', '.join(map(str, others))}.", ""]
+    out += [
+        "| Dispatch, repeat | Processor | Loop late, median second (ms) | Late at start "
+        "| Late at 30 s | Loop late in each (ms) | Vote | Why |",
         "|---|---|---:|---:|---:|---|---|---|",
     ]
-    for path, run, read in zip(paths, found, said["runs"], strict=True):
+    read_ids = made[: said["dispatches_read"]]
+    for each in sorted(given, key=lambda each: made.index(each.run_id)):
+        run, read = each.found, reading(each.found)
+        if each.attempt != 1:
+            read = {"vote": None, "why": f"not read: attempt {each.attempt}, a repeat run again"}
+        elif each.run_id not in read_ids:
+            read = {"vote": None, "why": "not read: dispatched after the trial stopped"}
         windows = [run["windows"][name] for name in COMPARED]
         late = [f"{each['new']['late']} of {each['new']['refused']}" for each in windows]
         loop = " / ".join(str(each["loop_late_ms"]) for each in windows)
         out.append(
-            f"| {path} | {run.get('processor') or 'unknown'} | {run['loop_median_ms']} | {late[0]} "
-            f"| {late[1]} | {loop} | {read['vote'] or 'none'} | {read['why']} |"
+            f"| {each.run_id}, {each.repeat} | {run.get('processor') or 'unknown'} "
+            f"| {run['loop_median_ms']} | {late[0]} | {late[1]} | {loop} "
+            f"| {read['vote'] or 'none'} | {read['why']} |"
         )
     return out
 
@@ -299,14 +430,25 @@ def lines(paths: Sequence[str], found: Sequence[dict[str, Any]], said: dict[str,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("folders", nargs="+", type=Path, help="where the reports were put")
-    parser.add_argument("--expected", type=int, required=True, help="runs dispatched, in all")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument(
+        "--dispatches", type=Path, help="GitHub's listing of every dispatch (the note says how)"
+    )
+    which.add_argument(
+        "--this-dispatch", action="store_true", help="one dispatch by itself, as its own job does"
+    )
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
-    found = reports(args.folders)
-    if len(found) > args.expected:
-        raise SystemExit(f"more reports ({len(found)}) than runs dispatched ({args.expected})")
-    runs = list(found.values())
-    said = "\n".join(lines(list(found), runs, verdict(runs, args.expected))) + "\n"
+    given = reports(args.folders)
+    others: list[int] = []
+    if args.dispatches:
+        made, others = dispatches(args.dispatches, given)
+    else:
+        # With no report at all the dispatch is still one, of ten lost runs.
+        made = sorted({each.run_id for each in given}) or [0]
+        if len(made) > 1:
+            raise SystemExit(f"the reports are not one dispatch's: {made}")
+    said = "\n".join(lines(given, made, others, args.this_dispatch)) + "\n"
     print(said, flush=True)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:
