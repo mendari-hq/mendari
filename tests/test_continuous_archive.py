@@ -371,12 +371,21 @@ def test_a_database_still_there_gets_another_password_before_the_restore(tmp_pat
     assert password not in ran.stdout + ran.stderr
 
 
-def test_a_password_that_could_not_be_made_stops_the_recovery(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "line",
+    [
+        "POSTGRES_PASSWORD=synthetic-password-twice",  # no single one to change
+        "export POSTGRES_PASSWORD=synthetic-password-twice",  # one Compose reads after it
+        "  POSTGRES_PASSWORD=synthetic-password-twice",
+    ],
+)
+def test_a_password_that_could_not_be_made_stops_the_recovery(tmp_path: Path, line: str) -> None:
     """Not an empty statement on psql's input, which psql would take and the restore go on: the
-    database would keep the password the recovery was asked to change."""
+    database would keep the password the recovery was asked to change. Nor a password set in
+    the database that the engine, reading another line of .env, would not have."""
     site = archived(tmp_path)
     with (site.site / ".env").open("a") as env:
-        env.write("POSTGRES_PASSWORD=synthetic-password-twice\n")  # no single one to change
+        env.write(f"{line}\n")
     ran = site.run("recover", stdin="recover\n")
     assert ran.returncode == 1, ran.stdout[-3000:] + ran.stderr[-3000:]
     assert "the database's password could not be changed" in ran.stdout + ran.stderr

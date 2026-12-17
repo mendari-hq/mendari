@@ -667,8 +667,13 @@ def new_password() -> None:
     """Another password for the database, in .env alone: every other line as it was."""
     path = site.SITE / ".env"
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    from mendari.install import parse
+
     held = [n for n, line in enumerate(lines) if line.startswith("POSTGRES_PASSWORD=")]
-    require(len(held) == 1, "no single database password in .env")
+    # And no other line Compose reads as it (`export POSTGRES_PASSWORD=`, one indented), which
+    # would keep the engine on a password the database no longer has.
+    named = [n for n, line in enumerate(lines) if "POSTGRES_PASSWORD" in parse(line)]
+    require(len(held) == 1 and named == held, "no single database password in .env")
     lines[held[0]] = f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n"
     site.publish(path, "".join(lines).encode(), replace=True)
 

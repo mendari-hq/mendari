@@ -108,7 +108,8 @@ in_jobs() {
 }
 
 # One setting's value as .env holds it. Only for the plain ones this script reads (an image, an
-# address, a port): a secret is never read here.
+# address, a port), and the database's password that recover hands to psql on its input: no
+# secret is ever in a process's arguments.
 setting() {
     sed -n "s/^$1=//p" "$settings" | tail -n 1
 }
@@ -1964,7 +1965,7 @@ EOF
     else
         need_database
         # Another one each time it is asked, in .env first. Set inside the database's own
-        # container, which needs no password of this script, by a statement on psql's input:
+        # container, whose psql connects without a password, by a statement on psql's input:
         # printf is the shell's own, so the password is in no process's arguments.
         restore_record recover-password ||
             die "the database's password could not be changed. Run ./mendari-site recover --resume."
