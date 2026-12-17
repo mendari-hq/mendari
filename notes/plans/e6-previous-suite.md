@@ -368,6 +368,74 @@ still required when a new generation is proposed. The synthetic registry
 had no external signing history. This exercise cannot establish off-machine
 recovery time, loss limits or permission to restore a live registry.
 
+## The proof on GitHub
+
+[previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the whole
+proof on GitHub's Ubuntu runners. **It has not been run yet.** Only a person
+starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
+once the file is on `main`. It takes no input and changes nothing.
+
+| Job | What it does | Cut at |
+| --- | --- | ---: |
+| `prepare` | Makes the normal, proposed, nullable and required templates for SQLite alone and with Postgres. The tag must pass a decision and a publication on the first two and refuse the engine on the other two, with the exact layout message, on each backend. | 40 min |
+| `ordinary` | Four jobs: SQLite and the paired databases, each twice, on the tag's own stores. | 170 min |
+| `expanded` | The same four on the proposed layout. It starts only after every ordinary job passed. | 170 min |
+| `verify` | Checks every seal, compares the four pairs, then runs `check_previous_layout.py` over all the raw reports. | 45 min |
+
+One session took 51 to 74 minutes with Postgres on these runners
+([run 49747331351](https://github.com/mendari-hq/mendari/actions/runs/49747331351))
+and GitHub cuts a job at six hours. So each session has a job of its own, ended
+at 140 minutes. The SQLite sessions run again there because the independent
+check compares both databases' evidence from one kind of machine.
+
+**A pair split over two jobs is compared as strictly as one capture.**
+[previous_suite_evidence.py](../../scripts/previous_suite_evidence.py) requires
+two equal inventories, then calls the collector's own comparison and its check
+against the ordinary pair. The eight machines must also agree on the Python build,
+SQLite, architecture, system, `pg_dump`, git, uv and Node. A runner image that
+changes one of these during the run fails the proof. The image's version is
+reported and may differ. On the SQLite evidence of 16 December, split in two,
+this produced the two saved summaries exactly, and it refused the failed
+Postgres pair.
+
+Every job, a failed one too, seals its files with their SHA-256 and hands the
+seal's digest to `verify` as a job output, outside the artifact. Evidence names
+the run, the attempt, the commit and the earlier attempts and dispatches.
+Nothing is started again automatically, and one attempt cannot use another's
+evidence. After "Re-run failed jobs" the proof fails by design. Use "Re-run all
+jobs" or a new run, and record what failed here. The artifacts are kept for 90
+days and anyone signed in to GitHub can download them from a public repository.
+They hold synthetic test data only, the redacted failure texts, the server's
+settings and its log lines without statements.
+
+### What the runner must match, and what differs
+
+Before its hour of tests each job refuses any other interpreter, installed
+dependency or test than the [recorded CI inventory](e6-trials/candidate-0.5.2/)
+of the same tree. Its source digest is reproduced by the
+[values seen on 16 December](e6-trials/released-0.5.2/environment.json) in the
+local container, Python 3.12.16 among them, so the two environments had the same
+interpreter version, packages and 26,798 tests. macOS names nine tests
+otherwise. The Postgres client is 16.x, as the server: an 18.x server or a 16.x
+client beside one is another environment.
+
+| | Recorded CI inventory | Local runs of 16 December | This workflow |
+| --- | --- | --- | --- |
+| System | `ubuntu-latest` | Debian, Linux ARM64 | `ubuntu-latest` |
+| Workers | 4 | 2 | 4 |
+| Network | Open | Isolated namespace | Open |
+| Docker on the machine | Yes | Not recorded | Yes |
+| PgBouncer and lock ratchet | Yes | No | No: the collector forwards neither |
+| SQLite alone, passed and skipped | 21,644 and 5,154 | 21,645 and 5,153 | Not run yet |
+| With Postgres, passed and skipped | 26,640 and 158 | 26,300 and 498 (run 1) | Not run yet |
+
+Postgres is the image the installs ship, by digest, with the settings of CI's
+job `test` (`fsync`, `synchronous_commit`, `full_page_writes` and `autovacuum`
+off, 400 connections). The local container's settings were not saved with its
+evidence, so they cannot be compared. The workflow keeps its own. The results
+digest need not equal the local one. The proof is the agreement of the
+workflow's own runs.
+
 ## Focused checks
 
 The dependency merge is `67a9e537`. Test-first commit `c3276b09` failed collection

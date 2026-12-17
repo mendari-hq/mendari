@@ -431,6 +431,15 @@ def check_collection(reference: Document, modules: list[str], pinned: Document) 
         raise ValueError("invalid predecessor node inventory")
 
 
+def check_recorded(reference: Document, inventory: Path) -> None:
+    """The interpreter, installed dependencies and tests of a reviewed report, by its digests.
+    A machine that differs would compare with itself and still not be what was reviewed."""
+    recorded = check_contracts.read(inventory)
+    for key, name in (("source_sha256", "source"), ("collection_sha256", "collection")):
+        if previous_suite.digest(reference[name]) != recorded[key]:
+            raise ValueError(f"the {name} differs from the recorded inventory ({inventory.name})")
+
+
 def _results(reference: Document, run: Document, workers: int) -> Document:
     _check_session(run)
     inventory = reference["collection"]
@@ -615,10 +624,17 @@ def capture(
     postgres: bool = False,
     layout: str = "",
     ordinary: Path | None = None,
+    repetition: int | None = None,
+    inventory: Path | None = None,
 ) -> Document:
+    """A compared pair, or with `repetition` the evidence of one half of a pair. Half a pair
+    has no summary: previous_suite_evidence.py compares it with the other half."""
     if out.is_relative_to(root) or workers < 0:
         raise ValueError("use a new output directory outside the checkout and nonnegative workers")
-    if bool(layout) != (ordinary is not None):
+    if repetition is not None:
+        if repetition not in (1, 2) or ordinary is not None:
+            raise ValueError("one repetition is the first or the second, compared with its pair")
+    elif bool(layout) != (ordinary is not None):
         raise ValueError("a template and the summary of the ordinary runs go together")
     wanted = template(layout) if layout else None
     modules = checkout(root)
@@ -627,13 +643,23 @@ def capture(
     check_inventory(reference, modules)
     if reference["source"]["postgres_configured"] is not postgres:
         raise ValueError("unexpected predecessor database configuration")
+    if inventory is not None:
+        check_recorded(reference, inventory)
     runs = []
-    for number in (1, 2):
+    for number in (1, 2) if repetition is None else (repetition,):
         checkout(root)
         run = _run(root, out / f"run-{number}.json", workers, postgres=postgres, layout=layout)
-        _results(reference, run, workers)
+        results = _results(reference, run, workers)
         runs.append(run)
     checkout(root)
+    if repetition is not None:
+        if wanted is not None:
+            check_layout(run, wanted, reference["collection"]["selected"])
+        return {
+            "format": "mendari.previous-suite-repetition/1",
+            "repetition": repetition,
+            "results_sha256": previous_suite.digest(results),
+        }
     summary = compare(reference, runs, workers=workers, layout=wanted)
     if ordinary is not None:
         check_ordinary(summary, check_contracts.read(ordinary))
@@ -661,6 +687,18 @@ def main() -> None:
         metavar="SUMMARY",
         help="with --layout: the summary of the same suite's runs without one",
     )
+    parser.add_argument(
+        "--repetition",
+        type=int,
+        choices=(1, 2),
+        help="only this run of the pair, for previous_suite_evidence.py to compare",
+    )
+    parser.add_argument(
+        "--inventory",
+        type=Path,
+        metavar="REPORT",
+        help="refuse another interpreter, dependency or test than this reviewed report's",
+    )
     args = parser.parse_args()
     try:
         summary = capture(
@@ -670,6 +708,8 @@ def main() -> None:
             postgres=args.postgres,
             layout=args.layout,
             ordinary=args.ordinary,
+            repetition=args.repetition,
+            inventory=args.inventory,
         )
     except ValueError as error:
         parser.error(str(error))

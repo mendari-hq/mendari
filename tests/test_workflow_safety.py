@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 import yaml
+from scripts.previous_suite_evidence import CELLS
 
+from tests.support import previous_suite
 from tests.support.older import LATEST
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +54,7 @@ ALLOWED_WRITES = {
 # Publishing jobs that must first check, through the API, that their environment has reviewers.
 GUARDED = {"publish-pypi", "publish-testpypi", "publish-images"}
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+PREVIOUS_SUITE = ROOT / ".github" / "workflows" / "previous-suite.yml"
 # How a release builds its sdist and wheel: stamped with the tagged commit's time, as
 # scripts/check_rebuild.py rebuilds them (tests/test_rebuild.py).
 BUILD = 'SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build'
@@ -658,6 +661,114 @@ def test_conformance_runs_weekly_or_by_hand_with_no_secret_and_commits_nothing()
             s for s in workflow["jobs"][name]["steps"] if "inferno_session.py" in s.get("run", "")
         ]
         assert "||" not in execute["run"], name
+
+
+# -- the released suite on the proposed layout ----------------------------------------------------
+
+
+def _named(job: dict[str, Any], words: str) -> dict[str, Any]:
+    (step,) = [s for s in job["steps"] if words in s.get("run", "") + s.get("uses", "")]
+    return step
+
+
+def test_the_released_suite_runs_by_hand_one_session_a_job_with_a_read_only_token() -> None:
+    """previous-suite.yml (notes/plans/e6-previous-suite.md, "The proof on GitHub"): four pairs,
+    each half in its own job well inside GitHub's six hours, on this repository's Postgres."""
+    workflow = _workflow(PREVIOUS_SUITE)
+    assert _triggers(workflow) == {"workflow_dispatch": None}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["defaults"] == {"run": {"shell": "bash"}}  # pipefail
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"prepare", "ordinary", "expanded", "verify"}
+    text = PREVIOUS_SUITE.read_text()
+    for unwanted in (r"\bgh\s", r"git push", "schedule:", "GITHUB_TOKEN", "github.token"):
+        assert not re.search(unwanted, text), unwanted
+    for name, job in jobs.items():
+        assert "permissions" not in job and "services" not in job, name
+        assert job["timeout-minutes"] <= 180, name
+    ci = _workflow(ROOT / ".github/workflows/ci.yml")["jobs"]["test"]["steps"]
+    (server,) = [s["run"] for s in ci if "--name mendari-pg " in s.get("run", "")]
+    settings = re.findall(r"-c (\w+=\w+)", server)
+    assert "max_connections=400" in settings
+    for name in ("prepare", "ordinary", "expanded"):
+        start = _named(jobs[name], "docker run")["run"]
+        assert re.findall(r"-c (\w+=\w+)", start) == settings
+        assert "127.0.0.1:5432:5432" in start
+    for name in ("ordinary", "expanded"):
+        job = jobs[name]
+        assert job["strategy"] == {
+            "fail-fast": False,
+            "matrix": {"backend": ["sqlite", "paired"], "repetition": ["1", "2"]},
+        }
+        run = _named(job, "scripts/previous_suite.py ")
+        script = run["run"]
+        assert "if" not in run and "||" not in script
+        assert '--repetition "$REPETITION"' in script and "--inventory" in script
+        (minutes,) = re.findall(r"timeout --signal=ABRT --kill-after=1m (\d+)m ", script)
+        assert int(minutes) + 25 <= job["timeout-minutes"]  # time to seal and upload
+        assert ("--layout" in script) == (name == "expanded")
+    assert jobs["expanded"]["needs"] == ["prepare", "ordinary"]
+
+
+def test_the_released_suite_s_evidence_is_kept_sealed_and_never_mixed_between_attempts() -> None:
+    jobs = _workflow(PREVIOUS_SUITE)["jobs"]
+    attempt = "previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-"
+    handed: set[str] = set()
+    for name, job in jobs.items():
+        for step in job["steps"]:
+            # Only the registry login may fail: the pull is then anonymous.
+            assert bool(step.get("continue-on-error")) == ("login-action" in step.get("uses", ""))
+        upload = _named(job, "actions/upload-artifact@")
+        assert upload["with"]["name"].startswith(attempt), name
+        assert upload["with"]["if-no-files-found"] == "error", name
+        if name == "verify":
+            assert "if" not in upload
+            continue
+        seal = _named(job, "previous_suite_evidence.py seal")
+        assert seal["if"] == upload["if"] == "always()", name
+        assert job["steps"].index(seal) == job["steps"].index(upload) - 1 == len(job["steps"]) - 2
+        cells = {k: v for k, v in job["outputs"].items() if k in CELLS}
+        assert cells == {cell: f"${{{{ steps.seal.outputs.{cell} }}}}" for cell in cells}, name
+        handed |= set(cells)
+    assert handed == set(CELLS)
+    for name in ("ordinary", "expanded"):
+        first = jobs[name]["steps"][0]
+        assert first["env"] == {"PREPARED_ATTEMPT": "${{ needs.prepare.outputs.attempt }}"}
+        assert '"$PREPARED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT"' in first["run"]
+    assert jobs["prepare"]["outputs"]["attempt"] == "${{ github.run_attempt }}"
+    verify = jobs["verify"]
+    assert verify["if"] == "always()" and verify["needs"] == ["prepare", "ordinary", "expanded"]
+    first = verify["steps"][0]
+    assert first["run"].count("= success") == 3 and "||" not in first["run"]
+    assert set(first["env"].values()) == {f"${{{{ needs.{n}.result }}}}" for n in verify["needs"]}
+    assert _named(verify, "download-artifact")["with"]["pattern"] == attempt + "*"
+    gather = _named(verify, "previous_suite_evidence.py gather")
+    assert all(f"toJSON(needs.{n}.outputs)" in gather["env"]["SEALS"] for n in verify["needs"])
+    check = _named(verify, "check_previous_layout.py")
+    steps = verify["steps"]
+    assert steps.index(gather) < steps.index(check) < len(steps) - 1
+    assert all("if" not in step for step in steps)
+
+
+def test_the_released_suite_uses_the_recorded_interpreter_and_the_release_s_own_lock() -> None:
+    workflow = _workflow(PREVIOUS_SUITE)
+    recorded = json.loads(
+        (
+            ROOT / f"notes/plans/e6-trials/candidate-{LATEST.version}/sqlite-ordinary.json"
+        ).read_text()
+    )
+    evidence = ROOT / f"notes/plans/e6-trials/released-{LATEST.version}/environment.json"
+    source = json.loads(evidence.read_text())
+    assert (
+        previous_suite.digest({**source, "postgres_configured": False}) == recorded["source_sha256"]
+    )
+    assert workflow["env"]["RELEASED_PYTHON"] == source["python"]
+    for name, job in workflow["jobs"].items():
+        script = _named(job, "git init")["run"]
+        assert 'uv sync --locked --python "$RELEASED_PYTHON"' in script, name
+        assert "refs/tags/$tag" in script and "mendari-previous" in script, name
+        (setup,) = [s for s in job["steps"] if "setup-uv@" in s.get("uses", "")]
+        assert setup["with"]["python-version"] == "${{ env.RELEASED_PYTHON }}", name
 
 
 # -- the FHIR packages the HL7 validator loads (DV-b) ---------------------------------------------
