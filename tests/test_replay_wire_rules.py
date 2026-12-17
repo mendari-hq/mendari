@@ -16,7 +16,10 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+import jsonschema
 import pytest
+from pydantic import ValidationError
+from scripts import check_release
 
 from mendari.core import replay
 from mendari.core import replay_wire as grammar
@@ -438,7 +441,6 @@ def test_a_failed_question_is_bound_with_no_label() -> None:
     [
         ("format", "mendari.policy-replay/2"),
         ("policy", "mendari.policy/2"),
-        ("engine", "0.0.1"),
         ("arithmetic", "native"),
         ("spec", "0.3"),
     ],
@@ -449,6 +451,58 @@ def test_each_revision_another_reader_wrote_is_unsupported(key: str, value: str)
     with pytest.raises(grammar.Unsupported):
         read(data)
     assert replay.verify(wire(data)).status == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "0.0.1",
+        "0.5.1",
+        "0.5.2",
+        "0.5.3",
+        "0.6.0",
+        "0.6.1",
+        "10.20.30",
+        "1.0.0a1",
+        "1.0.0b2",
+        "1.0.0rc12",
+        "1.0." + "0" * 28,
+    ],
+)
+def test_the_engines_version_is_provenance_and_never_a_gate(version: str) -> None:
+    """Every version a release can be tagged with (`scripts/check_release.py`), in 32 characters."""
+    assert check_release.TAG.fullmatch("v" + version) and len(version) <= 32
+    data = {**member(), "engine": version}
+    assert read(data).engine == version
+    report = replay.verify(wire(data), candidate=True)
+    assert (report.status, report.candidate) == ("same", "same")
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "",
+        "0.6",
+        "0.6.0.1",
+        "v0.6.0",
+        "0.6.0 ",
+        " 0.6.0",
+        "0.6.0\n",
+        "0.6.0.dev1",
+        "0.6.0+local",
+        "0.6.0c1",
+        "0.6.0rc",
+        "\N{ARABIC-INDIC DIGIT ONE}.0.0",
+        "1.0." + "0" * 29,
+        "a@b.example",
+    ],
+)
+def test_an_engine_that_is_no_version_is_invalid(version: str) -> None:
+    data = {**member(), "engine": version}
+    with pytest.raises(ValidationError):
+        read(data)
+    assert replay.verify(wire(data)).status == "invalid"
+    assert not jsonschema.Draft202012Validator(grammar.schema()).is_valid(data)
 
 
 @pytest.mark.parametrize("key", ["policy", "engine", "arithmetic", "spec"])
@@ -543,6 +597,53 @@ def test_a_member_holds_at_most_100_000_values_and_an_outer_document_a_million()
     assert lexically(values(grammar.MAX_VALUES + 1), member=False) is False
     assert lexically(values(1_000_000), member=False) is False
     assert lexically(values(1_000_001), member=False) == "values"
+
+
+def past(text: str) -> str | None:
+    """Which limit of a whole record a text is past, where that is all that is wrong with it."""
+    try:
+        grammar.bounds(text, member=False)
+    except grammar.Outside as outside:
+        return str(outside)
+    except ValueError:
+        return None
+    raise AssertionError("within the limits")
+
+
+def test_a_record_only_past_the_limits_is_told_from_a_malformed_one() -> None:
+    deep, many, lone = "[" * 64 + "]" * 64, values(999_999), r'"\ud800"'
+    for text, limit in (
+        ('{"a":[' + deep + "]}", "depth"),
+        ('{"a":' + many + ',"b":0}', "values"),
+        ('{"a":' + lone + "}", "unicode"),
+        ('{"' + r"\udfff" + '":0}', "unicode"),
+        # The first one met is named, and what follows is still read to its end.
+        ('{"a":[' + deep + '],"b":' + lone + "}", "depth"),
+        ('{"a":' + lone + ',"b":[' + deep + "]}", "unicode"),
+        ('{"a":' + lone + ',"b":' + many + "}", "unicode"),
+        ('{"a":[' + deep + '],"b":' + many + "}", "depth"),
+        ('{"a":' + many + ',"b":0,"c":[' + deep + "]}", "values"),
+        ('{"a":' + lone + ',"policy_replay":{"a":"x"}}', "unicode"),
+        ('{"input":' + many + ',"policy_replay":{"a":"x"}}', "values"),
+    ):
+        assert past(text) == limit, text[-60:]
+    for text in (
+        '{"a":[' + deep + "]",
+        '{"a":[' + deep + "],?}",
+        '{"a":' + lone + ',"policy_replay":0}',
+        '{"a":' + lone + ',"policy_replay":{"a":"' + "x" * 257 + '"}}',
+        '{"policy_replay":{"a":' + lone + "}}",
+        '{"policy_replay":{"a":' + deep + "}}",
+        '{"policy_replay":{"a":' + many + "}}",
+    ):
+        assert past(text) is None, text[-60:]
+
+
+def test_a_members_own_limits_are_never_called_a_records() -> None:
+    for text in ("[" * 17 + "]" * 17, values(grammar.MAX_VALUES + 1), r'["\ud800"]'):
+        with pytest.raises(ValueError) as refused:
+            grammar.bounds(text, member=True)
+        assert not isinstance(refused.value, grammar.Outside)
 
 
 def test_a_member_in_a_record_holds_at_most_its_bytes() -> None:
