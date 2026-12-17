@@ -64,6 +64,54 @@ def sidecars(path: Path) -> list[str]:
     return sorted(p.name for p in path.parent.iterdir() if p.name != path.name)
 
 
+def test_each_file_writer_clears_freed_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give the pool two different connections, each starting with secure deletion off."""
+    opening = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        made = opening(*args, **kwargs)
+        made.execute("PRAGMA secure_delete=OFF").fetchall()
+        return made
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    path = tmp_path / "writers.db"
+    with AuditStore(path) as store:
+        with store._db.snapshot() as reader, store._db.session(exclusive=True) as writer:
+            for db in (reader, writer):
+                assert db.one("PRAGMA secure_delete") == {"secure_delete": 1}
+        with store._db.session(exclusive=True) as again:
+            assert again.one("PRAGMA secure_delete") == {"secure_delete": 1}
+
+
+def test_a_file_writer_refuses_an_ignored_erase_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ignored.db"
+    with AuditStore(path) as store:
+        chain(store, 1, "kept")
+    before = path.read_bytes()
+    opening = sqlite3.connect
+
+    def ignore_setting(code: int, name: str | None, *_: Any) -> int:
+        if code == sqlite3.SQLITE_PRAGMA and name == "secure_delete":
+            return sqlite3.SQLITE_IGNORE
+        return sqlite3.SQLITE_OK
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        made = opening(*args, **kwargs)
+        made.set_authorizer(ignore_setting)
+        return made
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with pytest.raises(MendariError, match="secure_delete"), AuditStore(path):
+        pytest.fail("a writer opened without confirming its erasure setting")
+    with AuditStore(path, read_only=True) as reader:
+        assert reader.verify()["ok"]
+    assert path.read_bytes() == before
+
+
 def idle(store: AuditStore) -> list[tuple[sqlite3.Connection, Any]]:
     """The connections the store keeps idle."""
     backend = store._db

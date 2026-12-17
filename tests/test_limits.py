@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import random
 import re
 import threading
 import time
@@ -262,6 +264,20 @@ def _within_the_rate(admitted: list[tuple[int, int]], rate: Rate) -> bool:
             if (taken - rate.burst) * rate.seconds * 1000 > span * rate.count:
                 return False
     return True
+
+
+@pytest.mark.skipif(
+    "MENDARI_TEST_DATABASE_URL" not in os.environ, reason="set MENDARI_TEST_DATABASE_URL"
+)
+def test_a_pool_opening_a_connection_leaves_the_random_state_the_properties_watch() -> None:
+    """`tests/conftest.py` gives the pool a generator of its own: the pool's thread opened a
+    connection while a property here drew its inputs, and Hypothesis failed the property."""
+    from psycopg_pool import ConnectionPool
+
+    before = random.getstate()
+    drawn = {ConnectionPool._jitter(3600.0, -0.05, 0.0) for _ in range(20)}
+    assert len(drawn) > 1 and all(3420.0 <= age <= 3600.0 for age in drawn)
+    assert random.getstate() == before
 
 
 _bucket_names = iter(range(10**9))
