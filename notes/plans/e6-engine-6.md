@@ -562,6 +562,28 @@ largest p95 rise a review on Postgres, 0.150 ms (allowed 1). Six reads are over:
 summary and verify, on each backend. They are recorded as over, with no other status; what
 follows from them is left to the owner. No limit is moved.
 
+**Reads, the readers made cheaper** (#529, measured at `bdbf3801`, the stage alone, the same
+sizes, 2026-12-17 13:04 EST, load 2.2 and 2.5 against the tool's gate of 3; report sha256
+`9ba4e46d5715c1c95d03792131b39f68d5d3e85f07a8e390b71e4fd47050f270`, the only one at that
+commit; the commit that landed, `6635ff95`, changed only a test contract). None of the six
+fetched a column it does not need: the member is in `decisions.record`, which all three read.
+The cost was Python work on the member and, on Postgres, TOAST. `_record` now drops the
+store-only keys before the depth bound's walk, verify compares the chained digest with the hash
+of the stored text (section 3), and the summary parses only a record whose text could hold a
+phrase it counts.
+
+| Read (SQLite / Postgres) | At `2479c05b` | At `bdbf3801` | Limit | |
+|---|---|---|---|---|
+| 500-row page, p50 rise | 27.2 / 38.4 ms | 12.6 / 21.4 ms | 25 ms | holds / holds |
+| audit verify, p50 rise | +50.8% / +59.8% | +15.4% / +21.8% | 25% | holds / holds |
+| summary, p50 rise | +145% / +168% | +54.9% / +110.0% | 50% | **over / over** |
+
+52 figures hold and 2 do not; every lock holds. The summary is over on both stores: to read a
+record's `reasons` it reads the member with it, and on Postgres it detoasts every row. The exact
+ways out are a catalog change section 1 forbids (the member outside `decisions.record`, or the
+reasons' flags in columns) or a change of a public answer. The limit stays; the owner decides,
+with the pending insert's lock and the two indexes, before batch 4.
+
 **The two queue indexes,** 1M `/6`-shaped events, 89,430 waiting:
 
 | Figure | SQLite | Postgres | Limit | |
