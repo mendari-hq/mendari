@@ -486,8 +486,9 @@ class Caller:
         return Reply(answer.status, answer.headers, read, took, resent)
 
     @classmethod
-    def answered(cls, reply: Reply) -> dict[str, Any]:
-        """The decision a reply carries, which must be of this caller's `outcome`: automated."""
+    def automated(cls, reply: Reply) -> dict[str, Any]:
+        """The decision a reply carries, which must be of this caller's `outcome`: an
+        automated one, but a `WaitingCaller`'s."""
         if reply.status != 200:
             raise RuntimeError(f"a decision was refused ({reply.status}): {reply.body[:300]!r}")
         decided: dict[str, Any] = json.loads(reply.body)
@@ -502,7 +503,7 @@ class Caller:
 
     def decide(self) -> float:
         reply = self.send()
-        self.answered(reply)
+        self.automated(reply)
         self.count()
         return reply.took
 
@@ -527,7 +528,7 @@ class KeyedCaller(Caller):
     def decide(self) -> float:
         name = str(uuid.uuid4())
         reply = self.send(**{"Idempotency-Key": name})
-        decided = self.answered(reply)
+        decided = self.automated(reply)
         if reply.replayed and not reply.resent:
             raise RuntimeError("a key never sent before was answered as a replay")
         self.count()
@@ -537,7 +538,7 @@ class KeyedCaller(Caller):
     def replay(self, name: str, decision_id: str) -> float:
         """The request of `name` once more: answered as a replay, with the same decision."""
         reply = self.send(**{"Idempotency-Key": name})
-        if self.answered(reply)["id"] != decision_id or not reply.replayed:
+        if self.automated(reply)["id"] != decision_id or not reply.replayed:
             raise RuntimeError("a request sent again was not answered as its first was")
         return reply.took
 
