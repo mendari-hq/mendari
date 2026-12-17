@@ -122,6 +122,25 @@ def test_the_release_job_exercises_the_transaction_pooler(name: str) -> None:
     assert image and any(image[0] in step.get("run", "") for step in jobs["round-trips"]["steps"])
 
 
+def test_release_databases_start_after_the_guarded_registry_login() -> None:
+    """A job service is pulled before the login action can run, even on our own branches."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_bytes())["jobs"]
+    for name in ("older-releases", "postgres-hosted"):
+        job = jobs[name]
+        assert "postgres" not in job.get("services", {})
+        steps = job["steps"]
+        (login,) = [s for s in steps if s.get("uses", "").startswith("docker/login-action@")]
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in login["if"]
+        assert "github.actor != 'dependabot[bot]'" in login["if"]
+        assert login.get("continue-on-error") is True  # anonymous fallback
+        (start,) = [s for s in steps if "--name mendari-pg " in s.get("run", "")]
+        (pool,) = [s for s in steps if "edoburu/pgbouncer:" in s.get("run", "")]
+        assert steps.index(login) < steps.index(start) < steps.index(pool)
+        assert "127.0.0.1:5432:5432" in start["run"] and "pg_isready" in start["run"]
+        assert not start.get("continue-on-error") and not start.get("if")
+        assert pool["env"]["POSTGRES_CONTAINER"] == "mendari-pg"
+
+
 def test_a_release_added_beside_the_latest_is_refused() -> None:
     sections = ["0.5.1", "0.5.0", "0.4.2"]
     for runs in (["0.5.1", "0.5.0"], ["0.5.0", "0.5.1"], ["0.5.1", "0.5.2"], ["0.5.0"], []):

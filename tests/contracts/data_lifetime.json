@@ -15,7 +15,7 @@
     "sqlite": {
       "custodian": "SQLite file custodian",
       "expiry": "Journal, WAL and temporary index lifetime depends on transactions and file reuse",
-      "unknowns": "Logical deletion leaves old bytes in the log until a checkpoint and, where secure_delete is off, in freed page space after it. How long they last there, and copies of the file or its disk, are not measured"
+      "unknowns": "File writers require secure_delete=ON. Old main-file pages and WAL frames can still retain values until a checkpoint and log truncation. The delay, earlier copies, storage snapshots and physical media are unmeasured"
     },
     "postgres": {
       "custodian": "Database and replica operators",
@@ -410,7 +410,7 @@
     "sqlite_pages": {
       "status": "retained",
       "fields": ["notes.sealed", "decision_inputs.ciphertext"],
-      "scope": "SQLite alone, plain and encrypted, with secure_delete off as stock builds leave it and on. Off, the beginning of an erased note or of its seal stayed in the main file after the checkpoint and the last close, and a deleted input's whole seal still opened with the key. On, neither stayed after the checkpoint. In every trial the main file held both until that checkpoint"
+      "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained after a truncating checkpoint and the last close. Earlier WAL frames and backups can retain copies"
     },
     "restore": {
       "status": "retained",
