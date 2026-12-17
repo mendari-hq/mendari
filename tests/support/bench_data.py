@@ -269,8 +269,12 @@ class _Targets:
 
 
 @contextmanager
-def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
-    """Own the server too. Never connect to a pre-existing name or a user-specified port."""
+def _postgres(
+    guard: Guard | None = None, name: str | None = None, settings: Sequence[str] = ()
+) -> Iterator[_Targets]:
+    """Own the server too. Never connect to a pre-existing name or a user-specified port.
+    `name`: what `docker ps` shows; one already taken is refused by Docker. `settings`: the
+    server's own, beside the image's."""
     pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
     password = secrets.token_hex(32)
     command = ["docker"]
@@ -298,6 +302,7 @@ def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
         "--detach",
         "--rm",
         "--pull=never",
+        *(["--name", name] if name else []),
         *(["--memory", f"{guard.limits.rss_mib}m"] if guard else []),
         "--env",
         "POSTGRES_PASSWORD",
@@ -306,6 +311,7 @@ def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
         "--label",
         "mendari.bench-data=engineering" if guard else "mendari.bench-data=development",
         pin["image"],
+        *(part for setting in settings for part in ("-c", setting)),
     )
     if not re.fullmatch(r"[0-9a-f]{64}", identity):
         raise ValueError("no container id")

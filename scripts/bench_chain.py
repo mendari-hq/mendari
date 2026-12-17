@@ -84,6 +84,15 @@ expired keys over the same path (`purge`; the run's own keys, and copies of one 
 and add no call to the usage ledger. Reported: `--check` compares `keyed` only where the
 baseline's own row has it, and neither kept baseline does.
 
+`--waiting` has every decision wait for a person instead: the demo agent's example message of
+chest pressure, which its rule for symptoms sends to review. `--template NAME` starts each
+setting on a copy of that database of the same server, vacuumed and analyzed, instead of an empty
+one, and `--queue-indexes` gives each the two queue indexes of the next layout, which hold the
+decisions that wait and no other. With `--waiting` or `--queue-indexes` each row says how many
+decisions wait and how many entries each index holds (`queue`), read in the database after it,
+and the measurement fails when as many more do not wait as were answered, or an index does not
+hold every one. Reported only: a baseline is of automated decisions on a new database.
+
 `--sqlite` measures a SQLite file too, at 0 ms: there is no distance to add, and no round trip or
 lock the counter can read, so its rows hold rates, latencies, the ledger and the keys' cost. Give
 `--database-url ''` for it alone.
@@ -102,6 +111,7 @@ import math
 import multiprocessing
 import os
 import platform
+import re
 import secrets
 import signal
 import socket
@@ -130,6 +140,9 @@ import psycopg  # noqa: E402
 from tests.support import round_trips  # noqa: E402
 from tests.support.delay_proxy import Proxy, proxy  # noqa: E402
 from tests.support.metered import USAGE, ledger_counts  # noqa: E402
+from tests.support.queue_layout import AGENT as AGENT_INDEX  # noqa: E402
+from tests.support.queue_layout import OWNER as OWNER_INDEX  # noqa: E402
+from tests.support.queue_layout import prepare, settle  # noqa: E402
 from tests.support.round_trips import SessionTrips  # noqa: E402
 
 from mendari.server.capacity import cds_slots  # noqa: E402
@@ -144,6 +157,7 @@ AGENT = "mendari/portal-message-agent"
 DECIDE = f"/api/agents/{AGENT}/decide"
 EXAMPLES = ROOT / "agents" / "portal-message-agent" / "data" / "examples.jsonl"
 ROUTINE = "ex-01"  # a routine refill: automated when a live agent service answers
+URGENT = "ex-09"  # chest pressure: the demo's rule for symptoms has it wait for a person
 DELAYS_MS = (0.0, 1.0, 5.0)
 CALLERS = (1, 8)
 PROCESSES = (1, 2)
@@ -270,16 +284,19 @@ def _serve(port: int, database: str, env: dict[str, str], control: Connection, l
 
 def _agent(port: int, env: dict[str, str], log: str) -> None:
     """A live agent service for the demo agent: a routine refill, confidently, for any case,
-    each call metered (`tests/support/metered.py`)."""
+    with symptoms in the one whose message has them (`URGENT`), each call metered
+    (`tests/support/metered.py`)."""
     _own_settings(env, log)
+    urgent = json.loads(_message(URGENT))["message"]["body"]
     import uvicorn
 
     from mendari.agent_kit import Case, create_app, respond
 
     def handler(case: Case) -> dict[str, Any]:
+        symptoms = "yes" if case.input["message"]["body"] == urgent else "no"
         return respond(
             case,
-            {"request": ("refill", 0.96), "urgent_symptoms": ("no", 0.98)},
+            {"request": ("refill", 0.96), "urgent_symptoms": (symptoms, 0.98)},
             model="bench-agent",
             service_version="0.1.0",
             actions=[("assign_queue", {"queue": "refill"})],
@@ -383,10 +400,12 @@ def _with_database(url: str, name: str, *, host: str | None = None, port: int | 
 
 
 @contextmanager
-def _database(admin_url: str) -> Iterator[str]:
+def _database(admin_url: str, template: str | None = None) -> Iterator[str]:
+    """A new database, or a copy of `template`."""
     name = f"bench_{uuid.uuid4().hex[:12]}"
+    copied = f' TEMPLATE "{template}"' if template else ""
     with psycopg.connect(admin_url, autocommit=True) as connection:
-        connection.execute(f'CREATE DATABASE "{name}"')
+        connection.execute(f'CREATE DATABASE "{name}"{copied}')
     try:
         yield name
     finally:
@@ -411,10 +430,14 @@ def _round_trip_ms(url: str, delay_ms: float) -> float:
 # -- callers ----------------------------------------------------------------------------------
 
 
-def _routine_message() -> bytes:
+def _message(name: str) -> bytes:
     lines = EXAMPLES.read_text(encoding="utf-8").splitlines()
-    found = next(case for case in map(json.loads, lines) if case["id"] == ROUTINE)
+    found = next(case for case in map(json.loads, lines) if case["id"] == name)
     return json.dumps(found["input"]).encode()
+
+
+def _routine_message() -> bytes:
+    return _message(ROUTINE)
 
 
 @dataclass(frozen=True)
@@ -439,6 +462,7 @@ class Caller:
 
     decided = 0
     _counting = threading.Lock()
+    outcome = "AUTO"
 
     def __init__(self, port: int, key: str, body: bytes) -> None:
         self.connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
@@ -461,14 +485,15 @@ class Caller:
         took = time.perf_counter() - started
         return Reply(answer.status, answer.headers, read, took, resent)
 
-    @staticmethod
-    def automated(reply: Reply) -> dict[str, Any]:
-        """The decision a reply carries, which must be an automated one."""
+    @classmethod
+    def automated(cls, reply: Reply) -> dict[str, Any]:
+        """The decision a reply carries, which must be of this caller's `outcome`: an
+        automated one, but a `WaitingCaller`'s."""
         if reply.status != 200:
             raise RuntimeError(f"a decision was refused ({reply.status}): {reply.body[:300]!r}")
         decided: dict[str, Any] = json.loads(reply.body)
-        if decided["outcome"] != "AUTO":
-            raise RuntimeError(f"a decision was not automated: {decided.get('reasons')}")
+        if decided["outcome"] != cls.outcome:
+            raise RuntimeError(f"a decision was not {cls.outcome}: {decided.get('reasons')}")
         return decided
 
     @staticmethod
@@ -484,6 +509,12 @@ class Caller:
 
     def close(self) -> None:
         self.connection.close()
+
+
+class WaitingCaller(Caller):
+    """A caller whose every decision waits for a person."""
+
+    outcome = "HUMAN_REVIEW"
 
 
 class KeyedCaller(Caller):
@@ -637,6 +668,9 @@ class Setting:
     round_trip_ms: float | None = None
     body: bytes = field(default_factory=_routine_message)
     calls: int = 0  # what the usage ledger held when it was last read (`metered`)
+    indexed: bool = False
+    waiting: bool = False
+    pending: int = 0  # the decisions that waited when they were last counted (`queue`)
 
     @property
     def counted(self) -> bool:
@@ -662,6 +696,37 @@ class Setting:
         gained, self.calls, Caller.decided = calls - self.calls, calls, 0
         return gained
 
+    def waits(self) -> int:
+        """How many decisions wait for a person."""
+        with psycopg.connect(self.straight) as connection:
+            held = connection.execute(
+                "SELECT COUNT(*) FROM decisions WHERE review_status = 'pending'"
+            ).fetchone()
+        assert held is not None
+        return int(held[0])
+
+    def queue(self, answered: int) -> dict[str, int]:
+        """How many decisions wait for a person, which must be `answered` more than when last
+        counted (none more where they are automated), and how many entries each queue index
+        holds, which must be all of them."""
+        found = {"pending": self.waits()}
+        if self.indexed:
+            with psycopg.connect(self.straight) as connection:
+                connection.execute("CREATE EXTENSION pgstattuple")
+                for name in (OWNER_INDEX, AGENT_INDEX):
+                    row = connection.execute(
+                        "SELECT tuple_count FROM pgstattuple(%s::regclass)", (name,)
+                    ).fetchone()
+                    assert row is not None
+                    found[name] = int(row[0])
+                connection.rollback()  # the extension is no part of the catalog a server opens
+        gained, self.pending = found["pending"] - self.pending, found["pending"]
+        if gained != (answered if self.waiting else 0):
+            raise RuntimeError(f"{gained} more decisions wait after {answered} were answered")
+        if len(set(found.values())) != 1:
+            raise RuntimeError(f"a queue index does not hold every waiting decision: {found}")
+        return found
+
     def load(
         self, servers: Sequence[Server], processes: int, seconds: float, caller_of: Any
     ) -> dict[str, Any]:
@@ -678,9 +743,20 @@ class Setting:
 
 @contextmanager
 def _setting(
-    target: str, upstream: str, admin_url: str, delay_ms: float, env: dict[str, str], logs: Path
+    target: str,
+    upstream: str,
+    admin_url: str,
+    delay_ms: float,
+    env: dict[str, str],
+    logs: Path,
+    *,
+    indexed: bool = False,
+    waiting: bool = False,
+    template: str | None = None,
 ) -> Iterator[Setting]:
-    """A database for one setting, dropped after, with a service key made in it."""
+    """A database for one setting, dropped after, with a service key made in it; with the two
+    queue indexes of the next layout when `indexed`, the message of a decision that waits when
+    `waiting`, and what `template` holds when one is named."""
     from mendari.core.phi import PhiPolicy
 
     policy = PhiPolicy(
@@ -694,17 +770,25 @@ def _setting(
             database = straight = str(logs / f"bench-{uuid.uuid4().hex[:12]}.db")
         else:
             parts = urlsplit(upstream)
-            name = stack.enter_context(_database(admin_url))
+            name = stack.enter_context(_database(admin_url, template))
             database, straight = _with_database(upstream, name), _with_database(admin_url, name)
             if delay_ms:
                 address = (parts.hostname or "127.0.0.1", parts.port or 5432)
                 wire = stack.enter_context(proxy(address, delay_ms / 1000, process=True))
                 database = _with_database(upstream, name, host="127.0.0.1", port=wire.port)
-        made = Setting(target, delay_ms, database, straight, policy, key="", wire=wire)
+        made = Setting(
+            target, delay_ms, database, straight, policy, key="", wire=wire,
+            body=_message(URGENT if waiting else ROUTINE), indexed=indexed, waiting=waiting,
+        )  # fmt: skip
         with made.store(straight) as store:
             made.key = store.create_api_key(
                 name="bench", role="service", org="default", created_by="bench_chain"
             )["key"]
+        if indexed:
+            prepare(straight)
+        if template:
+            settle(straight)
+            made.pending = made.waits()
         if made.counted:
             made.round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
         yield made
@@ -736,14 +820,19 @@ def _measure(
     env: dict[str, str],
     seconds: float,
     logs: Path,
+    *,
+    indexed: bool = False,
+    waiting: bool = False,
+    template: str | None = None,
 ) -> list[dict[str, Any]]:
     """The rows of one target at one delay: one process with 1 and 8 callers, then two."""
     rows = []
-    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+    layout: dict[str, Any] = {"indexed": indexed, "waiting": waiting, "template": template}
+    with _setting(target, upstream, admin_url, delay_ms, env, logs, **layout) as setting:
         wire = setting.wire
 
         def caller_of(port: int) -> Caller:
-            return Caller(port, setting.key, setting.body)
+            return (WaitingCaller if waiting else Caller)(port, setting.key, setting.body)
 
         for processes in PROCESSES:
             Caller.decided = 0
@@ -767,6 +856,8 @@ def _measure(
             # Every call of the setting's decisions is in the usage ledger, priced: one call a
             # decision answered (the warm-up's, the counted ones and the load's).
             row["metered"] = setting.metered()
+            if setting.counted and (indexed or waiting):
+                row["queue"] = setting.queue(row["metered"])
             rows.append(row)
             _show(row)
     return rows
@@ -898,10 +989,12 @@ def _measure_keyed(
     seconds: float,
     logs: Path,
     replays: int,
+    *,
+    indexed: bool = False,
 ) -> None:
     """`rows` (`_measure`'s, of the same target and delay), each given its `keyed` figures: the
     same callers on a database of their own, a fresh key on every decision."""
-    with _setting(target, upstream, admin_url, delay_ms, env, logs) as setting:
+    with _setting(target, upstream, admin_url, delay_ms, env, logs, indexed=indexed) as setting:
         for row in rows:
             processes = row["processes"]
             sent: list[tuple[str, str]] = []
@@ -998,9 +1091,14 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             for target, upstream in targets.items():
                 for delay_ms in args.delays if target != SQLITE else (0.0,):
                     where = (target, upstream, args.database_url, delay_ms, env, args.seconds, logs)
-                    measured = _measure(*where)
+                    measured = _measure(
+                        *where,
+                        indexed=args.queue_indexes,
+                        waiting=args.waiting,
+                        template=args.template if target != SQLITE else None,
+                    )
                     if args.keyed:
-                        _measure_keyed(measured, *where, args.replays)
+                        _measure_keyed(measured, *where, args.replays, indexed=args.queue_indexes)
                     rows += measured
             runs.append(rows)
             load.append([round(began, 1), round(os.getloadavg()[0], 1)])
@@ -1012,6 +1110,9 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
         "runs": len(runs),
         "seconds": args.seconds,
         "log_batch_ms": args.log_batch_ms,  # None: no integrator ran
+        "queue_indexes": args.queue_indexes,
+        "waiting": args.waiting,
+        "template": args.template,
         "tolerance": TOLERANCE,
         "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
     }
@@ -1385,6 +1486,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--sqlite", action="store_true", help="a SQLite file as well, at 0 ms (its rates alone)"
     )
+    parser.add_argument(
+        "--queue-indexes",
+        action="store_true",
+        help="every database with the two queue indexes of the next layout (reported only)",
+    )
+    parser.add_argument(
+        "--waiting",
+        action="store_true",
+        help="every decision waits for a person instead of being automated (reported only)",
+    )
+    parser.add_argument(
+        "--template",
+        metavar="NAME",
+        help="each setting on a copy of this database of the server's, not on an empty one",
+    )
     parser.add_argument("--json", type=Path, help="write the measurement here")
     parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
     parser.add_argument("--tolerance", type=float, help="instead of the baseline's own")
@@ -1402,6 +1518,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--replays is a number of --keyed requests to send again, 0 or more")
     if args.log_batch_ms is not None and not 50 <= args.log_batch_ms <= 1_000:
         parser.error("--log-batch-ms is 50 to 1,000, as MENDARI_LOG_BATCH_MS is")
+    if (args.waiting or args.template) and (args.check or args.keyed or args.sqlite):
+        parser.error("--waiting and --template are for Postgres, unkeyed and held to no baseline")
+    if args.template and not re.fullmatch(r"[a-z0-9_]{1,63}", args.template):
+        parser.error("--template names a database: letters, digits and underscores")
     args.delays = [float(delay) for delay in args.delays.split(",")]
     if args.runs is None:  # a check measures as a baseline is taken: the median of a few runs
         args.runs = CHECK_RUNS if args.check else 1
