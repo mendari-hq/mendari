@@ -53,6 +53,7 @@ import pytest
 
 from mendari import settings
 from mendari.core import clock as day_clock
+from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.core.db import WAIT_ROOM_S
 from mendari.core.decision import CallBudget
@@ -65,7 +66,7 @@ from tests.conftest import ROOT, security_lines
 from tests.test_account_pace import Clock
 from tests.test_job_claim import minute  # noqa: F401 (a fixture)
 from tests.test_job_steps import always_busy
-from tests.test_rate_limit_cost import LLM, ledger
+from tests.test_rate_limit_cost import LLM, ledger, unhurried_patterns
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
 from tests.test_usage_ledger import completion, even, gateway
@@ -77,8 +78,11 @@ ADVANCE = "/api/store/jobs/{}/advance"
 
 @pytest.fixture(autouse=True)
 def serving(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The process serves before and after each test (a stop is the test's own)."""
+    """The process serves before and after each test (a stop is the test's own). And a store
+    version's checks have the processor time `tests/test_rate_limit_cost.py` gives them, so that
+    a garbage collection on the deciding thread decides no case without its calls."""
     monkeypatch.setattr(deadline, "_STOP", None)
+    monkeypatch.setattr(decision_module, "time_budget", unhurried_patterns)
     yield
     deadline._STOP = None
 
