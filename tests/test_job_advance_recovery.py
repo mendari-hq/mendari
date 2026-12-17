@@ -42,10 +42,10 @@ def phase_of(writes: Any) -> str:
         return "finish"
     if "store_jobs" in effects:
         fields = effects["store_jobs"].columns
+        if "error" in fields:  # it empties the lines too
+            return "fail"
         if "lines" in fields:
             return "keep"
-        if "error" in fields:
-            return "fail"
         return "claim" if "state" in fields else "release"
     return "elsewhere"
 

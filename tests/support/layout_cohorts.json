@@ -833,6 +833,102 @@
   ]
  },
  {
+  "cohort": "exact-schema",
+  "reason": "Inspects both signed logs, a job's claim and a version's record through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_fields.py::test_covered_job_claim[postgres-done]",
+   "tests/test_data_lifetime_fields.py::test_covered_job_claim[postgres-failed]",
+   "tests/test_data_lifetime_fields.py::test_covered_job_claim[sqlite-done]",
+   "tests/test_data_lifetime_fields.py::test_covered_job_claim[sqlite-failed]",
+   "tests/test_data_lifetime_fields.py::test_retained_acceptance[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_acceptance[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_checkpoint_statement[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_checkpoint_statement[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_engine_log[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_engine_log[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_publisher_use[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_publisher_use[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_pull_record[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_pull_record[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_registry_log[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_registry_log[sqlite]",
+   "tests/test_data_lifetime_fields.py::test_retained_version_findings[postgres]",
+   "tests/test_data_lifetime_fields.py::test_retained_version_findings[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects what ending a machine's, a person's or a version's use leaves through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_records.py::test_covered_connection[postgres]",
+   "tests/test_data_lifetime_records.py::test_covered_connection[sqlite]",
+   "tests/test_data_lifetime_records.py::test_covered_job_lines[postgres-done]",
+   "tests/test_data_lifetime_records.py::test_covered_job_lines[postgres-failed]",
+   "tests/test_data_lifetime_records.py::test_covered_job_lines[sqlite-done]",
+   "tests/test_data_lifetime_records.py::test_covered_job_lines[sqlite-failed]",
+   "tests/test_data_lifetime_records.py::test_covered_monitor_days[postgres]",
+   "tests/test_data_lifetime_records.py::test_covered_monitor_days[sqlite]",
+   "tests/test_data_lifetime_records.py::test_covered_retry_keys[postgres]",
+   "tests/test_data_lifetime_records.py::test_covered_retry_keys[sqlite]",
+   "tests/test_data_lifetime_records.py::test_covered_run_detail[postgres]",
+   "tests/test_data_lifetime_records.py::test_covered_run_detail[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_cleared_connection[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_cleared_connection[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_client[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_client[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_decision_names[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_decision_names[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_deployment[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_deployment[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_governance_names[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_governance_names[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_job_error[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_job_error[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_log_stream[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_log_stream[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_person[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_person[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_pins[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_pins[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_promotion[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_promotion[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_replaced_key[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_replaced_key[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_round_names[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_round_names[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_usage[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_usage[sqlite]",
+   "tests/test_data_lifetime_records.py::test_retained_version_checks[postgres]",
+   "tests/test_data_lifetime_records.py::test_retained_version_checks[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Inspects what ending a publisher's, a site's or a version's use leaves in the registry through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_registry.py::test_covered_registry_retry_keys[postgres]",
+   "tests/test_data_lifetime_registry.py::test_covered_registry_retry_keys[sqlite]",
+   "tests/test_data_lifetime_registry.py::test_covered_site_nonces[postgres]",
+   "tests/test_data_lifetime_registry.py::test_covered_site_nonces[sqlite]",
+   "tests/test_data_lifetime_registry.py::test_retained_publisher[postgres]",
+   "tests/test_data_lifetime_registry.py::test_retained_publisher[sqlite]",
+   "tests/test_data_lifetime_registry.py::test_retained_recall[postgres]",
+   "tests/test_data_lifetime_registry.py::test_retained_recall[sqlite]",
+   "tests/test_data_lifetime_registry.py::test_retained_site[postgres]",
+   "tests/test_data_lifetime_registry.py::test_retained_site[sqlite]",
+   "tests/test_data_lifetime_registry.py::test_retained_site_report[postgres]",
+   "tests/test_data_lifetime_registry.py::test_retained_site_report[sqlite]"
+  ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Plants text in a field said to hold none and inspects it through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
+  "nodes": [
+   "tests/test_data_lifetime_classes.py::test_text_in_a_field_said_to_hold_none_stops_the_inspection[postgres]",
+   "tests/test_data_lifetime_classes.py::test_text_in_a_field_said_to_hold_none_stops_the_inspection[sqlite]"
+  ]
+ },
+ {
   "cohort": "subprocess",
   "reason": "The registry runs a published agent's test set in a worker process, which opens no store.",
   "nodes": [
@@ -975,6 +1071,14 @@
   "reason": "Two processes, as of two versions, write to the database the test opened first.",
   "nodes": [
    "tests/test_capability_since.py::test_two_instances_switching_versions_never_record_a_time_that_goes_back"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Two processes fail one job of the store the test opened first.",
+  "nodes": [
+   "tests/test_job_failure_lines.py::test_two_processes_that_fail_a_job_at_once_end_it_once[postgres]",
+   "tests/test_job_failure_lines.py::test_two_processes_that_fail_a_job_at_once_end_it_once[sqlite]"
   ]
  },
  {

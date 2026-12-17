@@ -237,16 +237,20 @@ def test_the_publication_transition_is_only_the_registry_version(
     assert before == check.release(VERSION)["events"]["publication"]
     assert metadata[0]["engine_release"] == VERSION
     assert metadata[1] == {**metadata[0], "engine_release": __version__}
+    reviews = [
+        review
+        for review in check.transitions(VERSION)
+        if any(field["path"] == ["events", "publication"] for field in review["fields"])
+    ]
     if __version__ == VERSION:
-        assert after == before
-        assert check.transitions(VERSION) == []
+        assert after == before and reviews == []
         return
     expected = deepcopy(before)
     digest = after[0]["payload"]["row"]["sha256"]
     assert digest != before[0]["payload"]["row"]["sha256"]
     expected[0]["payload"]["row"]["sha256"] = expected[1]["payload"]["source_sha256"] = digest
     assert after == expected
-    (review,) = check.transitions(VERSION)
+    (review,) = reviews
     assert review["fields"] == [
         {"path": ["events", "publication"], "before": before, "after": after}
     ]
@@ -268,8 +272,9 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     ):
         assert saved["events"][store]["mark"] == candidate["events"][store]["mark"] == mark
         assert len(saved["events"][store]["kinds"]) == kinds
-    (change,) = candidate["events"]["engine"]["compatible"]
-    assert change["document"] == "written_rounds.report" and len(change["keys"]) == 5
+    report, findings = candidate["events"]["engine"]["compatible"]
+    assert report["document"] == "written_rounds.report" and len(report["keys"]) == 5
+    assert findings["document"] == "store_versions.validation" and len(findings["keys"]) == 4
     check.compare(saved, candidate, changes=changes)
 
     # A difference is refused even in an inactive dispatch flag or compatibility metadata.

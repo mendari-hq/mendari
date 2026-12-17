@@ -121,7 +121,10 @@ def test_bad_progress_stops_before_another_read_or_paid_call(
         assert answer["state"] == "failed" and answer["done"] == 1
     saved = _saved(sample, job)
     assert saved["claim"] is None and saved["claimed_until"] is None
-    assert saved[field] == damage and not _reports(sample)
+    # A job that failed keeps none of its lines, the unreadable ones included. Nothing else on
+    # the row is repaired.
+    assert saved["lines"] == "[]" and not _reports(sample)
+    assert field == "lines" or saved[field] == damage
     with sample.world.db._db.snapshot() as db:
         usage = db.all(
             "SELECT calls, priced_calls, input_tokens FROM usage_ledger "
