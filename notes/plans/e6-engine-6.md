@@ -325,6 +325,91 @@ refused by the site, which takes three numbers only (`mendari-site:266-268`).
   agent's digest, the `envelope` and `order` evidence, what exact scores reveal, and the
   activation note of section 10.
 
+#### Batch 0's limits, written 2026-12-16 before any measurement
+
+No figure below had been measured when this was committed. The one earlier number is a
+reviewer's informal 0.3 ms for a demo decision, which is **over** the first limit: the limit
+comes from the allowed fall, not from the probe, and is not raised to fit it. "Rise" compares
+`/6`-shaped rows with `/5`-shaped ones, or indexed stores with plain ones, in one run. The
+tool holds the same numbers (`LIMITS` in `tests/support/engine_six_bench.py`), and a test fails
+when this table and the tool differ.
+
+| Figure | Limit | Why |
+|---|---:|---|
+| `capture.demo.p50_ms` | 0.25 | 5% (section 5's allowed fall) of the 4.94 ms one process spends on a decision at 202.27 a second, 0 ms away, 8 callers (`bench_chain.json`) |
+| `capture.demo.p95_ms` | 0.5 | Twice the median: more means some ordinary decisions pay for a slow path |
+| `capture.many.p50_ms` | 2.5 | One question of 255 labels, the manifest's most. A quarter of a lone caller's 9.89 ms decision |
+| `capture.many.p95_ms` | 5 | Half of that decision |
+| `capture.largest.p95_ms` | 500 | A record gets 2 s for its first try after the deadline, and its read-back 2 s, within the 6 s a stopping server waits. Capture may take a quarter of one try. It also holds the interpreter, and liveness must answer within 500 ms |
+| `reads.bytes_per_record` | 2304 | Extra bytes for each record a read fetches: the largest demo member (2,046), the two keys (61) and one linked decision. More means a record is fetched twice |
+| `reads.stats.extra_bytes` | 0 | `stats` reads no record |
+| `reads.page.rise_p50_ms` | 25 | 500 rows, 50 microseconds each, on a page that took 165 to 243 ms |
+| `reads.page.p95_ms` | 500 | The first page's limit already proposed for 1M events (`e7-trials/queue-recovery.md`) |
+| `reads.stats.rise_p50` | 0.25 | It reads no record, but a full scan passes over larger rows |
+| `reads.summary.rise_p50` | 0.5 | It parses every record of 30 days, and records more than double |
+| `reads.summary.p95_ms` | 2000 | A person waits for this console page |
+| `reads.workflow.rise_p50_ms` | 5 | One record is fetched, whatever the run's length |
+| `reads.workflow.p95_ms` | 500 | As the queue's page |
+| `reads.verify.rise_p50` | 0.25 | Twice the bytes to hash and parse, among work that does not change |
+| `reads.verify.p50_ms` | 30000 | 100,000 events, at the proposed 300 s for a million |
+| `locks.rise_p50` | 0.1 | For each of a review, an ask, a start, an outcome and an erasure: the larger of this share and `locks.rise_p50_ms`. One such session for five decisions then costs the chain 2%, inside the 5% allowed |
+| `locks.rise_p50_ms` | 0.2 | A hold near 1 ms cannot be told apart more finely |
+| `locks.rise_p95` | 0.2 | The larger of this share and the next row |
+| `locks.rise_p95_ms` | 1 | One late flush of the log on a shared disk is about this |
+| `indexes.build_s` | 120 | **The plan's.** Read strictly: both builds added together, the slowest of three |
+| `indexes.bytes_per_pending` | 400 | Two entries of about 100 bytes, in pages half full |
+| `indexes.page.p95_ms` | 500 | The 500-row page, as above |
+| `indexes.page.rise_p50_ms` | 25 | As above. The one earlier sample was 78 ms slower, so this can fail |
+| `rates.fall` | 0.05 | **Section 5's,** 0 ms away, 8 and 28 callers: the larger of this and the spread of the plain runs |
+
+- **A pending insert** is held to the four `locks` rows: the hold of a decision that waits for a
+  person, with both indexes against none, in a store of 1M events.
+- **The indexed page must be the same page:** same rows, order and content as without them.
+- **The longest ids** pass or fail. On Postgres the tool finds the longest agent id that `/5`
+  takes with an organization of 255 bytes (`tenancy.MAX_ORG_BYTES`) and a UUID, all random so
+  that they do not compress. The same row must insert with both indexes and be found again.
+- **Decisions a second, 1 and 5 ms away:** the indexed runs against the plain runs beside
+  them, each figure within its own tolerance in `tests/baselines/bench_chain.json`. Figures
+  that file does not hold are reported only. Pooled rows are not measured here.
+- **The 0 ms gate of section 5 for the writer** needs the writer, so batch 4 takes it. Here it
+  compares the two layouts.
+
+**What the rows are.** The demo's own decisions, made by the real engine, copied with new ids,
+organizations and times and written by the store's own `_prepared` and `_write`, many to a
+statement. The chain, the sealed inputs and the notes are real and the store verifies. A
+`/6`-shaped record differs by the two keys alone, with the member `from_attempt` made of that
+decision. Two in ten wait for a person, as in the E7 recipe. The mark stays `/5`. Only
+databases the tool makes are written, and it drops them.
+
+**Order of runs.** First the capture: the demo and the 255-label agent in turn, the largest
+after every fiftieth pair. Then, for SQLite and after it Postgres, the reads and locks at
+100,000 events: `/5` and `/6` stores are filled side by side, each figure is taken in the order
+5, 6, 6, 5, and one unrecorded round warms both. Then the indexes at 1M events of `/6`-shaped
+rows, on two copies of one store, in the same alternating order. Last the decisions a second:
+plain, indexed, indexed, plain, for six runs of each. Before each stage the tool waits, at most 20 minutes, for the load
+its last stage left to fall.
+
+**One command,** from a clean checkout, with nothing else running:
+
+```sh
+caffeinate -is uv run --frozen python scripts/bench_engine_six.py \
+  --out var/qualification/engine-6-evidence.json
+```
+
+It refuses, before it makes anything, a dirty checkout, a one or five-minute load over 3 on
+ten cores (0.3 for each core), and less than 60 GiB free. It then keeps 60 GiB free beside up to 24 GiB of its own,
+so it needs 84 GiB at the start. Each worker stops at 3 GiB of memory, and the tool's own
+Postgres container is held to the same. It exits 1 when a figure passes its limit, 2 when it
+could not measure. `--check-machine` only says whether the machine is ready.
+
+**One run decides.** A figure over its limit is over. It may be taken again once, whole stage,
+only where the report shows the machine was busy, and both results are kept. Cache state is not
+controlled, so first reads after a restart are not covered, nor is a pooler or a distant database
+for the reads and locks.
+
+`--smoke N` makes the same stages at N events with a few samples, on any machine. Its report says
+`"evidence": false`, judges nothing, and proves only that the tool runs.
+
 ### Batch 1. Every reader accepts a `/2` record
 - **Tests first:** `tests/test_replay_surfaces.py`, with records built by hand. JSON, FHIR,
   CDS, retry, export, statistics and the improvement dataset are identical with and without
