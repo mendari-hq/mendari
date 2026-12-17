@@ -106,6 +106,13 @@ the deployment cut it short, with `stop`, `budget_exhausted`, `quota_exhausted`,
 busy, with no `Retry-After`: the wait), `stop.cut` (a stop's drain and its margin over with
 requests still running, cancelled unanswered: as `count`, how many), and `error.unhandled`.
 
+**Written once a turn** under `mendari serve`: each write and flush lets the worker threads take
+the interpreter's lock from the event loop, which then waits for it, and everything ready in the
+same turn waits too. A refused request alone makes two lines. So what the loop's thread logs in
+one turn is one write, as the next turn begins (`one_write_a_turn`). No line changes, nor their
+order. A stop writes every line. A process killed outright (SIGKILL, a crash) loses those of its
+last turn, where it could lose the one being written.
+
 **Library loggers** that would log a URL or a connection at INFO (httpx, psycopg's pool: see
 `QUIETED`) keep only warnings: on Vercel the runtime gives the root logger INFO and a handler.
 
@@ -123,10 +130,12 @@ trace. In every PHI mode the span names an unhandled exception by its type alone
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import sys
+import threading
 import traceback
 import uuid
 from collections.abc import Callable, Iterable
@@ -182,10 +191,18 @@ logger = logging.getLogger(LOGGER)
 
 class _Stdout(logging.StreamHandler[TextIO]):
     """stdout as it is when a line is written, not when the handler was made (a test's capture,
-    a runtime that swaps it), like logging's own last-resort handler does for stderr."""
+    a runtime that swaps it), like logging's own last-resort handler does for stderr.
+
+    Each line is one write and flush, unless a server has its event loop's lines written by
+    turns (`one_write_a_turn`): those wait for the turn to end and go as one. Another thread's
+    line is written at once, after any that wait, so the log keeps the order its lines were
+    made in."""
 
     def __init__(self) -> None:
         super().__init__(sys.stdout)
+        self.held: list[str] = []
+        # The loop whose lines are held, and its thread.
+        self.turns: tuple[asyncio.AbstractEventLoop, int] | None = None
 
     @property
     def stream(self) -> TextIO:
@@ -194,6 +211,34 @@ class _Stdout(logging.StreamHandler[TextIO]):
     @stream.setter
     def stream(self, value: TextIO) -> None:
         pass
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.held.append(self.format(record) + self.terminator)
+            loop, thread = self.turns or (None, None)
+            if loop is None or thread != threading.get_ident() or not loop.is_running():
+                self.flush()
+            elif len(self.held) == 1:
+                loop.call_soon(self._turn_over, record)
+        except Exception:
+            self.handleError(record)
+
+    def _turn_over(self, record: logging.LogRecord) -> None:
+        try:
+            self.flush()
+        except Exception:  # said on stderr, as a line written at once says it
+            self.handleError(record)
+
+    def flush(self) -> None:
+        """Write what is held (`logging.shutdown` calls it as the process exits)."""
+        self.acquire()
+        try:
+            held, self.held = self.held, []
+            if held:
+                self.stream.write("".join(held))
+            super().flush()
+        finally:
+            self.release()
 
 
 class _JsonLines(logging.Formatter):
@@ -222,6 +267,17 @@ def configure() -> None:
 
 
 configure()
+
+
+def one_write_a_turn(loop: asyncio.AbstractEventLoop | None) -> None:
+    """From here on the lines made on `loop`'s thread, which is this one, are written once for
+    each turn of the loop; None: each at once again, those held first. For the process that owns
+    its loop from start to stop (`mendari serve`), never an app another server runs: a
+    platform may suspend the process between two requests, its last line unwritten."""
+    for handler in logger.handlers:
+        if isinstance(handler, _Stdout):
+            handler.turns = None if loop is None else (loop, threading.get_ident())
+            handler.flush()
 
 
 def event(

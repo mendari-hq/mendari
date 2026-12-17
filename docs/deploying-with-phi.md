@@ -1361,6 +1361,10 @@ memberships mode, `mendari usage`) and in the decisions' errors.
 Mendari writes a security log to **stdout**, one JSON object per line, for incident response.
 Send the container's stdout to your log system (Docker's logging driver, your Kubernetes log
 collector, journald) and keep it as your policy says; Mendari keeps no log table of its own.
+Under `mendari serve` the lines made in one turn of the server's event loop are written together
+as the next turn begins, in the order they were made. A stop writes every line first. A process
+killed outright (SIGKILL, out of memory) can lose those of its last turn. Decisions and what the
+audit trail records are in the database and do not depend on this log.
 
 - **One access line per request** to `/api`, `/fhir`, `/cds-services`, `/auth` and `/smart`
   (`"event":"request"`), refused ones included, not `/api/health`, `/api/health/ready` (probes)

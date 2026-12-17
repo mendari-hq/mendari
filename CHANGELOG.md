@@ -8,6 +8,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Fewer log writes under load.** `mendari serve` writes the security log once for
+  each turn of its event loop, where each line was a write of its own. A burst of
+  refusals no longer gives up the interpreter's lock twice for each one. The lines
+  and their order are the same and a stop writes them all. A process killed
+  outright can lose the lines of its last turn. Whether refusals come sooner on a
+  slow machine is not yet measured.
+
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

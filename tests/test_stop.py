@@ -448,6 +448,9 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
         assert [found["id"] for found in store.query(limit=5)] == [body["id"]]  # recorded
     log_text = said.read_text()
     assert "Shutting down" in log_text and "Finished server process" in log_text
+    # Its access line too, though the signal ends the process with nothing more run.
+    said_of = [line for line in security_lines(log_text) if line["event"] == "request"]
+    assert [line["status"] for line in said_of if line["route"].endswith("/decide")] == [200]
 
 
 # -- the drain counts what really bounds the work under way (re-check, R3 and R6) ------------

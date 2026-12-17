@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import errno
 import gc
@@ -1384,6 +1385,8 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
     takes, as before."""
     import uvicorn
 
+    from mendari.server import security_log
+
     stop = getattr(app.state, "stop", None)  # the registry's own app has none
     drain_s = 0.0 if stop is None else stop.drain_s
 
@@ -1393,7 +1396,19 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
                 stop.begin()
             super().handle_exit(sig, frame)
 
+        async def startup(self, sockets: list[Any] | None = None) -> None:
+            await super().startup(sockets)
+            # Until the end of `shutdown`: after it uvicorn raises the stop signal again, which
+            # ends the process with nothing more run.
+            security_log.one_write_a_turn(asyncio.get_running_loop())
+
         async def shutdown(self, sockets: list[Any] | None = None) -> None:
+            try:
+                await self.stopped(sockets)
+            finally:
+                security_log.one_write_a_turn(None)
+
+        async def stopped(self, sockets: list[Any] | None) -> None:
             running = set(self.server_state.tasks)  # the requests in flight at the stop
             await super().shutdown(sockets)
             # Those uvicorn cancelled at the end of the wait were cut, whether their task is
@@ -1405,8 +1420,6 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
                 task for task in running if not task.done() or task.cancelled() or task.cancelling()
             ]
             if cut:
-                from mendari.server import security_log
-
                 security_log.event("stop.cut", outcome="error", count=len(cut))
 
     config = uvicorn.Config(
