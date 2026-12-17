@@ -5,8 +5,10 @@ keep before any release raises one.
 `describe` measures, in an empty database, the catalog such a release would install: this
 release's, with the fence at the next mark and, for the engine, the two queue indexes in its
 revision 0. `released` makes this process that release: every module's baseline, the engine's
-schema and the installed manifests. It writes nothing and registers nothing beyond the block. A
-process of its own takes the description as a JSON file (`saved`, `loaded`)."""
+schema and the installed manifests. What it writes there is that release's, whose schemas do not
+exist, so the run's check of what this one writes (`stored_contracts.observe`) does not read it.
+Nothing is written to the tree or registered beyond the block. A process of its own takes the
+description as a JSON file (`saved`, `loaded`)."""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from typing import Any
 from unittest.mock import patch
 
 from mendari.core import db, layout
+from tests.support import stored_contracts
 from tests.support.queue_layout import indexes
 from tests.support.released import BASELINES, execute, postgres, raise_rule
 
@@ -105,5 +108,6 @@ def released(described: Described) -> Iterator[None]:
                 assert places, kind
                 for module, attribute in places:
                     patches.enter_context(patch.object(module, attribute, new))
+        patches.enter_context(patch.object(stored_contracts, "observe", lambda *_, **__: None))
         patches.enter_context(patch.object(layout, "manifests", lambda: MappingProxyType(known)))
         yield

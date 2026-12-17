@@ -2,6 +2,14 @@
 #
 #   docker compose up --build
 #
+# No engine migrates its database when it starts (ADR-0028). One an older release left in the
+# volumes is read only, `not_migrated`, until it is migrated by name with the new image:
+#   docker compose stop
+#   docker compose build engine
+#   docker compose run --rm --no-deps engine mendari migrate --db /data/mendari.db
+#   docker compose --profile signin run --rm --no-deps engine-signin mendari migrate --db /data/mendari.db
+# (the second only if you use that profile), then `docker compose up` again.
+#
 # Dashboard: http://localhost:8000   FHIR: http://localhost:8080/fhir
 # The engines serve the agent the image bundles, the demo agent (agents/portal-message-agent):
 # `workflow` loads its synthetic portal messages into HAPI as FHIR and routes each through the
@@ -69,9 +77,6 @@ services:
       # sandbox's engine answers from anywhere. Synthetic data only; never with sign-in on.
       MENDARI_CDS_SANDBOX: "1"
       MENDARI_PUBLIC_URL: ${MENDARI_PUBLIC_URL:-http://engine:8000}
-      # Its database is its own (/data/mendari.db): one an older release left in the volume is
-      # migrated when it starts (ADR-0028), where it would otherwise be read only, not_migrated.
-      MENDARI_MIGRATE: "on"
     volumes:
       - mendari-data:/data
 
@@ -113,8 +118,6 @@ services:
       MENDARI_INPUT_HASH_KEY: ${MENDARI_INPUT_HASH_KEY:-}
       MENDARI_OIDC_ORG_CLAIM: org
       MENDARI_SMART_EHRS: http://launcher/v/r4/fhir=pilot:decide
-      # Its own database too, migrated when it starts.
-      MENDARI_MIGRATE: "on"
     volumes:
       - mendari-signin-data:/data
 

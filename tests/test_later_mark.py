@@ -108,6 +108,14 @@ def test_both_layouts_of_this_mark_reach_one_catalog(
         assert capsys.readouterr().out.splitlines() == [
             f"{b.name}: migrated from /{b.version} to /{b.version + 1}" for b in BASELINES.values()
         ]
+        assert layout_rows(db_target) == []
+        # Nothing else of what it held was touched: the marks and the layout's row alone.
+        after = contents(db_target)
+        for table, rows in before.items():
+            own = ("('schema', ", "('layout', ")
+            assert [r for r in after[table] if not r.startswith(own)] == [
+                r for r in rows if not r.startswith(own)
+            ], table
         fresh = empty()
         AuditStore(fresh).close()
         RegistryStore(fresh).close()
@@ -120,12 +128,6 @@ def test_both_layouts_of_this_mark_reach_one_catalog(
             store.hold_automation(
                 org="default", agent_id=None, agent_digest=None, reason="held", set_by="u:1"
             )
-    assert layout_rows(db_target) == []
-    # Nothing else of what it held was touched: the marks and the layout's row alone.
-    after = contents(db_target)
-    for table, rows in before.items():
-        kept = [r for r in rows if not r.startswith(("('schema', ", "('layout', "))]
-        assert set(kept) <= set(after[table]), table
 
 
 def test_a_failure_at_any_statement_leaves_the_older_store_whole(
@@ -140,47 +142,46 @@ def test_a_failure_at_any_statement_leaves_the_older_store_whole(
     execute(db_target, "DELETE FROM settings WHERE name = 'layout'", *DROP_QUEUE)
     execute(db_target, "INSERT INTO settings (name, value) VALUES ('layout', '0')")
     before = state(db_target)
-    ran: list[list[str]] = []
-    fails_at = [0]
-    opened = db_module._open_schema
+    ran: list[str] = []  # the statements this attempt reached, whole
+    at = reached = 0
+    opened, marked = db_module._open_schema, db_module._mark
 
     def failing(
         db: Any, kind: str, baseline: Any, statements: Any, run_ddl: Any, *a: Any, **k: Any
     ) -> Any:
         def run(script: Sequence[str]) -> None:
-            ran.append(list(script))
-            n = sum(len(one) for one in ran[:-1])
-            at = fails_at[0] - n
-            if 0 <= at <= len(script):
-                run_ddl([*script[:at], " SELECT n FROM no_such_table;", *script[at:]])
+            place = at - len(ran)
+            if 0 <= place <= len(script):
+                run_ddl([*script[:place], " SELECT n FROM no_such_table;", *script[place:]])
             run_ddl(script)
+            ran.extend(script)
 
         return opened(db, kind, baseline, statements, run, *a, **k)
 
-    marked = db_module._mark
-
-    def marks(*a: Any) -> None:
+    def ends_after(*a: Any) -> None:
+        nonlocal reached
         marked(*a)
+        reached += 1
         raise RuntimeError("no_such_table: the process ended before the commit")
 
     with released(next_release):
         monkeypatch.setattr(db_module, "_open_schema", failing)
-        seen: list[str] = []
-        for at in range(100):
+        monkeypatch.setattr(db_module, "_mark", ends_after)
+        while not reached:
             ran.clear()
-            fails_at[0] = at
-            # Past the script's last statement, the failure comes after the mark.
-            if at and at > len(seen):
-                monkeypatch.setattr(db_module, "_mark", marks)
             with pytest.raises(Exception, match="no_such_table"):
                 AuditStore(db_target, migrate=True)
-            assert state(db_target) == before, (at, ran)
-            if at and at > len(seen):
-                break
-            seen = max(seen, [sql for script in ran for sql in script], key=len)
-        script = " ".join(seen)
-        for part in ("decisions_pending_org ", "decisions_pending_org_agent ", "'layout'", "fence"):
-            assert part in script.replace("_writer", " fence"), part
+            assert state(db_target) == before, at
+            at += 1
+        assert at > len(ran) >= 5
+        script = " ".join(ran)
+        for part in (
+            "pending_org ",
+            "pending_org_agent ",
+            "'layout'",
+            "TRIGGER audit_events_writer",
+        ):
+            assert part in script, part
         with AuditStore(db_target) as store:
             assert isinstance(store.writes_refused, NotMigrated) and store.verify()["ok"]
         monkeypatch.undo()

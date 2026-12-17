@@ -311,13 +311,12 @@ def registry_mounted() -> bool:
     raise MendariError("MENDARI_REGISTRY is on or off")
 
 
-def migrate_on_start() -> bool:
-    """Whether the server brings its database's stores up to this release's schema when it
-    starts ($MENDARI_MIGRATE: `on` or `off`; unset: off, for `mendari serve` and the hosted
-    entry point alike: on Vercel the operator sets it for Production and Preview, which each
-    have a database of their own, and never for Development). Only a named step migrates
-    (ADR-0028): a server not told to opens an older store to read only, says so on readiness
-    and answers a write with a 503. Anything else fails at startup."""
+def asked_to_migrate() -> bool:
+    """Whether $MENDARI_MIGRATE is `on` (`on` or `off`; unset: off). It migrates nothing: no server
+    start does, `mendari serve`'s or the hosted entry point's, and a server that finds it `on` says
+    so in its log (ADR-0028, ADR-0040). Only a named step migrates (`mendari migrate`): a server
+    opens an older store to read only, says so on readiness and answers a write with a 503. Still
+    taken, so that a deployment that sets it starts. Anything else fails at startup."""
     raw = os.environ.get("MENDARI_MIGRATE", "").strip().lower()
     if not raw:
         return False
@@ -427,8 +426,9 @@ def database_target() -> str:
         raise MendariError(
             "DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this Vercel "
             "project with a database of its own for Production and for each Preview (Neon's "
-            "integration makes a branch for each), set MENDARI_MIGRATE=on for Production and "
-            "Preview only, never Development, then redeploy (deploy/vercel/README.md)."
+            "integration makes a branch for each), then redeploy (deploy/vercel/README.md). The "
+            "first start makes an empty database; one an older release made is brought up to "
+            "date only by `mendari migrate`, run by name."
         )
     return "var/mendari.db"
 

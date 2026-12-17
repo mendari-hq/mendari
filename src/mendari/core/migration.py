@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore, check_engine_opening
@@ -126,18 +125,6 @@ def check_opening(db: Session, baseline: Baseline, version: int) -> None:
 
         registry_opening(db)
         at_opening(db)
-
-
-def check_mounted_start(target: str, *, migrate_url: str | None) -> None:
-    """Inspect the paired catalog before the first store can migrate or write settings.
-
-    An empty installation has no prior catalog to read. Each store repeats
-    its own check under its opening lock, including on first creation.
-    """
-    if target.startswith(("postgres://", "postgresql://")):
-        migrate_database(target, migrate_url=migrate_url, check=True)
-    elif target != ":memory:" and Path(target).exists():
-        migrate_database(target, check=True)
 
 
 def migrate_database(

@@ -272,13 +272,12 @@ def create_app(
     agents_paths: Sequence[Path | SearchPath] | None = None,
     budget_limits: Mapping[str, int | None] | None = None,
     fhir_validation: FhirValidation | None = None,
-    migrate: bool | None = None,
 ) -> FastAPI:
     """`providers` are the deployment's provider settings (`settings.parse_providers`);
     `default_providers` (agent id -> slot -> variant) fill each slot those settings choose
-    nothing for, before the agent's own default. `migrate`: whether the stores of an older
-    release are brought up to this one's schema at start (ADR-0028; None: as
-    `MENDARI_MIGRATE` says, off unless set)."""
+    nothing for, before the agent's own default. An empty database is made at start. A store an
+    older release made is opened to read only, whatever `MENDARI_MIGRATE` says: only a step run by
+    name migrates one (ADR-0028)."""
     settings.refuse_former_settings()  # a setting under the former name stops startup here
     timezone = clock.zone().key  # an invalid MENDARI_TIMEZONE fails here, at startup
     validation = fhir_validation or settings.fhir_validation()  # likewise
@@ -332,8 +331,12 @@ def create_app(
             "setting out."
         )
     registry_app: FastAPI | None = None  # mounted with the routes, below
-    # Whether this start migrates an older store (ADR-0028): only when told to.
-    migrating = settings.migrate_on_start() if migrate is None else migrate
+    if settings.asked_to_migrate():  # likewise: a value it does not take stops startup here
+        store_logger.warning(
+            "MENDARI_MIGRATE=on has no effect on an existing store: no server start migrates one. "
+            "Run `mendari migrate --db <the database>` by name (docs/operations/upgrades.md), "
+            "and take the setting out."
+        )
     cron_secret = os.environ.get("CRON_SECRET", "")  # the scheduled jobs' credential
     if cron_secret and (len(cron_secret) < CRON_LEAST_CHARS or cron_secret != cron_secret.strip()):
         # An optional job never stops the server: the jobs stay off, and health says so.
@@ -383,19 +386,15 @@ def create_app(
     ):
         raise MendariError("the hosted log archive requires Vercel production and CRON_SECRET")
     if registry_on:
-        # Check the whole configured key set before startup can migrate either store.
+        # Check the whole configured key set before startup can make either store.
         settings.registry_log_settings()
-        if migrating:
-            from mendari.core.migration import check_mounted_start
-
-            check_mounted_start(str(db_path), migrate_url=migrate_url)
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )
     if org_limits and alerts is not None:
         check_webhook(alerts.webhook)  # likewise: a quota's alert must be able to leave
     memberships = sign_in is not None and sign_in.accounts == "memberships"
-    store = AuditStore(db_path, migrate_url=migrate_url, phi=phi, migrate=migrating)
+    store = AuditStore(db_path, migrate_url=migrate_url, phi=phi)
     watch_store(store)  # what its open did, and the fence when it meets one
     store.ready_to_keep()  # never `off` on a protected database, nor a retired PHI key
     if store_on:
@@ -1067,7 +1066,7 @@ def create_app(
         # One store, on the engine's database, for the mounted registry and the people's
         # routes. The mounted registry is public to the guard and checks its own publisher
         # tokens; it holds no shared secret (LP-19g).
-        registry_store = RegistryStore(db_path, migrate_url=migrate_url, migrate=migrating)
+        registry_store = RegistryStore(db_path, migrate_url=migrate_url)
         watch_store(registry_store)
         serving.readiness.mount_registry(registry_store.ping, lambda: registry_store.writes_refused)
         registry_app = create_registry_app(store=registry_store)
@@ -1245,14 +1244,11 @@ store_logger = logging.getLogger("mendari.store")
 
 
 def watch_store(store: AuditStore | Any) -> None:
-    """Say what opening a store did (ADR-0028): a migration (`store.migrated`), or an older
-    schema left as it was, which this server reads and does not write to (`store.not_migrated`,
-    and a warning that says the step), in the security log; and say the fence the first time
-    the database refuses this server's writes (`writer.fenced`)."""
+    """Say what opening a store found (ADR-0028): an older schema left as it was, which this server
+    reads and does not write to (`store.not_migrated`, and a warning that says the step), in the
+    security log; and say the fence the first time the database refuses this server's writes
+    (`writer.fenced`)."""
     name = store.store_name
-    if store.migrated is not None:
-        found, current = store.migrated
-        security_log.event("store.migrated", reason=f"{name}/{found} to /{current}")
     refused = store.writes_refused
     if isinstance(refused, NotMigrated):
         security_log.event("store.not_migrated", outcome="error", reason=f"{name}/{refused.found}")

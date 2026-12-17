@@ -133,18 +133,27 @@ its **mark**, and once a database is migrated to a mark, a release before it can
 ([Upgrades and going back](../../docs/operations/upgrades.md),
 [ADR-0028](../../docs/decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
 
-- **Who migrates.** The hosted entry point migrates its database when a new release starts only
-  where `MENDARI_MIGRATE=on` is set. Set it for Production and for Preview, never for
-  Development: `vercel dev` with the project's settings pulled would otherwise migrate the
-  database they name, and a preview that shares production's database by a misconfiguration
-  would migrate production under the engines serving it. Without it, a release that meets an
-  older database reads it, writes nothing and says `not_migrated` on `/api/health/ready`.
-- **Upgrading across a mark.** Promote the new release whole. A Rolling Release or a staged
-  promotion keeps the older deployment serving part of production on a database it cannot open
-  once the new one has migrated it, and the older one's warm instances answer a chained write
-  with an error until the platform retires them. A cold start whose migration waited more than
-  5 s for the chain's table (a verification or an export reading it) fails that request, and the
-  next start tries again.
+- **Who migrates.** Somebody, by name, with `mendari migrate`. No deployment does: the hosted
+  entry point makes an empty database, and on one an older release made it reads, writes nothing
+  and says `not_migrated` on `/api/health/ready`. `MENDARI_MIGRATE=on` is still taken and has no
+  effect on an existing store, which the log says at each start. Take it out.
+- **A preview.** Its database is a branch of production's, so a preview of a release that raises
+  the mark opens it read only with `not_migrated`. That is the expected state. If you need that
+  preview to write, run `mendari migrate` on **that preview's own** database, check the host name
+  first, and redeploy the preview.
+- **Upgrading across a mark.** Choose a time when nothing may be written:
+  1. Promote the new release whole. Until the migration it answers every write with a `503`. A
+     Rolling Release or a staged promotion keeps the older deployment writing.
+  2. Wait until the older deployment serves nothing. Once the database is migrated, one of its
+     warm instances has every chained write refused, but not its other writes.
+  3. Make a restore point in Neon (a branch of production's database).
+  4. From a checkout of the new release, with the deployment's own settings (`MENDARI_PUBLIC_URL`
+     and the log's keys and names) and its **direct** address (`DATABASE_URL_UNPOOLED`), run
+     `mendari migrate --db "$DATABASE_URL_UNPOOLED" --check`, then the same without `--check`.
+     One that waited more than 5 s for the chain's table (a verification or an export reading it)
+     changes nothing: run it again.
+  5. Redeploy the same release. An instance that opened the older database stays `not_migrated`
+     until it is started again.
 - **Going back across a mark.** Never by Instant Rollback, a Rolling Release or a staged
   promotion: each leaves production on a deployment that cannot open the database, and every
   request there fails. Going back is a restore of the database to a point before the migration
@@ -153,8 +162,7 @@ its **mark**, and once a database is migrated to a mark, a release before it can
   is not on that branch. Within one mark, Instant Rollback works as it always has.
 - **Seeing the state.** Nothing on Vercel asks readiness by itself: point a status page or a
   probe at `/api/health/ready` (`checks.database`: `ok`, `not_migrated`, `fenced` or
-  `unreachable`), and read the security log (`store.migrated`, `store.not_migrated`,
-  `writer.fenced`).
+  `unreachable`), and read the security log (`store.not_migrated`, `writer.fenced`).
 
 ## Order at launch
 

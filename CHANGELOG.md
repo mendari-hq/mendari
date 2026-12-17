@@ -8,6 +8,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **No server start migrates a database.** Only `mendari migrate`, or the one-machine
+  install's upgrade, does. `MENDARI_MIGRATE=on` is still accepted and has no effect
+  on an existing store, which the log says at start. On an older database a server
+  reads, writes nothing and says `not_migrated` until you run the step by name and
+  start it again. An empty database is still made at the first start. If you set
+  `MENDARI_MIGRATE=on` on Vercel or in the sandbox's `docker-compose.yml`, take it
+  out and follow [Upgrades and going back](docs/operations/upgrades.md).
+
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

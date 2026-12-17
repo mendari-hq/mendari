@@ -24,10 +24,11 @@ means revision zero only if the entire catalog matches that writer's installed m
 
 **Only a named step migrates** (ADR-0028). An empty database is made at the current mark by
 whoever opens it first. An older store is migrated only by an open told to (`migrate`: `mendari
-migrate`, the site's `migrate`, a server started with `MENDARI_MIGRATE=on`): in the schema lock,
-in one transaction, the store's migration (`Migration`, told the version it found), then its
-schema's new tables and indexes, the fence, any first rows and work under that fence
-(`AfterDDL`), then the mark at the current version. An open that was not told to runs no DDL
+migrate` and the site's `migrate`, never a server's start, whatever `MENDARI_MIGRATE` says): in the
+schema lock, in one transaction, the store's migration (`Migration`, told the version it found),
+then its schema's new tables and indexes, the fence, any first rows and work under that fence
+(`AfterDDL`), then the mark at the current version. A `layout` row names a revision of the mark it
+was written under, so it goes with that mark. An open that was not told to runs no DDL
 at all and writes nothing: the backend refuses every write
 (`refusal`, `NotMigrated`) and reads what the older schema holds.
 
@@ -1638,11 +1639,11 @@ def _open_schema(
     first_rows: FirstRows = lambda db, found, initial: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
-) -> tuple[int | None, WritesRefused | None, int]:
+) -> tuple[int | None, WritesRefused | None, layout.Manifest | None]:
     """What a writable open does in the schema lock: read the mark, then make the schema (an
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
     not told to: the refusal every write will get). Returns the version found, the refusal
-    and the verified layout revision after opening.
+    and the catalog the store has after opening: the one verified, or the one just made.
     `bound_waits` runs before a migration's first statement: from there on, a wait for a table
     another transaction holds that runs out is the migration's (`migration_waited`). `read`:
     the mark and the catalog as the open's opening read them (Postgres, `_schema_opening`), so
@@ -1654,15 +1655,28 @@ def _open_schema(
     manifest = _verified_baseline(db, baseline, read)
     found = manifest.version if manifest is not None else None
     if manifest is not None and found == baseline.version:
-        return found, None, manifest.revision
+        return found, None, manifest
+    # What the store will have: None only for a mark no installed manifest names (a test's).
+    target = layout.declared(kind, baseline.mark, None)
     initial = read.initial
     after = None
     if manifest is not None and found is not None:
         if not migrate:
-            return found, NotMigrated(baseline.name, found, baseline.version), manifest.revision
+            return found, NotMigrated(baseline.name, found, baseline.version), manifest
+        kept = manifest.objects.keys() - target.objects.keys() if target is not None else ()
+        if kept:
+            # No migration drops an object: marked, this store would match no catalog, and no
+            # release could open it again.
+            raise layout.LayoutError(
+                f"{manifest.writer} layout {manifest.revision} holds what {baseline.mark} does "
+                f"not: {', '.join(sorted(kept)[:4])} ({len(kept)}). Nothing was migrated."
+            )
         bound_waits()
         after = migration(db, found)
         statements = _missing(statements, read)
+        if "layout" in read.metadata.get(baseline.table, {}):
+            # It named a revision of the mark found. In the schema's script, so no statement more.
+            statements.append(f" DELETE FROM {baseline.table} WHERE {baseline.key} = 'layout';")
     if after is not None:
         run_ddl(
             [
@@ -1678,7 +1692,7 @@ def _open_schema(
     if after is None:
         run_ddl([*_fence_statements(kind, baseline), *first_rows(db, found, initial)])
     _mark(db, baseline, found)
-    return found, None, 0
+    return found, None, target
 
 
 def _statements(script: str) -> list[str]:
@@ -2828,8 +2842,9 @@ def _inside(
 class Backend(ABC):
     kind: str
     read_only: bool = False
-    # Derived from the verified catalog, never just a settings value.
-    layout_revision: int = 0
+    # The catalog verified at open (an older store's own, where this process may not write), or the
+    # one the open made. None until then.
+    manifest: layout.Manifest | None = None
     # Why this process writes nothing to the store (ADR-0028), None while it may: set at open
     # for an older store not told to migrate (`NotMigrated`), and when the database first
     # refuses a chained write of this release (`WriterFenced`). From then on an exclusive
@@ -2848,6 +2863,16 @@ class Backend(ABC):
     # alone (`connect`'s `times_lock`), whose lock those figures are (ADR-0033). The registry's
     # own lock, on the same database, is another.
     times_lock: bool = False
+
+    @property
+    def layout_revision(self) -> int:
+        """Derived from the verified catalog, never just a settings value."""
+        return 0 if self.manifest is None else self.manifest.revision
+
+    def holds(self, *objects: str) -> bool:
+        """Whether the store's catalog has each of these objects, named as a manifest does
+        (`index decisions.decisions_created`)."""
+        return self.manifest is not None and self.manifest.objects.keys() >= set(objects)
 
     def refuse(self, error: BaseException) -> WritesRefused | None:
         """The refusal a driver's error stands for, or None for any other error: the fence on
@@ -3364,7 +3389,7 @@ class SqliteBackend(Backend):
             manifest = _found_layout(path, baseline, self.bounds)
             if manifest is None:
                 raise MendariError(baseline.missing)
-            self.layout_revision = manifest.revision
+            self.manifest = manifest
             return
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -3408,7 +3433,7 @@ class SqliteBackend(Backend):
                     for statement in statements:
                         db.all(statement)
 
-                found, self.refusal, self.layout_revision = _open_schema(
+                found, self.refusal, self.manifest = _open_schema(
                     db,
                     self.kind,
                     baseline,
@@ -4015,7 +4040,7 @@ class PostgresBackend(Backend):
             manifest = _found_layout(url, baseline, bounds)
             if manifest is None:
                 raise MendariError(baseline.missing)
-            self.layout_revision = manifest.revision
+            self.manifest = manifest
         else:
             # Schema setup goes over the direct (unpooled) connection when one is given, as Neon
             # recommends for DDL; the advisory lock serialises concurrent cold starts, and the
@@ -4097,7 +4122,7 @@ class PostgresBackend(Backend):
                             stage[0] = "migration"
                             change()
 
-                        found, self.refusal, self.layout_revision = _open_schema(
+                        found, self.refusal, self.manifest = _open_schema(
                             db,
                             self.kind,
                             baseline,
