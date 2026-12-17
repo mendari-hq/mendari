@@ -459,7 +459,8 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
     limits = {"threads": 40, "total": 12, "per_org": 6}
     quiet: dict[str, Any] = {"pauses": [], "late": [], "collections": {}}
     taken = {
-        "sessions": {"queued": [], "held": []},
+        "cursor_analysis": part == "orgs",
+        "sessions": {"queued": [0.0], "held": [(0.3, 0.301, "unit")]},
         "connections": {"most_total": 0, "most": {}, "pools": {}},
         "limits": limits,
         "stalls": quiet,
@@ -544,6 +545,7 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
     assert "diagnostics" not in ordinary and ordinary["failures"] == []
     previous, planned, tick = planned, [], 0.0
     args.diagnostics = "natural"
+    taken["cursor_analysis"] = True
     diagnostic = measure(args, baseline, target, "unused", tmp_path)
     assert planned == previous
     trial = diagnostic.pop("diagnostics")
@@ -562,6 +564,8 @@ def test_both_driver_parts_on_each_target_preserve_offers_and_the_original_verdi
             trial["phases"]["overload"][job.LOAD_ORG]["offered_per_s"] == 2 * ordinary["capacity"]
         )
     if part == "overload":  # a trial times its own requests, the ordinary run its stalls
+        assert diagnostic["counter"].pop("cursor_analysis") is True
+        assert ordinary["counter"].pop("cursor_analysis") is False
         assert diagnostic.pop("stalls") is None
         assert ordinary.pop("stalls")["late_refusals"] == {
             "causes": {},
@@ -676,6 +680,7 @@ def test_diagnostic_errors_keep_every_failure_without_quoting_response_text() ->
     found: dict[str, Any] = {
         "misanswered": {"count": 2, "examples": ["private-header"]},
         "probes": {"lift": {"failed": 1, "count": 0, "why": ["private-body"]}},
+        "counter": {"sessions_by_process": [1], "holds_by_process": [1]},
         "connections": {
             "budget": {},
             "most_by_process": [],

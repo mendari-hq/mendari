@@ -10,6 +10,23 @@ The `overload` part also records what stalled, in the server, its clients and th
 and where each late refusal's time went (`tests/support/load_stalls.py`): reported by every run,
 judged by none.
 
+The ordinary overload run times every session's wait and lock hold and counts every connection,
+but reads no statement: no shape, parameter or row count (`round_trips.py`, `lightweight`). This
+job never reported those. What a session may run, send and read under the lock is held by
+`tests/lock_ratchet.py` over the whole suite, and a request's round trips by
+`tests/test_round_trips.py`. The `orgs` part, `--diagnostics` and any run that names `--tree`
+(this checkout too, so that both arms are observed alike) keep the full counter, and the report's
+`counter` says which a run had.
+
+**A hold of the chain's lock** (`lock_share`, `longest_hold_stopped_s`) begins as the round trip
+that takes the lock is answered, or sooner by the time of the reads a pipelined opening ran under
+it, and ends as the commit is answered, in every part and with either counter (`load_server.py`,
+`Sessions`). The full counter used to begin a pipelined opening's hold before its wait for the
+lock, and counted that wait as held: in the overload part the hold probe's two sessions, never a
+decision's, whose opening is one statement. So an earlier ordinary report's `lock_share` is not to
+be compared with this one's. A report whose holds leave the wait out says `lock_waits_apart`; it
+is false for a `--tree` whose counter cannot time a pipelined opening.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -411,6 +428,15 @@ def judge_overload(found: dict[str, Any]) -> list[str]:
     if not found["verified"]:
         said.append("the chain does not verify")
     said += judge_connections(found["connections"])
+    counter = found["counter"]
+    for index, timed in enumerate(
+        zip(counter["sessions_by_process"], counter["holds_by_process"], strict=True)
+    ):
+        if not all(timed):
+            said.append(
+                f"server {index} timed {timed[0]} session(s) and {timed[1]} hold(s) of the "
+                "chain's lock: the lock's share was not measured"
+            )
     said += judge_offered("the load", found)
     if not found.get("successes"):
         said.append("no decision succeeded")
@@ -633,6 +659,8 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     DECIDE,
                     *(("--lightweight",) if run.lightweight else ()),
                 ]
+            elif run.lightweight:
+                command = _tree_command(run.tree, "serve-sessions")
             if SITE_CPUS in os.environ:
                 # Pin before starting the server so its worker threads inherit the mask.
                 command = ["taskset", "--cpu-list", os.environ[SITE_CPUS], *command]
@@ -1445,6 +1473,39 @@ def _diagnose(
             found["b_p99_s"][phase] = None
 
 
+def time_sessions_only(compared: bool, diagnostics: str | None) -> bool:
+    """Whether an overload run only times its sessions: the ordinary one. One that names its
+    `--tree` is an arm of a comparison with a checkout whose counter may have no such mode, so
+    each arm has the full one."""
+    return not compared and not diagnostics
+
+
+def counter_evidence(
+    taken: Sequence[dict[str, Any]], processes: int, lightweight: bool
+) -> dict[str, Any]:
+    """What each server's counter measured. One that answered for another counter, or none, is
+    the harness's failure: its timings are not read. A server that timed no session or no hold
+    is judged with the rest (`judge_overload`), so that the report of its run is kept."""
+    cursor_analysis = not lightweight
+    if (
+        processes < 1
+        or len(taken) != processes
+        or any(server.get("cursor_analysis") is not cursor_analysis for server in taken)
+    ):
+        raise RuntimeError("missing or mismatched overload counter")
+    return {
+        "cursor_analysis": cursor_analysis,
+        "sessions_by_process": [len(server["sessions"]["queued"]) for server in taken],
+        "holds_by_process": [len(server["sessions"]["held"]) for server in taken],
+    }
+
+
+def waits_apart(taken: Sequence[dict[str, Any]]) -> bool:
+    """Whether every server's holds leave out the wait for the lock (`load_server.py`,
+    `time_openings`): a report without it may count that wait as lock held."""
+    return all(server.get("lock_waits_apart") is True for server in taken)
+
+
 def overload(
     args: argparse.Namespace, baseline: dict[str, Any], target: str, upstream: str, logs: Path
 ) -> dict[str, Any]:
@@ -1453,6 +1514,7 @@ def overload(
     offered = 2 * rate * args.factor
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
         run.diagnostics = getattr(args, "diagnostics", None)
+        run.lightweight = time_sessions_only(getattr(args, "compared", False), run.diagnostics)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [LOAD_ORG], "people": PROBES_ORG})
         )
@@ -1498,6 +1560,7 @@ def overload(
         held_ids = recorded_ids(run)
         found = {
             "shape": shape.name,
+            "counter": counter_evidence(taken, shape.processes, run.lightweight),
             "target": target,
             "capacity": rate,
             "seconds": round(ends - began, 1),
@@ -1517,6 +1580,7 @@ def overload(
             "probes": probed,
             "unrecorded": unrecorded(run, answers, held_ids),
             "verified": checked["ok"],
+            "lock_waits_apart": waits_apart(taken),
             "lock_share": {
                 "by_second": shares,
                 "median": round(statistics.median(shares), 3) if shares else 0.0,
@@ -1736,6 +1800,7 @@ def orgs(
             "strangers_statuses": statuses(told),
             "strangers_misanswered": misanswered_summary(told, expected=401),
             "b_p99_s": {name: p99_answered(answers) for name, answers in b_in.items()},
+            "lock_waits_apart": waits_apart(during_stop),
             "longest_hold_stopped_s": round(max(held_stopped, default=0.0), 3),
             "a_recorded_stopped": len(
                 [x for x in a_in["stopped"] if x.status == 200 and x.decision in held_ids]
@@ -1902,7 +1967,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=60.0)
     parser.add_argument("--factor", type=float, default=1.0, help="of twice the capacity")
     parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--tree", type=Path, default=ROOT)
+    parser.add_argument("--tree", type=Path, help="the checkout to serve, in a comparison")
     parser.add_argument("--setting", action="append", default=[], help="NAME=VALUE, a trial's")
     parser.add_argument(
         "--diagnostics",
@@ -1960,7 +2025,8 @@ def main(argv: list[str] | None = None) -> int:
     target, upstream = ("pooler", pooler_url) if args.pooler else ("direct", args.database_url)
     baseline_path = args.baseline or (CI_BASELINE if os.environ.get("CI") else BASELINE)
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-    args.tree = args.tree.resolve()
+    args.compared = args.tree is not None
+    args.tree = (args.tree or ROOT).resolve()
     started, load = time.monotonic(), [round(os.getloadavg()[0], 1)]
     report: dict[str, Any] = {
         "format": FORMAT,

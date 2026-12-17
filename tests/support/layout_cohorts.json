@@ -1360,6 +1360,8 @@
   "cohort": "subprocess",
   "reason": "The load job's own server and client run as processes, on a store only the server opens.",
   "nodes": [
+   "tests/test_load_job.py::test_the_real_server_has_the_counter_asked_for_and_books_no_lock_wait_as_a_hold[full]",
+   "tests/test_load_job.py::test_the_real_server_has_the_counter_asked_for_and_books_no_lock_wait_as_a_hold[sessions]",
    "tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
   ]
  },
