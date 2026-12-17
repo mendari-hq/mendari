@@ -332,7 +332,7 @@ READERS = {
 STORE = ("core/audit/", "core/_improvement.py")
 SQL = re.compile(
     r"\bd\.record\b|\bd\.\*|\bconvert_to\(record\b|\bCAST\(record\b"
-    r"|\b(?:FROM|JOIN)\s+(?:[^\s;()]+(?:\s+\w+)?\s*,\s*)*\"?decisions\b"
+    r"|\b(?:FROM|JOIN)\s+(?:[^\s;(),]+(?:\s+\w+)?\s*,\s*)*\"?decisions\b"
 )
 
 
