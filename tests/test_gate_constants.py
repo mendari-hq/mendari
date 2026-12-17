@@ -648,6 +648,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_arithmetic.COMPENSATED": "compensated64/1",
     "mendari.core.replay_arithmetic.NATIVE": "native",
     "mendari.core.replay_arithmetic._BITS": re.compile("[0-9a-f]{16}"),
+    "mendari.core.replay_arithmetic._POSITIONS": frozenset(range(255)),
     "mendari.core.spec.SPEC_VERSION": "0.4",
     "mendari.core.spec.MAX_VERSION_CHARS": 64,
     "mendari.core.spec.MAX_ACTIONS": 16,
@@ -987,6 +988,19 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.replay_wire._ATOM": re.compile(
         r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     ),
+    # Every byte but the four brackets ([ ] { }: 91, 93, 123, 125), in order.
+    "mendari.core.replay_wire._NOT_BRACKETS": (
+        bytes(range(91)) + b"\\" + bytes(range(94, 123)) + b"|" + bytes(range(126, 256))
+    ),
+    # Each byte itself, but an opening bracket 1 and a closing one 255 (-1 read as signed).
+    "mendari.core.replay_wire._STEPS": (
+        bytes(range(91))
+        + b"\x01\\\xff"
+        + bytes(range(94, 123))
+        + b"\x01|\xff"
+        + bytes(range(126, 256))
+    ),
+    "mendari.core.replay_wire._LEXICON": b"[]{},:0123456789+-.eEtruefalsn",
     "mendari.core.replay_wire.Priority": Literal["routine", "urgent", "asap", "stat"],
     "mendari.core.replay_wire.Outcome": Literal["BLOCK", "HUMAN_REVIEW", "AUTO", "ABSTAIN"],
     "mendari.core.replay_wire.Effect": Literal["read", "draft", "write", "contact", "order"],

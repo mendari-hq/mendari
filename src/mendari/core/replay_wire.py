@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import accumulate
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from mendari.core import replay_arithmetic as math64
 from mendari.core import workflow_runs
 from mendari.core.actions import Disposition, Reason
-from mendari.core.canonical import canonical
+from mendari.core.canonical import text_keyed
 from mendari.core.nesting import text_too_deep
 from mendari.core.spec import MAX_ACTIONS, RiskLevel
 from mendari.providers.signals import KINDS, CapKind
@@ -30,6 +31,12 @@ MAX_DEPTH = 16
 # of those.
 ENGINE = r"^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$"
 _ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+# What `_parsed` reads of a member's text outside its strings: its brackets, as steps of depth.
+_NOT_BRACKETS = bytes(sorted(set(range(256)) - set(b"[]{}")))
+# An opening bracket as +1 and a closing one as -1 (a byte read as signed).
+_STEPS = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")
+# What canonical JSON writes outside its strings but `NaN` and `Infinity`, which `_ATOM` refuses.
+_LEXICON = b"[]{},:0123456789+-.eEtruefalsn"
 
 Ordinal = Annotated[int, Field(ge=0, le=16_383)]
 Index = Annotated[int, Field(ge=0, le=255)]
@@ -735,15 +742,58 @@ def bounds(text: str, *, member: bool) -> bool:
     return standalone
 
 
-def read(data: bytes) -> Member:
-    """Only canonical UTF-8 documents. A duplicate member cannot round-trip."""
-    if len(data) > MAX_BYTES or text_too_deep(data, MAX_DEPTH):
+def _parsed(data: bytes) -> dict[str, Any] | None:
+    """A member as its writer makes it, parsed, where its text shows that every check of
+    `read` before the tree holds. Canonical JSON is ASCII, and with no escape a quote always
+    opens or closes a string and a string's characters are its bytes; so its text, once parsed
+    and written again the same, nests as deep as its brackets outside its strings (counted before
+    the parser meets them), holds each string at its length and no more values than its commas
+    and opening brackets with one (a comma before each value but the first of each object or
+    list), and has no `NaN` or `Infinity` if no letter of theirs is outside a string. None says
+    only that this cannot tell: those checks then decide, and say why."""
+    if b"\\" in data:
+        return None
+    parts = data.split(b'"')
+    strings = parts[1::2]
+    if not strings:  # no key, so no member
+        return None
+    outside = b"".join(parts[::2])
+    steps = outside.translate(None, _NOT_BRACKETS).translate(_STEPS)
+    if (
+        outside.translate(None, _LEXICON)
+        or max(map(len, strings)) > 256
+        or max(accumulate(memoryview(steps).cast("b"), initial=0)) > MAX_DEPTH
+        or 1 + outside.count(b",") + steps.count(1) > MAX_VALUES
+    ):
+        return None
+    try:
+        text = data.decode()
+        raw = json.loads(text)
+    except ValueError:
+        return None
+    # Parsed JSON: every key a string.
+    return raw if isinstance(raw, dict) and text_keyed(raw) == text else None
+
+
+def _checked(data: bytes) -> Any:
+    """`data` parsed after every check before the tree, each refusal named."""
+    if text_too_deep(data, MAX_DEPTH):
         raise ValueError("size")
     text = data.decode()
     bounds(text, member=True)
     raw = json.loads(text)
-    if not isinstance(raw, dict) or canonical(raw) != text:
+    if not isinstance(raw, dict) or text_keyed(raw) != text:
         raise ValueError("canonical")
+    return raw
+
+
+def read(data: bytes) -> Member:
+    """Only canonical UTF-8 documents. A duplicate member cannot round-trip."""
+    if len(data) > MAX_BYTES:
+        raise ValueError("size")
+    raw = _parsed(data)
+    if raw is None:
+        raw = _checked(data)
     if not isinstance(raw.get("format"), str):
         raise ValueError("format")
     if raw["format"] != FORMAT:

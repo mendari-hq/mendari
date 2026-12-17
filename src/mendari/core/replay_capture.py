@@ -9,7 +9,9 @@ proposals and stops suffice. Observations come from that attempt, never from rep
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+import struct
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from mendari import __version__
@@ -18,7 +20,7 @@ from mendari.core import replay_wire as wire
 from mendari.core import workflow_runs
 from mendari.core.actions import Checked
 from mendari.core.agent import Agent
-from mendari.core.canonical import canonical
+from mendari.core.canonical import canonical, text_keyed
 from mendari.core.decision import DecisionResult
 from mendari.core.policy import PolicyInputs, PolicyResult, action_stops, check_of
 from mendari.core.policy_view import CheckedView, PolicyView, Proposal
@@ -26,17 +28,41 @@ from mendari.core.replay_basis import Basis as Basis
 from mendari.core.spec import AgentManifest, Outcome
 from mendari.providers.signals import KINDS
 
+# A number's bits, big-endian, as `replay_arithmetic.bits` writes them.
+_DOUBLE = struct.Struct(">d")
+
 
 def _require(condition: bool) -> None:
     if not condition:
         raise ValueError("incomplete replay basis")
 
 
+def _positions(names: Sequence[str]) -> dict[str, int]:
+    """Each name's first position in `names`, as `names.index` finds it, found at once: a
+    question may have 255 labels, each looked up several times (a `KeyError` where `index`
+    raises a `ValueError`, and both say the basis is incomplete)."""
+    found: dict[str, int] = {}
+    for i, name in enumerate(names):
+        found.setdefault(name, i)
+    return found
+
+
 def _number(value: float | None) -> str | None:
+    """The value's binary64 bits as hex (`replay_arithmetic.bits`), or None."""
     if value is None:
         return None
-    _require(type(value) in (int, float))
-    return math64.bits(float(value))
+    _require(type(value) in (int, float) and math.isfinite(value))
+    return _DOUBLE.pack(value).hex()
+
+
+def _numbers(values: Iterable[float]) -> list[str]:
+    """`_number` of each value, packed at once: an answer may hold 255 probabilities."""
+    floats = list(values)
+    _require({*map(type, floats)} <= {int, float})
+    floats = list(map(float, floats))
+    _require(all(map(math.isfinite, floats)))
+    packed = struct.pack(f">{len(floats)}d", *floats).hex()  # each as `_DOUBLE` packs it
+    return [packed[at : at + 16] for at in range(0, len(packed), 16)]
 
 
 def _links(result: DecisionResult, trace: PolicyView) -> tuple[list[dict[str, Any]], list[int]]:
@@ -153,6 +179,9 @@ def _policy(
     questions = list(m.questions)
     labels = {q: m.questions[q].labels for q in questions}
     primary = labels[p.primary]
+    question_at = _positions(questions)
+    label_at = {q: _positions(names) for q, names in labels.items()}
+    primary_at = label_at[p.primary]
     _require(result.answers == inputs.answers and result.errors == inputs.failures)
     _require(result.governance == (inputs.governance.to_dict() if inputs.governance else None))
     _require(len(inputs.answers) <= 256 and len(inputs.failures) <= 256)
@@ -190,8 +219,8 @@ def _policy(
             names.add(result.recommendation)
         linked.append(
             {
-                "question": questions.index(question),
-                "labels": [labels[question].index(k) for k in sorted(names)],
+                "question": question_at[question],
+                "labels": [label_at[question][k] for k in sorted(names)],
             }
         )
     rules = []
@@ -202,18 +231,19 @@ def _policy(
         mass = None
         if order and answer:
             mass = sum(answer.probabilities.get(name, 0.0) for name in order)
+        at = label_at[cond.question]
         rules.append(
             {
-                "question": questions.index(cond.question),
-                "labels": [labels[cond.question].index(n) for n in cond.labels],
+                "question": question_at[cond.question],
+                "labels": [at[n] for n in cond.labels],
                 "min_confidence": _number(cond.min_confidence),
                 "min_probability": _number(cond.min_probability),
                 "min_score": _number(cond.min_score),
                 "max_score": _number(cond.max_score),
-                "order": [labels[cond.question].index(n) for n in order],
+                "order": [at[n] for n in order],
                 "mass": _number(mass),
                 "outcome": rule.outcome,
-                "recommendation": primary.index(rule.recommendation)
+                "recommendation": primary_at[rule.recommendation]
                 if rule.recommendation is not None
                 else None,
                 "priority": rule.priority,
@@ -221,16 +251,18 @@ def _policy(
         )
     answers = []
     for name, answer in inputs.answers.items():
-        choices = labels[name]
+        choices = label_at[name]
         answers.append(
             {
-                "question": questions.index(name),
-                "label": choices.index(answer.label),
+                "question": question_at[name],
+                "label": choices[answer.label],
                 "confidence": _number(answer.confidence),
                 "score": _number(answer.value),
                 "probabilities": [
-                    {"label": choices.index(label), "p": _number(v)}
-                    for label, v in answer.probabilities.items()
+                    {"label": choices[label], "p": p}
+                    for label, p in zip(
+                        answer.probabilities, _numbers(answer.probabilities.values()), strict=True
+                    )
                 ],
             }
         )
@@ -250,12 +282,12 @@ def _policy(
             }
         )
     evaluation = {
-        "primary": questions.index(p.primary),
+        "primary": question_at[p.primary],
         "risk": int(m.risk.level),
         "questions": [len(labels[q]) for q in questions],
         "labels": [
             {
-                "label": primary.index(k),
+                "label": primary_at[k],
                 "allow_auto": lp.allow_auto,
                 "threshold": _number(lp.auto_threshold),
             }
@@ -266,7 +298,7 @@ def _policy(
         "rules": rules,
         "answers": answers,
         "failures": [
-            {"question": questions.index(q), "category": _failure(reason)}
+            {"question": question_at[q], "category": _failure(reason)}
             for q, reason in inputs.failures.items()
         ],
         "variants": _variants(m, inputs),
@@ -373,7 +405,7 @@ def _capture(
             "actions": observed if result.actions is not None else None,
         },
     }
-    data = canonical(doc).encode()
+    data = text_keyed(doc).encode()  # every key above is written here: as `canonical(doc)`
     wire.read(data)  # The reader checks the exact arithmetic and every allowed field and bound.
     return data
 

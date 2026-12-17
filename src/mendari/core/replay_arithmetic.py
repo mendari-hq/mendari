@@ -17,6 +17,7 @@ LEFT = "left64/1"
 COMPENSATED = "compensated64/1"
 NATIVE = "native"
 _BITS = re.compile(r"[0-9a-f]{16}")
+_POSITIONS = frozenset(range(255))  # every position a label may hold
 
 
 def native_profile() -> str:
@@ -89,8 +90,10 @@ def mass(
         raise ValueError("traversal length")
     if len(vector) > 255:
         raise ValueError("probability count")
+    positions = (*labels, *order, *vector)
     if (
-        any(type(i) is not int or not 0 <= i < 255 for i in (*labels, *order, *vector))
+        {*map(type, positions)} - {int}  # each an int, and no bool (told at once: 255 a rule)
+        or not _POSITIONS.issuperset(positions)
         or len(order) != len(set(order))
         or set(labels) != set(order)
     ):

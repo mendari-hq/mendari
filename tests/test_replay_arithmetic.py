@@ -164,9 +164,13 @@ def test_each_traversal_limit_is_checked_before_the_permutation() -> None:
         math64.mass(order, [*order, 0], values, math64.LEFT)
     with pytest.raises(ValueError, match=r"^probability count$"):
         math64.mass(order, order, {**values, 255: 0.0}, math64.LEFT)
-    for wrong in (-1, 255, True, False):
+    wrongs: tuple[Any, ...] = (-1, 255, True, False, 1.0, "1", None, (1,))
+    for wrong in wrongs:
         with pytest.raises(ValueError, match=r"^probability traversal$"):
             math64.mass([wrong], [wrong], {wrong: 0.5}, math64.LEFT)
+        # Each position is checked, the answer's too: here only it is wrong.
+        with pytest.raises(ValueError, match=r"^probability traversal$"):
+            math64.mass([2], [2], {2: 0.5, wrong: 0.0}, math64.LEFT)
 
 
 def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime() -> None:
