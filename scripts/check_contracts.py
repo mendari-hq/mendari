@@ -51,7 +51,12 @@ class Baseline:
 BASELINES = {
     "0.5.2": Baseline(
         index_sha256="014b14b17ddaf2aa1e1168ad2c282eda13628c6b108b7070de62fabcc87ea207",
-        transitions=(),
+        transitions=(
+            (
+                "version-findings-pin.json",
+                "5a06b90e35344d8af2194b0b3e62f07e75ae9fdaac1e97428244cb22734216da",
+            ),
+        ),
         compatibility=(
             "http-compatibility-0.5.2.json",
             "5dc685b95920d3058f34e3162b5a1b6aceee7c0bf8f35e40dd262381e8767a5e",

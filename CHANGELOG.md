@@ -30,6 +30,16 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   in memory, including changes during a retry. A scan of a replayable record now
   checks the initial actions, held outputs and note ownership against the audit
   trail. Current records remain `legacy` and cannot supply missing replay inputs.
+- **Retained text, field by field.** The data lifetime tests now say of each of
+  the 592 stored fields whether it holds text (49), could (246) or cannot (297).
+  72 checks examine 348 of them, up from 39 checks and 116 fields: all 49 that
+  hold text and all 246 that could. The new ones run on SQLite and Postgres.
+- **A failed evaluation job keeps no case results.** An evaluation in the agent
+  store that fails now clears the results it had saved, which could name a
+  subgroup in clear, in the same step that marks it failed. Scheduled retention
+  and `mendari phi purge` clear those that earlier releases left on failed jobs.
+  An evaluation that can still go on keeps them until it ends, and one nobody
+  advances never ends.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay

@@ -197,3 +197,148 @@ second. With both pools enlarged, counter and reader waits each averaged
 under 3 ms in B's tail. Writer pool waits averaged 23.0 and 52.5 ms there.
 The added connections did not establish isolation. The results do not
 justify changing the defaults or the acceptance threshold.
+
+## Late refusals in the first second (2026-12-16)
+
+The question is why the ordinary overload run, on some CI runners, answers refusals later than
+100 ms, and nearly always in its first second. The earlier findings are in
+[the E3 plan](../e3-completion.md). This section adds the reading of eight CI reports, the
+paired trial of the job's own observer, and the code path a new connection takes. The figures
+are in [one record](results/session-overload-2026-12-16.json). No product default changes.
+
+### What the observer was costing
+
+The ordinary run used to read every statement its servers sent (its shape, its parameters, its
+rows) and reported none of it. It now times sessions, lock holds and connections only. The
+traffic, the 100 ms limit and every judgment are the same.
+
+| What the run no longer reads | Where it is enforced |
+|---|---|
+| Statements, parameter bytes, parameters and rows of a session under the lock | `tests/lock_ratchet.py`, in CI's `test (3.12)` and `coverage-run` |
+| Shapes of those statements | Kept by the same ratchet, compared and never held |
+| Parameters and rows of sessions outside the lock | Nowhere, before or now. A request's round trips and sessions are held by `tests/test_round_trips.py` |
+
+The ratchet was checked on a decision made through the route: with its baseline for
+`_Decisions.record` lowered in a copy, one figure at a time, the run failed on the parameters, on
+the rows and on the bytes, each time naming that site and the test.
+
+Five pairs, 60 s each, order alternating, in a Linux container under a 0.75 CPU quota:
+
+| Observer | Runs that passed | Late refusals by run | Decisions/s by run |
+|---|---:|---|---|
+| Full | 3 of 5 | 10, 0, 17, 0, 53 | 78.4, 78.8, 78.2, 76.2, 77.2 |
+| Sessions only | 4 of 5 | 22, 0, 1, 0, 2 | 79.6, 81.8, 82.5, 84.1, 81.9 |
+
+Throughput was higher without the analysis in each of the five pairs. The totals of late
+refusals (80 and 25) do not show that it cures them: they come in bursts, one stall each, and
+two bursts (47 and 22) make most of both totals. CI has not yet run the new observer.
+
+**The lock's share gives no size for this cost.** Its median fell from 0.728 to 0.659 in these
+pairs, but the two observers did not measure the same interval. A session that sends its reads in
+one pipeline with the lock was timed by the sessions-only observer from that pipeline's answer.
+The full one did not time pipelines: such a hold began before the wait for the lock, counted the
+wait as held and overlapped the hold it waited for. In this part those are the hold probe's two
+sessions, up to four times a second each. A decision's own record opens with one statement, and
+both observers timed it alike. With another writer holding the lock for 0.4 s, the full observer
+reported a probe's hold as 0.409 s with no wait, and the other as 0.003 s after a wait of 0.405 s;
+the server's own stamps said 0.402 s of waiting in both. How much of the fall is the definition
+and how much is less work under the lock was not measured.
+
+Both observers now use one definition, in both parts of the job: a hold leaves out the wait for
+the lock and keeps the reads a pipeline ran under it, which the sessions-only runs above left out.
+So no `lock_share` in this section, CI's 0.69 to 0.80 included, is to be compared with a later
+report's, which says `lock_waits_apart`. The limit on the longest hold in `orgs` while a writer
+is stopped stays 1 s. It now judges a hold alone, where a wait could have failed a run; that
+part's load is decisions, so its earlier figures should hardly differ. The trials' own servers
+already left the wait out, and their later holds will include those reads. No load run was made
+with this definition.
+
+A later trial under a tighter quota was not finished, and its reports were not kept. Its log has
+seven runs of four variants, each of which missed at least once while the machine slowed from
+51 to 36 decisions a second. It supports no comparison.
+
+### What CI's reports show
+
+| Report | Decisions/s | Late | Refusal p50 (ms) | Worst loop tick (ms late) | Loop late in second 0 (ms) | Median second (ms) | Later seconds worse than second 0 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pr509-7f2739cd | 104.4 | 0 | 4.9 | 33.6 | 0 | 0 | 20 |
+| pr510-312319b9 | 86.7 | 0 | 8.6 | 47.7 | 137 | 68 | 16 |
+| pr510-e5153f2c | 84.9 | 0 | 5.4 | 35.4 | 114 | 0 | 1 |
+| pr510-c26e8aea | 79.1 | 0 | 8.2 | 58.6 | 424 | 74 | 0 |
+| pr511-6cc19525 | 64.6 | 38 | 37.4 | 90.2 | 684 | 746 | 44 |
+| pr511-repeat-6cc19525 | 55.8 | 103 | 24.7 | 96.1 | 731 | 488 | 4 |
+| pr511-d97b6f59 | 85.3 | 0 | 6.1 | 36.7 | 262 | 21 | 0 |
+| pr511-32a8782f | 61.7 | 36 | 25.3 | 90.9 | 708 | 583 | 10 |
+
+1. **The three failures are the three slowest runs, slow for all of their 60 seconds.** All
+   three are of #511, but its fourth run passed at 85.3 a second, and `d97b6f59` (no late
+   refusal) and `32a8782f` (36) differ only in the coverage job's time limits and their test. So
+   the same served code passes and fails. Whether #511 also makes a slow run likelier, four runs
+   cannot say. No report names the runner's processor.
+2. **The first second is not the loop's worst.** In the failed runs 44, 4 and 10 later seconds
+   had a later loop, with single ticks up to 94 ms late, and no refusal in them was late. A slow
+   loop alone does not produce the misses.
+3. **No one stall explains the latest refusals.** No tick woke more than 96.1 ms late (106 ms
+   after the one before). The five latest refusals of each failed run took 128 to 148 ms, 126 ms
+   or more of it before the application saw them. Each waited through more than one late tick.
+4. **Not the harness falling behind, nor the collector.** In those runs no client or driver tick
+   was late, offers left at most 0.7 ms late at p99, and no collector pause overlapped the five
+   latest.
+
+### What a new connection waits for
+
+A request on an open connection reaches the application in 2 turns of the server's loop: one
+reads the bytes and makes the request's task, the next runs it. On a new connection it takes 5:
+accept; the task that makes uvicorn's protocol object and its transport; `connection_made` and
+the start of reading; the read; the request's task. Counted on loopback, on an idle server with
+Python 3.12 and the locked uvicorn 0.54 (asyncio, h11), 20 connections of each, the same count
+every time. Under load each turn also runs whatever else is ready and waits for the
+interpreter's lock, so the same lateness a turn costs a new connection more.
+
+The slot refusal comes after all of it. For an API key already seen it is made on the loop
+(`pre_thread_refusal`) with no thread and no database, and the latest refusals spent 0.3 to
+7.9 ms inside the application in CI's failed runs. The time goes before any code of Mendari's
+runs, so the shed itself is not what is slow.
+
+### Why "new connection" and "first second" are one fact here
+
+Earlier notes read "every late refusal was on a new connection" as evidence about connections.
+The driver makes it true by construction. Three client processes hold 96 callers each, and idle
+callers take offers in turn. The 3 s warm-up, at a quarter of capacity, uses about 34 callers of
+each 96. When the overload starts, the next 62 of each process have never sent. Run against a
+stub server, the driver's own callers opened a connection for every offer of the first 0.68 s
+and reused one for the first time at 0.69 s. In CI's failed runs the five latest refusals of
+each were sent between 0.20 and 0.69 s.
+
+So in that window there is no refusal on an open connection to compare with, and these also
+happen only there: the rate goes from 34 to 268 a second, the slots fill for the first time, and
+the thread and connection pools grow to their working size.
+
+**Shown.** The misses need a slow run. They wait before the application, through several loop
+turns. A new connection needs more turns than an open one. An equally slow loop later in the
+same run, when connections are open and the load is steady, produced none.
+
+**Not shown.** That opening a connection is the cause, and not the start of the overload. Why
+some runners are slow, and what holds the loop in each turn (the ticks' CPU and run-queue times
+say part of it, the interpreter's lock is the likely rest, and nothing measures it). That the
+lighter observer, a shorter switch interval, a warmed thread pool or another HTTP parser would
+hold the 100 ms on a slow runner. The local quota runs do not reproduce CI's case: 86 of their
+105 late refusals came after the first second, all on connections already open.
+
+### The one next experiment
+
+Separate the two in one run. At 30 s into the same overload, move the whole schedule, at the
+same rate, to a second set of callers that have never connected, and report the refusals by
+connection (new or open) for 0 to 0.7 s, 30 to 30.7 s and the steady seconds between. The slots
+are full, the pools are grown and the rate does not change at 30 s: only the connections are
+new. The loop's lateness in both windows is in the report already, so the comparison is within
+one run, on one machine.
+
+- Late refusals again at 30 s, on a loop as late as at 0 s: opening connections is enough. The
+  accept path is then worth a product decision (what uvicorn parses with and how it accepts).
+- None at 30 s: the start of the overload is needed, and work on the accept path would miss it.
+
+Run it by hand (`workflow_dispatch`) on CI's runners, reported and not judged, beside the
+unchanged job. Fix the rule first: up to ten runs, counting those whose median second has at
+least 480 ms of loop lateness (the three failures' level), and no conclusion from fewer than
+three such runs. It needs a change to the driver only.

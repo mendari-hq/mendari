@@ -139,6 +139,12 @@ its **mark**, and once a database is migrated to a mark, a release before it can
   database they name, and a preview that shares production's database by a misconfiguration
   would migrate production under the engines serving it. Without it, a release that meets an
   older database reads it, writes nothing and says `not_migrated` on `/api/health/ready`.
+- **A merge deploys nothing to Production.** `vercel.json` turns off deployments from `main`
+  (`git.deploymentEnabled`), so a merge that raises a mark never reaches production's database
+  by itself. Deploy by hand, from a clean checkout of the commit you chose, with the project
+  linked: `vercel deploy --prod`. Branches keep their previews, and the Hub's project
+  (`hub/vercel.json`) still deploys from `main`. To go back to automatic deployments, remove
+  `"main": false`.
 - **Upgrading across a mark.** Promote the new release whole. A Rolling Release or a staged
   promotion keeps the older deployment serving part of production on a database it cannot open
   once the new one has migrated it, and the older one's warm instances answer a chained write

@@ -250,9 +250,15 @@ def test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock(
         with stopped_writer(pg_url, table, data) as child:
             assert waiting_behind(pg_url, child.pid) == 0
             with psycopg.connect(pg_url, autocommit=True) as connection:
-                row = connection.execute(
-                    f"SELECT count(*) FROM {table} WHERE {key} = %s", (sha,)
-                ).fetchone()
+                # The writer stopped once its bytes left: the server may still be at its commit.
+                until = time.monotonic() + STATEMENT_S
+                while True:
+                    row = connection.execute(
+                        f"SELECT count(*) FROM {table} WHERE {key} = %s", (sha,)
+                    ).fetchone()
+                    if row == (1,) or time.monotonic() >= until:
+                        break
+                    time.sleep(0.01)
             assert row == (1,)  # committed by the server, its client stopped
             assert timed(purge) < STATEMENT_S
             assert b_writes(audit) < STATEMENT_S

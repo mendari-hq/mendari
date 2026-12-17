@@ -1488,18 +1488,34 @@ class AgentStore:
         Use the same database clock and ownership check as begin_upload. Lock parents
         first, skipping busy rows, and only then lock their parts. Each batch commits
         independently outside the chain's lock. Keep the separate retry receipts.
+
+        The same batches empty the ledger lines of evaluation jobs that failed under a release
+        whose failure left them on the row (`JobStore._fail` empties them now). They are no
+        upload and are not counted. A job that can still go on is never touched.
         """
         removed = 0
+        failed = Read(
+            "SELECT id FROM store_jobs WHERE state = 'failed' AND lines <> '[]' "
+            "ORDER BY id LIMIT ?",
+            (STALE_BATCH,),
+            lock=True,
+            skip=True,
+        )
         while True:
             with self.store._db.unchained(
-                [upload_lease.sweep(self.store, STALE_BATCH)], after=1
+                [upload_lease.sweep(self.store, STALE_BATCH), failed], after=1
             ) as db:
-                (uploads,) = db.found
+                uploads, jobs = db.found
+                writes: list[Write] = []
                 if uploads:
-                    parts = _parts_of(db, uploads)
-                    db.commit_with(_dropped(uploads, parts), "")
+                    writes.extend(_dropped(uploads, _parts_of(db, uploads)))
+                if jobs:
+                    emptied = tuple((job["id"], "[]") for job in jobs)
+                    writes.append(Update("store_jobs", ("id",), ("lines",), emptied))
+                if writes:
+                    db.commit_with(writes, "")
             removed += len(uploads)
-            if len(uploads) < STALE_BATCH:
+            if max(len(uploads), len(jobs)) < STALE_BATCH:
                 return removed
 
     def finish_upload(self, org: str, upload_id: str) -> None:

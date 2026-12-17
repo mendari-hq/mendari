@@ -551,6 +551,7 @@ _add(
     core.agent_store:AgentStore.begin_upload store_uploads
     core.agent_store:AgentStore.finish_upload store_upload_parts
     core.agent_store:AgentStore.finish_upload store_uploads
+    core.agent_store:AgentStore.purge_uploads store_jobs
     core.agent_store:AgentStore.purge_uploads store_upload_parts
     core.agent_store:AgentStore.purge_uploads store_uploads
     hub.registry:RegistryStore._keep_archive hub_archives
