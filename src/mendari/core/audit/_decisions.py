@@ -672,7 +672,7 @@ class _Decisions(_Replays):
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         scope, scoped = _scope()
-        by_org = bool(scoped) and review_status == "pending" and self._db.layout_revision == 1
+        by_org = bool(scoped) and review_status == "pending" and self._db.holds(*_PENDING_INDEXES)
         clauses, params = [scope], list(scoped)
         for column, value in (
             ("agent_id", agent_id),
@@ -905,6 +905,13 @@ def _decision_found(
 
 
 # Each decision's current ratings (each person's latest), for a rating column.
+# The pending queue's two partial indexes, as a catalog names them: `query` reads an organization's
+# page by them only where the store's verified catalog holds both (never by a revision's number,
+# which each mark counts anew).
+_PENDING_INDEXES = (
+    "index decisions.decisions_pending_org",
+    "index decisions.decisions_pending_org_agent",
+)
 _WITH_RATINGS = (
     "SELECT d.*, "
     "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "

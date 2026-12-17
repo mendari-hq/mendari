@@ -24,12 +24,12 @@ from mendari.log_format import event_hash
 from tests.conftest import POSTGRES_URL, postgres_target
 from tests.support import e7_head_trial as trial
 from tests.support import round_trips
-from tests.support.released import postgres
+from tests.support.released import BASELINES, postgres
 from tests.test_idempotency import POOLER_URL, pooled_database
 from tests.test_readiness import Relay, hang_up
 
-# Deliberately independent of the marks that the trial's writers read from the stores.
-MARK = {"engine": 5, "registry": 4}
+# This release's marks, never those that the trial's writers read from the stores.
+MARK = {kind: baseline.version for kind, baseline in BASELINES.items()}
 
 
 def _publication(name: str, version: str) -> trial.Event:

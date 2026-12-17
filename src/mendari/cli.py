@@ -5175,9 +5175,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="bring a database's stores up to this release's schema (stop older engines first)",
         description="Migrate every Mendari store the database holds (the engine's, and the "
         "registry's where its tables are) to this release's schema, each in one transaction, "
-        "and say what was done. Only this step, the site's upgrade and a server started with "
-        "MENDARI_MIGRATE=on migrate: a server or command of this release that meets an older "
-        "store reads it and writes nothing. Stop every engine of an older release that serves "
+        "and say what was done. Only this step and the site's upgrade migrate: a server or "
+        "another command of this release that meets an older store reads it and writes "
+        "nothing, whatever MENDARI_MIGRATE says. Stop every engine of an older release that serves "
         "the database first: from the migration on, the database refuses what they write, and "
         "they cannot open it again (docs/operations/upgrades.md).",
     )

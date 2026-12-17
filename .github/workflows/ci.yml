@@ -1602,7 +1602,8 @@ jobs:
           uv run pytest -n auto
           tests/test_layout_manifests.py tests/test_layout_bridge.py tests/test_next_layout.py
           tests/test_queue_layout_postgres.py tests/test_queue_layout_trial.py
-          tests/test_migrate.py tests/test_migration_preflight.py tests/test_log_migration.py
+          tests/test_migrate.py tests/test_later_mark.py tests/test_migration_preflight.py
+          tests/test_log_migration.py
           tests/test_registry_migration.py tests/test_registry_upgrade_check.py
           tests/test_schema_baseline.py tests/test_writer_fence.py tests/test_backend_services.py
           tests/test_audit_store_rows.py tests/test_state_machine_postgres.py tests/test_restore.py

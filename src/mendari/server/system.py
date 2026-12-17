@@ -513,8 +513,8 @@ def _database(d: Deployment) -> SystemCheck:
             AUDIT,
             label,
             "attention",
-            "The database holds an older version's tables, and this server was not told to "
-            "bring them up to date: it reads them and writes nothing, so it decides nothing.",
+            "The database holds an older version's tables, and no server brings them up to "
+            "date when it starts: this one reads them and writes nothing, so it decides nothing.",
             "Stop every server of the older version, run `mendari migrate --db <the database>` "
             "with this version (the one-machine install's upgrade does), then restart this one.",
         )

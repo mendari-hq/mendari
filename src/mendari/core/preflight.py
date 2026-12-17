@@ -18,7 +18,14 @@ from typing import Any
 from mendari import settings
 from mendari.core import layout
 from mendari.core.activation import Catalog, PairedPreflight, StorePlan
-from mendari.core.db import Baseline, SchemaRead, Session, _checked_layout, _read_schema
+from mendari.core.db import (
+    Baseline,
+    SchemaRead,
+    Session,
+    _checked_layout,
+    _read_schema,
+    refuse_dropped,
+)
 from mendari.core.log.heads import verifier_key
 from mendari.core.migration import DifferentTarget, _stores, check_opening, checked_targets
 from mendari.errors import MendariError, Unavailable
@@ -279,6 +286,12 @@ def _check_store(
     if actual.writer == baseline.mark:
         # An ordinary migration never removes or installs a reviewed expansion.
         target = observed
+    else:
+        try:
+            refuse_dropped(db.kind, baseline, actual)
+        except layout.LayoutError:
+            problems.append(f"layout:{name}")
+            return StoreCheck(name, observed, target, "blocked")
     try:
         identity = _identity(db, baseline, actual, require_signers=require_signers)
     except Unavailable:

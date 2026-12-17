@@ -42,7 +42,10 @@ mostly the trip's network. The tables a site writes with two verbs (the same-tab
 plan's section 2.2) are listed from its shapes (`same_table`), on every run, held or not.
 
 Only the product's sites are held (`mendari.`): a test that opens an exclusive session of its
-own is counted and left out. What a server started in another process does is not seen.
+own is counted and left out, and so is every session opened while the process plays a release
+that does not exist (`tests/support/later_mark.py`, `released`: its sites are named
+`later-release:...`), whose made-up catalog and injected failures are not this release's.
+What a server started in another process does is not seen.
 
 Under `pytest-xdist` each worker writes what it saw to a file of its own and the controller
 merges them. A pytest started by a test (tests/test_isolation.py) writes beside them and judges
@@ -566,7 +569,10 @@ class Ratchet:
             baselines = read_baselines(self.baseline_path)
             self.lines = report(seen, baselines)
             self.failed = judge(seen, baselines).failed
-        self.lines.append(f"({other} exclusive sessions of the tests' own code are not held)")
+        self.lines.append(
+            f"({other} exclusive sessions of the tests' own code, or of a release that does not "
+            "exist, are not held)"
+        )
         if self.failed and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 

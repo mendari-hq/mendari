@@ -179,7 +179,7 @@ class Trial:
         agent = engine._agent(clone.folder, "mixed", "1.0.0")
         self._path = f"/api/agents/{agent.id}/decide"
         self._effects = Effects(self._store, clone, agent)
-        app = create_app(db_path=clone.target, agents_paths=[agent.root], migrate=False)
+        app = create_app(db_path=clone.target, agents_paths=[agent.root])
         serving.callback(app.state.log_runner._store.close)
         serving.callback(app.state.registry_store.close)
         # Use the ASGI transport only. A lifespan would start background integrators.

@@ -196,7 +196,7 @@ def _declarations() -> Iterator[Named]:
                 "a_plain_open_leaves_an_older_store_as_it_was_and_refuses_every_write",
                 "a_migration_waits_a_bounded_time_for_a_reader_of_the_chain",
                 "a_migrated_store_has_the_schema_a_new_one_has",
-                "two_starts_told_to_migrate_at_once_migrate_once",
+                "four_named_steps_at_once_migrate_once",
                 "an_older_release_refuses_a_migrated_store_at_open",
             ):
                 yield Named(MIGRATE + test + label, "historical", "Requires a released /1 store.")
@@ -248,7 +248,7 @@ def _declarations() -> Iterator[Named]:
         suffix = f"[{backend}]"
         for test in (
             "check_diagnoses_both_stores_before_upgrading_either",
-            "mounted_migration_cannot_change_one_store_before_examining_the_other",
+            "a_mounted_start_beside_a_damaged_store_changes_neither",
             "an_old_mark_cannot_disguise_part_of_the_new_catalog",
             "a_changed_default_and_a_disabled_fence_are_not_the_published_layout",
             "bad_metadata_cannot_be_read_as_a_store_or_as_an_empty_database",
@@ -270,7 +270,7 @@ def _declarations() -> Iterator[Named]:
             "the_site_s_migrate_migrates_database_url",
             "a_server_on_an_older_store_is_not_ready_and_answers_503_with_the_step",
             "a_fhir_route_on_a_store_that_writes_nothing_says_no_store",
-            "a_server_told_to_migrate_migrates_at_start",
+            "a_server_told_to_migrate_at_its_start_migrates_nothing",
         ):
             yield Named(MIGRATE + test + suffix, "historical", "Starts from a pre-upgrade mark.")
         yield Named(
@@ -279,7 +279,7 @@ def _declarations() -> Iterator[Named]:
             "Requires a missing file or empty database.",
         )
         yield Named(
-            MIGRATE + "the_hosted_entry_point_migrates_only_where_told_to" + suffix,
+            MIGRATE + "the_hosted_entry_point_never_migrates_the_database_it_finds" + suffix,
             "historical",
             "Starts from a pre-upgrade mark, which three fresh interpreters then open.",
         )
