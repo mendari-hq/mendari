@@ -17,6 +17,7 @@ import pytest
 
 from mendari import Agent, AuditStore, Decision, load_agent, settings
 from mendari.core import db as db_module
+from mendari.core import replay_capture, replay_wire
 from mendari.core import written as written_store
 from mendari.core.agent_store import AgentStore
 from mendari.core.db import SqliteSession
@@ -82,11 +83,15 @@ def test_a_record_of_the_largest_body_and_texts_is_within_its_bound(
     made = replace(Decision(triage_agent)(inputs), outcome=Outcome.HUMAN_REVIEW)
     texts = {f"text_{k}": "\U0001f48a" * MAX_OUTPUT_CHARS for k in range(MAX_OUTPUTS)}
 
-    # A replay member of exactly the most its reader takes (`replay_wire.MAX_BYTES`, 1 MiB), sent
-    # as `Decision._record` sends one (ADR-0040; notes/plans/e6-engine-6.md, section 5).
-    member = _member_of(1024 * 1024)
+    # The largest replay member capture makes, at the format's limits (`engine_six_bench`: 128
+    # questions of 128 labels, 512 rules), sent as `Decision._record` sends one (ADR-0040;
+    # notes/plans/e6-engine-6.md, section 5). Its reader refuses one past `MAX_BYTES` (capture
+    # then keeps the omission `bounds`, `size`), so what a member adds is held to its bytes and
+    # the keys around them: `REPLAY_MEMBER_BYTES`, 1 MiB and 1 KiB.
+    member = _largest_member()
+    assert 800_000 < len(member.data) <= replay_wire.MAX_BYTES and member.cause is None
 
-    def written(outputs: dict[str, str], name: str, replay: bytes | None = None) -> int:
+    def written(outputs: dict[str, str], name: str, replay: Any = None) -> int:
         with AuditStore(str(tmp_path / f"{name}.db"), phi=MODES["encrypt"]) as store:
             result = replace(made, outputs=outputs)
             (sent,) = sent_by(lambda: store.record(result, inputs, replay=replay), monkeypatch)
@@ -99,19 +104,19 @@ def test_a_record_of_the_largest_body_and_texts_is_within_its_bound(
     assert largest > db_module.LOCK_WRITE_BYTES  # held to its own bound, not the default
     assert largest <= bound, (largest, bound)
     assert texts_only - bare <= db_module.RECORD_BESIDE_INPUT_BYTES - 256 * 1024
-    assert largest - texts_only <= db_module.REPLAY_MEMBER_BYTES
+    assert largest - texts_only <= len(member.data) + 1024
+    assert db_module.REPLAY_MEMBER_BYTES == replay_wire.MAX_BYTES + 1024
     assert bare <= limit * db_module.SEALED_EXPANSION + 64 * 1024
     assert not db_module.BYTES_OVER
 
 
-def _member_of(size: int) -> bytes:
-    """Canonical JSON of exactly `size` bytes, standing in for a replay member."""
-    from mendari.core.canonical import canonical
+def _largest_member() -> replay_capture.Kept:
+    """The member of the largest decision `engine_six_bench` makes at the format's limits, as
+    capture makes it for a record (`replay_capture.recorded`): real keys, read by its reader."""
+    from tests.support.engine_six_bench import capture_cases
 
-    head = canonical({"format": "mendari.policy-replay/1", "padding": ""})
-    data = canonical({"format": "mendari.policy-replay/1", "padding": "x" * (size - len(head))})
-    assert len(data) == size
-    return data.encode()
+    ((agent, result),) = capture_cases(demo=1, largest=1)["largest"]
+    return replay_capture.recorded(agent, result)
 
 
 def test_the_member_s_bytes_are_a_record_s_own_and_no_re_sealed_value_s() -> None:
