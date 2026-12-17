@@ -8,6 +8,19 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A
+  record is now `mendari.decision-record/2`: beside what it kept before, it holds
+  `policy_replay`, the facts the policy read and the steps it took, as ordinals, codes
+  and digests (no input text), or an omission that says why there is none: `no_basis`
+  for a record written with no capture, `bounds` for one past the reader's limits. The
+  engine's writer mark rises to `mendari-engine/6`, and `mendari migrate` (or the
+  site's `migrate`) takes a `/5` store there at either of its layouts: both end with the
+  same catalog, the two pending-review queue indexes included, and the layout row
+  deleted. Rows, events, hashes and log leaves already written are not changed. A
+  running `/5` engine is fenced once its store migrates. The operator's checks count the
+  members kept and omitted (`replay_members`), and the engine logs each omission's cause.
+  Records written before `/6` keep no member and are read as before.
+
 - **Checking an engine's log from outside.** `scripts/check_engine_log.py follow`
   gives each head an engine serves to both verifiers, keeps it, and refuses a log
   that was rewritten, cut short or forked, or an export left behind. `coverage`

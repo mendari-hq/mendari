@@ -130,14 +130,17 @@ observations remain unchanged. A reviewed difference is a file of its own, its d
 pinned in the baseline's `transitions`. Each field in it has an exact path and before and
 after values, with an absent side for an addition or removal, under a reason. Duplicate,
 wildcard, stale and unclassified differences fail. The candidate and the pinned release currently
-agree on all four surfaces, but for one entry of the engine's pin (below). The transition used to review the change in
+agree on all four surfaces, but for the engine's pin and its /6 records (below). The transition used to review the change in
 registry publication metadata is preserved in the release tag. It is no
 longer an allowed difference. Two independent registry publications with
 the same engine version must produce the same rows and event digests.
 
 The engine /5 pin's metadata also lists five interval fields already understood by 0.5.2.
 This tree's pin adds the four fields of a version's findings (`store_versions.validation`), which
-0.5.2 already writes and reads too: the one reviewed difference, `version-findings-pin.json`.
+0.5.2 already writes and reads too: a reviewed difference, `version-findings-pin.json`. The
+other, `engine-6-record.json`, is mendari-engine/6: each case's record is
+`mendari.decision-record/2`, with its replay member (`policy_replay`) and its format, and its
+`decision.created` chains that record's digest; the engine's mark, catalog and pin are /6's.
 The observation requires their exact declaration and the pin's digest. The physical
 catalog, event payloads and value sets must match the predecessor. A changed constraint or
 unknown keyword also changes its operation digest. Phase 0 makes no inference that an
@@ -235,8 +238,11 @@ and its payload, and each place a schema closes with the values it allows there.
 check holds the schemas to it, and nothing writes it: a rule that changes is changed in both by
 hand.
 
-A vector of the current mark was written by Mendari's code in a test, on synthetic data. One
-record's prefetch entry has lost its `resource`, as the code writes for a key with no template.
+A record of mark 6 was written by Mendari's code in a test, on synthetic data, and kept whole:
+one, written by the code for a prefetch key with no template (`decide_fhir`'s `sources`), has
+an entry with no `resource`. An event of mark 6 is its mark-5 vector with `writer` 6: mark 6
+changed no event, and the chain's hash leaves `writer` out. Of mark 5, one record's prefetch
+entry has lost its `resource` by hand, as the code writes for a key with no template.
 For an earlier mark, `agent.published` and `agent.yanked` hold what the released 0.5.0 chained, in the
 envelope of a current row. The earlier `decision.created`, `report.shared` and
 `site.ticket_issued` are current events put into the shape of the tagged source: none was read

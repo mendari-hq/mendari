@@ -560,7 +560,8 @@ def test_the_cases_give_what_is_not_yet_persisted(recorded: list[Recorded]) -> N
 
 
 def test_a_detached_projection_carries_every_missing_input(recorded: list[Recorded]) -> None:
-    """Apply the existing ratchet to a second, in-memory copy only. The originals stay /5."""
+    """Apply the existing ratchet to a second, in-memory copy, made from each decision's own
+    facts: the copy and the record the store kept (/2, from mendari-engine/6) carry one member."""
     projected = []
     for item in recorded:
         policy = item.policed or {}
@@ -575,7 +576,8 @@ def test_a_detached_projection_carries_every_missing_input(recorded: list[Record
         data = capture(_agent(), item.result, basis=basis, checked=policy.get("checked", ()))
         assert from_attempt(_agent(), item.result) == data
         assert not any(word in data for word in (b"SYNTHETIC-", b"synthetic", b"loinc", b"refill"))
-        assert _member(item) is None
+        assert _member(item) is not None
+        assert canonical(item.record["policy_replay"]).encode() == data
         trial = dict(item.record, record_format=replay_wire.RECORD, policy_replay=json.loads(data))
         document = canonical(trial)
         report = replay.document(document.encode(), candidate=True)

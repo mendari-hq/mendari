@@ -54,7 +54,11 @@ BASELINES = {
         transitions=(
             (
                 "version-findings-pin.json",
-                "5a06b90e35344d8af2194b0b3e62f07e75ae9fdaac1e97428244cb22734216da",
+                "795702908cf97030cd8ea91666fdadb3f429cfe191ef0754619235937904e136",
+            ),
+            (
+                "engine-6-record.json",
+                "2143af8d3920c05b4de5923f4a10ac17aa07af2573c1b5c4ecaf6ea0160498a0",
             ),
         ),
         compatibility=(
@@ -226,7 +230,7 @@ def _bindings(data: Document) -> None:
             or any(row["subject"] != record["id"] for row in rows)
             or rows[0]["payload"]["record_sha256"] != hashlib.sha256(_canonical(record)).hexdigest()
             or record["input"] is not None
-            or "policy_replay" in record
+            or _member_unpaired(record)
         ):
             raise ValueError("invalid decisions record binding")
     events = data["events"]
@@ -254,6 +258,21 @@ def _bindings(data: Document) -> None:
             public["cause"] = "yank"
         if statement["subject"] != subject or statement["payload"] != public:
             raise ValueError("incorrect public registry statement")
+
+
+RECORD_2 = "mendari.decision-record/2"
+
+
+def _member_unpaired(record: Document) -> bool:
+    """A record holds a replay member exactly as `mendari.decision-record/2` keeps one (from
+    mendari-engine/6): an object under `policy_replay`, with that format named. One of the two
+    without the other, or another format, is no record either release writes."""
+    if "policy_replay" not in record and "record_format" not in record:
+        return False
+    return record.get("record_format") != RECORD_2 or not isinstance(
+        record.get("policy_replay"), dict
+    )
+
 
 
 def transitions(version: str) -> list[Document]:

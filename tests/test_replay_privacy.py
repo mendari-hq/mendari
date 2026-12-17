@@ -220,9 +220,16 @@ def test_no_canary_and_no_identifier_is_in_a_stored_member(
         status = replay.document(each.member).status
         expected = {"refused": "no_policy", "unreadable": "no_policy", "unavailable": "unavailable"}
         assert status == expected.get(each.branch, "same"), each.branch
+    # The hold made while `rebuilt` was in flight moves no stop of a decision that already waits
+    # for a person (its stops are read again only where it automates; a rebuild's member is
+    # `tests/test_replay_capture.py`'s): it keeps the facts it was decided on, and the next
+    # decision has the hold, as a kind, without its reason.
     rebuilt = next(each for each in kept if each.branch == "rebuilt")
     view = replay_wire.read(rebuilt.member).facts.evaluation
-    assert view is not None and view.holds == ["operator"]
+    assert view is not None and view.holds == []
+    after = next(each for each in kept if each.branch == "origin")
+    view = replay_wire.read(after.member).facts.evaluation
+    assert view is not None and view.holds == ["operator"] and view.origin == ["unknown"]
     policy = replay_wire.read(kept[0].member)
     assert policy.facts.evaluation and policy.facts.evaluation.governance
     assert policy.facts.evaluation.governance.source == "external"

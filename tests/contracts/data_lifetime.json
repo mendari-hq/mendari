@@ -1,5 +1,5 @@
 {
-  "layouts": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
+  "layouts": {"engine": "mendari-engine/6", "registry": "mendari-registry/4"},
   "revision": 0,
   "media": {
     "process": {
@@ -643,11 +643,11 @@
           "memberships.created_at": {"code": "bdcc92faa966"},
           "monitor_days.claimed_at": {"code": "73550b815ae9"},
           "monitor_days.done_at": {"code": "caf1d8c3a7dc"},
-          "notes.created_at": {"code": "3ac55bae3cc0", "through": [
+          "notes.created_at": {"code": "44a5b3c35af9", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "fb9f0e3d28da", "through": [
+          "notes.erased_at": {"code": "54ca6cf806e9", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
@@ -673,7 +673,7 @@
         "shape": "time",
         "why": "The chain's stamp, the database's or the engine's clock",
         "fields": {
-          "audit_events.created_at": {"code": "47fd92421556", "through": [
+          "audit_events.created_at": {"code": "70c8ed1bf27d", "through": [
             "mendari.core.audit._chain._linked",
             "mendari.core.audit._chain._hashed",
             "mendari.core.audit._decisions._Decisions._write"
@@ -691,11 +691,11 @@
         "shape": "time",
         "why": "The decision's own clock, read as it is made",
         "fields": {
-          "decision_inputs.created_at": {"code": "fa3a2b9a8e29", "through": [
+          "decision_inputs.created_at": {"code": "8a87393161ef", "through": [
             "mendari.core.audit._decisions._Decisions._prepared",
             "mendari.core.decision.Decision.decide"
           ]},
-          "decisions.created_at": {"code": "fa3a2b9a8e29", "through": [
+          "decisions.created_at": {"code": "8a87393161ef", "through": [
             "mendari.core.audit._decisions._Decisions._prepared",
             "mendari.core.decision.Decision.decide"
           ]}
@@ -727,7 +727,7 @@
           "provider_usage.day": {"code": "55e358dd8e7a", "through": [
             "mendari.core.audit._usage._Usage.consume_call"
           ]},
-          "usage_ledger.day": {"code": "e8e97fe4738c", "through": [
+          "usage_ledger.day": {"code": "5687261b2a1d", "through": [
             "mendari.core.audit._decisions._Decisions._write"
           ]}
         }
@@ -739,12 +739,12 @@
           "audit_checkpoints.hash": {"code": "c3c50181fd2f", "through": [
             "mendari.core.audit._verify._Verification._verify"
           ]},
-          "audit_events.hash": {"code": "47fd92421556", "through": [
+          "audit_events.hash": {"code": "70c8ed1bf27d", "through": [
             "mendari.core.audit._chain._linked",
             "mendari.core.audit._chain._hashed",
             "mendari.core.audit._decisions._Decisions._write"
           ]},
-          "audit_events.prev_hash": {"code": "47fd92421556", "through": [
+          "audit_events.prev_hash": {"code": "70c8ed1bf27d", "through": [
             "mendari.core.audit._chain._linked",
             "mendari.core.audit._chain._hashed",
             "mendari.core.audit._decisions._Decisions._write"
@@ -802,7 +802,7 @@
         "shape": "digest",
         "why": "A version's digest, computed from its files or matched to a version that is there",
         "fields": {
-          "decisions.agent_digest": {"code": "406c2ca4978c", "through": [
+          "decisions.agent_digest": {"code": "0ee0aad43dc5", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
           "hub_reviews.digest": {"code": "2a8bd0ed800c"},
@@ -834,11 +834,11 @@
             "mendari.alerts.send_test",
             "mendari.alerts._outcome"
           ]},
-          "decision_inputs.decision_id": {"code": "fa3a2b9a8e29", "through": [
+          "decision_inputs.decision_id": {"code": "8a87393161ef", "through": [
             "mendari.core.audit._decisions._Decisions._prepared",
             "mendari.core.decision.Decision.decide"
           ]},
-          "decisions.id": {"code": "fa3a2b9a8e29", "through": [
+          "decisions.id": {"code": "8a87393161ef", "through": [
             "mendari.core.audit._decisions._Decisions._prepared",
             "mendari.core.decision.Decision.decide"
           ]},
@@ -850,11 +850,11 @@
           ]},
           "idempotency_keys.claim": {"code": "78a49ae3e946"},
           "memberships.id": {"code": "bdcc92faa966"},
-          "notes.decision_id": {"code": "3ac55bae3cc0", "through": [
+          "notes.decision_id": {"code": "44a5b3c35af9", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.id": {"code": "3ac55bae3cc0", "through": [
+          "notes.id": {"code": "44a5b3c35af9", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
@@ -907,7 +907,7 @@
         "shape": "kind",
         "why": "A kind each store lists, which the inspector refuses any other of",
         "fields": {
-          "audit_events.event": {"code": "47fd92421556", "through": [
+          "audit_events.event": {"code": "70c8ed1bf27d", "through": [
             "mendari.core.audit._chain._linked",
             "mendari.core.audit._chain._hashed",
             "mendari.core.audit._decisions._Decisions._write"
@@ -916,7 +916,7 @@
             "mendari.hub.registry.record_event",
             "mendari.hub.registry._event_values"
           ]},
-          "notes.event": {"code": "3ac55bae3cc0", "through": [
+          "notes.event": {"code": "44a5b3c35af9", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]}
@@ -935,16 +935,16 @@
             "mendari.alerts.send_test",
             "mendari.alerts._outcome"
           ]},
-          "decisions.held_from": {"code": "406c2ca4978c", "through": [
+          "decisions.held_from": {"code": "0ee0aad43dc5", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "decisions.outcome": {"code": "406c2ca4978c", "through": [
+          "decisions.outcome": {"code": "0ee0aad43dc5", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "decisions.priority": {"code": "406c2ca4978c", "through": [
+          "decisions.priority": {"code": "0ee0aad43dc5", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "decisions.review_status": {"code": "84c4b5837fa0", "through": [
+          "decisions.review_status": {"code": "ad7b0d501b56", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
           "hub_evaluations.rerun": {"code": "7d5623f13b97"},
@@ -968,7 +968,7 @@
             "mendari.core.agent_store.AgentStore.retire",
             "mendari.core.agent_store.AgentStore.withdraw"
           ]},
-          "usage_ledger.purpose": {"code": "4c6dc9462d54", "through": [
+          "usage_ledger.purpose": {"code": "e3d76941125e", "through": [
             "mendari.core.audit._usage.usage_rows",
             "mendari.core.audit._write._summed",
             "mendari.core.audit._decisions._Decisions._prepared"

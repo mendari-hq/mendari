@@ -23,6 +23,7 @@ from mendari.core import layout
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.migration import migrate_database
 from tests.conftest import message, postgres_target
+from tests.support import stored_contracts
 from tests.support.queue_layout import AGENT, OWNER, prepare
 from tests.support.released import catalog, downgrade, mark_of, postgres
 from tests.test_held_texts import writing
@@ -132,11 +133,7 @@ def _held(target: str) -> dict[str, tuple[list[str], list[str]]]:
 
 @contextmanager
 def _untagged() -> Iterator[None]:
-    from unittest.mock import patch
-
-    from mendari.core.audit import _decisions
-
-    with patch.object(_decisions, "_with_member", lambda record, replay: record):
+    with stored_contracts.earlier_records():
         yield
 
 
@@ -152,7 +149,8 @@ def test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged(
         with AuditStore(target) as store, _untagged():
             engine = Decision(agent, store=store)
             first = engine.decide(message(LETTER))
-            engine.decide(message(REFILL), after=[first.id])
+            # A workflow run's columns came with /3: no store before it holds one.
+            engine.decide(message(REFILL), after=[first.id] if found >= 3 else ())
             engine.decide(message(RUDE))
         downgrade(target, "engine", to=found)
         if revision:

@@ -1,0 +1,969 @@
+[
+  {
+    "fields": [
+      {
+        "after": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "9d0616536e0ee4c5a2c7b0b1ea2c4c1e4811f154c380c48a651de2313866ffba",
+              "org": "default",
+              "record_sha256": "f36a9ed99f6113929f8949f64925b595c6bdc5a239b7d1a8814540cda5cc2c23"
+            },
+            "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "9d598415-87e7-4349-95a8-45673706c112",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+              "disposition": "released",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "automated",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+          }
+        ],
+        "before": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "9d0616536e0ee4c5a2c7b0b1ea2c4c1e4811f154c380c48a651de2313866ffba",
+              "org": "default",
+              "record_sha256": "d3de5d93e93e9381c5037e5bda31abb04173bc541d4c662d4f055c5a5091cfaa"
+            },
+            "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "9d598415-87e7-4349-95a8-45673706c112",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+              "disposition": "released",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "automated",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+          }
+        ],
+        "path": [
+          "decisions",
+          "cases",
+          "auto",
+          "events"
+        ]
+      },
+      {
+        "after": {
+          "agent_digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "arithmetic": "compensated64/1",
+          "bindings": {
+            "outputs": [
+              0
+            ],
+            "questions": [
+              {
+                "labels": [
+                  1,
+                  2,
+                  0
+                ],
+                "question": 0
+              },
+              {
+                "labels": [
+                  1,
+                  0
+                ],
+                "question": 1
+              }
+            ]
+          },
+          "branch": "policy",
+          "engine": "0.5.2",
+          "facts": {
+            "after": [],
+            "declares_actions": true,
+            "evaluation": {
+              "answers": [
+                {
+                  "confidence": "3fee666666666666",
+                  "label": 0,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3fee666666666666"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3f999999999999a0"
+                    },
+                    {
+                      "label": 2,
+                      "p": "3f999999999999a0"
+                    }
+                  ],
+                  "question": 0,
+                  "score": null
+                },
+                {
+                  "confidence": "3fef0a3d70a3d70a",
+                  "label": 1,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3f9eb851eb851ec0"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3fef0a3d70a3d70a"
+                    }
+                  ],
+                  "question": 1,
+                  "score": null
+                }
+              ],
+              "auto": "3feccccccccccccd",
+              "canned": false,
+              "caps": [],
+              "failures": [],
+              "governance": null,
+              "holds": [],
+              "labels": [
+                {
+                  "allow_auto": false,
+                  "label": 2,
+                  "threshold": null
+                }
+              ],
+              "origin": [],
+              "primary": 0,
+              "proposals": [
+                {
+                  "action": 0,
+                  "allow_auto": true,
+                  "disputed": false,
+                  "effect": "write",
+                  "free_text": false,
+                  "refusal": null
+                }
+              ],
+              "questions": [
+                3,
+                2
+              ],
+              "quota": false,
+              "review": "3fe0000000000000",
+              "risk": 0,
+              "rules": [
+                {
+                  "labels": [
+                    0
+                  ],
+                  "mass": "3f9eb851eb851ec0",
+                  "max_score": null,
+                  "min_confidence": "0000000000000000",
+                  "min_probability": "3fd3333333333333",
+                  "min_score": null,
+                  "order": [
+                    0
+                  ],
+                  "outcome": "HUMAN_REVIEW",
+                  "priority": "urgent",
+                  "question": 1,
+                  "recommendation": null
+                }
+              ],
+              "translated": [],
+              "variants": []
+            },
+            "fallback": true,
+            "limits": [],
+            "outputs": [
+              0
+            ],
+            "priority": "routine",
+            "rejections": 0,
+            "shadow": false,
+            "unreadable": 0,
+            "upstream": []
+          },
+          "format": "mendari.policy-replay/1",
+          "observed": {
+            "actions": [
+              {
+                "check": "offline",
+                "disposition": "released",
+                "position": 0,
+                "reason": "automated"
+              }
+            ],
+            "fallback": false,
+            "held_from": null,
+            "outcome": "AUTO",
+            "outputs": [
+              {
+                "output": 0,
+                "state": "not_released"
+              }
+            ],
+            "priority": "routine",
+            "reasons": [
+              {
+                "at": 0,
+                "code": "auto"
+              }
+            ],
+            "recommendation": 0,
+            "review": "not_required",
+            "rule": null
+          },
+          "policy": "mendari.policy/1",
+          "spec": "0.4"
+        },
+        "path": [
+          "decisions",
+          "cases",
+          "auto",
+          "record",
+          "policy_replay"
+        ]
+      },
+      {
+        "after": "mendari.decision-record/2",
+        "path": [
+          "decisions",
+          "cases",
+          "auto",
+          "record",
+          "record_format"
+        ]
+      },
+      {
+        "after": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "5ebc4ddb95d51073b9c1dd33fdc59a3cf8de36014e9f0eb24229347db90816fd",
+              "org": "default",
+              "record_sha256": "feaf679956b9dbfa43816775b19b094234b27b663e69be6b58dd85093bd69090"
+            },
+            "subject": "9963f031-a6c6-4454-b876-ae5d0f7c7a7d"
+          }
+        ],
+        "before": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "5ebc4ddb95d51073b9c1dd33fdc59a3cf8de36014e9f0eb24229347db90816fd",
+              "org": "default",
+              "record_sha256": "77584e26842d3a4b108aeee125cf91d16fe0a2ae18393b33d194f27f88c4726b"
+            },
+            "subject": "9963f031-a6c6-4454-b876-ae5d0f7c7a7d"
+          }
+        ],
+        "path": [
+          "decisions",
+          "cases",
+          "refused",
+          "events"
+        ]
+      },
+      {
+        "after": {
+          "agent_digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "arithmetic": "compensated64/1",
+          "bindings": null,
+          "branch": "refused",
+          "engine": "0.5.2",
+          "facts": {
+            "after": [],
+            "declares_actions": true,
+            "evaluation": null,
+            "fallback": true,
+            "limits": [],
+            "outputs": [],
+            "priority": "routine",
+            "rejections": 1,
+            "shadow": false,
+            "unreadable": 0,
+            "upstream": []
+          },
+          "format": "mendari.policy-replay/1",
+          "observed": {
+            "actions": [],
+            "fallback": true,
+            "held_from": null,
+            "outcome": "BLOCK",
+            "outputs": [],
+            "priority": "routine",
+            "reasons": [
+              {
+                "at": null,
+                "code": "refused"
+              }
+            ],
+            "recommendation": null,
+            "review": "not_required",
+            "rule": null
+          },
+          "policy": "mendari.policy/1",
+          "spec": "0.4"
+        },
+        "path": [
+          "decisions",
+          "cases",
+          "refused",
+          "record",
+          "policy_replay"
+        ]
+      },
+      {
+        "after": "mendari.decision-record/2",
+        "path": [
+          "decisions",
+          "cases",
+          "refused",
+          "record",
+          "record_format"
+        ]
+      },
+      {
+        "after": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "8199a2df8ac41b05f2499037603f3a9f617adedbd13e6df6e025a2187a82f666",
+              "org": "default",
+              "record_sha256": "3ba03aa5ecf1d0174586d564a5f27127fa2e8befd3e3c2728a2db8320c27ade5"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "output.held",
+            "payload": {
+              "note_ref": null,
+              "org": "default",
+              "output": "acknowledgement"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "d44800fa-a2f5-4fb9-95a6-57d6d6eefc6d",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:e6d9d7ec8ce4ff69e30ac0d22c21e6f41e2ec411675a05d9752f382bb38d6f32",
+              "disposition": "held",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "9f241665-2d8d-462b-89d1-a8e3e73ad877",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:a7609e7e84c27a66afd9eb6ece7137293e96a5ff1deef15f381b3873fc5fa7fa",
+              "disposition": "held",
+              "effect": "contact",
+              "free_text": false,
+              "name": "send_acknowledgement",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          }
+        ],
+        "before": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "8199a2df8ac41b05f2499037603f3a9f617adedbd13e6df6e025a2187a82f666",
+              "org": "default",
+              "record_sha256": "c49dcd914bd5e9782f8eff9730894a3bad2cdebb35343d4a3e4e87a1bec9fef9"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "output.held",
+            "payload": {
+              "note_ref": null,
+              "org": "default",
+              "output": "acknowledgement"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "d44800fa-a2f5-4fb9-95a6-57d6d6eefc6d",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:e6d9d7ec8ce4ff69e30ac0d22c21e6f41e2ec411675a05d9752f382bb38d6f32",
+              "disposition": "held",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "9f241665-2d8d-462b-89d1-a8e3e73ad877",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:a7609e7e84c27a66afd9eb6ece7137293e96a5ff1deef15f381b3873fc5fa7fa",
+              "disposition": "held",
+              "effect": "contact",
+              "free_text": false,
+              "name": "send_acknowledgement",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+          }
+        ],
+        "path": [
+          "decisions",
+          "cases",
+          "review",
+          "events"
+        ]
+      },
+      {
+        "after": {
+          "agent_digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "arithmetic": "compensated64/1",
+          "bindings": {
+            "outputs": [
+              0
+            ],
+            "questions": [
+              {
+                "labels": [
+                  1,
+                  2,
+                  0
+                ],
+                "question": 0
+              },
+              {
+                "labels": [
+                  1,
+                  0
+                ],
+                "question": 1
+              }
+            ]
+          },
+          "branch": "policy",
+          "engine": "0.5.2",
+          "facts": {
+            "after": [],
+            "declares_actions": true,
+            "evaluation": {
+              "answers": [
+                {
+                  "confidence": "3fea3d70a3d70a3d",
+                  "label": 2,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3fb70a3d70a3d70c"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3fb70a3d70a3d70c"
+                    },
+                    {
+                      "label": 2,
+                      "p": "3fea3d70a3d70a3d"
+                    }
+                  ],
+                  "question": 0,
+                  "score": null
+                },
+                {
+                  "confidence": "3fee666666666666",
+                  "label": 1,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3fa99999999999a0"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3fee666666666666"
+                    }
+                  ],
+                  "question": 1,
+                  "score": null
+                }
+              ],
+              "auto": "3feccccccccccccd",
+              "canned": false,
+              "caps": [],
+              "failures": [],
+              "governance": null,
+              "holds": [],
+              "labels": [
+                {
+                  "allow_auto": false,
+                  "label": 2,
+                  "threshold": null
+                }
+              ],
+              "origin": [],
+              "primary": 0,
+              "proposals": [
+                {
+                  "action": 0,
+                  "allow_auto": true,
+                  "disputed": false,
+                  "effect": "write",
+                  "free_text": false,
+                  "refusal": null
+                },
+                {
+                  "action": 1,
+                  "allow_auto": false,
+                  "disputed": false,
+                  "effect": "contact",
+                  "free_text": false,
+                  "refusal": null
+                }
+              ],
+              "questions": [
+                3,
+                2
+              ],
+              "quota": false,
+              "review": "3fe0000000000000",
+              "risk": 0,
+              "rules": [
+                {
+                  "labels": [
+                    0
+                  ],
+                  "mass": "3fa99999999999a0",
+                  "max_score": null,
+                  "min_confidence": "0000000000000000",
+                  "min_probability": "3fd3333333333333",
+                  "min_score": null,
+                  "order": [
+                    0
+                  ],
+                  "outcome": "HUMAN_REVIEW",
+                  "priority": "urgent",
+                  "question": 1,
+                  "recommendation": null
+                }
+              ],
+              "translated": [],
+              "variants": []
+            },
+            "fallback": true,
+            "limits": [],
+            "outputs": [
+              0
+            ],
+            "priority": "routine",
+            "rejections": 0,
+            "shadow": false,
+            "unreadable": 0,
+            "upstream": []
+          },
+          "format": "mendari.policy-replay/1",
+          "observed": {
+            "actions": [
+              {
+                "check": "offline",
+                "disposition": "held",
+                "position": 0,
+                "reason": "awaiting_review"
+              },
+              {
+                "check": "online",
+                "disposition": "held",
+                "position": 1,
+                "reason": "awaiting_review"
+              }
+            ],
+            "fallback": false,
+            "held_from": null,
+            "outcome": "HUMAN_REVIEW",
+            "outputs": [
+              {
+                "output": 0,
+                "state": "held"
+              }
+            ],
+            "priority": "routine",
+            "reasons": [
+              {
+                "at": 0,
+                "code": "review"
+              },
+              {
+                "at": 1,
+                "code": "action_disabled"
+              }
+            ],
+            "recommendation": 2,
+            "review": "pending",
+            "rule": null
+          },
+          "policy": "mendari.policy/1",
+          "spec": "0.4"
+        },
+        "path": [
+          "decisions",
+          "cases",
+          "review",
+          "record",
+          "policy_replay"
+        ]
+      },
+      {
+        "after": "mendari.decision-record/2",
+        "path": [
+          "decisions",
+          "cases",
+          "review",
+          "record",
+          "record_format"
+        ]
+      },
+      {
+        "after": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "34f26bb5903b847b58f9f86f3b50ddb34deeedf277c48a78ffe368b4fe38afbd",
+              "org": "default",
+              "record_sha256": "1c194f276b1a9aada07c1ce774d1d2b96e6f6703a3805d3a9e20b1756e0eb4cf"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          },
+          {
+            "kind": "output.held",
+            "payload": {
+              "note_ref": null,
+              "org": "default",
+              "output": "acknowledgement"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "8d74a848-5d36-452b-8f8a-3e521799baae",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+              "disposition": "held",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          }
+        ],
+        "before": [
+          {
+            "kind": "decision.created",
+            "payload": {
+              "answer_sha256": "34f26bb5903b847b58f9f86f3b50ddb34deeedf277c48a78ffe368b4fe38afbd",
+              "org": "default",
+              "record_sha256": "779e0cd7ba6bf42a05ea75d05678d974f688941da211ee44babef9d7233ac6c1"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          },
+          {
+            "kind": "output.held",
+            "payload": {
+              "note_ref": null,
+              "org": "default",
+              "output": "acknowledgement"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          },
+          {
+            "kind": "action.proposed",
+            "payload": {
+              "action_id": "8d74a848-5d36-452b-8f8a-3e521799baae",
+              "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+              "disposition": "held",
+              "effect": "write",
+              "free_text": false,
+              "name": "assign_queue",
+              "note_ref": null,
+              "org": "default",
+              "reason": "awaiting_review",
+              "slot": "reader",
+              "source": "answer"
+            },
+            "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+          }
+        ],
+        "path": [
+          "decisions",
+          "cases",
+          "shadow",
+          "events"
+        ]
+      },
+      {
+        "after": {
+          "agent_digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "arithmetic": "compensated64/1",
+          "bindings": {
+            "outputs": [
+              0
+            ],
+            "questions": [
+              {
+                "labels": [
+                  1,
+                  2,
+                  0
+                ],
+                "question": 0
+              },
+              {
+                "labels": [
+                  1,
+                  0
+                ],
+                "question": 1
+              }
+            ]
+          },
+          "branch": "policy",
+          "engine": "0.5.2",
+          "facts": {
+            "after": [],
+            "declares_actions": true,
+            "evaluation": {
+              "answers": [
+                {
+                  "confidence": "3fee666666666666",
+                  "label": 0,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3fee666666666666"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3f999999999999a0"
+                    },
+                    {
+                      "label": 2,
+                      "p": "3f999999999999a0"
+                    }
+                  ],
+                  "question": 0,
+                  "score": null
+                },
+                {
+                  "confidence": "3fef0a3d70a3d70a",
+                  "label": 1,
+                  "probabilities": [
+                    {
+                      "label": 0,
+                      "p": "3f9eb851eb851ec0"
+                    },
+                    {
+                      "label": 1,
+                      "p": "3fef0a3d70a3d70a"
+                    }
+                  ],
+                  "question": 1,
+                  "score": null
+                }
+              ],
+              "auto": "3feccccccccccccd",
+              "canned": false,
+              "caps": [],
+              "failures": [],
+              "governance": null,
+              "holds": [],
+              "labels": [
+                {
+                  "allow_auto": false,
+                  "label": 2,
+                  "threshold": null
+                }
+              ],
+              "origin": [],
+              "primary": 0,
+              "proposals": [
+                {
+                  "action": 0,
+                  "allow_auto": true,
+                  "disputed": false,
+                  "effect": "write",
+                  "free_text": false,
+                  "refusal": null
+                }
+              ],
+              "questions": [
+                3,
+                2
+              ],
+              "quota": false,
+              "review": "3fe0000000000000",
+              "risk": 0,
+              "rules": [
+                {
+                  "labels": [
+                    0
+                  ],
+                  "mass": "3f9eb851eb851ec0",
+                  "max_score": null,
+                  "min_confidence": "0000000000000000",
+                  "min_probability": "3fd3333333333333",
+                  "min_score": null,
+                  "order": [
+                    0
+                  ],
+                  "outcome": "HUMAN_REVIEW",
+                  "priority": "urgent",
+                  "question": 1,
+                  "recommendation": null
+                }
+              ],
+              "translated": [],
+              "variants": []
+            },
+            "fallback": true,
+            "limits": [],
+            "outputs": [
+              0
+            ],
+            "priority": "routine",
+            "rejections": 0,
+            "shadow": true,
+            "unreadable": 0,
+            "upstream": []
+          },
+          "format": "mendari.policy-replay/1",
+          "observed": {
+            "actions": [
+              {
+                "check": "offline",
+                "disposition": "held",
+                "position": 0,
+                "reason": "awaiting_review"
+              }
+            ],
+            "fallback": false,
+            "held_from": "AUTO",
+            "outcome": "HUMAN_REVIEW",
+            "outputs": [
+              {
+                "output": 0,
+                "state": "held"
+              }
+            ],
+            "priority": "routine",
+            "reasons": [
+              {
+                "at": 0,
+                "code": "auto"
+              },
+              {
+                "at": null,
+                "causes": [
+                  "shadow"
+                ],
+                "changed": true,
+                "code": "hold"
+              }
+            ],
+            "recommendation": 0,
+            "review": "pending",
+            "rule": null
+          },
+          "policy": "mendari.policy/1",
+          "spec": "0.4"
+        },
+        "path": [
+          "decisions",
+          "cases",
+          "shadow",
+          "record",
+          "policy_replay"
+        ]
+      },
+      {
+        "after": "mendari.decision-record/2",
+        "path": [
+          "decisions",
+          "cases",
+          "shadow",
+          "record",
+          "record_format"
+        ]
+      },
+      {
+        "after": "afdf6b8c299298add69402a056c2a529fccf1da7b703e3895e9483f9374de4b9",
+        "before": "5f3119567ce92c283511dc5b80864e1a279831010fd866ef57efead8346ed206",
+        "path": [
+          "events",
+          "engine",
+          "catalog_sha256"
+        ]
+      },
+      {
+        "after": "mendari-engine/6",
+        "before": "mendari-engine/5",
+        "path": [
+          "events",
+          "engine",
+          "mark"
+        ]
+      },
+      {
+        "after": "a91266ce248442ba3eeff365ebf317c4037b2b8b659847f72055316ffc7e058f",
+        "before": "9a9b2b07b10a4b6797b39faa3867977b3dc2853d6a578841ed43e438b00a54cc",
+        "path": [
+          "events",
+          "engine",
+          "pin_sha256"
+        ]
+      }
+    ],
+    "reason": "mendari-engine/6 (notes/plans/e6-engine-6.md, batch 4): a decision's record is mendari.decision-record/2 and keeps its replay member whole as `policy_replay`, so each case's record gains `policy_replay` and `record_format`, and its `decision.created` chains the new record's digest (nothing else of an event changes). The engine's mark is /6: its catalog gains the pending queue's two indexes, and its fence names 6; its pin is tests/pins/mendari-engine-6.json, which also carries the /5 pin's reviewed findings."
+  }
+]

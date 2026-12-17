@@ -1,0 +1,1047 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mendari:stored:engine:decision-record:1",
+ "title": "A stored decision, mendari.decision-record/1",
+ "description": "The record says no format of its own: one that names record_format is another revision, and is refused here.",
+ "x-mendari": {
+  "store": "engine",
+  "document": "decisions.record",
+  "revision": 1,
+  "marks": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "unpinned": {
+   "reason": "A list of one type is measured by the code that measures a list of several (standards/data_coverage.py, _source), so its fields can say what they followed and could not read. No test has it write these.",
+   "keys": [
+    "data_coverage.lists.*.fields.*.follow",
+    "data_coverage.lists.*.fields.*.follow.path",
+    "data_coverage.lists.*.fields.*.follow.reached",
+    "data_coverage.lists.*.fields.*.follow.references",
+    "data_coverage.lists.*.fields.*.unread_formats",
+    "data_coverage.lists.*.fields.*.unread_formats.*",
+    "data_coverage.lists.*.fields.*.unreadable",
+    "data_coverage.lists.*.fields.*.unreadable.*",
+    "data_coverage.lists.*.sources.*.fields.*.unread_formats",
+    "data_coverage.lists.*.sources.*.fields.*.unread_formats.*"
+   ]
+  }
+ },
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "agent",
+  "answers",
+  "confidence",
+  "cost_usd",
+  "created_at",
+  "data_coverage",
+  "ehr_declaration",
+  "errors",
+  "fallback",
+  "governance",
+  "id",
+  "input",
+  "input_hash",
+  "input_issues",
+  "latency_ms",
+  "outcome",
+  "primary",
+  "priority",
+  "reasons",
+  "recommendation",
+  "rule",
+  "site_codes",
+  "usage"
+ ],
+ "properties": {
+  "agent": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "digest",
+    "id",
+    "version"
+   ],
+   "properties": {
+    "digest": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/digest"
+    },
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/agent_id"
+    },
+    "version": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/version"
+    }
+   }
+  },
+  "answers": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/answer"
+   }
+  },
+  "confidence": {
+   "anyOf": [
+    {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "cost_usd": {
+   "anyOf": [
+    {
+     "type": "number",
+     "minimum": 0
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "created_at": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/time"
+  },
+  "data_coverage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/data_coverage"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "ehr_declaration": {
+   "anyOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "attested_by",
+      "reference",
+      "sha256",
+      "version"
+     ],
+     "properties": {
+      "attested_by": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "reference": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      },
+      "version": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      }
+     }
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "errors": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "urn:mendari:stored:common:1#/$defs/text"
+   }
+  },
+  "fallback": {
+   "anyOf": [
+    {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "governance": {
+   "anyOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "allow_auto",
+      "approved_by",
+      "reference"
+     ],
+     "properties": {
+      "allow_auto": {
+       "type": "boolean"
+      },
+      "approved_by": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "reference": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      }
+     }
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "id": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+  },
+  "input": {
+   "description": "The agent's own input, kept only under PHI mode off.",
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "input_hash": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/keyed_digest"
+  },
+  "input_issues": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/input_issue"
+   }
+  },
+  "latency_ms": {
+   "type": "number",
+   "minimum": 0
+  },
+  "outcome": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/outcome"
+  },
+  "primary": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/text"
+  },
+  "priority": {
+   "enum": [
+    "asap",
+    "routine",
+    "stat",
+    "urgent"
+   ]
+  },
+  "promotion": {
+   "$ref": "urn:mendari:stored:common:1#/$defs/uuid"
+  },
+  "reasons": {
+   "type": "array",
+   "items": {
+    "$ref": "urn:mendari:stored:common:1#/$defs/text"
+   }
+  },
+  "recommendation": {
+   "anyOf": [
+    {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "rule": {
+   "anyOf": [
+    {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "shadow": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "held_from"
+   ],
+   "properties": {
+    "held_from": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/outcome"
+    }
+   }
+  },
+  "site_codes": {
+   "anyOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "sha256",
+      "version"
+     ],
+     "properties": {
+      "sha256": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/hash"
+      },
+      "version": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      }
+     }
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "usage": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "input_tokens",
+    "output_tokens"
+   ],
+   "properties": {
+    "input_tokens": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "output_tokens": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    }
+   }
+  },
+  "workflow_run": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "after",
+    "id",
+    "upstream"
+   ],
+   "properties": {
+    "after": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+     },
+     "minItems": 1,
+     "uniqueItems": true
+    },
+    "id": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+    },
+    "upstream": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "state",
+       "version"
+      ],
+      "properties": {
+       "id": {
+        "$ref": "urn:mendari:stored:common:1#/$defs/decision_id"
+       },
+       "state": {
+        "enum": [
+         "blocked",
+         "settled",
+         "waits"
+        ]
+       },
+       "version": {
+        "enum": [
+         "other",
+         "same"
+        ]
+       }
+      }
+     },
+     "minItems": 1
+    }
+   }
+  },
+  "written": {
+   "type": "object",
+   "minProperties": 1,
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "state"
+    ],
+    "properties": {
+     "state": {
+      "enum": [
+       "held",
+       "not_released"
+      ]
+     }
+    }
+   }
+  }
+ },
+ "allOf": [
+  {
+   "if": {
+    "properties": {
+     "input": {
+      "type": "null"
+     }
+    }
+   },
+   "then": {
+    "$comment": "Evidence kept apart from the record with the input.",
+    "properties": {
+     "answers": {
+      "additionalProperties": {
+       "properties": {
+        "evidence": {
+         "maxItems": 0
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "outcome": {
+      "enum": [
+       "ABSTAIN",
+       "HUMAN_REVIEW"
+      ]
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "written": {
+      "additionalProperties": {
+       "properties": {
+        "state": {
+         "const": "held"
+        }
+       }
+      }
+     }
+    }
+   },
+   "else": {
+    "properties": {
+     "written": {
+      "additionalProperties": {
+       "properties": {
+        "state": {
+         "const": "not_released"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "required": [
+     "shadow"
+    ]
+   },
+   "then": {
+    "$comment": "A shadow decision automates nothing.",
+    "properties": {
+     "outcome": {
+      "enum": [
+       "ABSTAIN",
+       "BLOCK",
+       "HUMAN_REVIEW"
+      ]
+     }
+    }
+   }
+  }
+ ],
+ "$defs": {
+  "field": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "codes",
+    "codings",
+    "paths",
+    "resources",
+    "systems",
+    "unreadable",
+    "values"
+   ],
+   "properties": {
+    "codes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "codings": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/count"
+     }
+    },
+    "follow": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "path",
+      "reached",
+      "references"
+     ],
+     "properties": {
+      "path": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "reached": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/count"
+      },
+      "references": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/count"
+      }
+     }
+    },
+    "paths": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "resources": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/count"
+     }
+    },
+    "systems": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "unread_formats": {
+     "type": "object",
+     "additionalProperties": false,
+     "minProperties": 1,
+     "properties": {
+      "image": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "none": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "other": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "pdf": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "rtf": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "xml": {
+       "type": "integer",
+       "minimum": 1
+      }
+     }
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    },
+    "values": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    }
+   }
+  },
+  "item_field": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "codes",
+    "codings",
+    "paths",
+    "systems",
+    "values"
+   ],
+   "properties": {
+    "codes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "codings": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/count"
+     }
+    },
+    "follow": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "path",
+      "reached",
+      "references"
+     ],
+     "properties": {
+      "path": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "reached": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/count"
+      },
+      "references": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/count"
+      }
+     }
+    },
+    "paths": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "systems": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "unread_formats": {
+     "type": "object",
+     "additionalProperties": false,
+     "minProperties": 1,
+     "properties": {
+      "image": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "none": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "other": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "pdf": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "rtf": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "xml": {
+       "type": "integer",
+       "minimum": 1
+      }
+     }
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    },
+    "values": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    }
+   }
+  },
+  "list": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "fields",
+    "items",
+    "resource",
+    "resources",
+    "unreadable"
+   ],
+   "properties": {
+    "fields": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/item_field"
+     }
+    },
+    "items": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "resource": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "resources": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    }
+   },
+   "description": "A list read from one resource type."
+  },
+  "list_source": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "fields",
+    "items",
+    "resource",
+    "resources",
+    "unreadable"
+   ],
+   "properties": {
+    "fields": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/item_field"
+     }
+    },
+    "items": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "not_offered": {
+     "const": true
+    },
+    "resource": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "resources": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    }
+   },
+   "description": "One resource type of a list read from several."
+  },
+  "list_of_sources": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "items",
+    "sources",
+    "unreadable"
+   ],
+   "properties": {
+    "items": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "not_offered": {
+     "type": "array",
+     "items": {
+      "$ref": "urn:mendari:stored:common:1#/$defs/text"
+     },
+     "minItems": 1
+    },
+    "sources": {
+     "type": "object",
+     "minProperties": 1,
+     "additionalProperties": {
+      "$ref": "#/$defs/list_source"
+     }
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    }
+   }
+  },
+  "purposes": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "follows",
+    "notes"
+   ],
+   "properties": {
+    "follows": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    },
+    "notes": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/count"
+    }
+   }
+  },
+  "data_coverage": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "fields",
+    "focus",
+    "format",
+    "lists",
+    "unreadable"
+   ],
+   "properties": {
+    "fields": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/field"
+     }
+    },
+    "focus": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "codes",
+      "paths",
+      "resource",
+      "resources",
+      "unreadable"
+     ],
+     "properties": {
+      "codes": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "paths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "resource": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "resources": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/count"
+      },
+      "unreadable": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+      }
+     }
+    },
+    "format": {
+     "const": "mendari.data-coverage/1"
+    },
+    "links": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "budget",
+      "read"
+     ],
+     "properties": {
+      "budget": {
+       "$ref": "#/$defs/purposes"
+      },
+      "read": {
+       "$ref": "#/$defs/purposes"
+      },
+      "statuses": {
+       "type": "object",
+       "additionalProperties": {
+        "$ref": "urn:mendari:stored:common:1#/$defs/count"
+       },
+       "minProperties": 1,
+       "propertyNames": {
+        "pattern": "^[1-5][0-9]{2}$"
+       }
+      }
+     }
+    },
+    "lists": {
+     "type": "object",
+     "additionalProperties": {
+      "if": {
+       "required": [
+        "sources"
+       ]
+      },
+      "then": {
+       "$ref": "#/$defs/list_of_sources"
+      },
+      "else": {
+       "$ref": "#/$defs/list"
+      }
+     }
+    },
+    "prefetch": {
+     "type": "object",
+     "minProperties": 1,
+     "additionalProperties": {
+      "if": {
+       "required": [
+        "not_offered"
+       ]
+      },
+      "then": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "not_offered",
+        "resource"
+       ],
+       "properties": {
+        "not_offered": {
+         "const": true
+        },
+        "resource": {
+         "$ref": "urn:mendari:stored:common:1#/$defs/text"
+        }
+       }
+      },
+      "else": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "reason"
+       ],
+       "properties": {
+        "reason": {
+         "enum": [
+          "cap",
+          "http_status",
+          "network",
+          "not_fetched",
+          "not_json",
+          "not_r4",
+          "off_server",
+          "operation_outcome",
+          "timeout",
+          "too_large",
+          "unauthorized",
+          "undecodable",
+          "unsupported_type"
+         ]
+        },
+        "resource": {
+         "$ref": "urn:mendari:stored:common:1#/$defs/text"
+        },
+        "status": {
+         "type": "integer",
+         "minimum": 100,
+         "maximum": 599
+        }
+       }
+      }
+     }
+    },
+    "unreadable": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/unreadable"
+    }
+   }
+  },
+  "answer": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "confidence",
+    "evidence",
+    "label",
+    "probabilities",
+    "provider"
+   ],
+   "properties": {
+    "confidence": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
+    },
+    "evidence": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "label": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "probabilities": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+     }
+    },
+    "provider": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "model",
+      "slot",
+      "type",
+      "variant"
+     ],
+     "properties": {
+      "model": {
+       "anyOf": [
+        {
+         "$ref": "urn:mendari:stored:common:1#/$defs/text"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "slot": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "type": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      },
+      "variant": {
+       "$ref": "urn:mendari:stored:common:1#/$defs/text"
+      }
+     }
+    },
+    "value": {
+     "type": "number"
+    }
+   }
+  },
+  "input_issue": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "code",
+    "diagnostics",
+    "expression",
+    "profile",
+    "resource",
+    "severity"
+   ],
+   "properties": {
+    "code": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "diagnostics": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "expression": {
+     "type": "string"
+    },
+    "profile": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "resource": {
+     "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "severity": {
+     "enum": [
+      "error",
+      "information",
+      "warning"
+     ]
+    }
+   }
+  }
+ }
+}

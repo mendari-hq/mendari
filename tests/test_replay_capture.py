@@ -63,7 +63,9 @@ def paired(store: AuditStore, result: DecisionResult, member: bytes) -> replay_w
     assert kept["record_format"] == replay_wire.RECORD
     assert canonical(kept["policy_replay"]).encode() == member
     assert "policy_replay" not in result.to_dict()
-    assert kept.keys() - result.to_record().keys() == {"policy_replay", "record_format"}
+    # The record's `input` was always the store's own (kept, or null).
+    added = {"input", "policy_replay", "record_format"}
+    assert kept.keys() - result.to_record().keys() == added
     report = replay.document(stored, candidate=True)
     assert report.exit_code == 0 and report.status == report.candidate
     assert not report.authenticated

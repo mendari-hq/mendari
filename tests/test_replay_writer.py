@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -56,18 +56,22 @@ def scanned(store: AuditStore) -> tuple[dict[str, Any], list[Any]]:
 
 
 @pytest.fixture
-def tally() -> Iterator[dict[str, Any]]:
-    """What the process counted of decisions' members while the test ran."""
+def tally() -> Callable[[], dict[str, Any]]:
+    """What the process has counted of decisions' members since the test started."""
     before = telemetry.replay_tally()
-    counted: dict[str, Any] = {}
-    yield counted
-    after = telemetry.replay_tally()
-    counted["decisions"] = after["decisions"] - before["decisions"]
-    counted["omitted"] = {
-        cause: n - before["omitted"].get(cause, 0)
-        for cause, n in after["omitted"].items()
-        if n != before["omitted"].get(cause, 0)
-    }
+
+    def counted() -> dict[str, Any]:
+        after = telemetry.replay_tally()
+        return {
+            "decisions": after["decisions"] - before["decisions"],
+            "omitted": {
+                cause: n - before["omitted"].get(cause, 0)
+                for cause, n in after["omitted"].items()
+                if n != before["omitted"].get(cause, 0)
+            },
+        }
+
+    return counted
 
 
 def test_the_version_is_one_a_member_s_engine_takes() -> None:
@@ -88,7 +92,7 @@ def test_the_store_s_own_words_are_the_wire_s() -> None:
 
 @pytest.mark.parametrize("text", [REFILL, LETTER, RUDE, "undeclared"])
 def test_a_decision_s_record_keeps_its_member(
-    db_target: str, tmp_path: Path, text: str, tally: dict[str, Any]
+    db_target: str, tmp_path: Path, text: str, tally: Callable[[], dict[str, Any]]
 ) -> None:
     with AuditStore(db_target) as store:
         agent = load_agent(writing(tmp_path))
@@ -101,7 +105,7 @@ def test_a_decision_s_record_keeps_its_member(
         summary, rows = scanned(store)
         assert summary["counts"] == {"same": 1} and summary["exit"] == 0
         assert rows[0].report.authenticated
-    assert tally == {"decisions": 1, "omitted": {}}
+    assert tally() == {"decisions": 1, "omitted": {}}
 
 
 def test_a_direct_record_says_it_had_no_basis(db_target: str, tmp_path: Path) -> None:
@@ -154,7 +158,7 @@ def test_a_fault_in_capture_records_the_decision_with_its_cause(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    tally: dict[str, Any],
+    tally: Callable[[], dict[str, Any]],
     cause: str,
     plant: Any,
 ) -> None:
@@ -182,11 +186,11 @@ def test_a_fault_in_capture_records_the_decision_with_its_cause(
     said = [r.getMessage() for r in caplog.records if "replay" in r.getMessage()]
     assert said and all(cause in line for line in said)
     assert not any(CANARY in line or made.id in line for line in caplog.messages)
-    assert tally == {"decisions": 1, "omitted": {cause: 1}}
+    assert tally() == {"decisions": 1, "omitted": {cause: 1}}
 
 
 def test_a_record_past_the_reader_s_limits_is_kept_and_counted(
-    db_target: str, tally: dict[str, Any], caplog: pytest.LogCaptureFixture
+    db_target: str, tally: Callable[[], dict[str, Any]], caplog: pytest.LogCaptureFixture
 ) -> None:
     """An input of 1,000,001 zeros (about 2 MB, within the default body limit): the record
     holds its member, but the reader cannot hold the record. The writer counts `envelope`, and
@@ -203,32 +207,41 @@ def test_a_record_past_the_reader_s_limits_is_kept_and_counted(
         summary, rows = scanned(store)
         assert summary["counts"] == {"unavailable": 1}
         assert rows[0].evidence == "envelope" and rows[0].report.authenticated
-    assert tally == {"decisions": 1, "omitted": {"envelope": 1}}
+    assert tally() == {"decisions": 1, "omitted": {"envelope": 1}}
     assert any("envelope" in line for line in caplog.messages)
     assert not any(made.id in line for line in caplog.messages)
 
 
 def test_a_record_retried_after_a_lost_commit_is_counted_once(
-    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tally: dict[str, Any]
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tally: Callable[[], dict[str, Any]],
 ) -> None:
+    """A write busy after its own COMMIT committed: whether the decision answers with that
+    commit or a later try meets it, its member is counted once, and every try sent the same."""
     from mendari.errors import StoreBusy
 
     with AuditStore(db_target) as store:
         engine = Decision(load_agent(writing(tmp_path)), store=store)
-        record = store.record
+        record, write = store.record, store._write
         sent: list[bytes | None] = []
 
-        def lost(*args: Any, **kwargs: Any) -> str:
+        def sending(*args: Any, **kwargs: Any) -> str:
             sent.append(kwargs.get("replay"))
-            committed = record(*args, **kwargs)
-            if len(sent) == 1:
-                raise StoreBusy("statement")
-            return committed
+            return record(*args, **kwargs)
 
-        monkeypatch.setattr(store, "record", lost)
+        def lost(*args: Any, **kwargs: Any) -> Any:
+            written = write(*args, **kwargs)
+            if len(sent) == 1:
+                raise StoreBusy("statement")  # after the COMMIT, which committed
+            return written
+
+        monkeypatch.setattr(store, "record", sending)
+        monkeypatch.setattr(store, "_write", lost)
         made = engine.decide(message(REFILL))
-        assert len(sent) == 2 and sent[0] == sent[1] == member_of(store, made.id)
-    assert tally == {"decisions": 1, "omitted": {}}
+        assert sent and set(sent) == {member_of(store, made.id)}
+    assert tally() == {"decisions": 1, "omitted": {}}
 
 
 def _decided(result: DecisionResult) -> str:
@@ -244,7 +257,7 @@ def _decided(result: DecisionResult) -> str:
 
 @pytest.mark.parametrize("shadow", [False, True])
 def test_the_600_demo_decisions_keep_600_members_and_the_same_answers(
-    db_target: str, shadow: bool, tally: dict[str, Any]
+    db_target: str, shadow: bool, tally: Callable[[], dict[str, Any]]
 ) -> None:
     """Each answer is the one the same case gets with no store (whose 600 answers
     `tests/test_policy_replay.py` holds to those measured before any replay code existed):
@@ -253,14 +266,16 @@ def test_the_600_demo_decisions_keep_600_members_and_the_same_answers(
     agent = load_agent(DEMO_AGENT_DIR)
     dataset = load_dataset(agent.path("data/test.jsonl"), name="test")
     assert len(dataset.records) == 600
-    frozen = clock.override(
-        utc=lambda: datetime(2026, 12, 12, 8, 1, 2, tzinfo=UTC), monotonic=lambda: 0.0
-    )
-    with frozen:
+    def frozen() -> Any:
+        return clock.override(
+            utc=lambda: datetime(2026, 12, 12, 8, 1, 2, tzinfo=UTC), monotonic=lambda: 0.0
+        )
+
+    with frozen():
         alone = Decision(agent, origin_cap=False)
         expected = [_decided(alone.decide(row["input"], shadow=shadow)) for row in dataset.records]
     made: list[DecisionResult] = []
-    with AuditStore(db_target) as store, frozen:
+    with AuditStore(db_target) as store, frozen():
         engine = Decision(agent, store=store, origin_cap=False)
         made = [engine.decide(row["input"], shadow=shadow) for row in dataset.records]
         members = [member_of(store, decided.id) for decided in made]
@@ -270,11 +285,11 @@ def test_the_600_demo_decisions_keep_600_members_and_the_same_answers(
     assert members == [projection(agent, decided) for decided in made]
     assert summary["rows"] == 600 and summary["counts"] == {"same": 600}
     assert summary["exit"] == 0 and all(row.report.authenticated for row in rows)
-    assert tally == {"decisions": 600, "omitted": {}}
+    assert tally() == {"decisions": 600, "omitted": {}}
 
 
 def test_a_store_written_by_decide_replays_every_branch(
-    db_target: str, tmp_path: Path, tally: dict[str, Any]
+    db_target: str, tmp_path: Path, tally: Callable[[], dict[str, Any]]
 ) -> None:
     """Policy, a refused input, an unreadable one, a shadow decision, one of a workflow run and
     one under a hold: each scans `same` or `no_policy`, and none `invalid` or `unavailable`."""
@@ -293,7 +308,7 @@ def test_a_store_written_by_decide_replays_every_branch(
     assert set(summary["counts"]) <= {"same", "no_policy"}
     assert summary["counts"].get("no_policy") == 2
     assert all(row.report.authenticated and row.evidence is None for row in rows)
-    assert tally == {"decisions": 6, "omitted": {}}
+    assert tally() == {"decisions": 6, "omitted": {}}
 
 
 def test_the_health_details_give_the_share_omitted() -> None:

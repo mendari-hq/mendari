@@ -26,6 +26,7 @@ from mendari.core.canonical import canonical
 from mendari.core.phi import PhiPolicy
 from mendari.core.spec import AgentManifest
 from mendari.providers import PROVIDER_TYPES, Provider, ProviderOutput
+from tests.support import stored_contracts
 from tests.support.child_env import measured
 from tests.support.replay_demo import projection
 
@@ -124,6 +125,9 @@ def capture() -> dict[str, Case]:
         ),
         ids.seeded(406),
         AuditStore(":memory:", phi=PhiPolicy("hash", hash_key=bytes(32))) as store,
+        # The rows as the writer before mendari-engine/6 kept them (no member, no tag): the
+        # trial pairs them with the test's own projection.
+        stored_contracts.earlier_records(),
     ):
         with patch.dict(PROVIDER_TYPES, agent=_Reader):
             engine = Decision(agent, store=store)

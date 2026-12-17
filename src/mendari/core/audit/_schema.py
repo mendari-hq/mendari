@@ -285,7 +285,28 @@ DEPLOYMENT_KINDS = frozenset(
 # `writer` (ADR-0028) is the version of the mark the engine that chained the row writes, which
 # the database's fence holds to this mark's (`core/db.py`): NULL on rows an older release
 # chained, and no part of an event's hash. Last, where a migration adds it.
-_TABLES = """
+# What a decision's record says it is from mendari-engine/6 on, and the member a record keeps
+# when nothing captured a replay basis for it (a direct store call): canonical JSON, as
+# `replay_capture._unavailable("no_basis")` writes it (`tests/test_replay_writer.py`).
+RECORD_FORMAT = "mendari.decision-record/2"
+NO_BASIS = '{"branch":"unavailable","code":"no_basis","format":"mendari.policy-replay/1"}'
+_PRIORITY_ORDER = (
+    "CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END"
+)
+# The pending queue's two partial indexes (mendari-engine/6; on /5 an optional layout revision,
+# ADR-0040): an organization's page, and an agent's within it, in the queue's order. Each on one
+# line, as the catalog of a /5 store that held them keeps it, so that both /5 layouts converge on
+# one catalog. `{pending_agent}`: the agent's id, its first 256 characters on Postgres, whose
+# B-tree key must fit beside the organization and the id.
+_PENDING_QUEUE = (
+    "CREATE INDEX IF NOT EXISTS decisions_pending_org ON decisions "
+    f"(org, ({_PRIORITY_ORDER}), created_at, id) WHERE review_status = 'pending';\n"
+    "CREATE INDEX IF NOT EXISTS decisions_pending_org_agent ON decisions "
+    f"(org, {{pending_agent}}, ({_PRIORITY_ORDER}), created_at, id) "
+    "WHERE review_status = 'pending';\n"
+)
+_TABLES = (
+    """
 CREATE TABLE IF NOT EXISTS decisions (
     id              TEXT PRIMARY KEY,
     created_at      TEXT NOT NULL,
@@ -845,7 +866,10 @@ CREATE TABLE IF NOT EXISTS monitor_days (
     done_at     TEXT,
     PRIMARY KEY (day, org)
 );
-""" + idempotency_schema(*IDEMPOTENCY_TABLES)
+"""
+    + _PENDING_QUEUE
+    + idempotency_schema(*IDEMPOTENCY_TABLES)
+)
 # Some columns, by table. `decisions`: `org`, the organization it was made for; `refused`, 1
 # when the input was refused before any provider ran (a FHIR Task `failed`, `task_fhir`);
 # `provider_errors`, how many of its questions have a provider error recorded (`errors`: a
@@ -931,7 +955,7 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 ENGINE_SCHEMA = Baseline(
     initial_reads=identity.opening_reads(REGISTRY),
     name="mendari-engine",
-    version=5,
+    version=6,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -966,10 +990,6 @@ SESSION_GROUPS: dict[str, tuple[str, ...]] = {
 }
 BREAK_GLASS_REASON = 200  # characters, as a hold's
 
-_PRIORITY_ORDER = (
-    "CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END"
-)
-
 
 def _migrate(db: _Session, found: int) -> None:
     """Bring the schema of an earlier release (marked `found`) up to this one's, in the schema
@@ -987,7 +1007,11 @@ def _migrate(db: _Session, found: int) -> None:
     4 to 5: the log (ADR-0039): `log_leaves`, `log_tiles`, `log_heads` and `log_walked` are new,
     and the schema makes them; nothing is altered. `_first_rows` opens the log on the chain as it
     then is. A chain that names an organization no leaf can hold is refused first
-    (`_refuse_unleafable`)."""
+    (`_refuse_unleafable`).
+    5 to 6: a decision's record keeps its replay member (record /2, notes/plans/e6-engine-6.md);
+    the pending queue's two indexes are new, and the schema makes those a store lacks (a /5 store
+    at layout revision 1 holds both). Nothing is altered: no row, event or hash changes, and the
+    `layout` row goes with the raise (`core/db.py`)."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:

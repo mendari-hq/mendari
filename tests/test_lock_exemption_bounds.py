@@ -264,7 +264,7 @@ def test_a_rotation_re_seals_a_value_past_the_write_bound_alone_within_its_bound
     db_target = str(tmp_path / "rotated.db")
     for site in (INPUTS, DATASETS):
         assert db_module.LOCK_EXEMPTIONS[site].statements == 1
-        assert bound_of(site) == db_module._record_bytes() + db_module.RESEAL_SPARE_BYTES
+        assert bound_of(site) == db_module._reseal_bytes()  # as before: no replay member
     old = PhiPolicy(mode="encrypt", key=OLD, hash_key=INPUT_HASH_KEY)
     with AuditStore(db_target, phi=old) as store:
         made = Decision(triage_agent, store=store)(message("a" * 850_000))

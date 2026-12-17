@@ -64,14 +64,21 @@ def execute(target: str, *statements: str) -> None:
 
 
 def ddl(template: str, target: str) -> str:
-    """A schema template (`{real}`, `{serial}`, `{blob}`) as the backend runs it."""
+    """A schema template (`{real}`, `{serial}`, `{blob}`, from /6 `{pending_agent}`) as the
+    backend runs it."""
     if postgres(target):
         return template.format(
             real="DOUBLE PRECISION",
             serial="BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
             blob="BYTEA",
+            pending_agent="left(agent_id, 256)",
         )
-    return template.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
+    return template.format(
+        real="REAL",
+        serial="INTEGER PRIMARY KEY AUTOINCREMENT",
+        blob="BLOB",
+        pending_agent="agent_id",
+    )
 
 
 def make_released(target: str, kind: str) -> None:

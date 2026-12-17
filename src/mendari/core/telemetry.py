@@ -45,7 +45,9 @@ the kind); `mendari.decide.shed`, work that calls a model refused for want of a 
 (the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
 by its site); and `mendari.idempotency.requests`, each request sent with an idempotency key, by
-what became of the key (ADR-0037, never the key).
+what became of the key (ADR-0037, never the key); `mendari.replay.omitted`, each decision
+whose record keeps no replay member, by its cause (`count_replay`, which the operator's checks'
+`replay_members` tallies in this process too, as a share of decisions recorded).
 No metric names an organization. A metric names an agent by its id for the first
 `MAX_METRIC_AGENTS` agents a listener hears of; any after is `other`, its slot and variant with
 it, so the series a deployment keeps are bounded whatever it is asked to decide with.
@@ -159,6 +161,7 @@ PROVIDER_EVENT: Final = "mendari.provider.event"
 STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
+REPLAY_OMISSION: Final = "mendari.replay.omission"
 ERROR_TYPE: Final = "mendari.error.type"
 
 # Every name a span's attribute may have.
@@ -204,6 +207,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         STORE_WAIT,
         SHED_REASON,
         IDEMPOTENCY_STATE,
+        REPLAY_OMISSION,
     }
 )
 
@@ -258,6 +262,7 @@ DB_LOCK_HELD: Final = "mendari.db.lock_held_ms"
 DECISION_REBUILT: Final = "mendari.decision.rebuilt"
 LOCK_BYTES_OVER: Final = "mendari.lock.bytes_over"
 IDEMPOTENCY_REQUESTS: Final = "mendari.idempotency.requests"
+REPLAY_OMITTED: Final = "mendari.replay.omitted"
 _OF_A_REQUEST: Final = frozenset({HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS_CLASS})
 METRICS: Final = (
     Metric(HTTP_REQUESTS, "counter", "{request}", "Requests answered.", _OF_A_REQUEST),
@@ -357,6 +362,14 @@ METRICS: Final = (
         "Requests sent with an idempotency key, by what became of the key (ADR-0037): `new`, "
         "`replayed`, `conflict`, `mismatch`, `takeover`, `released` or `erased`. Never the key.",
         frozenset({IDEMPOTENCY_STATE}),
+    ),
+    Metric(
+        REPLAY_OMITTED,
+        "counter",
+        "{decision}",
+        "Decisions whose record keeps the omission `bounds` for its replay member, by why: "
+        "`size`, `arithmetic_profile`, `inconsistent`, `internal` or `envelope`.",
+        frozenset({REPLAY_OMISSION}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
@@ -975,6 +988,49 @@ def count_rebuilt(kind: str) -> None:
     meters = _heard()[1]
     if meters is not None:
         meters.count(DECISION_REBUILT, {DB_KIND: kind})
+
+
+class _ReplayTally:
+    """This process's decisions recorded with a replay member, and those whose record keeps the
+    omission `bounds` instead, by cause: the operator's checks' `replay_members`. Counts only, no
+    id; whether or not a listener is set."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._decisions = 0
+        self._omitted: dict[str, int] = {}
+
+    def count(self, cause: str | None) -> None:
+        with self._lock:
+            self._decisions += 1
+            if cause is not None:
+                self._omitted[cause] = self._omitted.get(cause, 0) + 1
+
+    def view(self) -> dict[str, Any]:
+        with self._lock:
+            omitted = dict(sorted(self._omitted.items()))
+            decisions = self._decisions
+        share = round(sum(omitted.values()) / decisions, 6) if decisions else 0.0
+        return {"decisions": decisions, "omitted": omitted, "omitted_share": share}
+
+
+_REPLAY_TALLY = _ReplayTally()
+
+
+def count_replay(cause: str | None) -> None:
+    """A decision's record committed with its replay member (`cause` None), or with the omission
+    `bounds` for one of `replay_capture.CAUSES` (`_decisions._counted`): once a decision."""
+    _REPLAY_TALLY.count(cause)
+    if cause is None:
+        return
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(REPLAY_OMITTED, {REPLAY_OMISSION: cause})
+
+
+def replay_tally() -> dict[str, Any]:
+    """`decisions`, `omitted` (by cause) and `omitted_share` since this process started."""
+    return _REPLAY_TALLY.view()
 
 
 def count_bytes_over(kind: str) -> None:
