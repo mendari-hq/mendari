@@ -826,12 +826,40 @@ def test_each_machine_the_released_suite_compares_takes_its_programs_from_pinned
         install = 'apt-get install -y --allow-downgrades "postgresql-client-16=$PG_CLIENT_16"'
         assert install in script, name
         assert "apt-archive.postgresql.org" in script and "-pgdg-archive" in script
-        # The step fails unless the client is the pinned build, whichever way it came.
-        last = [line.strip() for line in script.splitlines() if line.strip()]
-        assert last[-3].startswith('test "$(dpkg-query -W') and last[-3].endswith(
-            '= "$PG_CLIENT_16"'
-        ), name
-        assert "||" not in last[-3]
+        nested = _shell_depths(script)
+        # The image's client is taken only at the pinned build.
+        assert nested.get('if [ "$installed" != "$PG_CLIENT_16" ]; then') == 0, name
+        assert nested["sudo " + install] == 1, name
+        # The archive is a second host to depend on: added only when the pool lacks the build.
+        archive = [line for line in nested if "apt-archive.postgresql.org" in line]
+        assert archive and all(nested[line] == 2 for line in archive), name
+        madison = (
+            "if ! apt-cache madison postgresql-client-16"
+            ' | grep -F "| $PG_CLIENT_16 |" >/dev/null; then'
+        )
+        assert nested.get(madison) == 1, name
+        # The step fails unless the client is the pinned build, whichever way it came: the check
+        # stands outside every `if`, after the install.
+        final = 'test "$(dpkg-query -W -f=\'${Version}\' postgresql-client-16)" = "$PG_CLIENT_16"'
+        assert nested.get(final) == 0, name
+        lines = list(nested)
+        assert lines.index(final) > lines.index("sudo " + install), name
+
+
+def _shell_depths(script: str) -> dict[str, int]:
+    """Each line of a shell script (stripped) with the number of `if` blocks around it."""
+    depths: dict[str, int] = {}
+    depth = 0
+    for line in (raw.strip() for raw in script.splitlines()):
+        if not line or line.startswith("#"):
+            continue
+        if line == "fi":
+            depth -= 1
+        depths[line] = depth
+        if line.startswith("if ") and line.endswith("then"):
+            depth += 1
+    assert depth == 0, script
+    return depths
 
 
 # -- the FHIR packages the HL7 validator loads (DV-b) ---------------------------------------------

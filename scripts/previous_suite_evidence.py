@@ -363,7 +363,10 @@ def _cause(images: list[str]) -> str:
     """What a refusal tells: a program the image provides changes only with the image."""
     if len(images) == 1:
         return f"Every run was on the runner image {images[0]}."
-    return f"GitHub changed the runner image during the run: {', '.join(images)}."
+    return (
+        "The runs landed on more than one runner image (GitHub rolls a new one out over days): "
+        f"{', '.join(images)}."
+    )
 
 
 def gather(

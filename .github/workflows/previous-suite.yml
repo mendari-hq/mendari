@@ -135,13 +135,16 @@ jobs:
           if [ "$installed" != "$PG_CLIENT_16" ]; then
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-            key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
-            [ -e "$key" ] || key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-            printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
-              https://apt-archive.postgresql.org/pub/repos/apt "$codename-pgdg-archive" "$key" \
-              | sudo tee /etc/apt/sources.list.d/pgdg-archive.sources
-            sudo apt-get update
+            # The archive (a second host) only once the pool no longer has the pinned build.
+            if ! apt-cache madison postgresql-client-16 | grep -F "| $PG_CLIENT_16 |" >/dev/null; then
+              key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+              [ -e "$key" ] || key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+              codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+              printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
+                https://apt-archive.postgresql.org/pub/repos/apt "$codename-pgdg-archive" "$key" \
+                | sudo tee /etc/apt/sources.list.d/pgdg-archive.sources
+              sudo apt-get update
+            fi
             sudo apt-get install -y --allow-downgrades "postgresql-client-16=$PG_CLIENT_16"
           fi
           test "$(dpkg-query -W -f='${Version}' postgresql-client-16)" = "$PG_CLIENT_16"

@@ -354,15 +354,16 @@ def test_no_run_may_come_from_another_kind_of_machine(
 def test_a_refusal_names_the_runner_images_the_runs_were_made_on(
     proof: Document, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Run 50126359530: GitHub replaced the image mid-run and Node changed with it."""
+    """Run 50126359530: its jobs landed on two runner images, and Node differed between them."""
     newer = {**MACHINE, "node": "v24.24.0", "image_version": "20261214.36.1"}
     monkeypatch.setattr(evidence, "machine", lambda root: newer)
     _reseal(proof, "sqlite-expanded-1", "run-1.json", lambda document: None)
     with pytest.raises(ValueError) as refused:
         _gather(proof)
     assert str(refused.value) == (
-        "the runs were made on different machines: node. GitHub changed the runner image "
-        "during the run: ubuntu26 20261214.1, ubuntu26 20261214.36.1."
+        "the runs were made on different machines: node. The runs landed on more than one "
+        "runner image (GitHub rolls a new one out over days): "
+        "ubuntu26 20261214.1, ubuntu26 20261214.36.1."
     )
 
 
