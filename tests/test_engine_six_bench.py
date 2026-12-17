@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import subprocess
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
@@ -234,6 +235,17 @@ def test_the_command_refuses_before_it_makes_anything(
     assert bench.main(["--out", str(out)]) == 2
     assert bench.main(["--check-machine"]) == 2
     assert not out.exists() and "the load is 9.0" in capsys.readouterr().err
+
+
+def test_a_git_that_does_not_answer_is_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def silent(*_: str) -> str:
+        raise subprocess.CalledProcessError(69, ["git"], stderr="no licence")
+
+    monkeypatch.setattr(bench, "_git", silent)
+    assert bench.main(["--check-machine"]) == 2
+    assert "no licence" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("events", ["199", "20001"])

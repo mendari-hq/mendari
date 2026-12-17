@@ -1223,7 +1223,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.check_machine and args.out is None:
         parser.error("--out names the report")
     if args.smoke is None:
-        machine = _machine()
+        try:
+            machine = _machine()
+        except subprocess.CalledProcessError as error:
+            print(f"refused: git does not answer here: {error.stderr or error}", file=sys.stderr)
+            return 2
         said = refusals(**machine)
         room = (WORKER_LIMITS.scratch_mib + WORKER_LIMITS.reserve_mib) * 1024**2
         if not said and machine["free"] < room:
