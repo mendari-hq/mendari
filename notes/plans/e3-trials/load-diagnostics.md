@@ -325,20 +325,109 @@ lighter observer, a shorter switch interval, a warmed thread pool or another HTT
 hold the 100 ms on a slow runner. The local quota runs do not reproduce CI's case: 86 of their
 105 late refusals came after the first second, all on connections already open.
 
-### The one next experiment
+### The trial
 
-Separate the two in one run. At 30 s into the same overload, move the whole schedule, at the
-same rate, to a second set of callers that have never connected, and report the refusals by
-connection (new or open) for 0 to 0.7 s, 30 to 30.7 s and the steady seconds between. The slots
-are full, the pools are grown and the rate does not change at 30 s: only the connections are
-new. The loop's lateness in both windows is in the report already, so the comparison is within
-one run, on one machine.
+It separates the two in one run. At 30 s into the same overload the whole schedule, at the same
+rate, passes to a second set of callers that have never connected. The slots are full, the pools
+are grown and the rate does not change: only the connections are new. It is an opt-in mode of
+the load driver (`--move-callers`, `tests/support/late_refusal.py`), reported and never judged.
+The ordinary job's traffic, limits and judgments are the same. **No figure of it exists yet**: the
+rule below was written and committed before any run, and names itself `mendari-late-refusal/1` in
+each report. A change to it takes a new name and leaves the earlier runs out.
 
-- Late refusals again at 30 s, on a loop as late as at 0 s: opening connections is enough. The
-  accept path is then worth a product decision (what uvicorn parses with and how it accepts).
-- None at 30 s: the start of the overload is needed, and work on the accept path would miss it.
+#### What is compared
 
-Run it by hand (`workflow_dispatch`) on CI's runners, reported and not judged, beside the
-unchanged job. Fix the rule first: up to ten runs, counting those whose median second has at
-least 480 ms of loop lateness (the three failures' level), and no conclusion from fewer than
-three such runs. It needs a change to the driver only.
+| Window | From the start of the overload | What it is |
+|---|---|---|
+| `start` | 0 to 0.7 s | New connections, the slots filling and the pools growing |
+| `steady` | 0.7 to 30 s | Open connections, the load steady |
+| `moved` | 30 to 30.7 s | New connections, the load steady |
+| `after` | 30.7 to 60 s | Shown, never read |
+
+A request belongs to the window it was sent in. Only refusals (503 with `Retry-After`) on a
+connection they opened are compared, as a share of such refusals in the window: some of the
+start's offers find a free slot, so it has fewer. Late is over 100 ms, as in the job.
+
+A late refusal **counts** if the server's event loop was late for at least half of its time and
+its client was not stalled for half of it too. One a client or a garbage collection held up is
+neither explanation: it is shown, and its window is then not one with none. A window is **late**
+when more count in it than the job lets a whole run have (one in 1,000 of the run's refusals,
+about 12). The three failed runs above had 36, 38 and 103.
+
+#### What one run shows
+
+Only a **slow** run is read: one whose median second has 480 ms or more of loop lateness, the
+level of those three. The others are listed and vote for nothing.
+
+| A slow run with | Votes |
+|---|---|
+| `moved` late, its share at least half of `start`'s, or `start` not late | **connections** |
+| `moved` late, its share under half of `start`'s | **both** |
+| `start` late, `moved` with no late refusal at all, its loop late for 336 ms or more of its 700 | **start** |
+| Anything else: a few late at 30 s, neither late, a quicker loop at 30 s, `steady` late as well (over one in 1,000), the harness behind | nothing |
+
+- **Connections explain it**: opening one in a full, steady server is enough. The accept path is
+  then worth a product decision (what uvicorn parses with and how it accepts).
+- **The start explains it**: new connections alone are not enough, and work on the accept path
+  could miss it. It does not say an open connection would be late at the start. No offer there
+  is sent on one, and this trial does not change that.
+- **Both**: connections are enough to be late, and the start makes it worse.
+
+#### How many runs, and the slow ones
+
+Each run is one pair of windows. Ten runs make a dispatch, all of one commit and one baseline.
+Dispatch again until **five** runs were slow, or **forty** were made. When to stop rests on how
+slow the runners were, which is read without the windows, and never on a vote. Then an
+explanation holds with at least **three** votes and **four fifths** of them all, and the verdict
+is otherwise **undecided**. For *both*, the votes for connections count too, when neither
+explanation holds alone.
+
+No run is chosen after it is seen. Every report is listed with its vote and why. A slow run whose
+harness fell behind, and a run that left no report, count against every conclusion. Do not run a
+lost repeat again.
+
+This note first said up to ten runs. Too few of them would be slow: 3 of the 8 reports above
+were, but only 4 of the last 32 CI runs had the failure. At one in eight, ten runs give three
+slow ones 12% of the time and forty give them 89%. Three votes for one side come up one time in
+eight if each were a coin's toss, so a verdict of three is weak evidence, and one of five (at least
+four agreeing) comes up 19% of the time. Say the count of votes with the verdict.
+
+#### What else could differ at 30 s
+
+| Confound | Answer |
+|---|---|
+| The first callers' open sockets | They stay open and idle, up to 288 more than at 0 s. uvicorn closes them after 5 s idle, from about 34 s: after the window. A cost of holding them would add to `moved` and not to `start`. |
+| Ephemeral ports | At most 576 connections in all, none closed before its window ends, so no port waits to be used again. |
+| The client's cost of connecting | The same processes, with as many callers a process, connect in both windows. Each late refusal says what its client was stalled for, and one stalled for half of it does not count. A stall under 20 ms is not recorded. |
+| The second callers' threads | Started with the first, before the load, and idle until 30 s. None is started at 30 s. |
+| Garbage collection | Each window has the server's and the clients' pauses. A refusal a collection held up does not count. |
+| Keyed and unkeyed | The order of the offers is one sequence through both sets, so every other one is keyed throughout. Late ones are counted by it. |
+| The admission queue at 30 s | Full, where it is empty at 0 s. That is the start, the thing compared, with the growing pools. `statuses` gives what each window admitted. |
+| A slower or quicker moment | The loop's lateness in each window is reported. None late at 30 s votes only if the loop was as late there as a slow run's. |
+| Something due every 30 s | None found in the served code. The time is fixed, so one in the runner would not show. |
+| The order | The moved window is always second, in a process that has served for 30 s. That warmth is part of what "the start" means here. |
+
+#### To run it
+
+On CI's runners, by hand (nothing starts it otherwise), from a branch that has been pushed:
+
+```sh
+gh workflow run load.yml --ref BRANCH -f late_refusal=true
+```
+
+The ordinary job runs beside it, unchanged. Ten repeats run on ten runners, each keeping its
+report as `late-refusal-1` to `late-refusal-10`, and a last job reads them by the rule into the
+run's summary. Its token only reads the repository. To read several dispatches together, put
+each one's reports in a folder of its own and say how many runs were dispatched in all:
+
+```sh
+gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID
+uv run python -m tests.support.late_refusal reports --expected 20
+```
+
+One run here, against the disposable Postgres above, says only that the code works:
+
+```sh
+uv run python -m tests.support.load_job --part overload --move-callers \
+  --baseline tests/baselines/bench_chain_ci.json --json var/late-refusal.json
+```

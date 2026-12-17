@@ -27,6 +27,11 @@ decision's, whose opening is one statement. So an earlier ordinary report's `loc
 be compared with this one's. A report whose holds leave the wait out says `lock_waits_apart`; it
 is false for a `--tree` whose counter cannot time a pipelined opening.
 
+`--move-callers` is one fixed experiment on that run, never the ordinary job: at 30 s the same
+schedule passes to callers that have never connected, and the report compares the two windows
+(`tests/support/late_refusal.py`). It judges nothing: what the job would have failed is under
+`unjudged`, and the exit status is 0.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -784,13 +789,18 @@ class _Stream:
         ends: float,
         workers: int,
         drained: threading.Barrier | None = None,
+        moved_at: float | None = None,
     ) -> list[Answer]:
+        """Offer `schedule` from `workers` callers. From `moved_at` on, the same offers go to as
+        many other callers, started with the first and idle until then (`late_refusal.py`)."""
         # Do not send a burst of connection closes to the server while another caller
         # is timing its last response. Keep each idle socket until this entire stream,
         # including its other client processes, has finished reading its replies.
         idle: list[http.client.HTTPConnection] = []
+        offers = [self._due] if moved_at is None else [self._due, queue.Queue()]
         callers = [
-            threading.Thread(target=self._caller, args=(index, idle), daemon=True)
+            threading.Thread(target=self._caller, args=(index, idle, due), daemon=True)
+            for due in offers
             for index in range(workers)
         ]
         for caller in callers:
@@ -799,9 +809,11 @@ class _Stream:
             now = time.perf_counter()
             if due > now:
                 time.sleep(due - now)
-            self._due.put((due, index))
-        for _ in callers:
-            self._due.put(None)
+            moved = moved_at is not None and due >= moved_at
+            offers[moved].put((due, index))
+        for waiting in offers:
+            for _ in range(workers):
+                waiting.put(None)
         try:
             for caller in callers:
                 caller.join(90)
@@ -814,7 +826,13 @@ class _Stream:
             for connection in idle:
                 connection.close()
 
-    def _caller(self, index: int, idle: list[http.client.HTTPConnection] | None = None) -> None:
+    def _caller(
+        self,
+        index: int,
+        idle: list[http.client.HTTPConnection] | None = None,
+        offers: queue.Queue[tuple[float, int] | None] | None = None,
+    ) -> None:
+        offers = self._due if offers is None else offers
         metered = self.diagnostics is not None or (self.trial is not None and self.trial.observe)
         routing = self.trial.routing if self.trial else self.diagnostics
         if routing:
@@ -826,7 +844,7 @@ class _Stream:
         last_read: dict[int, int] = {}  # this caller's last full read on each connection
         # No timeout: the stream puts one `None` for each caller when its schedule ends, however
         # long before its first decision a caller starts.
-        while (item := self._due.get()) is not None:
+        while (item := offers.get()) is not None:
             due, ordinal = item
             keyed = ordinal % KEYED_EVERY == 0
             if routing and routing != "natural":
@@ -936,13 +954,14 @@ def _offer(
     trial: Trial | None = None,
     client: int = 0,
     drained: threading.Barrier | None = None,
+    moved_at: float | None = None,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
     stream = _Stream(ports, key, org, body, strangers, diagnostics, trial, client)
     watch = Watch()
     if diagnostics is None and trial is None:  # a trial times its own requests
         watch.collector().on_thread()
-    answers = stream.run(schedule, ends, workers, drained)
+    answers = stream.run(schedule, ends, workers, drained, moved_at)
     watch.stop()
     out.send(([astuple(answer) for answer in answers], watch.take()))
     out.close()
@@ -976,6 +995,7 @@ class Offer:
         strangers: bool = False,
         diagnostics: str | None = None,
         trial: Trial | None = None,
+        moved_at: float | None = None,
     ):
         context = multiprocessing.get_context("spawn")
         self.answers: list[Answer] = []
@@ -1004,6 +1024,7 @@ class Offer:
                     trial,
                     index,
                     self._drained,
+                    moved_at,
                 ),
                 daemon=True,
             )
@@ -1370,6 +1391,8 @@ def sleep_until(instant: float) -> None:
         time.sleep(min(left, 1.0))
 
 
+# `--move-callers`: when, from the start of the overload, its schedule passes to new callers.
+MOVE_S = 30.0
 # The client processes need this long to start before the first decision is due.
 STARTING_S = 5.0
 
@@ -1512,6 +1535,7 @@ def overload(
     shape = SHAPES[args.shape]
     rate = capacity(baseline, shape, target)
     offered = 2 * rate * args.factor
+    moving = getattr(args, "move_callers", False)
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
         run.diagnostics = getattr(args, "diagnostics", None)
         run.lightweight = time_sessions_only(getattr(args, "compared", False), run.diagnostics)
@@ -1530,6 +1554,7 @@ def overload(
                 ends,
                 processes=client_processes(offered),
                 diagnostics=run.diagnostics,
+                moved_at=began + MOVE_S if moving else None,
             )
             probes = Probes(run.ports[0], made["people"], ends)
             watch = pooler_watch(target, upstream, run)
@@ -1591,6 +1616,20 @@ def overload(
     if run.diagnostics:
         _aggregate_errors(found)
     found["failures"] = judge_overload(found)
+    if moving:
+        from tests.support.late_refusal import windows_found
+
+        assert idled is not None
+        found["unjudged"], found["failures"] = found["failures"], []
+        found["late_refusal_trial"] = windows_found(
+            answers,
+            [server["stalls"] for server in taken],
+            stream.stalls,
+            idled,
+            began,
+            offered,
+            statistics.median(found["stalls"]["server_loop_by_second"]["late_ms"]),
+        )
     if run.diagnostics:
         _diagnose(
             found,
@@ -1924,7 +1963,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
     if cpus := report.get("cpu_affinity"):
         lines += [f"CPU affinity for the site {cpus['site']} and driver {cpus['driver']}", ""]
     for name, found in report["parts"].items():
-        verdict = "held" if not found["failures"] else "FAILED"
+        moved = found.get("late_refusal_trial")
+        verdict = "not judged" if moved else "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
         lines.append("")
         if trial := found.get("diagnostics"):
@@ -1943,7 +1983,7 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
                 {
                     k: v
                     for k, v in found.items()
-                    if k not in ("connections", "diagnostics", "stalls")
+                    if k not in ("connections", "diagnostics", "stalls", "late_refusal_trial")
                 },
                 indent=1,
             )[:6000]
@@ -1955,6 +1995,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         )
         for of, stalled in (found.get("stalls") or {}).items():
             lines.append(f"stalls, {of}: {json.dumps(stalled)}")
+        if moved:
+            lines.append(f"late refusal trial: {json.dumps(moved)}")
         lines.append("```")
     return lines
 
@@ -1990,6 +2032,12 @@ def main(argv: list[str] | None = None) -> int:
         help="skip cursor analysis in the orgs experiment, retaining turns and lock times",
     )
     parser.add_argument("--score", action="store_true", help="enforce experiment verdict too")
+    parser.add_argument(
+        "--move-callers",
+        action="store_true",
+        help="the late refusal experiment, reported and not judged: at 30 s of the overload the "
+        "same rate passes to callers that have never connected (needs --part overload alone)",
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
@@ -2015,6 +2063,17 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("segregated routing needs --part orgs alone")
         if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
             parser.error("diagnostics need a positive duration and offer")
+    if args.move_callers and (
+        (args.part, args.shape, args.seconds, args.factor) != (["overload"], "install", 60.0, 1.0)
+        or args.pooler
+        or args.setting
+        or args.tree
+        or args.diagnostics
+    ):
+        parser.error(
+            "--move-callers is one fixed experiment: --part overload alone, the install's shape "
+            "straight to Postgres for 60 s, and no other option of a trial's"
+        )
     EXTRA_SETTINGS.update(dict(each.split("=", 1) for each in args.setting))
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
