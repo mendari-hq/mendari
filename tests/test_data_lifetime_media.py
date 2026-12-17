@@ -139,9 +139,10 @@ def _wal_size(path: Path) -> int:
 
 
 def _erase(store: AuditStore, path: Path, how: str, triage_agent: Agent) -> dict[str, bytes]:
-    """Write a text, fold it into the main file so that only the erasure's frames follow it,
-    then erase it as `how` does on the request path. Returns the needles the erased text
-    left (its stored cells). `path`: the store's file."""
+    """Write a text and erase it as `how` does on the request path. A note (`input`, `note`) is
+    still in the log's frames when it is erased; a round's texts are folded into the main file
+    first, so that the close's own frames follow them. Returns the needles the erased text left
+    (its stored cells), each shown held before the erasure. `path`: the store's file."""
     if how == "round":
         from tests.test_data_lifetime_grading import _assign
         from tests.test_improvement_sources import ORG_A
@@ -149,12 +150,14 @@ def _erase(store: AuditStore, path: Path, how: str, triage_agent: Agent) -> dict
         round_id = _assign(store)[0]
         cells = _cells(store, "SELECT body FROM written_items")
         _checkpoint(path)
+        assert cells and _held(path, cells)["main"] == set(cells)  # the control
         # Written again in the log by the close's own pages, then truncated with them.
         assert WrittenStore(store).close(round_id, by="operator", org=ORG_A)["erased"] == 1
         return cells
     case = Decision(triage_agent, store=store)(message(INPUT))
     store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
     cells = _cells(store, "SELECT sealed FROM notes")
+    assert cells and _held(path, cells)["wal"] == set(cells)  # the control
     if how == "note":
         with store._db.snapshot() as db:
             (note,) = db.all("SELECT id FROM notes")
@@ -265,6 +268,9 @@ def test_the_scheduled_purge_truncates_a_sqlite_log(
         held = client.get("/api/internal/retention", headers=asked)
         assert held.status_code == 200, held.text
         assert held.json()["wal"] == "incomplete"
+        with encrypted_store(path) as recorded:
+            run = recorded.runs()["retention"]
+        assert (run["outcome"], run["detail"]) == ("partial", "wal")
         reader.execute("ROLLBACK")
         done = client.get("/api/internal/retention", headers=asked)
         assert done.status_code == 200, done.text
@@ -311,10 +317,12 @@ def test_an_erasure_on_the_command_line_says_when_the_log_is_held(
     capsys: pytest.CaptureFixture[str],
     what: str,
 ) -> None:
-    """The command waits for readers (the lock's bound), as a purge does, and says when it still
-    could not truncate the log; the erasure itself is done either way."""
+    """The command's erasure tries the truncation once without waiting for anyone, as every
+    erasure does (a waiting checkpoint would hold off a live server's writers), and says when a
+    reader kept it; the erasure itself is done either way, and the attempt is counted once."""
     path = tmp_path / "command.sqlite"
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.2")
+    heard = Capture()
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
     with AuditStore(path) as store:
         case = Decision(triage_agent, store=store)(message(INPUT))
         store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
@@ -323,18 +331,77 @@ def test_an_erasure_on_the_command_line_says_when_the_log_is_held(
             (note,) = db.all("SELECT id FROM notes")
     erase = [what, "erase", "--db", str(path), "--reason", "request", "--by", "operator"]
     erase += ["--decision", case.id] if what == "phi" else ["--id", note["id"]]
-    with closing(sqlite3.connect(path, isolation_level=None)) as reader:
+    with (
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+        telemetry.override(meter_provider=heard.meter_provider),
+    ):
         reader.execute("BEGIN")
         reader.execute("SELECT COUNT(*) FROM notes").fetchone()
         capsys.readouterr()
+        started = time.perf_counter()
         assert main(erase) == 0
+        assert time.perf_counter() - started < time_bound(2.0)
         said = capsys.readouterr()
         assert "erased" in said.out and "could not be truncated yet" in said.err
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) == 0
         # The note's page, as the store's close folded it in, until the log is folded again.
         assert _held(path, cells)["main"] == set(cells)
         reader.execute("ROLLBACK")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.2")
     assert main(["phi", "purge", "--days", "30", "--db", str(path)]) == 0
     assert _held(path, cells) == {"main": set(), "wal": set()}
+
+
+@pytest.mark.parametrize("how", ["input", "note", "round"])
+def test_a_truncation_that_fails_never_fails_an_erasure(
+    tmp_path: Path,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+) -> None:
+    """The request path's attempt runs after the erasure committed (and its idempotency key
+    settled): an error from it (a disk that fails, say) is counted `incomplete` and logged by
+    its type alone, and the erasure answers as it always does."""
+    from mendari.core.db import SqliteBackend
+
+    def broken(self: SqliteBackend, *, wait: bool) -> bool:
+        raise OSError("synthetic-disk-gone")
+
+    path = tmp_path / "failing.sqlite"
+    heard = Capture()
+    with (
+        AuditStore(path) as store,
+        _kept_open(path),
+        telemetry.override(meter_provider=heard.meter_provider),
+    ):
+        monkeypatch.setattr(SqliteBackend, "_checkpoint", broken)
+        _erase(store, path, how, triage_agent)
+        assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
+        assert heard.total(WAL, **{OUTCOME: "truncated"}) == 0
+        assert "OSError" in caplog.text and "synthetic-disk-gone" not in caplog.text
+        monkeypatch.undo()
+        assert store.verify(notes=True)["ok"]
+
+
+def test_another_writer_never_stalls_the_request_path_s_truncation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another connection holding the write lock keeps a truncating checkpoint from starting:
+    the request path's attempt (a busy timeout of 0) gives up at once and says so."""
+    path = tmp_path / "writer.sqlite"
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    with (
+        AuditStore(path) as store,
+        closing(sqlite3.connect(path, isolation_level=None)) as writer,
+    ):
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.perf_counter()
+        assert store.truncate_wal(wait=False) is False
+        assert time.perf_counter() - started < time_bound(2.0)
+        writer.execute("ROLLBACK")
+        assert store.truncate_wal(wait=False) is True
 
 
 def test_a_truncation_that_fails_makes_the_scheduled_run_partial(

@@ -558,11 +558,15 @@ the frame that brought a text in outlives the text's erasure until the log is fo
 file and truncated. Every erasure (`mendari phi erase`, `mendari notes erase`,
 `POST /api/audit/{decision_id}/erase`, a grading round's close) then tries a truncating
 checkpoint at once, without waiting for anyone: a reader in the middle of a read, or another
-writer, keeps it from completing, and the erasure answers as it always does. Each attempt is
-counted (`mendari.store.wal_truncations`, `truncated` or `incomplete`; the commands also say it).
-`mendari phi purge`, and the scheduled purge where a SQLite server is asked for it, wait for the
-readers (up to `MENDARI_DB_LOCK_WAIT_S`) and say when the log still could not be truncated (the
-command exits 1, the route answers `wal: incomplete` and records the run as partial). Nothing
+writer, keeps it from completing (as does an error, which is logged by its type), and the
+erasure answers as it always does. Each attempt is counted (`mendari.store.wal_truncations`,
+`truncated` or `incomplete`; the commands also say it). `mendari phi purge`, and the scheduled
+purge where a SQLite server is asked for it, wait for the readers (up to
+`MENDARI_DB_LOCK_WAIT_S`) and say when the log still could not be truncated (the command exits
+1, the route answers `wal: incomplete` and records the run as partial). While it waits, the
+checkpoint holds SQLite's write lock: every other write to the store waits too, and one whose
+own wait (the same bound) runs out is refused as busy (`503`). Run the purge when the store is
+quiet. Nothing
 schedules a purge on SQLite (the scheduled routes run on Vercel and the one-machine install,
 both Postgres), so on SQLite an erased text's frames last until the erasure's own attempt
 completes, or else until the next `mendari phi purge` or the store's last close (which folds the

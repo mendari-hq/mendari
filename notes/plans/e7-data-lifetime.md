@@ -361,7 +361,14 @@ so the bound there is the next `mendari phi purge` or the store's last close. A 
 written before writers required `secure_delete` is compacted once with
 `mendari phi purge --compact` (`VACUUM`, then the truncation;
 `test_compact_clears_free_pages_written_before_secure_delete`). Postgres keeps its own
-log: nothing changes there. The tests do not cover media, snapshots or older backups.
+log: nothing changes there. Another writer holding the lock gives the same `incomplete`
+at once (`test_another_writer_never_stalls_the_request_path_s_truncation`), and an error
+from the attempt, after the erasure committed, is counted `incomplete` and logged by its
+type, never failing the answer (`test_a_truncation_that_fails_never_fails_an_erasure`).
+The erase commands make that one attempt themselves, without waiting, and say when it
+did not complete; only the purge waits, and its waiting checkpoint holds the write lock,
+so other writers wait with it (`docs/deploying-with-phi.md`). The tests do not cover
+media, snapshots or older backups.
 
 ### Observations added on 2026-12-16
 
