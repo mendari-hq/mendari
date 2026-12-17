@@ -31,7 +31,8 @@ EXCLUDED = {"browser", "slow", "older"}
 # A full-suite interpreter can still be releasing its objects then. Bound this
 # phase separately from the test run and continue to require a clean OS exit.
 WORKER_EXIT_GRACE_S = 60
-# What a failed phase leaves for whoever reads the run's own report. It decides nothing.
+# What a failed phase leaves for whoever reads the run's own report. It decides nothing, but for
+# whether a reviewed rerun rule names the failure (scripts/previous_suite.py, RERUNS).
 FAILURES = 100
 FAILURE_TEXT = 4_000
 # Between a name and its value: a colon or an equals sign, or a comma after a quoted name, as a
@@ -126,11 +127,13 @@ def source(config: pytest.Config) -> Document:
     from tests.support import writer_pin
 
     root = Path.cwd().resolve()
+    # The whole default suite, or the one test a reviewed rerun rule names, alone.
+    alone = getattr(config.option, "previous_suite_rerun", "")
     if (
         config.rootpath != root
         or config.inipath != root / "pyproject.toml"
         or root != writer_pin.ROOT
-        or not writer_pin.whole_run(config)
+        or not (config.args == [alone] if alone else writer_pin.whole_run(config))
         or config.option.markexpr != writer_pin.DEFAULT_MARKS
     ):
         raise ValueError("not the default predecessor suite")
@@ -368,6 +371,14 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
             json.dump(code, stream)
 
     early_config.pluginmanager.add_hookcall_monitoring(lambda *args: None, completed)
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--previous-suite-rerun",
+        default="",
+        help="the one test a reviewed rerun rule names, run again alone",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

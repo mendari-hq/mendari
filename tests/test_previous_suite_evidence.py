@@ -537,3 +537,159 @@ def test_controls_run_the_tags_two_write_tests_on_each_backend_and_template(
     with pytest.raises(ValueError, match="control"):
         evidence.controls(tmp_path / "tag", tmp_path)
     assert (tmp_path / "controls.json").is_file()  # what was seen is kept, then refused
+
+
+# -- the reviewed rerun --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("passes", [1, 2, 3, None])
+def test_the_runner_runs_that_test_again_alone_and_keeps_every_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passes: int | None
+) -> None:
+    """In the same job, checkout and settings, serially, up to three times, stopping at a pass."""
+    rule = sample.move_rule(monkeypatch)
+    _reviewed(tmp_path, monkeypatch)
+    why = digest(f"Skipped: {REASON}")
+    reference = sample.session(collect=True)
+    run = sample.failing(sample.session(distributed=True), worker="gw0")
+    run["reports"]["gw1"][sample.SECOND][0][2] = why
+    cases = run["reports"]["gw1"]
+    run["workers"]["gw1"] = sample.observe.witness(
+        "gw1", sample.SOURCE, sample.COLLECTION, cases, 0
+    )
+    answers = [sample.attempt(False) for _ in range(3)]
+    if passes is not None:
+        answers[passes - 1] = sample.attempt(True)
+    seen: list[tuple[str, int, Document]] = []
+
+    def observe(root: Path, out: Path, workers: int, **options: Any) -> Document:
+        seen.append((out.name, workers, options))
+        if options.get("collect"):
+            result = reference
+        elif options.get("alone"):
+            result = answers[len(seen) - 3]
+        else:
+            result = run
+        _write(out, result)
+        return copy.deepcopy(result)
+
+    monkeypatch.setattr(collector, "_run", observe)
+    monkeypatch.setattr(collector, "checkout", lambda root: [sample.MODULE])
+    out = tmp_path / "evidence"
+    arguments: Document = {"repetition": 1, "inventory": evidence.recorded("sqlite")}
+    tried = 3 if passes is None else passes
+    names = [f"run-1.rerun-{n}.json" for n in range(1, tried + 1)]
+    if passes is None:
+        with pytest.raises(ValueError, match="each of its 3 attempts"):
+            collector.capture(tmp_path / "tag", out, 2, **arguments)
+    else:
+        told = collector.capture(tmp_path / "tag", out, 2, **arguments)
+        assert told["rerun"] == {
+            "node": rule.node,
+            "release": rule.release,
+            "reason": rule.reason,
+            "attempts": ["failed"] * (passes - 1) + ["passed"],
+        }
+    assert [name for name, _, _ in seen] == ["collection.json", "run-1.json", *names]
+    assert seen[1][1] == 2 and seen[1][2].get("rerun") is True
+    for _, workers, options in seen[2:]:
+        assert workers == 0 and options["alone"] == rule.node and options["rerun"] is True
+        assert {k: options.get(k) for k in ("postgres", "pooler", "layout")} == {
+            k: seen[1][2].get(k) for k in ("postgres", "pooler", "layout")
+        }
+    assert sorted(path.name for path in out.iterdir()) == sorted(
+        ["collection.json", "run-1.json", *names]
+    )
+
+
+def test_the_runner_runs_nothing_again_for_a_failure_the_rule_does_not_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample.move_rule(monkeypatch)
+    _reviewed(tmp_path, monkeypatch)
+    run = sample.failing(sample.session(), text=sample.late(line=345))
+    seen: list[str] = []
+
+    def observe(root: Path, out: Path, workers: int, **options: Any) -> Document:
+        seen.append(out.name)
+        result = sample.session(collect=True) if options.get("collect") else run
+        _write(out, result)
+        return copy.deepcopy(result)
+
+    monkeypatch.setattr(collector, "_run", observe)
+    monkeypatch.setattr(collector, "checkout", lambda root: [sample.MODULE])
+    with pytest.raises(ValueError):
+        collector.capture(tmp_path / "tag", tmp_path / "evidence", 0, repetition=1)
+    assert seen == ["collection.json", "run-1.json"]
+
+
+def _rerun_in(proof: Document, cell: str, attempts: list[Document]) -> None:
+    """A cell whose run failed in the way the rule names, with the attempts its job made."""
+    folder = proof["downloads"] / evidence.artifact(cell)
+    number = cell[-1]
+    run = json.loads((folder / f"run-{number}.json").read_text())
+    failing = sample.failing(run)
+    if "layout" in run:
+        failing["layout"]["nodes"][sample.FIRST]["outcome"] = "failed"
+    _write(folder / f"run-{number}.json", failing)
+    for index, found in enumerate(attempts, 1):
+        found["source"] = run["source"]
+        if "layout" in run:
+            found["layout"] = {
+                "format": "mendari.layout-run/1",
+                "template": run["layout"]["template"],
+                "whole": False,
+                "problems": [],
+                "assignments": {sample.FIRST: run["layout"]["assignments"][sample.FIRST]},
+            }
+        _write(folder / f"run-{number}.rerun-{index}.json", found)
+    (folder / evidence.SEAL).unlink()
+    proof["seals"][cell] = evidence.seal(folder, cell, folder)
+
+
+@pytest.mark.parametrize("cell", ["sqlite-ordinary-2", "paired-expanded-1"])
+def test_a_cell_rerun_by_the_rule_is_compared_with_its_attempts_and_says_so(
+    proof: Document, monkeypatch: pytest.MonkeyPatch, cell: str
+) -> None:
+    rule = sample.move_rule(monkeypatch)
+    _rerun_in(proof, cell, [sample.attempt(False), sample.attempt(True)])
+    found = _gather(proof)
+    backend, fixtures, number = cell.split("-")
+    pair = proof["out"] / f"{backend}-{fixtures}"
+    assert (pair / f"run-{number}.rerun-1.json").is_file()
+    assert (pair / f"run-{number}.rerun-2.json").is_file()
+    summary = json.loads((pair / "summary.json").read_text())
+    record = {
+        "node": rule.node,
+        "release": rule.release,
+        "reason": rule.reason,
+        "attempts": ["failed", "passed"],
+    }
+    assert summary["reruns"][int(number) - 1] == record
+    assert found["reruns"] == {f"{backend}-{fixtures}": summary["reruns"]}
+    other = json.loads((proof["out"] / f"{backend}-ordinary/summary.json").read_text())
+    if fixtures == "expanded":
+        assert other["results_sha256"] == summary["results_sha256"]
+    if fixtures == "ordinary":
+        # The independent check rebuilds the cell from the same files, and refuses it without them.
+        arguments = ([sample.MODULE], 0, backend == "paired", None, "")
+        qualification._cell(pair, *arguments)
+        (pair / f"run-{number}.rerun-2.json").unlink()
+        with pytest.raises(ValueError):
+            qualification._cell(pair, *arguments)
+
+
+@pytest.mark.parametrize("problem", ["no attempts", "three failed", "an attempt too many"])
+def test_a_cell_that_claims_a_rerun_pass_without_its_attempts_is_refused(
+    proof: Document, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    sample.move_rule(monkeypatch)
+    attempts = {
+        "no attempts": [],
+        "three failed": [sample.attempt(False) for _ in range(3)],
+        "an attempt too many": [sample.attempt(False) for _ in range(3)] + [sample.attempt(True)],
+    }[problem]
+    _rerun_in(proof, "paired-ordinary-1", attempts)
+    with pytest.raises(ValueError):
+        _gather(proof)
+    assert not proof["out"].exists()

@@ -412,8 +412,8 @@ Postgres pair.
 Every job, a failed one too, seals its files with their SHA-256 and hands the
 seal's digest to `verify` as a job output, outside the artifact. Evidence names
 the run, the attempt, the commit and the earlier attempts and dispatches.
-Nothing is started again automatically, and one attempt cannot use another's
-evidence. After "Re-run failed jobs" the proof fails by design. Use "Re-run all
+Nothing is started again automatically but the one test the rule below names, and
+one attempt cannot use another's evidence. After "Re-run failed jobs" the proof fails by design. Use "Re-run all
 jobs" or a new run, and record what failed here. The artifacts are kept for 90
 days and anyone signed in to GitHub can download them from a public repository.
 They hold synthetic test data only, the redacted failure texts, the server's
@@ -448,6 +448,33 @@ proof does not run them: the five that start the one-machine install or need
 Cosign, the three that need HL7's cached packages, the last part of the ten
 above, the two that need LangGraph, the five that need a file system that
 ignores case and the three that need PostgreSQL 18.
+
+### One test is run again, by a reviewed rule
+
+0.5.2's own `tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen`
+failed twice in CI (runs 49977847984 and 50004311106), each time on SQLite at its
+line 344 with an empty late list, `('server', [], 80)`. Its stall watch sets the
+next tick's deadline after taking its samples, so a stop in that gap goes unseen.
+`main` fixed the test in #509 (3619ad69); the tag cannot change. The test is in the
+tag's subprocess cohort: it makes a store of its own, so it never reads the layout
+under proof.
+
+So `RERUNS` in [previous_suite.py](../../scripts/previous_suite.py), beside the
+reviewed skips, names that test, the release it is for, the reason and its
+signature: the call failed with an `AssertionError` whose text ends with
+`('server', [], N)` or `('client', [], N)` at `tests/test_load_stalls.py:344`. When
+that is a run's only failure, in that way, the job runs the test again alone and
+serially, in the same checkout and settings, at most three times and stopping at
+the first pass. Each attempt's report is kept beside the run's, as
+`run-N.rerun-K.json`, and sealed with it. A pass counts as the test's pass, in
+ordinary and expanded cells alike, so the pairs and the recorded digests compare as
+before. In an expanded cell an attempt's layout report must name the same template
+and the test's cohort, with no problem; its opens and catalogs are not reconciled as
+the whole run's are, since the test makes its own store. The summaries, `proof.json` and `verified.json` name the test, why it ran
+again and how each attempt ended. Any other failure, the same test failing another
+way, three failed attempts or a missing attempt report fails the cell. The rule is
+for 0.5.2 alone: with another release pinned in `tests/support/older.py` the proof
+refuses to run until the rule is removed.
 
 ### What the runner must match, and what differs
 

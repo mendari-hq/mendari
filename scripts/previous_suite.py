@@ -9,6 +9,7 @@ summary makes no layout claim."""
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,6 +38,42 @@ Document = dict[str, Any]
 SHA256 = re.compile(r"[a-f0-9]{64}")
 LOCAL_DATABASE = re.compile(
     r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test"
+)
+PASSED = [["setup", "passed"], ["call", "passed"], ["teardown", "passed"]]
+FAILED = [["setup", "passed"], ["call", "failed"], ["teardown", "passed"]]
+
+
+@dataclass(frozen=True)
+class Rerun:
+    """A reviewed rule: one test of one release that is run again alone, serially, when it is the
+    run's only failure and failed at its call in the one way a known race in the test makes it
+    fail. A pass within `attempts` counts as the test's pass, and the summary says so. Any other
+    failure, or this test failing any other way, fails the run as before. The rule lapses with its
+    release: with another release pinned (tests/support/older.py), the proof refuses to run until
+    the rule is removed."""
+
+    release: str
+    node: str
+    reason: str
+    signature: str  # the end of pytest's text of the failed call (tests/support/previous_suite.py)
+    attempts: int = 3
+
+
+RERUNS = (
+    Rerun(
+        release="0.5.2",
+        node="tests/test_load_stalls.py::"
+        "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen",
+        reason=(
+            "A race in the test: 0.5.2's stall watch (tests/support/load_stalls.py) sets the next "
+            "tick's deadline after taking its samples, so a stop in that gap goes unseen and the "
+            "late list stays empty. Fixed on main by #509 (3619ad69)."
+        ),
+        signature=(
+            r"\nE +AssertionError: \('(?:server|client)', \[\], [0-9]+\)\n(?:E .*\n)*"
+            r"\ntests/test_load_stalls\.py:344: AssertionError\Z"
+        ),
+    ),
 )
 
 
@@ -208,7 +246,10 @@ def _reconcile_layout(run: Document, found: Document, selected: list[str]) -> No
         raise ValueError("invalid fixture or exception in layout report")
     for cases in run["reports"].values():
         for node, phases in cases.items():
-            outcome = "skipped" if any(p[1] == "skipped" for p in phases) else "passed"
+            # As the hook records it. _results lets only a rerun test's failure through.
+            failed = any(p[1] == "failed" for p in phases)
+            skipped = any(p[1] == "skipped" for p in phases)
+            outcome = "failed" if failed else "skipped" if skipped else "passed"
             if nodes[node]["outcome"] != outcome:
                 raise ValueError("layout results differ from the predecessor's pytest results")
     records = nodes | fixtures
@@ -363,11 +404,17 @@ def worker_status(session: Document, workers: int) -> str:
     return "\n".join(lines)
 
 
-def _check_session(session: Document) -> None:
+def _check_session(session: Document, failed: str | None = None) -> None:
+    """Every status zero. With `failed`, the worker (or `local`) whose test a rerun rule names:
+    that worker and the controller say pytest's "tests failed", 1, and nothing else."""
+
+    def wanted(name: str) -> int:
+        return int(failed is not None and name in ("controller", failed))
+
     if session.get("worker_channel_errors", []) != []:
         raise ValueError("predecessor worker channel did not finish cleanly")
     if any(
-        type(session.get(key)) is not int or session[key] != 0
+        type(session.get(key)) is not int or session[key] != wanted("controller")
         for key in ("exitstatus", "controller_returncode", "controller_command")
     ):
         raise ValueError("failed or unfinished predecessor session")
@@ -381,12 +428,12 @@ def _check_session(session: Document) -> None:
         or not isinstance(workers, dict)
         or not isinstance(final, dict)
         or set(final) != {"controller", *workers}
-        or any(type(value) is not int or value != 0 for value in final.values())
+        or any(type(value) is not int or value != wanted(name) for name, value in final.items())
         or returns.keys() != workers.keys()
         or processes.keys() != workers.keys()
         or any(
             type(code) is not int
-            or code != 0
+            or code != wanted(name)
             or type(processes[name]) is not int
             or processes[name] != 0
             or not isinstance(workers[name], dict)
@@ -454,6 +501,133 @@ def reviewed_skips() -> Path:
     return ROOT / f"notes/plans/e6-trials/released-{release()['version']}/skips.json"
 
 
+def check_reruns() -> None:
+    """A rerun rule is reviewed for its release alone."""
+    for rule in RERUNS:
+        if rule.release != older.LATEST.version:
+            raise ValueError(
+                f"the rerun rule for {rule.release} has lapsed: the pinned release is "
+                f"{older.LATEST.version}. Remove it from scripts/previous_suite.py"
+            )
+
+
+def _holder(run: Document, node: str) -> str | None:
+    """The worker, or `local`, whose results hold the node."""
+    reports = run.get("reports")
+    held = [
+        name
+        for name, cases in (reports.items() if isinstance(reports, dict) else [])
+        if isinstance(cases, dict) and node in cases
+    ]
+    return held[0] if len(held) == 1 else None
+
+
+def rerun_rule(run: Document) -> Rerun | None:
+    """The rule that lets this run's failure be run again: one test alone failed, at its call, in
+    the way the rule names, and no failure is missing from the report."""
+    reports = run.get("reports")
+    failures = run.get("failures")
+    if not isinstance(reports, dict) or not isinstance(failures, list) or len(failures) != 1:
+        return None
+    failed = [
+        node
+        for cases in reports.values()
+        if isinstance(cases, dict)
+        for node, phases in cases.items()
+        if not isinstance(phases, list)
+        or any(not isinstance(phase, list) or phase[1:2] == ["failed"] for phase in phases)
+    ]
+    (failure,) = failures
+    for rule in RERUNS:
+        worker = _holder(run, rule.node)
+        if (
+            failed == [rule.node]
+            and worker is not None
+            and reports[worker][rule.node] == FAILED
+            and run.get("failures_omitted") == 0
+            and isinstance(failure, dict)
+            and failure.get("worker", "local") == worker
+            and (failure.get("node"), failure.get("phase"), failure.get("type"))
+            == (rule.node, "call", "AssertionError")
+            and isinstance(failure.get("text"), str)
+            and re.search(rule.signature, failure["text"])
+        ):
+            return rule
+    return None
+
+
+def _rerun(reference: Document, run: Document) -> Rerun | None:
+    """The rule a run's attempts were made under, once one full pass of the test ends them."""
+    attempts = run.get("reruns")
+    if attempts is None:
+        return None
+    check_reruns()
+    rule = rerun_rule(run)
+    if rule is None or not isinstance(attempts, list) or not 1 <= len(attempts) <= rule.attempts:
+        raise ValueError("a rerun no reviewed rule allows, or more attempts than it allows")
+    # Selecting a test by its id, pytest may report its module's collection or not.
+    alone = [
+        {"modules": modules, "selected": [rule.node], "deselected": {}}
+        for modules in ([], [rule.node.partition("::")[0]])
+    ]
+    for number, attempt in enumerate(attempts, 1):
+        if (
+            not isinstance(attempt, dict)
+            or attempt.get("source") != reference["source"]
+            or attempt.get("collection") not in alone
+            or attempt.get("workers") != {}
+            or attempt.get("warnings") != []
+            or not isinstance(attempt.get("reports"), dict)
+            or attempt["reports"].keys() != {"local"}
+            or attempt["reports"]["local"].keys() != {rule.node}
+        ):
+            raise ValueError("a rerun attempt ran another test, source, worker set or warning")
+        if attempt["reports"]["local"][rule.node] == PASSED and number == len(attempts):
+            _check_session(attempt)
+            return rule
+        if rerun_rule(attempt) is not rule:
+            raise ValueError("a rerun attempt passed before the last or failed another way")
+        _check_session(attempt, "local")
+    raise ValueError(f"{rule.node} failed each of its {len(attempts)} attempts")
+
+
+def rerun_record(run: Document) -> Document | None:
+    """What the summary says of a run's attempts: the test, why, and how each ended."""
+    attempts = run.get("reruns")
+    if attempts is None:
+        return None
+    rule = rerun_rule(run)
+    if rule is None:
+        raise ValueError("a rerun no reviewed rule allows")
+    return {
+        "node": rule.node,
+        "release": rule.release,
+        "reason": rule.reason,
+        "attempts": [
+            "passed" if found["reports"]["local"][rule.node] == PASSED else "failed"
+            for found in attempts
+        ],
+    }
+
+
+def read_run(folder: Path, number: int, limit: int) -> Document:
+    """A run's report, with the reports of the attempts its rerun made, in their order."""
+    run: Document = check_contracts.read(folder / f"run-{number}.json", limit=limit)
+    if not isinstance(run, dict) or "reruns" in run:
+        raise ValueError("a run's report holds what only its attempt files can")
+    names = {path.name for path in folder.glob(f"run-{number}.rerun-*.json")}
+    expected = [f"run-{number}.rerun-{n}.json" for n in range(1, len(names) + 1)]
+    if names != set(expected):
+        raise ValueError("a rerun attempt is missing or misnamed")
+    if names:
+        run["reruns"] = [check_contracts.read(folder / name, limit=limit) for name in expected]
+    return run
+
+
+def rerun_files(folder: Path, number: int) -> list[Path]:
+    return sorted(folder.glob(f"run-{number}.rerun-*.json"))
+
+
 def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
     """Hold one run's outcomes to the reviewed skips, then to the reviewed report's digest.
 
@@ -486,7 +660,10 @@ def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
 
 
 def _results(reference: Document, run: Document, workers: int) -> Document:
-    _check_session(run)
+    """Every test's phases. A test a rerun rule ran again is the pass of its last attempt."""
+    rule = _rerun(reference, run)
+    failed = _holder(run, rule.node) if rule else None
+    _check_session(run, failed)
     inventory = reference["collection"]
     if run["source"] != reference["source"]:
         raise ValueError("changed predecessor source")
@@ -495,7 +672,9 @@ def _results(reference: Document, run: Document, workers: int) -> Document:
     if set(groups) != names or run["collection"] != (None if workers else inventory):
         raise ValueError("wrong worker set or changed collection")
     expected = {
-        name: previous_suite.witness(name, reference["source"], inventory, cases, 0)
+        name: previous_suite.witness(
+            name, reference["source"], inventory, cases, int(name == failed)
+        )
         for name, cases in groups.items()
         if workers
     }
@@ -508,6 +687,8 @@ def _results(reference: Document, run: Document, workers: int) -> Document:
         results.update(cases)
     if set(results) != set(inventory["selected"]):
         raise ValueError("missing or unexpected predecessor results")
+    if rule is not None:
+        results[rule.node] = copy.deepcopy(PASSED)
     for phases in results.values():
         match phases:
             case [["setup", "passed"], ["call", "passed"], ["teardown", "passed"]]:
@@ -522,12 +703,29 @@ def _results(reference: Document, run: Document, workers: int) -> Document:
     return results
 
 
+def _check_rerun_layouts(run: Document, wanted: Document) -> None:
+    """Each attempt ran on the same template, and its test in the cohort of the whole run."""
+    for found in run.get("reruns", []):
+        (node,) = found["collection"]["selected"]
+        report = found.get("layout")
+        if (
+            not isinstance(report, dict)
+            or report.get("format") != "mendari.layout-run/1"
+            or report.get("template") != wanted
+            or report.get("whole") is not False
+            or report.get("problems") != []
+            or report.get("assignments") != {node: run["layout"]["assignments"][node]}
+        ):
+            raise ValueError("a rerun attempt ran on another template or in another cohort")
+
+
 def compare(
     reference: Document, runs: list[Document], *, workers: int, layout: Document | None = None
 ) -> Document:
     """Compare node by node, ignoring only which worker took which work."""
     if len(runs) < 2:
         raise ValueError("need repeated default runs")
+    check_reruns()
     inventory = reference["collection"]
     check_inventory(reference, inventory["modules"])
     first = _results(reference, runs[0], workers)
@@ -539,7 +737,8 @@ def compare(
     for run in runs:
         if layout is not None:
             layouts.append(check_layout(run, layout, inventory["selected"]))
-        elif "layout" in run:
+            _check_rerun_layouts(run, layout)
+        elif "layout" in run or any("layout" in found for found in run.get("reruns", [])):
             raise ValueError("a layout report from a run that was given no template")
     if any(
         found[key] != layouts[0][key]
@@ -551,6 +750,7 @@ def compare(
     if not passed:
         raise ValueError("no predecessor node passed")
     pinned = release()
+    reruns = [rerun_record(run) for run in runs]
     return {
         "format": "mendari.previous-suite/1",
         "release": pinned,
@@ -573,6 +773,7 @@ def compare(
         "collection_sha256": previous_suite.digest(inventory),
         "results_sha256": previous_suite.digest(first),
         "warnings_sha256": previous_suite.digest(warnings),
+        **({"reruns": reruns} if any(reruns) else {}),
     }
 
 
@@ -599,6 +800,8 @@ def _run(
     pooler: bool = False,
     collect: bool = False,
     layout: str = "",
+    rerun: bool = False,
+    alone: str = "",
 ) -> Document:
     return observe_session(
         root,
@@ -607,6 +810,8 @@ def _run(
         lambda folder: environment(root, folder, postgres=postgres, pooler=pooler),
         collect=collect,
         layout=layout,
+        rerun=rerun,
+        alone=alone,
     )
 
 
@@ -619,14 +824,20 @@ def observe_session(
     collect: bool = False,
     layout: str = "",
     show_output: bool = False,
+    rerun: bool = False,
+    alone: str = "",
 ) -> Document:
-    """Run the same observer for a tagged suite and for candidate CI, with separate settings."""
+    """Run the same observer for a tagged suite and for candidate CI, with separate settings.
+    With `rerun`, a failure a rerun rule names is left for capture to run again; with `alone`,
+    only that test runs, serially."""
     print(f"Observing {out.name}", flush=True)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
         observer = folder / "_previous_suite_observer.py"
         shutil.copyfile(previous_suite.__file__, observer)
         args = ["--collect-only", "-n0"] if collect else [f"-n{workers}"]
+        if alone:
+            args = ["-n0", f"--previous-suite-rerun={alone}", alone]
         env = settings(folder)
         if layout:
             env[layout_hook.ENV] = layout
@@ -656,10 +867,27 @@ def observe_session(
         _write(out, data)
         if show_output and workers:
             print(worker_status(data, workers), flush=True)
-        _check_session(data)
+        rule = rerun_rule(data) if rerun else None
+        _check_session(data, _holder(data, rule.node) if rule else None)
         if set(returns) != {f"gw{i}" for i in range(workers)}:
             raise ValueError("unexpected final predecessor worker set")
         return data
+
+
+def _attempts(
+    root: Path, out: Path, number: int, rule: Rerun, settings: Document
+) -> list[Document]:
+    """The rule's test alone, serially, in the same checkout and settings, until it passes or
+    fails another way, at most `rule.attempts` times. Every attempt's report is kept."""
+    attempts = []
+    for attempt in range(1, rule.attempts + 1):
+        checkout(root)
+        path = out / f"run-{number}.rerun-{attempt}.json"
+        found = _run(root, path, 0, rerun=True, alone=rule.node, **settings)
+        attempts.append(found)
+        if rerun_rule(found) is not rule:
+            break
+    return attempts
 
 
 def capture(
@@ -687,6 +915,7 @@ def capture(
         raise ValueError("a pooler goes with the server behind it")
     if inventory is not None and pooler is not postgres:
         raise ValueError("the recorded Postgres inventory was made through a pooler")
+    check_reruns()
     wanted = template(layout) if layout else None
     modules = checkout(root)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -702,7 +931,11 @@ def capture(
     for number in (1, 2) if repetition is None else (repetition,):
         checkout(root)
         path = out / f"run-{number}.json"
-        run = _run(root, path, workers, postgres=postgres, pooler=pooler, layout=layout)
+        settings: Document = {"postgres": postgres, "pooler": pooler, "layout": layout}
+        run = _run(root, path, workers, rerun=True, **settings)
+        rule = rerun_rule(run)
+        if rule is not None:
+            run["reruns"] = _attempts(root, out, number, rule, settings)
         results = _results(reference, run, workers)
         if inventory is not None:
             check_outcomes(results, "paired" if postgres else "sqlite", inventory)
@@ -711,10 +944,12 @@ def capture(
     if repetition is not None:
         if wanted is not None:
             check_layout(run, wanted, reference["collection"]["selected"])
+        record = rerun_record(run)
         return {
             "format": "mendari.previous-suite-repetition/1",
             "repetition": repetition,
             "results_sha256": previous_suite.digest(results),
+            **({"rerun": record} if record else {}),
         }
     summary = compare(reference, runs, workers=workers, layout=wanted)
     if ordinary is not None:
