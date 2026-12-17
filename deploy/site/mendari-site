@@ -21,6 +21,11 @@
 #   ./mendari-site lift ID     lift a hold set here
 #   ./mendari-site logs [S]    the last lines a service wrote (engine, proxy, jobs, postgres)
 #   ./mendari-site forget DB   drop a database a restore kept, once the incident is closed
+#   ./mendari-site archive     the continuous archive: on FOLDER (another disk, or a mounted
+#                              share) [--keep-days N] [--max-gb N], off, or how it is doing
+#   ./mendari-site recover     put the database back from the archive, as it was a moment ago or
+#                              at --to 2026-12-16T14:03:00Z, even when it is lost, verified and
+#                              with all automation held. --resume after an interruption
 #
 # The engine's image, for install and upgrade: --image IMAGE@sha256:DIGEST (a release), --build
 # (built from the copy of Mendari this folder is in, the default until a release is named) or
@@ -60,6 +65,8 @@ VERIFY='mendari audit verify --db "$DATABASE_URL"'
 rollback_from=
 resume_rollback=
 retry_cut=
+# Set by a recovery for the restore it runs.
+recover_run=
 
 say() {
     printf '%s\n' "$*"
@@ -206,8 +213,8 @@ serving() {
     healthy engine && healthy proxy
 }
 
-# Whether this deployment has a database yet. Failure to ask is never a fresh install.
-has_database() {
+# Whether this deployment's database is there: its server's container, or its volume.
+database_there() {
     server=$(compose ps -a -q postgres) ||
         die "could not check whether this deployment has a database. Nothing was changed."
     [ -z "$server" ] || return 0
@@ -216,7 +223,20 @@ has_database() {
     volume=$(docker volume ls -q --filter "label=com.docker.compose.project=${project:-mendari-onsite}" \
         --filter label=com.docker.compose.volume=postgres-data) ||
         die "could not check the database volume. Nothing was changed."
-    [ -z "$volume" ] || return 0
+    [ -n "$volume" ]
+}
+
+# An archived database that is not there was lost. No command starts an empty one in its place:
+# the archive would go on from that one, and its newest state would be nothing.
+require_archived_database() {
+    if [ -n "$recover_run" ] || ! archiving || database_there; then return 0; fi
+    die "this site's database is missing, and a continuous archive of it was on. Nothing was started: an empty one would take its place. Check the Compose project and volume. If the database is lost, put it back with ./mendari-site recover."
+}
+
+# Whether this deployment has a database yet. Failure to ask is never a fresh install.
+has_database() {
+    if database_there; then return 0; fi
+    require_archived_database
     if [ -n "$(setting MENDARI_IMAGE_PREVIOUS)" ] || [ -e "$here/backups/.upgrade" ]; then
         die "this site has an upgrade history but its database is missing. Check the Compose project and volume. Nothing was changed."
     fi
@@ -226,6 +246,7 @@ has_database() {
 # The database server, started if it is not running; nothing else is started or changed. What
 # works with the engine down (a hold, a verification, a backup) still needs the database.
 need_database() {
+    require_archived_database
     running_db=$(compose ps -q postgres) || die "could not check whether the database server is running."
     if [ -z "$running_db" ]; then
         compose up -d postgres ||
@@ -410,7 +431,18 @@ restoring() {
     [ -e "$here/backups/.restore-pending" ] || [ -L "$here/backups/.restore-pending" ]
 }
 
+recovering() {
+    [ -e "$here/backups/.recover-pending" ] || [ -L "$here/backups/.recover-pending" ]
+}
+
+archiving() {
+    [ -f "$settings" ] && [ -n "$(setting SITE_ARCHIVE_ID)" ]
+}
+
 require_no_restore() {
+    if [ -z "$recover_run" ] && recovering; then
+        die "a recovery from the archive is unfinished. Keep the writers stopped. Once the first command has stopped run ./mendari-site recover --resume."
+    fi
     if restoring; then
         die "a restore is unfinished. Keep the writers stopped and both databases intact. Once the first command has stopped run ./mendari-site restore --resume."
     fi
@@ -513,12 +545,23 @@ up_and_wait() {
         ready=$(compose exec -T engine python -c "$READY" </dev/null) || return 1
         [ "$ready" = ready ] || return 1
     fi
+    start_archive
+}
+
+# The continuous archive, where it is on: started after everything else, which never waits for
+# it. When it does not start this is said here, and by the jobs every minute until it does.
+start_archive() {
+    archiving || return 0
+    if ! in_jobs archive-on || ! compose up -d --no-deps archive; then
+        say "THE CONTINUOUS ARCHIVE DID NOT START (is its disk mounted?). Mendari serves without it. Run ./mendari-site start once it can." >&2
+    fi
 }
 
 # Check the settings as the server will read them, bring the database up to date, then start
 # everything and wait for it. Each step that fails stops here, before the next.
 start_all() {
     require_finished
+    require_archived_database
     step "Checking the settings as the server will read them"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
         die "these settings do not start Mendari (the line above says why), so nothing was started or changed. Run ./mendari-site install again to correct an answer, or put .env back from the copy you keep."
@@ -622,6 +665,11 @@ cmd_start() {
 cmd_stop() {
     need_settings
     need_docker
+    if archiving; then
+        # The archive last but for the database: it then holds everything that was done.
+        stop_writers
+        compose stop archive
+    fi
     compose stop
     say "Stopped. The database, the backups and the settings are as they were."
 }
@@ -637,6 +685,9 @@ cmd_status() {
     if restoring; then
         say "Restore unfinished. Keep both databases and backups/.restore-pending. Once the original command has stopped, use ./mendari-site restore --resume."
     fi
+    if recovering; then
+        say "Recovery from the archive unfinished. Keep the services stopped. Once the original command has stopped, use ./mendari-site recover --resume."
+    fi
     say ""
     compose ps
     say ""
@@ -650,6 +701,7 @@ cmd_status() {
     esac
     newest=$(find "$here/backups" -maxdepth 1 -name 'mendari-*.dump' 2>/dev/null | sort | tail -n 1)
     say "Newest backup: ${newest:-none yet}"
+    say "Continuous archive: $(archive_state)"
     say ""
     say "The System view in the console shows every check, with what to do about each."
 }
@@ -1172,6 +1224,11 @@ not_restored() {
     if restoring; then
         die "$1. Keep the services stopped and preserve both dumps."
     fi
+    if recovering; then
+        [ "$recover_mode" = live ] ||
+            die "$1. The database was lost and nothing serves yet. Put right what the lines above say, then run ./mendari-site recover --resume."
+        restore_record recover-withdraw || die "$1. The recovery's record could not be withdrawn."
+    fi
     require_finished
     check_images
     if [ "$(setting MENDARI_IMAGE)" != "$current" ] || ! expect_marks "$current" "$before_marks" "$before_marks"; then
@@ -1562,6 +1619,10 @@ EOF
             if [ "$again" != "$ready" ] || ! restore_record finish "$plan" "$again" || restoring; then
                 die "could not confirm a verified, durable restore. Check ./mendari-site status."
             fi
+            if recovering; then
+                restore_record recover-finish ||
+                    die "the restore is verified, and the recovery's record could not be closed. Run ./mendari-site recover --resume."
+            fi
             break
             ;;
         *) die "unknown restore step." ;;
@@ -1600,6 +1661,290 @@ EOF
     say "      $(kept_export '')"
     say "  - The database as it was is kept as $before. When the incident is closed:"
     say "    ./mendari-site forget $before"
+}
+
+# How the continuous archive is doing, in one line.
+archive_state() {
+    if ! archiving; then
+        say "off"
+        return
+    fi
+    wrong=$(cat "$here/backups/.archive-problem" 2>/dev/null || true)
+    proved=$(cat "$here/backups/.archive-proved" 2>/dev/null || true)
+    case $proved in
+    '' | *[!0-9]*) say "NOTHING ARCHIVED YET. ${wrong:-./mendari-site logs archive says why}" ;;
+    *)
+        behind=$(($(date +%s) - proved))
+        if [ -n "$wrong" ] || [ "$behind" -gt 60 ]; then
+            say "NOT WHOLE: known to hold what was done up to $behind s ago. ${wrong:-./mendari-site logs archive says why}"
+        else
+            say "whole up to $behind s ago, in $(setting SITE_ARCHIVE_DIR)"
+            [ ! -s "$here/backups/.archive-gap" ] || say "It has $(cat "$here/backups/.archive-gap")"
+        fi
+        ;;
+    esac
+}
+
+# archive_settings [NAME=VALUE...]: .env with these archive settings and no other, each other
+# line as it was and the file its owner's only.
+archive_settings() {
+    kept=$(mktemp "$here/.env.XXXXXX") || return 1
+    if ! chmod 600 "$kept" || ! { grep -v '^SITE_ARCHIVE_' "$settings" >"$kept" || [ $? -eq 1 ]; }; then
+        rm -f "$kept"
+        return 1
+    fi
+    for pair in "$@"; do
+        printf '%s\n' "$pair" >>"$kept" || return 1
+    done
+    sync
+    mv "$kept" "$settings"
+}
+
+whole_number() {
+    case $2 in
+    '' | *[!0-9]* | 0* | ??????*) die "archive: $1 takes a whole number from 1 to 99999" ;;
+    esac
+}
+
+cmd_archive() {
+    need_settings
+    case ${1:-status} in
+    status)
+        need_docker
+        say "Continuous archive: $(archive_state)"
+        archiving || return 0
+        say "It can be restored to any time in:"
+        quietly run --rm --no-deps -T recover window | sed 's/^/  /; s/ 2/ to 2/2'
+        return
+        ;;
+    off)
+        need_docker
+        require_finished
+        archiving || die "the continuous archive is not on."
+        need_database
+        was=$(setting SITE_ARCHIVE_DIR)
+        compose rm -s -f archive || die "the archive could not be stopped. Nothing was changed."
+        in_jobs archive-off || die "the database still keeps its log for the archive. Run this again."
+        archive_settings || die ".env could not be written. Run this again."
+        # Turned on again it begins a new span: what is not archived until then is no fault.
+        rm -f "$was/current"
+        [ -z "$(compose ps -q jobs)" ] || compose up -d --no-deps jobs ||
+            die "the jobs were not started again: run ./mendari-site start"
+        say "The continuous archive is off. What it wrote is still in $was: it holds what the"
+        say "database held, inputs erased since included. Delete the folder once nobody needs it."
+        return
+        ;;
+    on) shift ;;
+    *) die "archive takes on FOLDER, off or status" ;;
+    esac
+    folder=
+    days=$(setting SITE_ARCHIVE_KEEP_DAYS)
+    size=$(setting SITE_ARCHIVE_MAX_GB)
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --keep-days) days=${2:-} && whole_number --keep-days "$days" && shift 2 ;;
+        --max-gb) size=${2:-} && whole_number --max-gb "$size" && shift 2 ;;
+        --*) die "archive on: no option $1 (--keep-days N, --max-gb N)" ;;
+        *) [ -z "$folder" ] || die "name one folder."; folder=$1 && shift ;;
+        esac
+    done
+    case $folder in
+    /*) ;;
+    *) die "name a folder by its whole path: ./mendari-site archive on /mnt/second-disk" ;;
+    esac
+    if printf '%s\n' "$folder" | grep -q '[^A-Za-z0-9/._-]'; then
+        die "the folder's path may hold letters, digits and / . _ - only"
+    fi
+    folder=$(cd "$folder" 2>/dev/null && pwd -P) ||
+        die "there is no folder $folder. Mount the disk first: it is never made here, or a disk that is not mounted would look like one."
+    case $folder/ in
+    "$(cd "$here" && pwd -P)"/*) die "$folder is inside this install: a disk that fails would take both. Name a folder on another disk or a mounted share." ;;
+    esac
+    [ "$(id -u)" = "$(setting SITE_UID)" ] ||
+        die "run this as the user who installed (number $(setting SITE_UID)), who owns the archive as the backups."
+    [ -z "$(find "$folder" -maxdepth 0 -perm -0002 ! -perm -1000)" ] ||
+        die "anyone on this machine can write $folder. Take that permission away first (chmod o-w)."
+    if archiving && [ "$(setting SITE_ARCHIVE_DIR)" != "$folder/mendari-archive" ]; then
+        die "the archive is on already, in $(setting SITE_ARCHIVE_DIR). Turn it off first: ./mendari-site archive off"
+    fi
+    need_docker
+    require_finished
+    database_there || die "this deployment has no database yet. Start it first: ./mendari-site start"
+    need_database
+    store=$folder/mendari-archive
+    [ ! -L "$store" ] || die "$store is a link. Nothing was changed."
+    if ! mkdir -p "$store" || ! chmod 700 "$store"; then
+        die "$store cannot be made or made private."
+    fi
+    if [ -e "$store/ARCHIVE" ]; then
+        id=$(sed -n 's/^mendari.site-archive\/1 \([0-9a-f]\{32\}\)$/\1/p' "$store/ARCHIVE")
+        [ -n "$id" ] || die "$store/ARCHIVE is not an archive's name. Nothing was changed."
+        say "$store holds an archive already: it goes on there."
+    else
+        [ -z "$(ls -A "$store")" ] || die "$store holds something else. Nothing was changed."
+        id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        (umask 077 && printf 'mendari.site-archive/1 %s\n' "$id" >"$store/ARCHIVE") ||
+            die "$store cannot be written."
+    fi
+    if [ "$(df -P "$store" | awk 'NR==2 {print $1}')" = "$(df -P "$here" | awk 'NR==2 {print $1}')" ]; then
+        say "WARNING: $store is on the same disk as this install. If that disk or this machine is" >&2
+        say "lost, the archive is lost with it. Use another disk, or better a share of another machine." >&2
+    fi
+    archive_settings "SITE_ARCHIVE_DIR=$store" "SITE_ARCHIVE_ID=$id" \
+        "SITE_ARCHIVE_KEEP_DAYS=${days:-14}" "SITE_ARCHIVE_MAX_GB=${size:-50}" ||
+        die ".env could not be written. Nothing was started."
+    rm -f "$here/backups/.archive-proved" "$here/backups/.archive-problem"
+    start_archive
+    waited=0
+    until quietly run --rm --no-deps -T recover window 2>/dev/null | grep -q .; do
+        if [ "$waited" -ge 300 ] || [ -s "$here/backups/.archive-problem" ]; then
+            compose logs --no-color --tail 5 archive >&2 || true
+            die "the archive has no whole base backup yet: $(archive_state). It goes on trying, and the jobs say so every minute until it has one. './mendari-site archive off' turns it off."
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    # The jobs watch it from now on.
+    [ -z "$(compose ps -q jobs)" ] || compose up -d --no-deps jobs ||
+        die "the archive is on, and the jobs that watch it were not started again: run ./mendari-site start"
+    say ""
+    say "The continuous archive is on, in $store: every change a moment after it is made, a base"
+    say "backup a day, kept ${days:-14} days or ${size:-50} GB, whichever is less."
+    say "  - It holds everything the database holds, unencrypted but for what the database seals."
+    say "    Use an encrypted disk. An input erased here stays in the archive until it is too old."
+    say "  - It does not hold .env or tls/. Keep a copy of both elsewhere: without the keys in .env"
+    say "    what it holds cannot be opened."
+}
+
+# The archive replayed to $1 (a time, or latest), as a backup in backups/: its name in $staged_dump.
+stage_archive() {
+    answer=$(quietly run --rm --no-deps -T recover stage "$1") ||
+        die "the archive could not be restored to $1 (the lines above say why). Nothing was changed."
+    read -r tag staged_dump _ <<EOF
+$answer
+EOF
+    [ "$tag" = site-archive/1 ] && [ -f "$here/backups/$staged_dump" ] ||
+        die "the archive's answer is not understood. Nothing was changed."
+}
+
+cmd_recover() {
+    to=latest
+    sure=
+    resume=
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --to)
+            [ $# -ge 2 ] || die "recover: --to needs a time, as 2026-12-16T14:03:00Z"
+            to=$2
+            shift 2
+            ;;
+        --yes) sure=yes && shift ;;
+        --resume) resume=yes && shift ;;
+        *) die "recover: no option $1 (--to TIME, --yes, --resume)" ;;
+        esac
+    done
+    need_settings
+    need_docker
+    if [ -n "$resume" ]; then
+        [ "$to" = latest ] || die "recover --resume finishes the recovery that was begun."
+        recovering || die "there is no unfinished recovery to resume."
+        continue_recovery
+        return
+    fi
+    require_finished
+    archiving || die "the continuous archive is not on, so there is nothing to recover from. A nightly backup is put back with ./mendari-site restore."
+    current=$(setting MENDARI_IMAGE)
+    image=
+    build=
+    case $current in *@sha256:*) image=$current ;; esac
+    choose_image
+    mkdir -p "$here/backups" && chmod 700 "$here/backups"
+    if database_there; then recover_mode=live; else recover_mode=lost; fi
+    step "Replaying the archive to $to (the database in use is not touched)"
+    stage_archive "$to"
+    chosen=$staged_dump
+    tail_dump=$chosen
+    if [ "$recover_mode" = lost ] && [ "$to" != latest ]; then
+        # What was there when the database was lost, kept beside the time chosen, as a restore
+        # keeps the database it replaces: it lists what was done after that time.
+        stage_archive latest
+        tail_dump=$staged_dump
+    fi
+    if [ -z "$sure" ]; then
+        if [ "$recover_mode" = lost ]; then
+            say "This deployment's database is not there. This makes it again from the archive"
+        else
+            say "This puts the archive's copy in place of the database that is running now, which is"
+            say "kept beside it. What was done since is no longer in the audit trail. The copy is"
+        fi
+        say "$chosen, with the database's password changed and all automation held."
+        printf 'Type the word recover to go on: '
+        read -r typed || typed=
+        [ "$typed" = recover ] || die "not recovered. Nothing was changed, and backups/$chosen is kept."
+    fi
+    [ "$recover_mode" = lost ] || need_database
+    step "Stopping the engine, the jobs and the front"
+    stop_writers || die "the engine, the jobs and the front could not all be stopped. ./mendari-site start starts them again."
+    writers_stopped
+    # From here until it ends nothing else starts. The password changes with it, so that an
+    # engine left anywhere with the old settings can no longer open this database.
+    if ! restore_record recover-begin "$recover_mode" "$tail_dump" "$chosen" || ! recovering; then
+        die "the recovery could not be recorded. If ./mendari-site status says one is unfinished use ./mendari-site recover --resume."
+    fi
+    continue_recovery
+}
+
+# Each step reads what the one before left, so that a cut anywhere is gone on from.
+continue_recovery() {
+    recover_run=yes
+    plan=$(restore_file recover-load) || die "the recovery's record or its backups could not be verified."
+    read -r tag recover_mode tail_dump chosen state <<EOF
+$plan
+EOF
+    [ "$tag" = site-recover/1 ] && [ -n "$state" ] || die "incomplete recovery record."
+    if [ "$state" = restored ]; then
+        restore_record recover-finish || die "the recovery's record could not be closed."
+        start_all
+        say "Recovered. All automation is held: './mendari-site holds' lists the hold."
+        return
+    fi
+    if restoring; then
+        step "Finishing the restore that was begun"
+        cmd_restore --resume
+        recovered_outstanding
+        return
+    fi
+    writers_stopped
+    if [ "$recover_mode" = lost ]; then
+        step "Making the database again from $tail_dump"
+        compose rm -s -f archive || die "the old archive container could not be removed."
+        # The lost database's span of the archive ends here. The new one begins its own.
+        rm -f "$(setting SITE_ARCHIVE_DIR)/current"
+        need_database
+        in_jobs seed "$tail_dump" || die "the archive's copy could not be put in the new database. Run ./mendari-site recover --resume."
+    else
+        need_database
+        # Another one each time it is asked, in .env first. Set inside the database's own
+        # container, which needs no password of this script.
+        restore_file recover-password | compose exec -T postgres psql -Xq -v ON_ERROR_STOP=1 \
+            -U mendari -d postgres >/dev/null ||
+            die "the database's password could not be changed. Run ./mendari-site recover --resume."
+    fi
+    cmd_restore "$chosen" --yes
+    recovered_outstanding
+}
+
+# What was asked and never finished, read from the database as it was: ids only.
+recovered_outstanding() {
+    say ""
+    say "What was outstanding when the database stopped (read-only; ids only). Reconcile it"
+    say "against the other systems before any of it is sent again:"
+    engine_options="-e KEPT=$before"
+    in_engine 'mendari system outstanding --cutover --db "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${KEPT}"; [ $? -ne 1 ]' ||
+        say "IT COULD NOT BE LISTED. Run: $(kept_outstanding)" >&2
+    engine_options=
+    say ""
+    say "Keep a new copy of .env: the database's password and the log's name changed."
 }
 
 cmd_forget() {
@@ -1652,7 +1997,7 @@ cmd_logs() {
 }
 
 usage() {
-    sed -n '4,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,33p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 command=${1:-help}
@@ -1672,6 +2017,8 @@ holds) cmd_holds ;;
 lift) cmd_lift "$@" ;;
 logs) cmd_logs "$@" ;;
 forget) cmd_forget "$@" ;;
+archive) cmd_archive "$@" ;;
+recover) cmd_recover "$@" ;;
 help | -h | --help) usage ;;
 *)
     usage >&2

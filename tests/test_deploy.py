@@ -435,12 +435,15 @@ def site_compose() -> dict[str, Any]:
 
 
 LONG_RUNNING = ("postgres", "engine", "proxy", "jobs")
+# In a profile of their own, which nothing starts but `mendari-site archive on` and `recover`.
+ARCHIVING = ("archive", "recover")
 
 
 def test_the_site_template_parses_and_holds_no_secret() -> None:
     compose = site_compose()
     services = compose["services"]
-    assert set(services) == {*LONG_RUNNING, "migrate"}
+    assert set(services) == {*LONG_RUNNING, "migrate", *ARCHIVING}
+    assert {name for name, service in services.items() if "profiles" in service} == set(ARCHIVING)
     # Every secret comes from .env, which the installer writes: none is in the template, and
     # without .env nothing starts, with a line that says what to run.
     text = (SITE / "docker-compose.yml").read_text()
@@ -468,6 +471,7 @@ def test_the_site_template_parses_and_holds_no_secret() -> None:
     assert sorted(p.name for p in SITE.iterdir() if p.name not in INSTALLED) == [
         ".gitignore",
         "README.md",
+        "archive.sh",
         "docker-compose.yml",
         "jobs.sh",
         "mendari-site",
@@ -479,7 +483,7 @@ def test_the_site_template_parses_and_holds_no_secret() -> None:
 
 def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> None:
     services = site_compose()["services"]
-    for name in LONG_RUNNING:
+    for name in (*LONG_RUNNING, "archive"):
         service = services[name]
         assert service["restart"] == "unless-stopped", name
         assert service["deploy"]["resources"]["limits"]["memory"].startswith("${SITE_"), name
@@ -517,6 +521,7 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     # the log's export that failed, until one passes.
     assert ".jobs-status" in services["jobs"]["healthcheck"]["test"][1]
     assert ".log-status" in services["jobs"]["healthcheck"]["test"][1]
+    assert ".archive-status" in services["jobs"]["healthcheck"]["test"][1]
 
 
 def test_only_the_front_is_published_and_the_database_keeps_its_data_in_a_volume() -> None:
@@ -831,7 +836,9 @@ class Jobs:
         self.slept = folder / "slept"
         self.synced_at = folder / "synced"
 
-    def run(self, *command: str, stop_after: int | None = None) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *command: str, stop_after: int | None = None, **more: str
+    ) -> subprocess.CompletedProcess[str]:
         self.calls.write_text("")
         self.synced_at.write_text("")
         environment = {
@@ -847,6 +854,7 @@ class Jobs:
             "SLEPT": str(self.slept),
             "SYNCED": str(self.synced_at),
             **({} if stop_after is None else {"STOP_AFTER": str(stop_after)}),
+            **more,
         }
         return subprocess.run(
             ["sh", str(SITE / "jobs.sh"), *command],
@@ -867,7 +875,7 @@ class Jobs:
         """Every file in backups/ but the jobs' own, the log's export and an upgrade's note: a
         partial one too."""
         kept = sorted(p.name for p in self.backups.iterdir())
-        own = (".jobs-", ".log-", "log")
+        own = (".jobs-", ".log-", ".archive-", "log")
         return [name for name in kept if not name.startswith(own) and name != ".upgrade"]
 
     def synced(self) -> list[str]:
@@ -1768,7 +1776,7 @@ class Script:
 
 @posix
 def test_the_scripts_are_posix_shell_that_can_be_run() -> None:
-    for name in ("mendari-site", "jobs.sh"):
+    for name in ("mendari-site", "jobs.sh", "archive.sh"):
         script = SITE / name
         lines = script.read_text().splitlines()
         assert lines[0] == "#!/bin/sh" and lines[1] == "# SPDX-License-Identifier: Apache-2.0"
@@ -1801,6 +1809,8 @@ def test_the_script_lists_its_commands_and_refuses_one_it_does_not_have(tmp_path
         "lift",
         "logs",
         "forget",
+        "archive",
+        "recover",
     ]
     text = (SITE / "mendari-site").read_text()
     for command in commands:  # each listed command is one the script runs

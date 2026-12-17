@@ -8,6 +8,20 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **A continuous archive for the one-machine install (opt-in).**
+  `./mendari-site archive on FOLDER` streams the database's log to a folder
+  the operator names, with a daily base backup read back before it is kept.
+  Retention is bounded by days (`--keep-days`, 14) and size (`--max-gb`, 50).
+  The jobs report a late, stopped or broken archive every minute and fail
+  the daily run by a gap; the engine serves without it. The archive holds
+  what the database holds, patient text included, and keeps an erased input
+  until the base before the erasure expires.
+  `./mendari-site recover [--to TIME]` replays it to a moment, changes the
+  database's password, and goes through the existing staged restore,
+  verification and outstanding-work listing. It resumes when cut, and is
+  refused for a registry that signs. Recovery still starts by hand and
+  records nothing off the machine; statement 9 stays open.
+
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

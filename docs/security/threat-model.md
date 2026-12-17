@@ -391,6 +391,16 @@ Whatever it says, and whoever wrote it, an agent cannot:
 - **The deployment is the site's.** TLS termination, network placement, backups, the
   database's own access control and the PHI key's custody (a KMS or secret manager) belong to
   the deploying organization (`docs/deploying-with-phi.md`).
+- **A site's continuous archive is the database again.** Where the one-machine install's
+  archive is on (off by default), its folder holds what the database holds, readable by the
+  user who installed, not encrypted by Mendari, and it keeps an erased input for the days it is
+  kept and about a day more. The role that reads the log (`mendari_archive`) has no password. It
+  is let in only from inside the database's own container network, and reads no table, but can
+  copy the whole database. Whoever can write the folder can damage the archive: a base backup is
+  checked against its manifest and a log that ends early is refused, and the restored audit trail
+  is verified, but nothing signs the archive. A recovery changes the database's password, which
+  stops an engine left running with the old settings. It stops no other system, and no one who
+  holds the new `.env`.
 - **Open mode trusts its network.** Without sign-in the server is open. Production has sign-in
   on (Vercel Authentication protects its Preview deployments only), and the sandbox listens on
   127.0.0.1 only. Its CDS Hooks services alone answer this machine only (E16), since an EHR is

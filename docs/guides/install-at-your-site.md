@@ -306,6 +306,70 @@ checks pass. If they disagree with the recorded intent, keep services stopped
 and preserve the evidence for recovery. Never delete the pending record to
 force a start.
 
+### A continuous archive
+
+The nightly backup can lose a day. If you have a second disk or a mounted share, the site can
+also keep a continuous archive of its database there: every change a moment after it is made,
+and a whole copy a day. It is off until you name the folder:
+
+```bash
+./mendari-site archive on /mnt/second-disk
+```
+
+The folder must exist (mount the disk first), be outside this install, and not be writable by
+everyone. The archive goes in `mendari-archive/` inside it, readable only by the user who
+installed. It is kept for 14 days or 50 GB, whichever is less (`--keep-days N`, `--max-gb N`).
+`./mendari-site archive` says how far it is whole and which times it can restore. `archive off`
+stops it and leaves the files for you to delete.
+
+- **It holds everything the database holds**: sealed inputs, the audit trail, accounts and
+  password hashes. Mendari does not encrypt the folder, so use an encrypted disk.
+- **An input you erase stays in the archive** until the copies from before the erasure are too
+  old: the days you keep and about a day more. Restoring to a time before the erasure brings
+  the input back, and you must erase it again. If you promise erasure within a number of days,
+  keep the archive for fewer.
+- **It does not hold `.env` or `tls/`.** Without the keys in `.env` the archive cannot be
+  opened. Keep a copy of both elsewhere.
+- **On the same machine it does not survive the machine.** A folder on the same disk is warned
+  about. Prefer a share of another machine, or copy the folder off.
+
+Mendari never waits for the archive. If the disk is full, slow or not mounted, the site serves
+as before and the `jobs` container says `THE CONTINUOUS ARCHIVE IS NOT WHOLE` every minute, is
+shown as unhealthy, and the daily jobs fail. The console's System view does not show the archive
+yet. The database keeps up to 4 GB of its log for an archive that has stopped, then goes on
+without it. That leaves a gap no time inside can be restored to, which the jobs also report.
+
+### Recover from the archive
+
+```bash
+./mendari-site recover                            # as it was a moment before
+./mendari-site recover --to 2026-12-16T14:03:00Z  # or at this time, in UTC
+```
+
+Use it after a mistake, or when the database itself is gone: while the archive is on, no other
+command starts an empty database in place of one that is missing. Nothing runs `recover` for you.
+
+It replays the archive apart from the database in use, then asks. From there it is a restore: it
+stops the services, verifies the audit trail of the copy before using it, holds all automation,
+signs everyone out and starts. It also changes the database's password, so an engine left
+running somewhere with the old settings can no longer open the database. It ends with what was
+started and never reported finished, to check against your other systems before anything is sent
+again.
+
+Then do again what was done after the time you restored to, as after any restore, and **keep a
+new copy of `.env`**, which holds the new password. If the command stops halfway, nothing else
+starts. Run `./mendari-site recover --resume`.
+
+Limits:
+
+- Work done between the archive's last moment and the loss is gone, and so is any record that a
+  key was revoked, a hold set or an input erased in that time. Mendari cannot list it once the
+  database is lost. Check your own records.
+- A hold stops automation. It does not stop an action that a person released before the loss and
+  that was never started, so pause the systems that run actions until you have reconciled them.
+- A deployment whose registry signs is refused, as for a restore.
+- The new password stops other engines, not your other systems or someone holding the new `.env`.
+
 ## Upgrades
 
 Update the whole `deploy/site` folder together. Keep the previous image available on
@@ -573,6 +637,8 @@ template, not by Mendari:
 
 | Setting | What it is |
 |---|---|
+| `SITE_ARCHIVE_DIR`, `SITE_ARCHIVE_ID`, `SITE_ARCHIVE_KEEP_DAYS`, `SITE_ARCHIVE_MAX_GB` | [The continuous archive](#a-continuous-archive). Written by `./mendari-site archive on`, never by hand. |
+| `SITE_ARCHIVE_MEMORY` | The archiver's memory limit (256m). |
 | `SITE_ENGINE_MEMORY`, `SITE_POSTGRES_MEMORY`, `SITE_PROXY_MEMORY`, `SITE_JOBS_MEMORY` | Each service's memory limit (1g, 1g, 128m and 256m). |
 | `SITE_ENGINE_STOP_GRACE` | How long the engine is given to stop (`40s`): its drain, `MENDARI_DRAIN_S` (30 s unless set in `.env`), and ten seconds more. Set the two together: an agent whose call may take longer than 30 s needs a longer drain, which the engine says when it starts. |
 | `SITE_SUBNET`, `SITE_PROXY_ADDRESS` | The private network the services share (`172.31.87.0/24`) and the front's address in it, the only one the engine trusts to say where a request came from. Change both if that range is taken on your machine. |

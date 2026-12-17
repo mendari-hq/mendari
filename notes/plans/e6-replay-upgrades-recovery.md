@@ -609,6 +609,90 @@ for unenrolled deployments. A protected deployment refuses any bypass via legacy
   changes and retention of an upgrade copy. A report that says `protected` for a
   local-only dump, queue, unverified remote object or expired base fails the job.
 
+### What one machine has now (2026-12-16)
+
+Phase 4 (the journal and its keeper) is not built, so what follows is the part of this phase
+that needs no new service, table, event or mark. It is off until an operator names a folder.
+
+**Built.** `deploy/site/archive.sh`, the Compose services `archive` and `recover`, and
+`./mendari-site archive` and `recover`:
+
+- The database's log is received as it is written, with a base backup a day that is read back
+  before it is kept. Retention is by days and by size, and never drops the last base.
+- Each unbroken span of the log has its own folder. A break (the database went on without the
+  archive, or another database took its place) begins another span and is reported by the jobs
+  until a daily run has failed by it.
+- A time counts as archived only once the server says the folder has flushed past it and the
+  span has a base. The jobs check that each minute against 60 s, half the loss the ADR allows.
+- `recover` replays to the newest moment or to a time, in a container with no network, refuses
+  a log that ends before what was proved, and hands the result to the existing staged restore:
+  verification, swap, new log name, hold, sign-out, checkpoint. It lists outstanding work last.
+- Its record is durable before anything is replaced. Every later step resumes, and an ordinary
+  start is refused until it ends. While the archive is on, no command starts an empty database
+  in place of one that is missing.
+- The database's password changes before the restored copy is swapped in, so an engine left
+  running elsewhere with the old `.env` can no longer open it.
+
+**Where it departs from ADR-0040, for the owner to accept or refuse.** The ADR names
+`archive_mode`, `archive_command` and `archive_timeout=30s`. This uses `pg_receivewal` with a
+replication slot:
+
+| | `archive_command` | `pg_receivewal` with a slot |
+|---|---|---|
+| What can be lost | Up to a segment or `archive_timeout`, and any queue | What was not yet flushed to the folder |
+| Turning it on | A restart of the database | Nothing restarted |
+| A folder that cannot be written | The server keeps its log until its own disk is full, then stops | The server keeps at most `max_slot_wal_keep_size` (4 GB) and goes on. The gap is reported |
+
+The last row decided it: the archive must never stop the site. The other side of that choice is
+that the site does not refuse new work when the archive falls behind, as the ADR asks of a
+protected deployment (admission credits). That needs the engine to know of the archive.
+
+**The drill.** `tests/test_recovery_drill.py` with `tests/support/recovery_world.py` runs the
+real site wrapper, proxy, jobs and database in Docker. It seeds exactly 100,000 synthetic
+events in two organizations and offers 12 decisions a second for 320 s. Then it removes the database and its volume, and a person's `recover` (typed
+by the test) puts it back. The report and witness it writes are judged by
+`scripts/check_recovery_report.py`, profile `site`. Each recovery is also cut at each durable
+step of a lost and a live recovery, and `recover --resume` must end at a verified, serving site.
+
+One run on 2026-12-17, on a development Mac loaded by other work. These are development
+observations, not a qualification:
+
+| Trial | Fault | Lost (acknowledged) | Loss, ms | Ready, ms |
+|---|---|---|---|---|
+| busy | database lost under load | 0 of 3,839 | 0 | 139,172 |
+| before_acknowledgement | archiver paused 15 s before the loss | 166 of 3,839 | 13,820 | 150,791 |
+| during_upload | lost while a base backup is being taken | 0 of 3,849 | 0 | 183,094 |
+| idle | lost with no traffic | 0 | 0 | 179,344 |
+| stale_cut | restored to 200 s before the loss | 2,375 of 3,839 | 197,895 | 237,670 |
+
+All five trials are valid. The four held to the site's limits are within them (120 s, 1,200
+decisions, 900 s), and stale_cut, past the limit of loss by design, is held to its protections
+alone. The judge still refuses the report, for these reasons:
+
+- Each trial has a manual step: a person types `recover`.
+- `release_refused` fails in each: an action released before the loss could still be started
+  after it.
+- In stale_cut, everything protected after the cut is lost with it: the two revoked keys work
+  again, the two erased inputs are back, the hold is gone and the two started effects can be
+  started again. The probes that check them fail.
+
+Logs: `var/qualification/foundation-20261216/site-archiving/drill-4/`, outside the repository.
+
+**Not built, and why statement 9 stays open:**
+
+| Open | What it needs |
+|---|---|
+| Independent recovery records | The journal and keeper of phase 4: another host, its custodian and keys, and new tables and event kinds (a writer mark). Until then, what was revoked, erased, held or started after the restored moment is lost with a database that is lost |
+| External writer exclusion | A lease or fence outside the machine. The changed password stops an old engine on this database. It does not stop old receivers, or a copy of the new `.env` |
+| A release interlock after a recovery | The ADR's (§ The effect boundary). Today an action a person released before the loss can still be started after it, hold or not. The drill's `release_refused` probe fails for this |
+| Automatic start | A controller outside the machine. Today a person types `recover` |
+| Off-machine, for real | A second machine or share, with its own custody. Tests use a folder on the same disk |
+| The console | The System view does not show the archive. It needs an engine route |
+| Erasure inside the archive | An erased input expires with the base before it. Nothing removes it sooner |
+| A signed registry | Refused, as for a restore. A lost one cannot say what it last signed |
+
+The remaining items below are unchanged.
+
 ### The permanent disaster scenario
 
 Build `tests/support/recovery_world.py` with a controller, independent receiver,

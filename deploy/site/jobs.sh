@@ -16,6 +16,11 @@
 #   jobs.sh swap DB KEPT LIVE_ID STAGED_ID   DB takes the live database's place, kept as KEPT:
 #                                  both names change, or neither
 #   jobs.sh drop DB                drop a database a restore made
+#   jobs.sh archive-on | archive-off   what the continuous archive needs of the database (a role
+#                                  that can only read the log, and the most log kept for it), and
+#                                  its removal
+#   jobs.sh seed FILE              the backup FILE as this new cluster's own database, where the
+#                                  one before was lost; nothing when it is there already
 #
 # The jobs, in order:
 #   1. retention: delete kept inputs and notes past their retention, and the agent store's
@@ -45,6 +50,11 @@
 # the order the format needs (synced after the tiles and keys, after the line, after checkpoint).
 # What a crash or a full disk left (a last line with no end, a file cut short) is said as such,
 # and never repaired here: the incident runbook says how.
+#
+# The continuous archive (archive.sh), when it is on, runs apart. Every minute this reads what it
+# left: the time up to which every commit is in the archive, and what is wrong with it. One older
+# than ARCHIVE_LATE seconds, or anything wrong, is said, and the container is unhealthy
+# (.archive-status) until it is put right. The daily run says it too, and fails by it.
 #
 # The first three are the engine's own scheduled routes, called with the jobs' secret: the
 # engine records each run (the System view shows them), and it is the engine that tells the
@@ -92,6 +102,12 @@ MONITOR_WAIT=${MONITOR_WAIT:-300}
 # database ends after its idle bound (MENDARI_DB_IDLE_S, 15 s).
 BUSY_TRIES=${BUSY_TRIES:-5}
 BUSY_WAIT=3
+# How far behind the archive may be before it is said: half of what a recovery may lose.
+ARCHIVE_LATE=${ARCHIVE_LATE:-60}
+ARCHIVE_STATUS=$BACKUPS/.archive-status
+# The most log the database keeps for an archive that does not take it, then goes on without.
+ARCHIVE_LOG_KEPT=${ARCHIVE_LOG_KEPT:-4GB}
+BEGAN=$(date +%s)
 
 failed=0
 
@@ -541,6 +557,41 @@ export_log() {
     return 1
 }
 
+# watch_archive [daily]: whether the continuous archive is whole up to a moment ago, and whether
+# it broke since a daily run last looked: said every minute until the next one, which fails by it.
+watch_archive() {
+    if [ -z "${SITE_ARCHIVE_ID:-}" ]; then
+        rm -f "$ARCHIVE_STATUS"
+        return 0
+    fi
+    wrong=$(cat "$BACKUPS/.archive-problem" 2>/dev/null)
+    proved=$(cat "$BACKUPS/.archive-proved" 2>/dev/null)
+    case $proved in '' | *[!0-9]*) proved=0 ;; esac
+    behind=$(($(date +%s) - proved))
+    if [ -z "$wrong" ] && [ "$behind" -le "$ARCHIVE_LATE" ]; then
+        broke=$(cat "$BACKUPS/.archive-gap" 2>/dev/null)
+        if [ -n "$broke" ]; then
+            problem "archive: THE CONTINUOUS ARCHIVE HAS $broke. It is whole again since."
+            printf 'failed\n' >"$ARCHIVE_STATUS"
+            [ "${1:-}" != daily ] || rm -f "$BACKUPS/.archive-gap"
+            return 1
+        fi
+        printf 'ok\n' >"$ARCHIVE_STATUS"
+        return 0
+    fi
+    # The machine just started: the archive starts after the jobs, and has not proved anything.
+    [ "$LOOP" = 0 ] || [ $(($(date +%s) - BEGAN)) -gt "$ARCHIVE_LATE" ] || return 0
+    if [ "$proved" = 0 ]; then
+        since="nothing is archived yet"
+    else
+        since="what was done in the last $behind s is not known to be in it"
+    fi
+    problem "archive: THE CONTINUOUS ARCHIVE IS NOT WHOLE: $since." \
+        "${wrong:-./mendari-site logs archive says why}"
+    printf 'failed\n' >"$ARCHIVE_STATUS"
+    return 1
+}
+
 # report OUTCOME: tell the engine how the backup ended, for the System view.
 report() {
     call POST "/api/internal/backup?outcome=$1" >/dev/null ||
@@ -604,6 +655,7 @@ run_all() {
         export_log 1
     fi
     backup
+    watch_archive daily || true
     date +%s >"$LAST_RUN"
     if [ "$failed" -eq 0 ]; then
         printf 'ok\n' >"$STATUS"
@@ -651,6 +703,7 @@ daily)
         else
             failed=0
             export_log 0 || true
+            watch_archive || true
         fi
         sleep "$MINUTE"
     done
@@ -745,8 +798,48 @@ drop)
     database_name "${2:-}"
     psql -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$2\""
     ;;
+archive-on)
+    # No password: the role comes in only from the database container's own 127.0.0.1, and can
+    # read no table. The setting bounds what a stalled archive costs the database's disk.
+    psql -Xq -v ON_ERROR_STOP=1 -d postgres \
+        -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mendari_archive') \
+            THEN CREATE ROLE mendari_archive LOGIN REPLICATION CONNECTION LIMIT 8; END IF; END \$\$" \
+        -c "ALTER SYSTEM SET max_slot_wal_keep_size = '$ARCHIVE_LOG_KEPT'" \
+        -c "SELECT pg_reload_conf()" >/dev/null
+    ;;
+archive-off)
+    psql -Xq -v ON_ERROR_STOP=1 -d postgres \
+        -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
+            WHERE slot_name = 'mendari_archive'" \
+        -c "DROP ROLE IF EXISTS mendari_archive" \
+        -c "ALTER SYSTEM RESET max_slot_wal_keep_size" \
+        -c "SELECT pg_reload_conf()" >/dev/null &&
+        rm -f "$BACKUPS/.archive-proved" "$BACKUPS/.archive-problem" "$BACKUPS/.archive-gap" \
+            "$ARCHIVE_STATUS"
+    ;;
+seed)
+    case ${2:-} in
+    mendari-*.dump) ;;
+    *)
+        say "a backup is named mendari-<time>.dump" >&2
+        exit 2
+        ;;
+    esac
+    # The new cluster's own database is empty until the copy, whole, takes its name.
+    there=$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regclass('audit_events') IS NOT NULL") ||
+        exit 1
+    if [ "$there" != t ]; then
+        psql -Xq -v ON_ERROR_STOP=1 -d postgres \
+            -c 'DROP DATABASE IF EXISTS mendari_seed' -c 'CREATE DATABASE mendari_seed' &&
+            pg_restore --no-owner --exit-on-error --dbname mendari_seed "$BACKUPS/$2" &&
+            psql -Xq -v ON_ERROR_STOP=1 --single-transaction -d postgres \
+                -c "ALTER DATABASE mendari RENAME TO mendari_empty" \
+                -c "ALTER DATABASE mendari_seed RENAME TO mendari" || exit 1
+    fi
+    psql -Xq -v ON_ERROR_STOP=1 -d postgres -c 'DROP DATABASE IF EXISTS mendari_empty'
+    ;;
 *)
-    say "usage: jobs.sh daily | once | log | backup | check-stopped ID | upgrade-backup ID [rollback] | forks | restore-into DB FILE | swap DB KEPT LIVE_ID STAGED_ID | drop DB" >&2
+    say "usage: jobs.sh daily | once | log | backup | check-stopped ID | upgrade-backup ID [rollback] | forks | restore-into DB FILE | swap DB KEPT LIVE_ID STAGED_ID | drop DB | archive-on | archive-off | seed FILE" >&2
     exit 2
     ;;
 esac

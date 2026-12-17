@@ -731,7 +731,9 @@ Erasing keeps the note's row (id, decision, when) and drops its text and salt. I
 `mendari audit verify --notes` (with `MENDARI_PHI_KEY` set) checks every kept note against its
 commitment. **Erasure is not instant everywhere:** database backups, your database's
 point-in-time history (Neon keeps deleted rows for its history window) and exports made earlier
-still hold the note until they expire or you delete them.
+still hold the note until they expire or you delete them. The one-machine install's
+[continuous archive](guides/install-at-your-site.md#a-continuous-archive), where it is on,
+holds what was erased for the days it is kept and about a day more.
 
 **What an agent wrote, and what it asked to do.** Two more things are the agent's own text,
 can hold patient data, and are kept as notes: in the `notes` table, with only a salted
