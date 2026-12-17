@@ -644,6 +644,21 @@ change to the tool, which was not made); a pooler for the reads, locks and index
 above; first reads after a restart. Batch 0's 0.5.2-suite part and the A40 amendment are not part
 of this run.
 
+**The owner's decisions on batch 0** (2026-12-17, in chat, on the figures above):
+
+1. **The two queue indexes stay** in `/6` revision 0. They took the 500-row review page on
+   Postgres from 333.8 to 48.9 ms at 1M events; the pending insert's lock hold rise (1.426 ms at
+   p50, 1.753 at p95, against 0.2 and 1) is accepted for them. Only decisions that wait for a
+   person pay it, and the benchmark held at 1 and 5 ms. Their cost under concurrent load on the
+   specified host is for the 1M and 10M runs (requirement 14).
+2. **The validation summary's rise under `/6` is accepted** as an exception (+54.9% on SQLite,
+   +110.0% on Postgres, against 50%). Its p95 ceiling of 2,000 ms still binds (355.9 and 678.0 ms).
+   The reasons' flags move to columns at the next catalog change, when that cost is paid anyway.
+3. **No objection to the evaluation-job expiry** (#532): 30 days from creation, and a job whose
+   paid work ended but which stayed `running` that long is failed.
+
+Every other limit stands. Batch 4 may start.
+
 ### Batch 1. Every reader accepts a `/2` record
 - **Tests first:** `tests/test_replay_surfaces.py`, with records built by hand. JSON, FHIR,
   CDS, retry, export, statistics and the improvement dataset are identical with and without
