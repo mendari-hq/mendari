@@ -521,6 +521,26 @@ Largest member 842,166 bytes (record 349,929); the 255-label member 32,830 (reco
 demo's 2,046 (record 1,476). As written above: these limits stay, and **batch 4 does not start**
 until capture is made cheaper and this stage passes at the new commit.
 
+**Capture, made cheaper** (`70f33110`, the stage alone, the same sizes, 2026-12-17 12:21 EST,
+load 1.4 and 2.8 against the tool's gate of 3; report sha256
+`bec1f3578d614f6e673448566808eff009c90b9a375ff28e89ec68386f428037`, the only one taken at that
+commit). The members are byte for byte those of `2479c05b` (`tests/test_replay_capture_cost.py`
+sets the old code against the new; `replay_corpus.py --check` re-derives every set).
+
+| Figure | At `2479c05b` | At `70f33110` | Limit | |
+|---|---:|---:|---:|---|
+| capture.demo p50 | 0.336 ms | 0.198 ms | 0.25 | holds |
+| capture.demo p95 | 0.444 ms | 0.230 ms | 0.5 | holds |
+| capture.many p50 | 4.654 ms | 2.097 ms | 2.5 | holds |
+| capture.many p95 | 5.091 ms | 2.219 ms | 5 | holds |
+| capture.largest p95 | 166.8 ms | 79.2 ms | 500 | holds |
+
+The time went to the writer reading its own member back (the reader's character scan, now a
+quick reading of canonical text with no escapes, every other text through the old checks), the
+canonical key walk done twice, `list.index` over 255 labels and a per-rule loop in
+`replay_arithmetic.mass`. The 255-label median has the least room, 16%. Capture no longer holds
+batch 4; the reads above and the pending insert's lock still do.
+
 **Reads and locks,** 100,000 events, `/5`-shaped against `/6`-shaped (p50, ms):
 
 | Read | SQLite /5 to /6 | Postgres /5 to /6 | Extra bytes a record | Result |
