@@ -521,24 +521,28 @@ Largest member 842,166 bytes (record 349,929); the 255-label member 32,830 (reco
 demo's 2,046 (record 1,476). As written above: these limits stay, and **batch 4 does not start**
 until capture is made cheaper and this stage passes at the new commit.
 
-**Capture, made cheaper** (`70f33110`, the stage alone, the same sizes, 2026-12-17 12:21 EST,
-load 1.4 and 2.8 against the tool's gate of 3; report sha256
-`bec1f3578d614f6e673448566808eff009c90b9a375ff28e89ec68386f428037`, the only one taken at that
-commit). The members are byte for byte those of `2479c05b` (`tests/test_replay_capture_cost.py`
-sets the old code against the new; `replay_corpus.py --check` re-derives every set).
+**Capture, made cheaper** (`74fc7b2d`, the stage alone, the same sizes, 2026-12-17 12:34 EST,
+load 1.97 and 2.22 against the tool's gate of 3; report sha256
+`36339f10d9ac868a0d3610405414be5a140dc7b243de81cef3f6712c235dc0dd`). It is the second run of the
+stage on this work, each at its own commit: `70f33110` gave 0.198, 0.230, 2.097, 2.219 and
+79.2 ms (sha256 `bec1f3578d614f6e673448566808eff009c90b9a375ff28e89ec68386f428037`), and
+`74fc7b2d` only renamed words the vocabulary rule refuses, so the stage was taken again at the
+commit that lands. The members are byte for byte those of `2479c05b`
+(`tests/test_replay_capture_cost.py` sets the old code against the new;
+`replay_corpus.py --check` re-derives every set).
 
-| Figure | At `2479c05b` | At `70f33110` | Limit | |
+| Figure | At `2479c05b` | At `74fc7b2d` | Limit | |
 |---|---:|---:|---:|---|
-| capture.demo p50 | 0.336 ms | 0.198 ms | 0.25 | holds |
-| capture.demo p95 | 0.444 ms | 0.230 ms | 0.5 | holds |
-| capture.many p50 | 4.654 ms | 2.097 ms | 2.5 | holds |
-| capture.many p95 | 5.091 ms | 2.219 ms | 5 | holds |
-| capture.largest p95 | 166.8 ms | 79.2 ms | 500 | holds |
+| capture.demo p50 | 0.336 ms | 0.200 ms | 0.25 | holds |
+| capture.demo p95 | 0.444 ms | 0.227 ms | 0.5 | holds |
+| capture.many p50 | 4.654 ms | 2.157 ms | 2.5 | holds |
+| capture.many p95 | 5.091 ms | 2.216 ms | 5 | holds |
+| capture.largest p95 | 166.8 ms | 82.3 ms | 500 | holds |
 
 The time went to the writer reading its own member back (the reader's character scan, now a
 quick reading of canonical text with no escapes, every other text through the old checks), the
 canonical key walk done twice, `list.index` over 255 labels and a per-rule loop in
-`replay_arithmetic.mass`. The 255-label median has the least room, 16%. Capture no longer holds
+`replay_arithmetic.mass`. The 255-label median has the least room, 14%. Capture no longer holds
 batch 4; the reads above and the pending insert's lock still do.
 
 **Reads and locks,** 100,000 events, `/5`-shaped against `/6`-shaped (p50, ms):
