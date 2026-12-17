@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -268,7 +269,8 @@ def test_retained_recall(
 
 
 def test_retained_site_report(registry: Registry, db_target: str, tmp_path: Path) -> None:
-    """Deleting a version and closing the site leave the site's signed report as sent."""
+    """Deleting a version and closing the site leave the site's signed report as sent, and the
+    ticket's commitment and one-time value."""
     assert registry.publish().status_code == 201
     site = verified_site(registry, tmp_path)
     report = shared_benchmark()
@@ -292,6 +294,10 @@ def test_retained_site_report(registry: Registry, db_target: str, tmp_path: Path
             assert lifetime.parse(row["configuration"]) == {
                 slot: each["variant"] for slot, each in report["providers"].items()
             }
+        (ticket,) = _rows(reopened, "SELECT commitment, nonce FROM hub_tickets")
+        assert ticket["commitment"] == site.commitment(json.dumps(report["dataset"]).encode())
+        spent = _rows(reopened, "SELECT nonce FROM hub_site_nonces")
+        assert {"nonce": ticket["nonce"]} in spent and len(spent) == 2  # the report's is its own
         (kept,) = _rows(reopened, "SELECT body FROM hub_site_reports")
         body = lifetime.parse(kept["body"])
         assert report in (body, body.get("report"))

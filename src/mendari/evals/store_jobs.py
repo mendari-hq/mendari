@@ -1803,7 +1803,14 @@ class JobStore:
             ready = {**row, "state": RUNNING, "finished_at": None, "report_id": None, "error": None}
             if ledger is not None:
                 ready["lines"] = _canonical(_lines(ledger))
-            if not step.matches(ready):
+            if ledger is None and row["lines"] == "[]":
+                # _fail cleared them and kept no copy, so the step's digest cannot be made
+                # again. The job is the one above, its finish verified, and a job with every
+                # case kept (what a report step is bound to) has no other step to have failed.
+                same = row["done"] == row["total"]
+            else:
+                same = step.matches(ready)
+            if not same:
                 raise StoreError("the report does not match the saved job step", 409)
         answer = self._shown(row)
         with (
@@ -2021,7 +2028,10 @@ class JobStore:
         what every later read of the job answers. `claim` is the failing slice's own; None for the
         report's step (`_report`), which holds none and needs none: a job with every case kept
         has no slice to hold, so a claim still on its row is one nobody gave back, never
-        another call's work. A last step (`db.last_step`), as a claim given back is: a slice
+        another call's work. The same write empties the cases' ledger lines, as the report's does:
+        nothing reads a failed job's, and they hold subgroup values in clear. Every answer before
+        it keeps them, since the job can still go on. A last step (`db.last_step`), as a claim
+        given back is: a slice
         that fails as a stop's drain ends still writes it, where it was given a millisecond and
         the claim held the slice for its whole time."""
         used = usage_insert(org, "evaluation", usage) if usage else None
@@ -2059,10 +2069,11 @@ class JobStore:
                 "state": FAILED,
                 "error": why[:300],
                 "finished_at": _now(),
+                "lines": "[]",
                 "claim": None,
                 "claimed_until": None,
             }
-            changed = ("state", "error", "finished_at", "claim", "claimed_until")
+            changed = ("state", "error", "finished_at", "lines", "claim", "claimed_until")
             change = Update(
                 "store_jobs",
                 ("id",),

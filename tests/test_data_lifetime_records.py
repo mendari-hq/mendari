@@ -220,9 +220,12 @@ def _finished(agents: AgentStore, version: str, dataset: str, by: str) -> dict[s
     return state
 
 
-def test_covered_job_lines(tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("ended", ["done", "failed"])
+def test_covered_job_lines(
+    tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
     """Between two slices a job's row holds its cases' ledger lines, a subgroup in clear among
-    them. Writing the report empties them. The report keeps its own copy."""
+    them. Writing the report empties them, and so does failing. The report keeps its own copy."""
     marks = {"group": GROUP}
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", -1.0)  # one case a slice
     with encrypted_store(db_target) as store:
@@ -238,14 +241,18 @@ def test_covered_job_lines(tmp_path: Path, db_target: str, monkeypatch: pytest.M
         assert _where(db_target, store.phi, marks) == {
             "group": {"store_datasets.data", "store_jobs.lines"}
         }
-        while state["state"] != "done":
+        if ended == "failed":
+            agents.withdraw(ORG, version, by=AUTHOR)
+        while state["state"] == "running":
             state = jobs.advance(ORG, job["id"], reader="reader")
+        assert state["state"] == ended
     with encrypted_store(db_target) as reopened:
         assert _rows(reopened, "SELECT lines, claim, claimed_until FROM store_jobs") == [
             {"lines": "[]", "claim": None, "claimed_until": None}
         ]
+        reported = {"eval_reports.ledger", "eval_reports.report"} if ended == "done" else set()
         assert _where(db_target, reopened.phi, marks) == {
-            "group": {"store_datasets.data", "eval_reports.ledger", "eval_reports.report"}
+            "group": {"store_datasets.data", *reported}
         }
         assert reopened.verify(notes=True)["ok"]
 

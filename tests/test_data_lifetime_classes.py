@@ -35,30 +35,7 @@ def test_every_field_has_one_answer_and_the_unexamined_ones_hold_no_known_text()
         "review": REVIEWED,
     }
     unexamined = [key for key, rule in rules.items() if not rule.evidence]
-    assert Counter(held[key].text for key in unexamined) == {"could": 21, "cannot": 244}
-    assert {".".join(key) for key in unexamined if held[key].text == "could"} == {
-        "checkpoint_statements.statement",
-        "hub_acceptances.name",
-        "hub_acceptances.namespace",
-        "hub_acceptances.record",
-        "hub_acceptances.version",
-        "hub_log_heads.note",
-        "hub_log_leaves.introduction",
-        "hub_log_leaves.org",
-        "hub_log_walked.walk",
-        "hub_meta.key",
-        "hub_meta.value",
-        "hub_namespaces.publisher_type",
-        "hub_tickets.commitment",
-        "hub_tickets.nonce",
-        "hub_token_use.token_id",
-        "log_heads.note",
-        "log_leaves.introduction",
-        "log_walked.walk",
-        "store_jobs.claim",
-        "store_versions.pulled",
-        "store_versions.validation",
-    }
+    assert Counter(held[key].text for key in unexamined) == {"cannot": 244}
 
 
 def test_a_write_to_a_table_the_source_works_out_proves_nothing_there() -> None:

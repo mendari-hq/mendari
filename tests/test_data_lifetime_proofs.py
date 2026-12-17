@@ -28,6 +28,7 @@ from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
+from tests import test_data_lifetime_fields as last
 from tests import test_data_lifetime_grading as grading
 from tests import test_data_lifetime_identity as identity
 from tests import test_data_lifetime_media as media
@@ -1110,6 +1111,8 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "hub_tickets.name",
             "hub_tickets.version",
             "hub_tickets.configuration",
+            "hub_tickets.commitment",
+            "hub_tickets.nonce",
             "hub_site_reports.site",
             "hub_site_reports.namespace",
             "hub_site_reports.name",
@@ -1117,6 +1120,33 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "hub_site_reports.configuration",
             "hub_site_reports.body",
         },
+        last.test_covered_job_claim.__name__: {"store_jobs.claim"},
+        last.test_retained_registry_log.__name__: {
+            "hub_log_heads.note",
+            "hub_log_leaves.introduction",
+            "hub_log_leaves.org",
+            "hub_log_walked.walk",
+            "hub_meta.key",
+            "hub_meta.value",
+        },
+        last.test_retained_engine_log.__name__: {
+            "log_heads.note",
+            "log_leaves.introduction",
+            "log_walked.walk",
+        },
+        last.test_retained_checkpoint_statement.__name__: {"checkpoint_statements.statement"},
+        last.test_retained_acceptance.__name__: {
+            "hub_acceptances.namespace",
+            "hub_acceptances.name",
+            "hub_acceptances.version",
+            "hub_acceptances.record",
+        },
+        last.test_retained_publisher_use.__name__: {
+            "hub_namespaces.publisher_type",
+            "hub_token_use.token_id",
+        },
+        last.test_retained_version_findings.__name__: {"store_versions.validation"},
+        last.test_retained_pull_record.__name__: {"store_versions.pulled"},
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
 

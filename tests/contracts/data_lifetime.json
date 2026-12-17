@@ -121,8 +121,8 @@
       "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
     },
     "job": {
-      "clock": "Creation, lease, progression and completion. No general purge demonstrated",
-      "erasure": "Failure or completion changes state. Source checks can prevent further work",
+      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job. Nothing ends a job that nobody advances",
+      "erasure": "Completion and failure each empty the case lines and the claim. Source checks can prevent further work",
       "residual": "Job definitions, partial results and earlier reports need independent review"
     },
     "upload": {
@@ -440,7 +440,7 @@
     "job_lines": {
       "status": "covered",
       "fields": ["store_jobs.lines"],
-      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it. A job that fails keeps its lines and is not covered by this"
+      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines"
     },
     "client": {
       "status": "retained",
@@ -539,8 +539,48 @@
     },
     "site_report": {
       "status": "retained",
-      "fields": ["hub_tickets.site", "hub_tickets.namespace", "hub_tickets.name", "hub_tickets.version", "hub_tickets.configuration", "hub_site_reports.site", "hub_site_reports.namespace", "hub_site_reports.name", "hub_site_reports.version", "hub_site_reports.configuration", "hub_site_reports.body"],
-      "scope": "Deleting the version and closing the site left the ticket and the site's signed report whole"
+      "fields": ["hub_tickets.site", "hub_tickets.namespace", "hub_tickets.name", "hub_tickets.version", "hub_tickets.configuration", "hub_tickets.commitment", "hub_tickets.nonce", "hub_site_reports.site", "hub_site_reports.namespace", "hub_site_reports.name", "hub_site_reports.version", "hub_site_reports.configuration", "hub_site_reports.body"],
+      "scope": "Deleting the version and closing the site left the ticket, its commitment and one-time value, and the site's signed report whole"
+    },
+    "registry_log": {
+      "status": "retained",
+      "fields": ["hub_log_heads.note", "hub_log_leaves.introduction", "hub_log_leaves.org", "hub_log_walked.walk", "hub_meta.key", "hub_meta.value"],
+      "scope": "Deleting a version and replacing the log's key left every signed head, the successor's introduction and the stored walk, each under the log's own name. Leaves and the walk kept the publisher's namespace, and the control entries kept the log's name"
+    },
+    "engine_log": {
+      "status": "retained",
+      "fields": ["log_heads.note", "log_leaves.introduction", "log_walked.walk"],
+      "scope": "Erasing a decision's input and replacing the log's key left every signed head, the successor's introduction and the stored walk under the log's own name. The walk named the decision's organization"
+    },
+    "checkpoint_statement": {
+      "status": "retained",
+      "fields": ["checkpoint_statements.statement"],
+      "scope": "Two days' signed statements outlived the erased input, every scheduled purge and the replacement of the key that signed the first"
+    },
+    "acceptance": {
+      "status": "retained",
+      "fields": ["hub_acceptances.namespace", "hub_acceptances.name", "hub_acceptances.version", "hub_acceptances.record"],
+      "scope": "A counter-signed version was recalled and deleted and lost its archive. The registry's signed statement stayed as it was, under the version's name"
+    },
+    "publisher_use": {
+      "status": "retained",
+      "fields": ["hub_namespaces.publisher_type", "hub_token_use.token_id"],
+      "scope": "A namespace's only token and key were revoked and it could publish nothing more. Its publisher type and the last use of that token stayed"
+    },
+    "job_claim": {
+      "status": "covered",
+      "fields": ["store_jobs.claim"],
+      "scope": "A slice that dropped a paid case left its refusal's words on the job's row. Going on with a person's confirmation, to the report or to a failure, cleared them. A pause nobody confirms stays"
+    },
+    "version_findings": {
+      "status": "retained",
+      "fields": ["store_versions.validation"],
+      "scope": "30 days after withdrawal the private files were gone. The version's row kept what its validation found, with the name its author gave a test"
+    },
+    "pull_record": {
+      "status": "retained",
+      "fields": ["store_versions.pulled"],
+      "scope": "30 days after withdrawal a pulled version's files were gone. Its row kept the registry's address, the publisher's namespace and its key"
     }
   },
   "text": {
@@ -611,9 +651,9 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "store_jobs.claimed_until": {"code": "b6c6be149d8c"},
+          "store_jobs.claimed_until": {"code": "c287622074f8"},
           "store_jobs.created_at": {"code": "44acabd3ffe9"},
-          "store_jobs.finished_at": {"code": "c0073ea82716"},
+          "store_jobs.finished_at": {"code": "9c4575470cf0"},
           "store_pins.pinned_at": {"code": "85abb6fcef0d"},
           "store_versions.created_at": {"code": "31756537bdba", "through": [
             "mendari.core.agent_store.AgentStore.admit",
@@ -917,7 +957,7 @@
           ]},
           "idempotency_keys.state": {"code": "11a18f9d6ddc"},
           "idempotency_parts.state": {"code": "288a02ceaff0"},
-          "store_jobs.state": {"code": "eab23303a774"},
+          "store_jobs.state": {"code": "3fbefa696ae1"},
           "store_versions.source": {"code": "636799a2dae7", "through": [
             "mendari.core.agent_store.AgentStore.admit",
             "mendari.core.agent_store.AgentStore.put",
@@ -1357,7 +1397,8 @@
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Daily signed checkpoint document including time and digest"}
+          "variants": {"value": "Daily signed checkpoint document including time and digest"},
+          "proofs": ["checkpoint_statement"]
         }
       }
     },
@@ -1627,16 +1668,17 @@
       "copies": ["hub_events.payload", "@registry", "@api", "@export"],
       "unknowns": "Signed legacy statement and recipient copies",
       "columns": {
-        "namespace": {"sql": "TEXT", "check": "scalar"},
-        "name": {"sql": "TEXT", "check": "scalar"},
-        "version": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
+        "version": {"sql": "TEXT", "check": "scalar", "proofs": ["acceptance"]},
         "record": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Signed version, archive and publisher key binding"}
+          "variants": {"value": "Signed version, archive and publisher key binding"},
+          "proofs": ["acceptance"]
         },
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -1996,7 +2038,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
-          }
+          },
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -2013,7 +2056,7 @@
       "columns": {
         "leaf": {"sql": "BIGINT", "check": "number"},
         "seq": {"sql": "BIGINT", "check": "number"},
-        "org": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["registry_log"]},
         "org_prev": {"sql": "BIGINT", "check": "number"},
         "org_n": {"sql": "BIGINT", "check": "number"},
         "nonce": {
@@ -2029,7 +2072,8 @@
           "encoding": "Signed note text",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"},
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -2076,7 +2120,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Streams, counts, keys, tree edge, size, time and chain cursor, plus registry recalls"
-          }
+          },
+          "proofs": ["registry_log"]
         },
         "mac": {
           "sql": "BLOB",
@@ -2098,7 +2143,7 @@
       "copies": ["@registry", "@api", "@archive"],
       "unknowns": "Exact historical identity and key introductions remain under review",
       "columns": {
-        "key": {"sql": "TEXT", "check": "scalar"},
+        "key": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_log"]},
         "value": {
           "sql": "TEXT",
           "check": "content",
@@ -2113,7 +2158,8 @@
             "log.acceptance": "Public acceptance key",
             "log.expected": "Expected public log identity",
             "log.root-introduction": "Signed initial key binding"
-          }
+          },
+          "proofs": ["registry_log"]
         }
       }
     },
@@ -2129,7 +2175,7 @@
       "unknowns": "Legacy owner derivation and public visibility of display labels",
       "columns": {
         "name": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher"]},
-        "publisher_type": {"sql": "TEXT", "check": "scalar"},
+        "publisher_type": {"sql": "TEXT", "check": "scalar", "proofs": ["publisher_use"]},
         "display_name": {
           "sql": "TEXT",
           "check": "content",
@@ -2383,9 +2429,9 @@
           "proofs": ["site_report"]
         },
         "remote_consent": {"sql": "INTEGER", "check": "number"},
-        "commitment": {"sql": "TEXT", "check": "scalar"},
+        "commitment": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "n": {"sql": "INTEGER", "check": "number"},
-        "nonce": {"sql": "TEXT", "check": "scalar"},
+        "nonce": {"sql": "TEXT", "check": "scalar", "proofs": ["site_report"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "expires_at": {"sql": "TEXT", "check": "scalar"},
         "status": {"sql": "TEXT", "check": "scalar"},
@@ -2409,7 +2455,7 @@
       "copies": ["@api"],
       "unknowns": "Stale usage can outlive the grant",
       "columns": {
-        "token_id": {"sql": "TEXT", "check": "identity"},
+        "token_id": {"sql": "TEXT", "check": "identity", "proofs": ["publisher_use"]},
         "last_used_day": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2617,7 +2663,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
-          }
+          },
+          "proofs": ["engine_log"]
         }
       }
     },
@@ -2650,7 +2697,8 @@
           "encoding": "Signed note text",
           "key": "Signature authenticates the bytes without concealing their contents",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"},
+          "proofs": ["engine_log"]
         }
       }
     },
@@ -2695,7 +2743,8 @@
           "encoding": "Canonical JSON bytes",
           "key": "Authenticated by companion MAC derived from log key. Not encrypted",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Streams, counts, keys, tree edge, size, time and chain cursor"}
+          "variants": {"value": "Streams, counts, keys, tree edge, size, time and chain cursor"},
+          "proofs": ["engine_log"]
         },
         "mac": {
           "sql": "BLOB",
@@ -3233,7 +3282,7 @@
       "stores": ["engine"],
       "purpose": "Run a version against a named or stored dataset",
       "source": "Job creation, case slices and finalization",
-      "writers": ["evals/store_jobs.py"],
+      "writers": ["evals/store_jobs.py", "core/agent_store.py"],
       "owner": "Recorded organization checked against version, dataset and report",
       "readers": "Job creator, scoped operators and evaluation worker",
       "lifetime": "job",
@@ -3324,7 +3373,8 @@
           "check": "identity",
           "key": "Opaque worker claim, also records reviewed or payment pause state. No body seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "encoding": "Nullable claim string"
+          "encoding": "Nullable claim string",
+          "proofs": ["job_claim"]
         },
         "claimed_until": {"sql": "TEXT", "check": "scalar"},
         "report_id": {"sql": "TEXT", "check": "scalar", "proofs": ["subgroup", "promotion"]},
@@ -3632,7 +3682,8 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Validation findings including strings, problem descriptions and paths"}
+          "variants": {"value": "Validation findings including strings, problem descriptions and paths"},
+          "proofs": ["version_findings"]
         },
         "checks": {
           "sql": "TEXT",
@@ -3655,7 +3706,8 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
             "value": "Pull record including registry, namespace, version digest, signature and withdrawal references"
-          }
+          },
+          "proofs": ["pull_record"]
         }
       }
     },

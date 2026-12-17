@@ -97,11 +97,14 @@ also fails. These controls leave the physical schemas alone.
   gap. Common media apply to every field, including backups and journals.
 - [The nested paths](../../tests/contracts/data_lifetime_paths.json) bind
   65 engine and 29 registry event kinds and 18 engine and 3 registry
-  documents to their field rules. All **1,473 paths** must match by field
+  documents to their field rules. All **1,477 paths** must match by field
   and kind. The two pins list 630 event paths and 838 base document paths.
   The [engine /5 compatibility entries](../../tests/pins/mendari-engine-5.json)
   add five interval keys to `written_rounds.report`, bringing that document
-  to 170 paths. Each key is optional in a report and required in the
+  to 170 paths, and the four of a version's findings to
+  `store_versions.validation`. No test had stored a version that was not
+  valid, so the pin held an empty list for it, though 0.5.0 and 0.5.2 already
+  write and read those keys. Each key is optional in its document and required in the
   inventory. Removing any one fails the comparison. An empty list still
   represents a known document. The pin's `*` and `[]` describe data-keyed
   objects and arrays. The check covers the observed vocabulary. It cannot
@@ -151,24 +154,24 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**64 named observations reach 327 distinct fields in 66 of 79 tables.** The
-remaining 265 fields have inventory rules and no direct lifetime observation
-here. [What the 265 can hold](#which-fields-can-hold-text) is below. The [count check](../../tests/test_data_lifetime.py) counts a named
+**72 named observations reach 348 distinct fields in 75 of 79 tables.** The
+remaining 244 fields have inventory rules and no direct lifetime observation
+here. [Why none of the 244 can hold text](#which-fields-can-hold-text) is below. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
 field. Repeated reads, multiple markers, negative controls and different
 storage modes do not multiply the operation count.
 
 | Disposition | 0.5.2 observations | Current observations | 0.5.2 links | Current links | 0.5.2 distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 13 | 23 | 35 | 83 | 27 | 61 |
-| Retained | 24 | 40 | 118 | 300 | 96 | 272 |
+| Covered | 13 | 24 | 35 | 84 | 27 | 62 |
+| Retained | 24 | 47 | 118 | 320 | 96 | 292 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 38 | 64 | 154 | 384 | 112 | 327 |
+| Total, fields counted once | 38 | 72 | 154 | 405 | 112 | 348 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 55 fields have covered observations alone, 266 have
+In the current union 56 fields have covered observations alone, 286 have
 retained observations alone, five have both and `decisions.record` has all
 three. The five are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
 `memberships.pending_email` and `idempotency_keys.principal`. No status applies to every use
@@ -177,13 +180,13 @@ by cleanup, such as the registry deletion reason.
 
 | Field check | Catalog | 0.5.2 reach | Current reach | No direct witness |
 | --- | ---: | ---: | ---: | ---: |
-| Inspect content | 91 | 39 | 80 | 11 |
-| Restrict identity | 126 | 22 | 109 | 17 |
-| Check scalars | 292 | 43 | 129 | 163 |
+| Inspect content | 91 | 39 | 91 | 0 |
+| Restrict identity | 126 | 22 | 112 | 14 |
+| Check scalars | 292 | 43 | 136 | 156 |
 | Check numbers | 83 | 8 | 9 | 74 |
 
 Version 0.5.2 reached 99 engine-only fields, ten registry-only and three
-shared. The current checks reach 242 engine-only fields, 82 registry-only
+shared. The current checks reach 249 engine-only fields, 96 registry-only
 and the same three shared.
 
 ### Which fields can hold text
@@ -195,7 +198,7 @@ answer is "could".
 | Answer | Fields | Observed | Not observed |
 | --- | ---: | ---: | ---: |
 | Holds a person's words, a name, an address or case content in ordinary use | 49 | 49 | 0 |
-| Could hold it: nothing proves otherwise | 246 | 225 | 21 |
+| Could hold it: nothing proves otherwise | 246 | 246 | 0 |
 | Cannot: a number, a time, a digest, a random id or a word the code lists | 297 | 53 | 244 |
 
 "Cannot" needs one of three grounds.
@@ -225,12 +228,11 @@ The 244 fields that cannot and have no observation do not get that check, and a 
 for any other: which word it is rests on the source or the review. A digest or an id can still
 name a person to somebody who holds the other half: "cannot hold text" is not "anonymous".
 
-The 21 that could and have no observation: `checkpoint_statements.statement`, the four fields
-that name and hold `hub_acceptances`, the signed log's `note`, `walk` and `introduction` in both
-stores, `hub_log_leaves.org`, `hub_meta.key` and `value`, `store_jobs.claim`,
-`store_versions.validation` and `store_versions.pulled`, and four whose writer takes what its
-caller gives: `hub_namespaces.publisher_type`, `hub_tickets.commitment`, `hub_tickets.nonce` and
-`hub_token_use.token_id`.
+Every field that holds or could hold text now has an observation. Two of the last 21 to get one
+take a value of one fixed form: `hub_tickets.commitment` and `hub_tickets.nonce`, 64 and 32 hex
+digits. They stay "could", as the same one-time value in `hub_site_nonces` does: the caller
+chooses the digits. `hub_namespaces.publisher_type` and `hub_token_use.token_id` stay "could" too,
+since the method that writes each takes what its caller gives.
 
 ### Original observations
 
@@ -344,10 +346,10 @@ a bound. What the file system or the disk keeps was not looked at.
 ### Observations added on 2026-12-16
 
 Each runs on SQLite and Postgres and checks a reopened store. Each covered one
-fails on both when the cleanup it names is taken out. That was tried by hand with 14 changes to
+fails on both when the cleanup it names is taken out. That was tried by hand with 17 changes to
 the product, one at a time: each of the seven fields a cleared connection empties, the key purge
 in each store, the purge of the key rows alone, the day sweep, the run detail, the job's lines
-and the one-time values.
+and its claim, each when the report is written and when the job fails, and the one-time values.
 
 #### [Records of the engine](../../tests/test_data_lifetime_records.py)
 
@@ -358,7 +360,7 @@ and the one-time values.
 | retry_keys | covered | The retention job's purge removed a retry key past its day with both its parts, and left another organization's live key with its own. |
 | monitor_days | covered | Listing a day removed the finished day eight days before it, with its organization and the run that claimed it. A day exactly a week old stayed. |
 | run_detail | covered | A maintenance job's next run replaced the detail code its last run left. |
-| job_lines | covered | Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it. A job that fails keeps its lines and is not covered by this. |
+| job_lines | covered | Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines. |
 | job_error | retained | A job whose version was withdrawn first ended as failed and kept the reason, which named the version's digest alone. |
 | client | retained | A revoked client's token was refused. Its name, organization, scope, public keys, and who made and revoked it stayed after a zero-day purge and reopening. |
 | person | retained | After the only membership a person had was removed, their row kept the name, issuer and subject, and the organization, membership and handled request kept the links and who acted. |
@@ -382,19 +384,43 @@ and the one-time values.
 | publisher | retained | A refused claim, a revoked token and a revoked key kept the publisher's name, the token's label and owner, the public key, the reason and each person who acted. The token itself was on no row. |
 | site | retained | A closed site kept its organization, name, review note and each person who acted. Its revoked key kept the public key and who added and revoked it. |
 | recall | retained | A recalled and deleted version lost its archive. The signed recall with its reason, the deletion's reason and actor, and the publisher's whole signed evaluation stayed under the version's name. |
-| site_report | retained | Deleting the version and closing the site left the ticket and the site's signed report whole. |
+| site_report | retained | Deleting the version and closing the site left the ticket, its commitment and one-time value, and the site's signed report whole. |
+
+#### [The last fields that could hold text](../../tests/test_data_lifetime_fields.py)
+
+| Observation | Status | Specific evidence |
+| --- | --- | --- |
+| job_claim | covered | A slice that dropped a paid case left its refusal's words on the job's row. Going on with a person's confirmation, to the report or to a failure, cleared them. A pause nobody confirms stays. |
+| registry_log | retained | A version was deleted and the log's key replaced. Every signed head, the successor's introduction and the stored walk stayed under the log's own name. The leaves and the walk kept the publisher's namespace, and the control entries the log's name. |
+| engine_log | retained | A decision's input was erased and the log's key replaced. Every signed head, the successor's introduction and the stored walk stayed under the log's own name, and the walk named the organization. |
+| checkpoint_statement | retained | Two days' signed statements outlived the erased input, every scheduled purge and the replacement of the key that signed the first. |
+| acceptance | retained | A counter-signed version was recalled and deleted and lost its archive. The registry's signed statement stayed as it was. |
+| publisher_use | retained | A namespace's only token and key were revoked and it could publish nothing more. Its publisher type and the last use of that token stayed. |
+| version_findings | retained | 30 days after withdrawal the private files were gone. The version's row kept what its validation found, with the name its author gave a test. |
+| pull_record | retained | 30 days after withdrawal a pulled version's files were gone. Its row kept the registry's address, the publisher's namespace and its key. |
 
 Three earlier observations also read two more fields each: who decided a proposal and for which
 organization, an invitation's organization and roles, and an alert's event and organization.
 
 Two findings came out of this. Neither is asserted as right by a test.
 
-- **A job that fails keeps its partial ledger lines.** [`JobStore._fail`](../../src/mendari/evals/store_jobs.py)
-  clears the claim and leaves `store_jobs.lines`. A two-case job whose version was withdrawn after
-  its first slice ended as failed and still held the subgroup value in clear after the version's
-  files and the notes were purged. A paused job nobody advances again keeps them too. It is not
-  fixed here: a retry of the report step compares the row's lines with the ones it saw, so
-  clearing them on failure needs a change to that comparison.
+- **A job that failed kept its partial ledger lines. Fixed.** [`JobStore._fail`](../../src/mendari/evals/store_jobs.py)
+  cleared the claim and left `store_jobs.lines`, a subgroup value in clear among them, after the
+  version's files were purged. The write that ends the job now empties the lines. Only the report
+  step read them afterwards: a repeated request compares the row with the one it saw. Where the
+  lines are gone it now holds the job to having every case kept, beside the checks it already made
+  of the failure itself. [Tests](../../tests/test_job_failure_lines.py) on both databases cover a
+  lost answer, a `COMMIT` cut before and after it lands, a taken-over lease and two processes
+  failing one job at once. The sweep of abandoned uploads, which retention runs, empties the lines
+  that an earlier release left on failed jobs. It needs no migration.
+- **A job nobody advances again keeps its lines, and nothing ends it.** Only an advance ends a job:
+  it finishes it, or fails it when its version is withdrawn or its agent or dataset has changed or
+  gone. A claim's expiry frees the slice alone, a retry key's expiry leaves the job as it is, and
+  no purge reads a job that can go on. `mendari system outstanding` lists only those with a claim.
+  So a job left between two slices, or paused on a paid case, holds its lines and the pause's words
+  for good. No existing period fits: 24 hours is an upload's, the retention days are an input's
+  and a note's, and 30 days after withdrawal is a file's. A withdrawn version's job is the narrow
+  case, since it can only fail. How long an unfinished evaluation may wait is the owner's decision.
 - **Nothing ages out of 37 of the 49 fields that hold text.** They have retained observations
   alone. Among them are a person's name and address, a promotion's note, a registry's reasons and
   signed reports, and an evaluation's ledger. Each is history by design or has no retention rule
@@ -452,7 +478,7 @@ All 86 baseline lifetime tests passed before the extension. The revised
 On 2026-12-15, with four workers, the 325 lifetime tests (the SQLite half of each pair
 included) passed against PostgreSQL 16 and SQLite in 190 seconds. Without a Postgres,
 213 passed and the 112 on Postgres were skipped, in 9 seconds.
-On 2026-12-16 the 436 lifetime tests ran against both with three workers: 430 passed and
+On 2026-12-16 the 523 lifetime tests ran against both with three workers: 517 passed and
 6 that need one backend were skipped.
 
 ```sh
@@ -484,7 +510,7 @@ from tests.support import data_lifetime as lifetime
 base = lifetime.parse(check_output(["git", "show", "v0.5.2:tests/contracts/data_lifetime.json"]))
 current = lifetime.read()
 added = set(current["observations"]) - set(base["observations"])
-assert "expired_upload" in added and len(added) == 26
+assert "expired_upload" in added and len(added) == 34
 base["text"] = current["text"]  # v0.5.2 had no classification: the counts do not use it
 assert {k for k, v in base["observations"].items() if current["observations"][k] != v} == {
     "open_assignment", "expired_token", "idle_sessions",
@@ -531,7 +557,8 @@ and cross-process behavior are unverified. A restore is witnessed only as
 bringing an erased item back: nothing replays the erasure. Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
-evidence. 265 fields have no direct observation, 17 of which could hold text.
+evidence. 244 fields have no direct observation. None of them can hold text, by its type, the
+source or a review.
 The fields retained above still need a retention decision. A logical upload
 sweep establishes nothing about earlier backups or physical media. Beyond one
 [pooled run](../../tests/test_data_lifetime_identity.py) of the upload and expired
