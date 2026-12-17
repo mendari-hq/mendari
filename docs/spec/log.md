@@ -1205,7 +1205,9 @@ which would say that something is wrong with the log.
   hosted service shares one tree (ADR-0039 point 2). Every receipt's index, every stream leaf's
   index and `org_prev`, and every head served tell an organization how many events the whole
   deployment had chained at that moment; between two of its own events it learns how many all
-  the others chained, together. Nothing in `/1` hides it.
+  the others chained, together. Nothing in `/1` hides it. An event's `prev_hash` is the hash of
+  the event before it in the deployment's one chain, whichever organization's that is: it shows
+  that there was one, and its hash.
 - **The payload is not in the leaf.** Proving what an event said needs its payload and its
   `prev_hash` (§4), which only the database, a backup, a receipt or an organization's stream
   holds.

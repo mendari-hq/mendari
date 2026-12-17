@@ -1626,5 +1626,33 @@
   "nodes": [
    "tests/test_stop.py::test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_the_one_in_flight"
   ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Serves the prepared store from a real engine in a process of its own, and asks it over HTTP as an outside party does.",
+  "nodes": [
+   "tests/test_engine_log_check.py::test_a_receipt_of_another_decision_is_refused[postgres]",
+   "tests/test_engine_log_check.py::test_a_receipt_of_another_decision_is_refused[sqlite]",
+   "tests/test_engine_log_check.py::test_both_verifiers_follow_a_served_log_through_a_rotation[postgres]",
+   "tests/test_engine_log_check.py::test_both_verifiers_follow_a_served_log_through_a_rotation[sqlite]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-forked]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-rewritten]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-truncated]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-forked]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-rewritten]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-truncated]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_an_export_left_behind_and_a_stopped_log_is_late[postgres]",
+   "tests/test_engine_log_check.py::test_both_verifiers_refuse_an_export_left_behind_and_a_stopped_log_is_late[sqlite]",
+   "tests/test_log_isolation.py::test_a_decide_scoped_key_reads_its_own_decisions_receipts_and_no_head[postgres]",
+   "tests/test_log_isolation.py::test_a_decide_scoped_key_reads_its_own_decisions_receipts_and_no_head[sqlite]",
+   "tests/test_log_isolation.py::test_another_organization_s_decision_is_told_as_one_that_is_not_there[postgres]",
+   "tests/test_log_isolation.py::test_another_organization_s_decision_is_told_as_one_that_is_not_there[sqlite]",
+   "tests/test_log_isolation.py::test_each_route_answers_those_it_is_for_and_names_no_other_organization[postgres]",
+   "tests/test_log_isolation.py::test_each_route_answers_those_it_is_for_and_names_no_other_organization[sqlite]",
+   "tests/test_log_isolation.py::test_nobody_signed_in_learns_that_the_log_is_there_and_no_more[postgres]",
+   "tests/test_log_isolation.py::test_nobody_signed_in_learns_that_the_log_is_there_and_no_more[sqlite]",
+   "tests/test_log_isolation.py::test_what_an_organization_does_learn_of_the_others_is_their_count_together[postgres]",
+   "tests/test_log_isolation.py::test_what_an_organization_does_learn_of_the_others_is_their_count_together[sqlite]"
+  ]
  }
 ]

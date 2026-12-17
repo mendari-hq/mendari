@@ -8,6 +8,19 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Checking an engine's log from outside.** `scripts/check_engine_log.py follow`
+  gives each head an engine serves to both verifiers, keeps it, and refuses a log
+  that was rewritten, cut short or forked, or an export left behind. `coverage`
+  measures the longest time nothing outside the operator's hands covered the log
+  and prints its clock assumptions. Both were tested on a local engine with
+  synthetic data. No deployment has been checked this way yet. Tests on a served
+  engine also hold what each kind of caller can learn from the log's routes.
+  A head is saved before the engine is asked anything more about it. An engine that
+  then drops the connection cannot hide the head or put off the export's check, and
+  later runs ask about it again. `coverage` fails on a saved head that was never
+  shown to extend the others. It counts a head as stored only where the store's
+  listing gives the size and ETag of its bytes.
+
 - **A continuous archive for the one-machine install (opt-in).**
   `./mendari-site archive on FOLDER` streams the database's log to a folder
   the operator names, with a daily base backup read back before it is kept.
@@ -49,7 +62,6 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   records from raising the exit code. A resumed scan takes `--first-tagged`
   with the stopped scan's `first_tagged`, and exits 2 without it. No release
   stores replay facts yet. See [offline policy replay](docs/spec/replay.md).
-
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

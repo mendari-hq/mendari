@@ -176,9 +176,93 @@ run that found it covered, or to now. They are as fine as the time between two r
 [verifier's README](https://github.com/mendari-hq/mendari/blob/main/verifiers/log/README.md#following-a-log)
 says what is measured and what the state holds.
 
-**No deployment has been followed this way yet.** `follow` is tested on synthetic logs. Until a live
-run against a deployment's own archive is made and recorded, its longest gap to external coverage is
-not known, and this page claims none.
+### With both verifiers at once
+
+`scripts/check_engine_log.py`, in the repository, does the same with the two verifiers that share no
+code, and keeps every head it was served. It needs the repository (`uv sync`), Node 24 with the verifier
+built as above, and macOS or Linux. The API key comes from the environment and from nowhere else. It is
+not printed, not saved, and not sent to the export's address.
+
+Make the key with the `viewer` role. **No credential reads only the log yet:** this one also reads its
+organization's audit trail, so keep it as you would any reader's, and revoke it when you stop. In a
+shell that does not record what you type:
+
+```bash
+read -rs MENDARI_LOG_READER_KEY && export MENDARI_LOG_READER_KEY
+uv run python scripts/check_engine_log.py follow --engine https://mendari.example.org \
+  --entry entry.json --folder followed --export https://log.example.net/a-deployment
+```
+
+Run it on a schedule. Leave `--export` out where there is no published export, or give it the folder the
+export was copied to. The export's address must be on another host than the engine's. The script compares
+the names: two names for one machine look like two hosts. `--receipt <decision id>` also checks that
+decision's receipt. `followed/` holds each verifier's state and `evidence.jsonl`: every new head, as it was
+served, with this machine's time. Copy that file somewhere the operator cannot write.
+
+A head is saved before the engine is asked for its keys or proof. If the engine then drops the
+connection, the run gives no verdict on that head, still checks the export, and the next runs ask about the
+head again, 16 at a time. An engine that answers without a proof that holds is refused.
+
+Keep the whole folder. If both verifiers' states are lost and the evidence is still there, `follow` stops:
+it would otherwise trust the next head it is served, whatever came before. Put the states back, or keep the
+old folder and follow in a new one.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Both verifiers accept what was served |
+| 2 | No verdict: an address, a file, the disk or the credential failed, a saved head was never shown to extend the others, or nothing is covered |
+| 20 | Refused by both, with the specification's code |
+| 21 | The two verifiers disagree: one of them, or the specification, is wrong |
+| 22 | Late: the newest head is older than `--max-age` (two hours), or a gap is over `--at-most` |
+
+A log cut short gives `consistency`, since the engine can prove nothing up to a head it no longer has. The
+script then says that the engine serves a smaller head than it did.
+
+### The longest time nothing outside covered the log
+
+`coverage` opens no connection. Anyone can run it on saved heads, and on a copy of the whole export:
+
+```bash
+uv run python scripts/check_engine_log.py coverage --entry entry.json \
+  --evidence followed/evidence.jsonl --export export-copy --listing listing.json --at-most store=3600
+```
+
+It measures up to three timelines, each by one clock that is not the operator's:
+
+- `outside`: every head the follower saved, by the follower's clock;
+- `archive`: the checkpoints it read from the export, by the same clock;
+- `store`: the heads of the whole export, each at the time the store's own listing gives
+  (`aws s3api list-object-versions --bucket <bucket> --prefix <prefix> --output json > listing.json`,
+  run with the archive custodian's read access, not the operator's). A head counts as stored only where the
+  listing gives its name with the `Size` and `ETag` of its bytes. The ETag is compared as an MD5, which
+  it is for objects put whole under S3's own encryption (`AES256`), as the hosted archive's are. Under a KMS
+  key it is not, and no head counts.
+
+A gap runs from the time a head was signed (or arrived, where that is sooner) to the arrival of the next
+newer one. Until then, what was chained after the first head was in the operator's hands alone. The last
+gap runs to now, or to `--until`. `--export` takes a whole export here, not its checkpoint alone, as
+regular files: a copy that holds links gives no verdict.
+
+`coverage` refuses what `follow` refused: a saved head with no proof that holds, as after a log is cut
+short, exits 20. It exits 2 for a saved head that nothing ever came with, or whose proof is from a head
+that is not the newest saved before it. Run `follow` again for the first. The second comes from a follower that lost its
+state, or from evidence with lines missing. Neither kind covers anything.
+
+The report prints what it assumes, and a result is worth no more than that:
+
+- The outside clock is right. A follower's clock that went back gives no verdict.
+- The listing is the store's own, made by someone the operator does not control. The script opens no
+  object in the store.
+- The start of a gap is a time the operator signed. A signer's clock that ran behind makes a gap look
+  longer. One that ran ahead hides at most as much as it was ahead, and the figure from arrival to arrival
+  is printed beside it.
+- An event is in the first head signed after it. One the operator held back from its log
+  is seen only by whoever holds its pending receipt.
+- A gap is as fine as the time between two runs.
+
+**No deployment has been followed either way yet.** Both are tested on synthetic logs, the script against
+a real engine process on one machine. Until a run against a deployment and its own archive is made and
+recorded, its longest gap to external coverage is not known, and this page claims none.
 
 ## Hosted archive on S3
 
