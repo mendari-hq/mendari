@@ -44,10 +44,18 @@ env:
   # The interpreter of the recorded inventory (--inventory refuses another).
   RELEASED_PYTHON: "3.12.16"
   WORKERS: "4"
+  # Every job whose machine verify compares takes what it can from a pinned version, not from the
+  # runner image, which GitHub can replace between two jobs of one run (run 50126359530: Node
+  # v24.22.3 in six cells, v24.24.0 in two). The interpreter, and the SQLite built into it, is
+  # uv's own build of RELEASED_PYTHON for the pinned uv, never one the image put on the path.
+  UV_PYTHON_PREFERENCE: only-managed
+  NODE_VERSION: "24.24.0"
+  # apt.postgresql.org's package; its archive keeps every build after the pool drops it.
+  PG_CLIENT_16: "16.16-1.pgdg26.04+1"
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     outputs:
       attempt: ${{ github.run_attempt }}
@@ -65,6 +73,10 @@ jobs:
         with:
           version: "0.13.6"
           python-version: ${{ env.RELEASED_PYTHON }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - run: uv sync --locked
       - name: Say which attempt this is and what came before it
         run: uv run --frozen python scripts/previous_suite_evidence.py announce | tee -a "$GITHUB_STEP_SUMMARY"
@@ -118,11 +130,22 @@ jobs:
           exit 1
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: &client-tools |
-          if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
+          # The image's own client only at the pinned build: another image may carry another.
+          installed=$(dpkg-query -W -f='${Version}' postgresql-client-16 2>/dev/null || true)
+          if [ "$installed" != "$PG_CLIENT_16" ]; then
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-            sudo apt-get install -y postgresql-client-16
+            key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+            [ -e "$key" ] || key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
+              https://apt-archive.postgresql.org/pub/repos/apt "$codename-pgdg-archive" "$key" \
+              | sudo tee /etc/apt/sources.list.d/pgdg-archive.sources
+            sudo apt-get update
+            sudo apt-get install -y --allow-downgrades "postgresql-client-16=$PG_CLIENT_16"
           fi
+          test "$(dpkg-query -W -f='${Version}' postgresql-client-16)" = "$PG_CLIENT_16"
+          /usr/lib/postgresql/16/bin/pg_dump --version
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Make the templates, and hold the released reader to each control
         id: templates
@@ -145,7 +168,7 @@ jobs:
 
   ordinary:
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 170
     strategy:
       fail-fast: false
@@ -179,6 +202,10 @@ jobs:
         with:
           version: "0.13.6"
           python-version: ${{ env.RELEASED_PYTHON }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - run: uv sync --locked
       - name: Check out the release with its own locked environment
         run: *release
@@ -235,7 +262,7 @@ jobs:
   # Only after both ordinary pairs passed, as the note's commands do.
   expanded:
     needs: [prepare, ordinary]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 170
     strategy:
       fail-fast: false
@@ -264,6 +291,10 @@ jobs:
         with:
           version: "0.13.6"
           python-version: ${{ env.RELEASED_PYTHON }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - run: uv sync --locked
       - name: Check out the release with its own locked environment
         run: *release
@@ -314,7 +345,7 @@ jobs:
   verify:
     needs: [prepare, ordinary, expanded]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Require every job of this attempt

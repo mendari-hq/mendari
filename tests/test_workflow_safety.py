@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts.previous_suite_evidence import CELLS
+from scripts.previous_suite_evidence import CELLS, COMPARED
 
 from tests.support import previous_suite
 from tests.support.older import LATEST
@@ -786,6 +786,52 @@ def test_the_released_suite_uses_the_recorded_interpreter_and_the_release_s_own_
         assert "refs/tags/$tag" in script and "mendari-previous" in script, name
         (setup,) = [s for s in job["steps"] if "setup-uv@" in s.get("uses", "")]
         assert setup["with"]["python-version"] == "${{ env.RELEASED_PYTHON }}", name
+
+
+def test_each_machine_the_released_suite_compares_takes_its_programs_from_pinned_versions() -> None:
+    """Run 50126359530: GitHub rolled the runner image mid-run, and Node v24.22.3 became v24.24.0
+    in two cells. Every job that seals a machine record (prepare and the cells) has each compared
+    program from an exact pin, not from the image: the system by its runner label, Python and its
+    SQLite from uv's own build, uv and Node by version, pg_dump by its package's build. git alone
+    is the image's, and a refusal names the images (scripts/previous_suite_evidence.py)."""
+    assert set(COMPARED) == {
+        "python", "build", "sqlite", "architecture", "system", "pg_dump", "git", "uv", "node"
+    }  # fmt: skip
+    workflow = _workflow(PREVIOUS_SUITE)
+    env = workflow["env"]
+    exact = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+    assert exact.fullmatch(env["RELEASED_PYTHON"]) and exact.fullmatch(env["NODE_VERSION"])
+    assert env["UV_PYTHON_PREFERENCE"] == "only-managed"
+    assert re.fullmatch(r"16\.[0-9]+-[0-9]+\.pgdg26\.04\+[0-9]+", env["PG_CLIENT_16"])
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    (node_action,) = set(re.findall(r"uses: (actions/setup-node@[0-9a-f]{40})\b", ci))
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        assert job["runs-on"] == "ubuntu-26.04", name
+        (uv,) = [s for s in job["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@")]
+        assert exact.fullmatch(uv["with"]["version"]), name
+    for name in ("prepare", "ordinary", "expanded"):
+        steps = jobs[name]["steps"]
+        seal = steps.index(_named(jobs[name], "previous_suite_evidence.py seal"))
+        (node,) = [s for s in steps if s.get("uses", "").startswith("actions/setup-node@")]
+        assert node["uses"] == node_action, name
+        assert node["with"] == {
+            "node-version": "${{ env.NODE_VERSION }}",
+            "package-manager-cache": False,
+        }, name
+        assert "if" not in node and steps.index(node) < seal, name
+        (tools,) = [s for s in steps if "postgresql-client-16" in s.get("run", "")]
+        script = tools["run"]
+        assert "if" not in tools and steps.index(tools) < seal, name
+        install = 'apt-get install -y --allow-downgrades "postgresql-client-16=$PG_CLIENT_16"'
+        assert install in script, name
+        assert "apt-archive.postgresql.org" in script and "-pgdg-archive" in script
+        # The step fails unless the client is the pinned build, whichever way it came.
+        last = [line.strip() for line in script.splitlines() if line.strip()]
+        assert last[-3].startswith('test "$(dpkg-query -W') and last[-3].endswith(
+            '= "$PG_CLIENT_16"'
+        ), name
+        assert "||" not in last[-3]
 
 
 # -- the FHIR packages the HL7 validator loads (DV-b) ---------------------------------------------

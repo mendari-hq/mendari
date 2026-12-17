@@ -409,6 +409,33 @@ reported and may differ. On the SQLite evidence of 16 December, split in two,
 this produced the two saved summaries exactly, and it refused the failed
 Postgres pair.
 
+**Every compared program that can be pinned comes from a pin, not the image.**
+[Run 50126359530](https://github.com/mendari-hq/mendari/actions/runs/50126359530)
+on `main` 78f60fb3 passed all eight cells, and `verify` refused it: "the runs were
+made on different machines: node". GitHub had replaced the runner image during the
+run: six cells ran on image 20261129.15.1 with Node v24.22.3, and `prepare` and
+`sqlite-expanded-1` on 20261214.36.1 with Node v24.24.0. The workflow took Node
+from the image. So every job that seals a machine record
+(`prepare`, `ordinary` and `expanded`; `verify` seals none) now takes:
+
+| Compared | From |
+| --- | --- |
+| system, architecture | the runner label `ubuntu-26.04`, not `ubuntu-latest` (every job) |
+| python, build, sqlite | uv's own build of `RELEASED_PYTHON` for the pinned uv (`UV_PYTHON_PREFERENCE: only-managed`: never an interpreter the image puts on the path); its SQLite is built in |
+| uv | `setup-uv` at `version: "0.13.6"` |
+| node | `actions/setup-node`, at the SHA `ci.yml` uses, with `NODE_VERSION` `24.24.0`, without a cache |
+| pg_dump | `postgresql-client-16` at `PG_CLIENT_16`, `16.16-1.pgdg26.04+1`: the image's own only at that build, otherwise installed from apt.postgresql.org or its archive, which keeps every build after the pool drops it. The step fails on any other build |
+| git | **the image.** GitHub's images take git from the git-core PPA, which keeps only its latest build, so no exact version stays installable |
+
+The machine record also names the image (`image_os`, `image_version`, GitHub's
+`ImageOS` and `ImageVersion`). A refusal names the images the eight runs were on, as
+"the runs were made on different machines: git. GitHub changed the runner image
+during the run: <ImageOS> 20261129.15.1, <ImageOS> 20261214.36.1." when they
+differ, and the one image when they do not. git's
+version still has to agree in all eight cells. A new image with another git during
+a run fails the proof and says so: start a new run. The comparison is as strict
+as before.
+
 Every job, a failed one too, seals its files with their SHA-256 and hands the
 seal's digest to `verify` as a job output, outside the artifact. Evidence names
 the run, the attempt, the commit and the earlier attempts and dispatches.

@@ -153,6 +153,8 @@ def machine(root: Path) -> Document:
         "system": system,
         "kernel": platform.release(),
         "cpus": os.cpu_count(),
+        # The runner image, which provides git and the system: what a refusal names as the cause.
+        "image_os": os.environ.get("ImageOS", "missing"),  # noqa: SIM112
         "image_version": os.environ.get("ImageVersion", "missing"),  # noqa: SIM112
         **{name: _said([name, "--version"]) for name in ("pg_dump", "git", "uv", "node")},
     }
@@ -352,6 +354,18 @@ def _pair(
     return summary
 
 
+def _images(runs: list[Document]) -> list[str]:
+    """Each runner image the runs were made on, as GitHub names it (ImageOS ImageVersion)."""
+    return sorted({f"{found.get('image_os')} {found.get('image_version')}" for found in runs})
+
+
+def _cause(images: list[str]) -> str:
+    """What a refusal tells: a program the image provides changes only with the image."""
+    if len(images) == 1:
+        return f"Every run was on the runner image {images[0]}."
+    return f"GitHub changed the runner image during the run: {', '.join(images)}."
+
+
 def gather(
     downloads: Path, seals: dict[str, str], out: Path, *, modules: list[str], workers: int
 ) -> Document:
@@ -367,9 +381,10 @@ def gather(
         )
     records = {cell: opened(folders[cell], cell, seals[cell], run) for cell in CELLS}
     runs = [records[cell]["machine"] for cell in CELLS if cell != "prepare"]
+    images = _images(runs)
     for key in COMPARED:
         if len({json.dumps(found.get(key)) for found in runs}) != 1:
-            raise ValueError(f"the runs were made on different machines: {key}")
+            raise ValueError(f"the runs were made on different machines: {key}. {_cause(images)}")
         if runs[0].get(key) in (None, "", "missing"):
             raise ValueError(f"missing on the machine of every run: {key}")
     prepared = folders["prepare"]
