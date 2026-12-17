@@ -106,6 +106,10 @@ def test_a_new_version_is_later_even_when_the_clock_stands_still_or_goes_back(
     assert times == [f"2026-10-09T12:00:00.00{n}+00:00" for n in range(4)]
 
 
+# How long the chain's lock is held while the public statement is asked for.
+HELD_S = 30.0
+
+
 def test_the_capability_statement_answers_while_the_chain_is_locked(db_target: str) -> None:
     """On Postgres a decision appends under an advisory lock; the public statement must not
     queue behind it (or behind a caller who holds it)."""
@@ -122,7 +126,10 @@ def test_the_capability_statement_answers_while_the_chain_is_locked(db_target: s
             target=lambda: answered.append(client.get("/fhir/metadata").status_code)
         )
         call.start()
-        call.join(timeout=1)
+        # A call queued behind the lock cannot answer while it is held, however long it waits:
+        # the bound tells the two apart on a runner of any speed (a loaded one took 2.2 s to
+        # answer here, waiting on no lock).
+        call.join(timeout=HELD_S)
         in_time = list(answered)
         holder.execute("SELECT pg_advisory_unlock(%s)", (_CHAIN_LOCK,))
         call.join()

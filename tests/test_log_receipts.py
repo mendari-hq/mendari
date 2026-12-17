@@ -35,7 +35,7 @@ from mendari.core.log.receipts import Receipts
 from mendari.core.log.runner import THREAD
 from mendari.errors import StoreBusy
 from mendari.providers import deadline
-from mendari.server import scopes
+from mendari.server import log_routes, scopes
 from mendari.server.app import create_app
 from mendari.server.auth import permission_for
 from mendari.server.shared import DECIDES
@@ -56,6 +56,7 @@ from tests.support.log_http import (
 from tests.support.log_tables import direct, put_back, taken, trusted
 from tests.support.platform import COMMUNICATION, PATIENT
 from tests.support.released import downgrade
+from tests.support.timing import time_bound
 from tests.test_decide_op import TRIAGE, load, parameters
 from tests.test_effect_receipts import named, receipt, start
 
@@ -264,6 +265,14 @@ def test_a_wait_where_nothing_signs_here_is_not_waited(
     if where == "vercel":
         as_hosted(monkeypatch)
     monkeypatch.setattr(deadline, "_STOP", None)  # the drain's stop is the process's
+    waits: list[Any] = []
+    wait_for = log_routes.wait_for
+
+    async def waited(*args: Any) -> Any:
+        waits.append(args)
+        return await wait_for(*args)
+
+    monkeypatch.setattr(log_routes, "wait_for", waited)
     app = create_app(db_path=tmp_path / "nothing.db", agents_paths=minis(tmp_path))
     with TestClient(app) as client:
         if where == "draining":
@@ -273,7 +282,10 @@ def test_a_wait_where_nothing_signs_here_is_not_waited(
         took = time.monotonic() - began
     assert document["receipt"]["status"] == "pending"
     assert "salt" in document["receipt"]["answer"]
-    assert took < 1.0, took  # well under one batch of a second's wait
+    # No wait was begun at all, whatever the machine's speed (a loaded runner took 1.4 s to
+    # decide here), and the caller was not held for the 5 s asked.
+    assert waits == []
+    assert took < time_bound(5.0), took
 
 
 def test_a_wait_under_way_when_the_drain_begins_is_answered_within_a_batch(
