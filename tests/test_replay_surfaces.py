@@ -299,6 +299,31 @@ def test_a_record_too_deep_to_parse_whole_is_read_without_its_keys_and_hashed_wh
     assert _verify._kept(kept) == {"id": "x"}
 
 
+def test_a_record_deeper_than_the_parser_reads_is_parsed_whole_once() -> None:
+    """A record kept before the bound, deeper than the parser reads: one whole parse fails, and
+    the text is then cut (`nesting.shallow_text`), not parsed whole a second time."""
+    depth = 100_000
+    kept = '{"input":' + "[" * depth + '"x"' + "]" * depth + ',"policy_replay":1,"outcome":"B"}'
+    real = json.loads
+    failed: list[int] = []  # the length of each text whose parse gave up
+
+    def counted(given: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return real(given, *args, **kwargs)
+        except RecursionError:
+            failed.append(len(given))
+            raise
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(json, "loads", counted)
+        record = _base._record(kept)
+    assert record["outcome"] == "B" and "policy_replay" not in record
+    assert record == _base._record(
+        kept.replace("[" * depth, "[" * 70).replace("]" * depth, "]" * 70)
+    )
+    assert failed == [len(kept)]
+
+
 # -- the lasting list of readers -------------------------------------------------------------------
 
 # Every place in `src` that names the stored record or reads the `decisions` table, and what it

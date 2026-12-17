@@ -29,7 +29,7 @@ from mendari.core.canonical import canonical
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Read, connect, repeatable
 from mendari.core.db import Session as _Session
-from mendari.core.nesting import MAX_DEPTH, loads, shown
+from mendari.core.nesting import MAX_DEPTH, shallow_text, shown
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.rate_buckets import RateBuckets
 from mendari.errors import MendariError, WriterFenced, WritesRefused
@@ -121,9 +121,10 @@ def _record(text: str) -> Any:
     decide by it: a record kept before inputs were bounded in depth (`core/nesting.py`) may
     hold an input no renderer takes, and reads with that input down to the bound (one level
     more for the record around it: an input within the bound reads whole), whatever its depth
-    (`nesting.loads`). What only the store reads (`STORE_ONLY`) is left out, so the value read
-    does not hash to the digest its event chained. The chain's own check parses the row itself
-    (`_verify.py`): a record's hash is of what was kept.
+    (as `nesting.loads` reads it, with one whole parse: a text the parser gives up on is then
+    cut as a text, `shallow_text`). What only the store reads (`STORE_ONLY`) is left out, so the
+    value read does not hash to the digest its event chained. The chain's own check parses the
+    row itself (`_verify.py`): a record's hash is of what was kept.
 
     The keys are dropped before the bound is looked for, so its walk never meets the member,
     which is the record's largest part; the walk works on each part apart, so what is shown is
@@ -132,7 +133,7 @@ def _record(text: str) -> Any:
     try:
         record = json.loads(text)
     except RecursionError:
-        record = loads(text, MAX_DEPTH + 1)
+        record = json.loads(shallow_text(text, MAX_DEPTH + 1))
     if isinstance(record, dict):
         for key in STORE_ONLY:
             record.pop(key, None)
