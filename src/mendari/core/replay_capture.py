@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import struct
 from collections.abc import Iterable, Sequence
+from dataclasses import InitVar, dataclass
 from typing import Any
 
 from mendari import __version__
@@ -43,28 +44,22 @@ _LIMITS = frozenset({"size", "member size", "string", "depth", "values", "unicod
 _SEAL = object()
 
 
+@dataclass(frozen=True, slots=True)
 class Kept:
     """What a decision's record keeps of its replay (record /2), as only `recorded` makes it: the
     member's canonical bytes, which its reader took, or the omission `bounds` with its cause (one
     of `CAUSES` but `envelope`, which the store finds). `AuditStore.record` takes nothing else as
     `replay`: no caller of the store puts bytes capture did not check in a chained record, which
-    no erasure removes, nor a cause in its own words in a log line or a count."""
+    no erasure removes, nor a cause in its own words in a log line or a count. Frozen: kept as
+    made."""
 
-    __slots__ = ("cause", "data")
     data: bytes
     cause: str | None
+    seal: InitVar[object]
 
-    def __init__(self, data: bytes, cause: str | None, *, seal: object) -> None:
+    def __post_init__(self, seal: object) -> None:
         if seal is not _SEAL:
             raise TypeError("a decision's replay member is made by replay_capture.recorded")
-        object.__setattr__(self, "data", data)
-        object.__setattr__(self, "cause", cause)
-
-    def __setattr__(self, name: str, value: object) -> None:
-        raise AttributeError(f"a replay member is kept as made: {name}")
-
-    def __delattr__(self, name: str) -> None:
-        raise AttributeError(f"a replay member is kept as made: {name}")
 
 
 class Omission(ValueError):
