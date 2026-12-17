@@ -157,8 +157,12 @@ temporary bytes after creating a dataset. The new writer refuses to consume
 those older upload ids and excludes them from the three pending slots.
 Start a new upload after reconciling prior results.
 Temporary bytes expire after one day on the database clock. A failed cleanup
-after a confirmed result leaves the upload spent. A later upload sweeps
-those parts, and they no longer count against the pending limit.
+after a confirmed result leaves the upload spent. Starting another upload,
+scheduled retention and `mendari phi purge` all sweep eligible temporary
+bytes. The latter two also work on a quiet site. A transfer with a live
+owner or a locked parent waits for a later sweep. Completion receipts
+remain available for their own lifetime. Cleanup does not remove a
+published version or dataset.
 
 An author can [retry a direct upload, copy, edit or registry pull](../guides/api.md#recovering-a-lost-draft-reply)
 with its original key. A committed retry recovers the creation record and leaves

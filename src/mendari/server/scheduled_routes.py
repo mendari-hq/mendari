@@ -274,10 +274,12 @@ def add_scheduled_routes(
         chains a summary (`retention.purged`); then removes the agent stores' files no version
         names at all (`store_files`: what a request refused under the chain's lock, or a
         process that died, left after its files were kept before it, ADR-0038 point 6), never a
-        withdrawn version's. The two parts fail apart: a purge of the store's files that fails
-        after the kept inputs' purge committed answers that purge's summary with `store_files`
-        `"failed"`, and the run is recorded `partial` (`store_files`), never as a failed
-        retention. Only with `Authorization: Bearer $CRON_SECRET`; without CRON_SECRET set it
+        withdrawn version's. The separate upload sweep uses its own 24-hour lifetime, and the sweep
+        of sign-in rows and machine tokens each row's own expiry (`expired_access`).
+        All three run after the kept-input purge commits and its summary is chained. A
+        failed one is named in the response and the run is recorded as partial, as it is
+        before they start, for a call its host ends during them. Only with
+        `Authorization: Bearer $CRON_SECRET`; without CRON_SECRET set it
         is not found."""
         require_cron(request, "retention")
         try:
@@ -291,6 +293,8 @@ def add_scheduled_routes(
             scheduled_run(store, "retention", ok=False, detail="error")
             raise
         security_log.event("retention.purged", count=summary["inputs"] + summary["notes"])
+        scheduled_run(store, "retention", ok=True, outcome="partial", detail="cleanup")
+        failed = []
         try:
             with repeatable():
                 summary["store_files"] = AgentStore(store).purge(orphans=True)
@@ -299,9 +303,33 @@ def add_scheduled_routes(
             security_log.event(
                 "retention.store_files", outcome="error", reason=type(error).__name__
             )
-            scheduled_run(store, "retention", ok=True, outcome="partial", detail="store_files")
-            return summary
-        scheduled_run(store, "retention", ok=True)
+            failed.append("store_files")
+        try:
+            with repeatable():
+                uploads = AgentStore(store).purge_uploads()
+                if uploads:
+                    summary["store_uploads"] = uploads
+        except Exception as error:
+            summary["store_uploads"] = "failed"
+            security_log.event(
+                "retention.store_uploads", outcome="error", reason=type(error).__name__
+            )
+            failed.append("store_uploads")
+        try:
+            with repeatable():
+                expired = store.purge_access()
+                if expired:
+                    summary["expired_access"] = expired
+        except Exception as error:
+            summary["expired_access"] = "failed"
+            security_log.event(
+                "retention.expired_access", outcome="error", reason=type(error).__name__
+            )
+            failed.append("expired_access")
+        if failed:
+            scheduled_run(store, "retention", ok=True, outcome="partial", detail=":".join(failed))
+        else:
+            scheduled_run(store, "retention", ok=True)
         return summary
 
     @app.post("/api/internal/backup", include_in_schema=False)

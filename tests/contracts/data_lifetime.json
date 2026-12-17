@@ -157,12 +157,12 @@
     },
     "oauth": {
       "clock": "Epoch seconds. Live only before expires_at, also tied to the client key version",
-      "erasure": "New issuance removes expired tokens. Client revocation and key changes invalidate tokens",
-      "residual": "Client and event history remain. Expired rows can await another operation"
+      "erasure": "Issuance and retention remove expired tokens. Client revocation and key changes invalidate tokens",
+      "residual": "Client and event history remain. Recipient copies are outside the local sweep"
     },
     "session": {
       "clock": "Epoch seconds. Only expires_at greater than now is live",
-      "erasure": "Take once, end the applicable session or sweep expired rows on put or claim",
+      "erasure": "Take once, end the applicable session or sweep expired rows at retention, put or claim",
       "residual": "Expired rows can remain until swept. One-time claim digests survive logout until expiry"
     },
     "connection": {
@@ -327,6 +327,11 @@
       "fields": ["written_assignments.id", "written_assignments.user_id"],
       "scope": "A scheduled purge removed the encrypted draft. Both assignment ids and their grader links survived. The queue and round counts showed no open work. Reopening and closing refused new grades by either id"
     },
+    "expired_upload": {
+      "status": "covered",
+      "fields": ["store_uploads.id", "store_uploads.org", "store_uploads.created_by", "store_uploads.size", "store_uploads.sha256", "store_uploads.created_at", "store_upload_parts.upload_id", "store_upload_parts.n", "store_upload_parts.data"],
+      "scope": "Scheduled and command retention removed expired uploads and all their parts on a quiet store, including successive batches in different organizations. A live sibling and an owned upload survived. The latter was removed after release. Expiry uses the database clock"
+    },
     "rejected_upload": {
       "status": "covered",
       "fields": ["store_uploads.id", "store_uploads.sha256", "store_uploads.size", "store_upload_parts.upload_id", "store_upload_parts.n", "store_upload_parts.data"],
@@ -378,9 +383,9 @@
       "scope": "Revoking a client deleted its token's row and kept another client's. The next issuance, at the other token's expiry second, deleted that row too"
     },
     "expired_token": {
-      "status": "retained",
-      "fields": ["oauth_tokens.token_sha256", "oauth_tokens.client_id", "oauth_tokens.scope", "oauth_tokens.expires_at"],
-      "scope": "With no later issuance, a token 30 days past its expiry was refused and its row stayed through a scheduled purge and reopening. The secret was never stored"
+      "status": "covered",
+      "fields": ["oauth_tokens.token_sha256", "oauth_tokens.client_id", "oauth_tokens.scope", "oauth_tokens.expires_at", "oauth_tokens.keys_version"],
+      "scope": "Without another issuance, the sweep retention runs removed a machine grant at expiry and after 30 days. A second grant remained usable. Both rows survived a sweep before expiry"
     },
     "sessions": {
       "status": "covered",
@@ -388,9 +393,9 @@
       "scope": "Logout, a one-time take and ending every session each deleted the rows of the five kinds that hold data. The two kinds of used claim kept only a digest, outlived every logout, and went at the first sweep at or after their expiry"
     },
     "idle_sessions": {
-      "status": "retained",
-      "fields": ["smart_sessions.data", "smart_sessions.kind"],
-      "scope": "With no later sign-in or claim, rows of all seven kinds stayed 400 days past expiry, through a scheduled purge and reopening. Every reader was refused. The cookie still opened each sealed body"
+      "status": "covered",
+      "fields": ["smart_sessions.data", "smart_sessions.key_sha256", "smart_sessions.kind", "smart_sessions.expires_at"],
+      "scope": "With no later sign-in or claim, the sweep retention runs removed all seven kinds at the expiry second and after 400 days. A live user and a live claim remained. No marker survived reopening"
     },
     "alerts": {
       "status": "retained",
@@ -2290,12 +2295,12 @@
       "stores": ["engine"],
       "purpose": "Recognize a time-limited machine grant",
       "source": "Token issuance from a registered client",
-      "writers": ["core/audit/_machines.py"],
+      "writers": ["core/audit/_machines.py", "core/audit/_retention.py"],
       "owner": "Client registration and keys_version",
       "readers": "Token resolver",
       "lifetime": "oauth",
       "copies": ["@auth", "@api"],
-      "unknowns": "Expiry without later issuance and prior recipient copies",
+      "unknowns": "Prior recipient copies",
       "columns": {
         "token_sha256": {
           "sql": "TEXT",
@@ -2308,7 +2313,7 @@
         "client_id": {"sql": "TEXT", "check": "identity", "proofs": ["access_tokens", "expired_token"]},
         "scope": {"sql": "TEXT", "check": "identity", "proofs": ["access_tokens", "expired_token"]},
         "expires_at": {"sql": "INTEGER", "check": "number", "proofs": ["access_tokens", "expired_token"]},
-        "keys_version": {"sql": "INTEGER", "check": "number", "proofs": ["access_tokens"]}
+        "keys_version": {"sql": "INTEGER", "check": "number", "proofs": ["access_tokens", "expired_token"]}
       }
     },
     "org_usage": {
@@ -2506,12 +2511,12 @@
       "stores": ["engine"],
       "purpose": "Hold sign-in state, launches and single-use claims",
       "source": "Browser, identity provider, EHR or replay check",
-      "writers": ["core/audit/_sessions.py"],
+      "writers": ["core/audit/_sessions.py", "core/audit/_retention.py"],
       "owner": "Person, launch or claim by kind and digest. Selected organization can change",
       "readers": "Session resolver and holder of the matching binding",
       "lifetime": "session",
       "copies": ["@auth", "@api", "@fhir"],
-      "unknowns": "No independent idle sweep measured. Launch data, EHR tokens and browser state require their own review",
+      "unknowns": "Copies of launch data, EHR tokens and browser state require their own review",
       "columns": {
         "key_sha256": {
           "sql": "TEXT",
@@ -2519,10 +2524,10 @@
           "key": "Kind-separated lookup digest",
           "max_bytes": "64",
           "encoding": "Hex SHA-256",
-          "proofs": ["sessions"]
+          "proofs": ["sessions", "idle_sessions"]
         },
         "kind": {"sql": "TEXT", "check": "scalar", "proofs": ["sessions", "idle_sessions"]},
-        "expires_at": {"sql": "INTEGER", "check": "number"},
+        "expires_at": {"sql": "INTEGER", "check": "number", "proofs": ["idle_sessions"]},
         "data": {
           "sql": "TEXT",
           "check": "content",
@@ -2930,10 +2935,10 @@
       "readers": "Uploader and completion worker",
       "lifetime": "upload",
       "copies": ["store_files.data", "store_datasets.data", "@worker", "@scratch"],
-      "unknowns": "Two-part archive and dataset trials include an explicit schema refusal. Incomplete upload expiry, interruptions and other refusals remain open",
+      "unknowns": "Cleanup covers expired and consumed parts and a terminal refusal. Historical backups, physical media and copies already published remain separate",
       "columns": {
-        "upload_id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
-        "n": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
+        "upload_id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload", "expired_upload"]},
+        "n": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload", "expired_upload"]},
         "data": {
           "sql": "BLOB",
           "check": "content",
@@ -2944,7 +2949,7 @@
             "archive": "May split compressed archive entries across parts",
             "dataset": "May split JSON Lines and encoded characters across parts"
           },
-          "proofs": ["staging", "rejected_upload"]
+          "proofs": ["staging", "rejected_upload", "expired_upload"]
         }
       }
     },
@@ -2957,12 +2962,12 @@
       "readers": "Uploader and completion worker",
       "lifetime": "upload",
       "copies": ["store_upload_parts.upload_id", "idempotency_keys.ids", "@api", "@worker"],
-      "unknowns": "A terminal reservation retained the upload id. Retry expiry, historical uploads and interrupted requests remain unmeasured",
+      "unknowns": "A terminal reservation retained the upload id. Retry expiry, historical upload formats and stale restores remain separate",
       "columns": {
         "id": {
           "sql": "TEXT",
           "check": "scalar",
-          "proofs": ["rejected_upload"],
+          "proofs": ["rejected_upload", "expired_upload"],
           "copies": ["store_upload_parts.upload_id", "idempotency_keys.principal", "idempotency_keys.ids", "@api", "@worker"],
           "references": {
             "store_upload_parts.upload_id": "Parent id on each indexed part",
@@ -2970,11 +2975,11 @@
             "idempotency_keys.ids": "A keyed begin or part request can retain the upload id in the caller receipt"
           }
         },
-        "org": {"sql": "TEXT", "check": "identity"},
-        "created_by": {"sql": "TEXT", "check": "identity"},
-        "size": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
-        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
-        "created_at": {"sql": "TEXT", "check": "scalar"}
+        "org": {"sql": "TEXT", "check": "identity", "proofs": ["expired_upload"]},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["expired_upload"]},
+        "size": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload", "expired_upload"]},
+        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload", "expired_upload"]},
+        "created_at": {"sql": "TEXT", "check": "scalar", "proofs": ["expired_upload"]}
       }
     },
     "store_usage": {

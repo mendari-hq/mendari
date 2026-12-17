@@ -716,6 +716,17 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "written_assignments.id",
             "written_assignments.user_id",
         },
+        uploads.test_covered_expired_upload.__name__: {
+            "store_uploads.id",
+            "store_uploads.org",
+            "store_uploads.created_by",
+            "store_uploads.size",
+            "store_uploads.sha256",
+            "store_uploads.created_at",
+            "store_upload_parts.upload_id",
+            "store_upload_parts.n",
+            "store_upload_parts.data",
+        },
         uploads.test_covered_rejected_upload.__name__: {
             "store_uploads.id",
             "store_uploads.sha256",
@@ -800,20 +811,23 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "oauth_tokens.expires_at",
             "oauth_tokens.keys_version",
         },
-        identity.test_retained_expired_token.__name__: {
+        identity.test_covered_expired_token.__name__: {
             "oauth_tokens.token_sha256",
             "oauth_tokens.client_id",
             "oauth_tokens.scope",
             "oauth_tokens.expires_at",
+            "oauth_tokens.keys_version",
         },
         identity.test_covered_sessions.__name__: {
             "smart_sessions.data",
             "smart_sessions.key_sha256",
             "smart_sessions.kind",
         },
-        identity.test_retained_idle_sessions.__name__: {
+        identity.test_covered_idle_sessions.__name__: {
             "smart_sessions.data",
+            "smart_sessions.key_sha256",
             "smart_sessions.kind",
+            "smart_sessions.expires_at",
         },
         identity.test_retained_alerts.__name__: {
             "alert_deliveries.body",
