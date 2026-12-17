@@ -3,7 +3,7 @@
 `notes/plans/e6-engine-6.md`). Each shortcut stands in for a slower way that gives the same:
 
 - a name's position looked up in a mapping (`replay_capture._positions`), for `list.index`;
-- a number's bits packed by `struct` (`_number`, `_numbers`), for `replay_arithmetic.bits`;
+- a number's bits written by `struct` (`_number`, `_numbers`), for `replay_arithmetic.bits`;
 - the member written without walking it for odd keys (`canonical.text_keyed`), for `canonical`;
 - the member read back whole from its text where that shows the checks before the tree hold
   (`replay_wire._parsed`), for those checks (`_checked`).

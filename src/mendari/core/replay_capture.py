@@ -28,9 +28,6 @@ from mendari.core.replay_basis import Basis as Basis
 from mendari.core.spec import AgentManifest, Outcome
 from mendari.providers.signals import KINDS
 
-# A number's bits, big-endian, as `replay_arithmetic.bits` writes them.
-_DOUBLE = struct.Struct(">d")
-
 
 def _require(condition: bool) -> None:
     if not condition:
@@ -52,17 +49,17 @@ def _number(value: float | None) -> str | None:
     if value is None:
         return None
     _require(type(value) in (int, float) and math.isfinite(value))
-    return _DOUBLE.pack(value).hex()
+    return struct.pack(">d", value).hex()
 
 
 def _numbers(values: Iterable[float]) -> list[str]:
-    """`_number` of each value, packed at once: an answer may hold 255 probabilities."""
+    """`_number` of each value, written at once: an answer may hold 255 probabilities."""
     floats = list(values)
     _require({*map(type, floats)} <= {int, float})
     floats = list(map(float, floats))
     _require(all(map(math.isfinite, floats)))
-    packed = struct.pack(f">{len(floats)}d", *floats).hex()  # each as `_DOUBLE` packs it
-    return [packed[at : at + 16] for at in range(0, len(packed), 16)]
+    written = struct.pack(f">{len(floats)}d", *floats).hex()  # each as `_number` writes it
+    return [written[at : at + 16] for at in range(0, len(written), 16)]
 
 
 def _links(result: DecisionResult, trace: PolicyView) -> tuple[list[dict[str, Any]], list[int]]:
