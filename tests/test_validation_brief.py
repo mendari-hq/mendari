@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -186,3 +187,132 @@ def test_feedback_export_overrides_source_excludes_confirmed_reviews(client: Tes
     assert len(override_rows) == 1
     assert override_rows[0]["review"]["label"] == other
     assert override_rows[0]["review"]["overridden"] is True
+
+
+# -- the validation summary's reasons (`core/audit/_statistics.py`) ------------------------------
+# It counts a decision by three phrases in its record's reasons. A record whose text holds none of
+# them is not parsed: canonical JSON writes every character of a phrase as itself.
+
+SHADOW, HELD = "shadow mode: held", "automation is on hold: a hold"
+
+
+def _decided(store: Any, triage_agent: Any, *bodies: str) -> list[str]:
+    from mendari import Decision
+    from tests.conftest import message
+
+    deciding = Decision(triage_agent, providers={"screen": "agent"}, store=store)
+    return [deciding(message(body)).id for body in bodies]
+
+
+def _keep(store: Any, decision_id: str, text: str) -> None:
+    with store._db.session(exclusive=True) as db:
+        db.all("UPDATE decisions SET record = ? WHERE id = ?", (text, decision_id))
+
+
+def _record_text(store: Any, decision_id: str) -> str:
+    with store._db.session(exclusive=False) as db:
+        (row,) = db.all("SELECT record FROM decisions WHERE id = ?", (decision_id,))
+    return str(row["record"])
+
+
+def test_a_summary_parses_no_record_that_holds_no_phrase(
+    store: Any, triage_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.audit import _statistics
+
+    _decided(
+        store,
+        triage_agent,
+        "Can you send a refill for metformin to my pharmacy on Main Street?",
+        "Crushing chest pain and my left arm is numb",
+        "hello?",
+    )
+    before = store.validation_summary(triage_agent.id)
+    assert before["total"] == 3
+
+    def parsed(text: str) -> Any:
+        raise AssertionError("a record without a phrase was parsed")
+
+    monkeypatch.setattr(_statistics, "_record", parsed)
+    assert store.validation_summary(triage_agent.id) == before
+
+
+@pytest.mark.parametrize(
+    ("where", "counted"),
+    [
+        ("member", (0, 0)),
+        ("input", (0, 0)),
+        ("reasons", (1, 1)),
+        ("reasons, escaped", (1, 1)),
+        ("reasons, other text", (1, 1)),
+    ],
+)
+def test_a_summary_counts_a_phrase_only_where_it_did(
+    store: Any, triage_agent: Any, where: str, counted: tuple[int, int]
+) -> None:
+    """In the store-only member or in the input a phrase counts nothing; in the reasons it
+    counts, written as canonical JSON writes it or not (an escape, spaces): as before."""
+    import json
+
+    from mendari.core.canonical import canonical
+
+    (made,) = _decided(store, triage_agent, "Crushing chest pain and my left arm is numb")
+    record = json.loads(_record_text(store, made))
+    assert store.validation_summary(triage_agent.id)["would_automate"] == 0
+    if where == "member":
+        record["policy_replay"] = {"facts": [SHADOW, HELD]}
+        record["record_format"] = "mendari.decision-record/2"
+    elif where == "input":
+        record["input"] = {"message": {"body": f"{SHADOW}; {HELD}"}}
+    else:
+        record["reasons"] = [*record.get("reasons", []), SHADOW, HELD]
+    text = canonical(record) if where != "reasons, other text" else json.dumps(record)
+    if where == "reasons, escaped":
+        text = text.replace(SHADOW, "shadow mode\\u003a held").replace(
+            HELD, "automation is on ho\\u006cd: a hold"
+        )
+        assert SHADOW not in text and HELD not in text and json.loads(text) == record
+    _keep(store, made, text)
+    summary = store.validation_summary(triage_agent.id)
+    assert (summary["shadow_decisions"], summary["would_automate"]) == counted
+
+
+@pytest.mark.parametrize("text", ["{", f'{{"reasons":["{SHADOW}"', "[]", "null", '"x"'])
+def test_a_record_that_is_no_json_object_reads_as_no_reasons(
+    store: Any, triage_agent: Any, text: str
+) -> None:
+    (made,) = _decided(store, triage_agent, "Crushing chest pain and my left arm is numb")
+    _keep(store, made, text)
+    summary = store.validation_summary(triage_agent.id)
+    assert (summary["total"], summary["shadow_decisions"], summary["would_automate"]) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("written", "character"),
+    [
+        ("\\u009A", "\N{SINGLE CHARACTER INTRODUCER}"),
+        ("\N{SINGLE CHARACTER INTRODUCER}", "\N{SINGLE CHARACTER INTRODUCER}"),
+        ("\\u200A", "\N{HAIR SPACE}"),
+        ("\N{HAIR SPACE}", "\N{HAIR SPACE}"),
+        ("\\uDB80\\uDC0A", "\U000f000a"),
+    ],
+)
+def test_a_reason_that_is_not_text_counts_as_its_written_form_did(
+    store: Any, triage_agent: Any, written: str, character: str
+) -> None:
+    """A reason that is not text is read as Python writes it (`str`), which escapes a character
+    it cannot print in lowercase hex: one that ends in `a`, before `utomation is on hold:`, makes
+    the phrase. The record's text holds that character in another form (an escape in capitals,
+    or the character itself), and no phrase: it is read, and counted, as before."""
+    from mendari.core.canonical import canonical
+
+    (made,) = _decided(store, triage_agent, "Crushing chest pain and my left arm is numb")
+    record = json.loads(_record_text(store, made))
+    assert store.validation_summary(triage_agent.id)["would_automate"] == 0
+    tail = HELD[1:]  # "utomation is on hold: a hold"
+    record["reasons"] = [["@@"]]
+    text = canonical(record).replace("@@", written + tail)
+    assert json.loads(text)["reasons"] == [[character + tail]]
+    assert HELD not in text and HELD in str([character + tail])
+    _keep(store, made, text)
+    assert store.validation_summary(triage_agent.id)["would_automate"] == 1

@@ -246,6 +246,79 @@ def test_an_input_with_keys_that_are_not_strings_verifies(
     assert payload["record_sha256"] == _sha(json.loads(row["record"]))
 
 
+def test_a_record_rewritten_as_equal_json_in_other_text_breaks_verification(
+    store: AuditStore, decide: Decide
+) -> None:
+    """The chained digest is of the text kept, as the store wrote it (canonical JSON): the same
+    record in other text (spaces, keys in another order) is not what was chained, and breaks
+    `verify` at its `decision.created`."""
+    automated = decide(message(ROUTINE))
+    seq = seq_of(store, automated.id, "decision.created")
+    (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (automated.id,))
+    record = json.loads(row["record"])
+    assert _canonical(record) == row["record"]
+    for other in (json.dumps(record), json.dumps(dict(reversed(record.items())))):
+        assert other != row["record"] and json.loads(other) == record
+        tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (other, automated.id))
+        broken = {"ok": False, "events": 1, "broken_at": seq, "reason": "decision"}
+        assert store.verify() == broken
+    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (row["record"], automated.id))
+    assert store.verify()["ok"] is True
+
+
+@pytest.mark.parametrize("digest", ["of the record", "of the text"])
+def test_a_record_in_other_text_with_its_chain_rehashed_is_judged_by_the_text_chained(
+    store: AuditStore, decide: Decide, digest: str
+) -> None:
+    """The same record kept in other text (keys in another order) and the chain rewritten whole,
+    and `verify` raises nothing. Chaining the record's digest (of its canonical JSON), which is
+    not the text kept, fails at its `decision.created`. Chaining the digest of the new text
+    passes: the chain holds that text, and the record in it is the one decided, as the row's
+    columns say. A chain rewritten whole could as well hold a canonical text of another record,
+    which no check of the row alone tells either (a checkpoint does)."""
+    import hashlib
+
+    automated = decide(message(ROUTINE))
+    (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (automated.id,))
+    record = json.loads(row["record"])
+    other = json.dumps(dict(reversed(record.items())))
+    assert other != row["record"] and json.loads(other) == record
+    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (other, automated.id))
+    seq = seq_of(store, automated.id, "decision.created")
+    (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))
+    of_text = hashlib.sha256(other.encode()).hexdigest()
+    chained = _sha(record) if digest == "of the record" else of_text
+    rehash(store, seq, json.dumps({**json.loads(event["payload"]), "record_sha256": chained}))
+    found = store.verify()
+    assert found == store.verify(since_checkpoint=True)
+    if digest == "of the record":
+        assert found == {"ok": False, "events": 1, "broken_at": seq, "reason": "decision"}
+    else:
+        assert found["ok"] is True
+
+
+def test_verification_hashes_a_records_text_and_never_writes_it_again(
+    store: AuditStore, decide: Decide, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record's digest is taken of its kept text: no record is written out again as
+    canonical JSON to be hashed (its key walk, `_odd_keys`, never meets one)."""
+    from mendari.core import canonical
+
+    for body in (ROUTINE, EMERGENCY, REVIEW):
+        decide(message(body))
+    records = [json.loads(row["record"]) for row in rows(store, "SELECT record FROM decisions")]
+    met: list[bool] = []  # whether each value walked was a record, when it was walked
+    real = canonical._odd_keys
+
+    def spy(value: Any) -> bool:
+        met.append(any(value == record for record in records))
+        return real(value)
+
+    monkeypatch.setattr(canonical, "_odd_keys", spy)
+    assert store.verify()["ok"] is True
+    assert not any(met)
+
+
 # -- AC-10: a note's salt is 32 bytes ---------------------------------------------------------
 
 
@@ -459,7 +532,8 @@ def rehash_record(store: AuditStore, decision_id: str, fields: dict[str, Any]) -
     and rehash the chain whole: only the row's own check can tell. That event's `seq`."""
     (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (decision_id,))
     record = {**json.loads(row["record"]), **fields}
-    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (json.dumps(record), decision_id))
+    kept = _canonical(record)  # as the store writes it: its digest is of this text
+    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (kept, decision_id))
     seq = seq_of(store, decision_id, "decision.created")
     (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))
     payload = {**json.loads(event["payload"]), "record_sha256": _sha(record)}
@@ -947,7 +1021,7 @@ def test_any_change_rehashed_into_the_chain_never_makes_verify_raise(
                 tamper(
                     store,
                     "UPDATE decisions SET record = ? WHERE id = ?",
-                    (json.dumps(record), where),
+                    (_canonical(record), where),
                 )
                 seq = created[where]
                 (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))

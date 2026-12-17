@@ -736,7 +736,7 @@
         "shape": "digest",
         "why": "A SHA-256 or keyed hash the engine computes",
         "fields": {
-          "audit_checkpoints.hash": {"code": "0193fbeebc5f", "through": [
+          "audit_checkpoints.hash": {"code": "c3c50181fd2f", "through": [
             "mendari.core.audit._verify._Verification._verify"
           ]},
           "audit_events.hash": {"code": "47fd92421556", "through": [

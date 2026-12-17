@@ -11,6 +11,7 @@ with what it does with the keys."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -21,9 +22,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore
-from mendari.core import replay_wire
+from mendari.core import nesting, replay_wire
 from mendari.core.audit import _base, _verify
 from mendari.core.canonical import canonical
+from mendari.core.nesting import MAX_DEPTH
 from mendari.evals.corrections import corrections_dataset
 from mendari.evals.feedback import feedback_dataset, reviewed_dataset
 from mendari.server.app import create_app
@@ -229,19 +231,64 @@ def test_a_changed_or_removed_key_breaks_the_chain(db_target: str, change: str) 
         assert not found["ok"] and found["reason"] == "decision"
 
 
-def test_only_the_roots_keys_are_dropped_and_the_chains_check_keeps_them() -> None:
+def test_only_the_roots_keys_are_dropped_and_the_chains_check_hashes_them_with_the_text() -> None:
+    """The chain's check reads the row without the keys, as every reader does, and accounts for
+    them by the hash of the text kept, whole (`_record_sha`)."""
     inner = {"policy_replay": 1, "record_format": 2}
     record = {"id": "x", "input": inner, "policy_replay": MEMBER, "record_format": "y"}
     kept = canonical(record)
     assert _base._record(kept) == {"id": "x", "input": inner}
-    assert _verify._kept(kept) == record
+    assert _verify._kept(kept) == {"id": "x", "input": inner}
+    assert _verify._record_sha(kept) == hashlib.sha256(kept.encode()).hexdigest()
     assert _base._record("[1]") == [1] and _base._record("null") is None
 
 
-def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
+def _holds_a_store_only_key(value: Any) -> bool:
+    return isinstance(value, dict) and any(key in value for key in _base.STORE_ONLY)
+
+
+# A member of many brackets: a record that holds it has more than the bound's opening brackets.
+WIDE = {"format": replay_wire.FORMAT, "facts": [[index] for index in range(200)]}
+DEEP = "[" * 70 + "]" * 70  # an input kept before the bound: shown cut
+
+
+@pytest.mark.parametrize("given", ["wide member", "deep input", "both", "deep member"])
+def test_what_is_shown_of_a_record_is_judged_without_the_store_only_keys(
+    monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """The bound's walk (`nesting.shown`, `too_deep`) never meets the member: it is dropped
+    first, and the rest is what it was (the record read as before, the keys then dropped)."""
+    member = json.loads(DEEP) if given == "deep member" else WIDE
+    record = {
+        "id": "x",
+        "input": json.loads(DEEP) if given in ("deep input", "both") else {"a": [1]},
+        "policy_replay": member,
+        "record_format": "y",
+    }
+    kept = canonical(record)
+    assert kept.count("[") + kept.count("{") > MAX_DEPTH + 1
+    before = nesting.shown(json.loads(kept), MAX_DEPTH + 1)
+    for key in _base.STORE_ONLY:
+        before.pop(key)
+    seen: list[bool] = []  # whether each value held a key when it was given
+    for name in ("shown", "too_deep"):
+        real = getattr(nesting, name)
+
+        def spy(value: Any, *args: Any, real: Callable[..., Any] = real) -> Any:
+            seen.append(_holds_a_store_only_key(value))
+            return real(value, *args)
+
+        monkeypatch.setattr(nesting, name, spy)
+        monkeypatch.setattr(_base, name, spy, raising=False)
+    assert _base._record(kept) == before
+    assert not any(seen)
+
+
+def test_a_record_too_deep_to_parse_whole_is_read_without_its_keys_and_hashed_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kept = canonical({"id": "x", "policy_replay": MEMBER, "record_format": "y"})
+    assert _verify._record_sha(kept) == hashlib.sha256(kept.encode()).hexdigest()
     real = json.loads
 
     def shallow(given: Any, **kwargs: Any) -> Any:
@@ -249,7 +296,32 @@ def test_a_record_too_deep_to_parse_whole_keeps_its_keys_for_the_chains_check(
         raise RecursionError
 
     monkeypatch.setattr(json, "loads", shallow)
-    assert _verify._kept(kept) == {"id": "x", "policy_replay": MEMBER, "record_format": "y"}
+    assert _verify._kept(kept) == {"id": "x"}
+
+
+def test_a_record_deeper_than_the_parser_reads_is_parsed_whole_once() -> None:
+    """A record kept before the bound, deeper than the parser reads: one whole parse fails, and
+    the text is then cut (`nesting.shallow_text`), not parsed whole a second time."""
+    depth = 100_000
+    kept = '{"input":' + "[" * depth + '"x"' + "]" * depth + ',"policy_replay":1,"outcome":"B"}'
+    real = json.loads
+    failed: list[int] = []  # the length of each text whose parse gave up
+
+    def counted(given: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return real(given, *args, **kwargs)
+        except RecursionError:
+            failed.append(len(given))
+            raise
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(json, "loads", counted)
+        record = _base._record(kept)
+    assert record["outcome"] == "B" and "policy_replay" not in record
+    assert record == _base._record(
+        kept.replace("[" * depth, "[" * 70).replace("]" * depth, "]" * 70)
+    )
+    assert failed == [len(kept)]
 
 
 # -- the lasting list of readers -------------------------------------------------------------------
@@ -397,7 +469,7 @@ def test_a_new_reader_is_seen() -> None:
 
 def test_no_module_of_the_store_parses_a_row_s_record_by_hand() -> None:
     """Parsed as it stands, a record holds the keys: `_record` drops them, and a check that needs
-    them reads the text (`_kept`, `_sha_of_canonical`)."""
+    them hashes the text (`_record_sha`, `_sha_of_canonical`)."""
     by_hand = re.compile(r"\b(_parsed|loads)\(\s*\w+\[\"record\"\]")
     for path in sorted((ROOT / "src/mendari/core/audit").glob("*.py")):
         assert not by_hand.search(path.read_text(encoding="utf-8")), path.name

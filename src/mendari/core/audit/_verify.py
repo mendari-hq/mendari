@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from mendari.core import clock
 from mendari.core.audit._base import (
+    STORE_ONLY,
     _canonical,
     _commitment_salt,
     _now,
@@ -285,10 +286,11 @@ class _Verification(_Notes):
                 # also be named by another event on the page. Its earlier creation
                 # must be checked independently of whether the row was loaded.
                 records: dict[str, Any] = {}
+                digests: dict[str, str | None] = {}
                 rows_of: dict[str, dict[str, Any]] = {}
                 owners: dict[str, str] = {}
                 named = sorted({str(event["decision_id"]) for event in page})
-                _load_decisions(db, columns, named, records, rows_of, owners)
+                _load_decisions(db, columns, named, records, digests, rows_of, owners)
                 created_at_seq: dict[str, int] = {}
                 if page and has_runs:
                     parents = {
@@ -307,6 +309,7 @@ class _Verification(_Notes):
                         prev,
                         expected,
                         records,
+                        digests,
                         rows_of,
                         stored,
                         states,
@@ -340,7 +343,7 @@ class _Verification(_Notes):
                     seen_head = seen_head or event["hash"] == head
                     prev = event["hash"]
                     last = {"seq": event["seq"], "hash": event["hash"]}
-                del records, rows_of, owners, created_at_seq
+                del records, digests, rows_of, owners, created_at_seq
             if start is not None and last is None:  # the checkpoint's event is gone
                 cut = {"ok": False, "events": 0, "broken_at": start["seq"]}
                 return {**cut, "reason": "checkpoint"}, None
@@ -609,6 +612,7 @@ def _chain_break(
     prev: str,
     expected: dict[Any, Any],
     records: Mapping[str, Any],
+    digests: Mapping[str, str | None],
     rows_of: Mapping[str, Any],
     stored: Mapping[str, Any],
     states: dict[str, str],
@@ -627,7 +631,9 @@ def _chain_break(
     payload this check reads that is not a JSON object with the fields it reads breaks the
     chain at that event (`reason: "payload"`: an event it cannot read), never raises (AC-11).
     A `decision.created` whose decision row is gone, or whose record is not the one it chained
-    (or no JSON at all), breaks it with `reason: "decision"`: the event holds, its row does not."""
+    (or no JSON at all), breaks it with `reason: "decision"`: the event holds, its row does not.
+    What it chained is the hash of the record's text as the store wrote it (`digests`, by
+    `_record_sha`): the same record in other text is not what was kept."""
     seq = event["seq"]
     if not all(isinstance(event[field], str) for field in _EVENT_TEXTS):
         return {"broken_at": seq, "reason": "payload"}
@@ -648,7 +654,7 @@ def _chain_break(
         record, digest = records.get(decision_id), payload.get("record_sha256")
         if not isinstance(digest, str):
             return {"broken_at": seq, "reason": "payload"}
-        if record is None or digest != _kept_sha(record):
+        if record is None or digest != digests.get(decision_id):
             return {"broken_at": seq, "reason": "decision"}
         row = rows_of[decision_id]
         if not _row_as_chained(row, record):
@@ -862,13 +868,16 @@ def _load_decisions(
     columns: str,
     ids: list[str],
     records: dict[str, Any],
+    digests: dict[str, str | None],
     rows_of: dict[str, dict[str, Any]],
     owners: dict[str, str],
 ) -> None:
-    """Batch-load `ids` into `records`, `rows_of` and `owners` (`_VERIFY_BATCH` per statement)."""
+    """Batch-load `ids` into `records`, `digests`, `rows_of` and `owners` (`_VERIFY_BATCH` per
+    statement)."""
     for marks, batch in _batches(ids):
         for row in db.all(f"SELECT {columns} FROM decisions WHERE id IN ({marks})", batch):
             records[row["id"]] = _kept(row["record"])
+            digests[row["id"]] = _record_sha(row["record"])
             rows_of[row["id"]] = row
             owners[row["id"]] = row["org"]
 
@@ -950,35 +959,39 @@ def _workflow_run_as_chained(
     return True
 
 
-class _ReadAsText(dict[str, Any]):
-    """A decision's record this interpreter's parser cannot read whole (nested deeper than it
-    reads: kept by another, before inputs were bounded in depth), read down to the bound, with
-    the hash of its text. What `record` writes is the canonical form its hash is taken of, so
-    the text's hash is the record's, and a changed row still fails."""
-
-    kept_sha256 = ""
-
-
 def _kept(text: Any) -> Any:
-    """A decision's record for the chain's check: whole, as its hash is of all that was kept;
-    None for one that is not JSON text, which no `decision.created` accounts for."""
+    """A decision's record for the chain's checks of its row, without what only the store reads
+    (`STORE_ONLY`: its hash, `_record_sha`, accounts for those); None for one that is not JSON
+    text, which no `decision.created` accounts for. A record this interpreter's parser cannot
+    read whole (nested deeper than it reads: kept by another, before inputs were bounded in
+    depth) is read down to the bound."""
     if not isinstance(text, str):
         return None
     try:
-        return json.loads(text)
+        record = json.loads(text)
     except ValueError:
         return None
     except RecursionError:
         try:
-            cut = _ReadAsText(loads(text, MAX_DEPTH + 1))
-        except (ValueError, TypeError):  # deep and malformed past the bound, or not an object
+            record = loads(text, MAX_DEPTH + 1)
+        except ValueError:  # deep and malformed past the bound
             return None
-        cut.kept_sha256 = hashlib.sha256(text.encode()).hexdigest()
-        return cut
+    if isinstance(record, dict):
+        for key in STORE_ONLY:
+            record.pop(key, None)
+    return record
 
 
-def _kept_sha(record: Any) -> str:
-    return record.kept_sha256 if isinstance(record, _ReadAsText) else _sha(record)
+def _record_sha(text: Any) -> str | None:
+    """The hash of a decision's record as it was kept, the text whole: what its
+    `decision.created` chained, since the store keeps the canonical text it hashed (`record`).
+    None for what is not text, or not text the store writes (a lone surrogate has no UTF-8)."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return hashlib.sha256(text.encode()).hexdigest()
+    except UnicodeEncodeError:
+        return None
 
 
 def _row_as_chained(row: Mapping[str, Any], record: Any) -> bool:
