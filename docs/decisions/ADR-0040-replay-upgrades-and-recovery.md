@@ -6,6 +6,12 @@ Proposed on 2026-12-12 and revised after independent design review. This is the 
 engineering program. It changes no running service, release, policy or retention setting.
 Mendari remains in research preview. The build plan is `notes/plans/e6-replay-upgrades-recovery.md`.
 
+Amended on 2026-12-16, before any release stores a member: the engine's version in a member
+is provenance and decides nothing, the member holds no identifier but the agent's digest,
+a scan tells an intact record past the reader's limits (`envelope`) and an untagged record
+out of its place in the chain (`order`), and `/6` takes no object its predecessor does not
+recognize. What exact scores reveal is now stated. Each is in its section below.
+
 The baseline is `9093244f`, with E5 in progress. Its engine writes `mendari-engine/5` and
 its registry writes `mendari-registry/4`. The local `v0.5.0` tag (`99732607`) writes engine
 `/5` and registry `/3`. The difference matters to every upgrade test. Resolve the actual
@@ -91,6 +97,11 @@ Every replayable member has the engine release, policy revision, arithmetic revi
 manifest spec revision, agent content digest, the branch below and separate `facts`
 and `observed` objects. The initial policy revision is `mendari.policy/1`. Its
 release index names the supported arithmetic profiles and manifest revisions. The
+engine release is **provenance, never a gate**: a version a release can be tagged with, at
+most 32 characters. Support is decided by the format, the policy, the arithmetic and the
+manifest's spec alone. So a release that changes the meaning of any fact raises `policy` or
+`format`, never only its own version, and every release at a shared mark reads the records
+of the others, after a rollback too. The
 digest identifies the original agent. It cannot prove that a reduced policy is all
 that agent's files. The original store and chain bind the projection to the decision.
 Revisions select a finite, reviewed table **compiled into the installed package**. No
@@ -126,7 +137,7 @@ label into an automated decision.
 | Policy | Primary question, default priority, fallback presence, risk level, review and auto thresholds, per-label automation flags and optional thresholds. The ordered rules have condition question, label list, confidence, probability and score bounds, outcome, optional recommendation and priority. A rule's identity is its position. |
 | Answers | Question and label ordinals, final selected label, exact confidence, probability pairs by label and exact optional score **after** score filling. A missing answer is distinct from a zero. Keep failures independently, including a failure beside an answer, with closed error categories. |
 | Variants | Slot ordinals in the order `automation_requires.items()` iterates, allowed variant ordinals in order, and the running variant per slot, including missing. Keep the first failing requirement observable. |
-| Governance and stops | Override absent, fixed or stored, its effective `allow_auto`, and an approval id only for an override verified against its scoped store row. A callback can supply an arbitrary id. Record its effective facts with external provenance and omit the id. Keep the final operator hold facts, unavailable-read flag, origin approval and recall facts, quota and shadow separately. Keep the difference between a hold and a reason to send an agent rule's BLOCK to a person. |
+| Governance and stops | Override absent, fixed or stored, and its effective `allow_auto`. No approval id, whether from the store or a callback: the policy reads none. Keep the final operator hold facts, unavailable-read flag, origin approval and recall facts, quota and shadow separately. Keep the difference between a hold and a reason to send an agent rule's BLOCK to a person. |
 | Other caps | The sorted distinct translated set positions, first-occurrence EHR limitation positions, canned presence and ordered provider cap classes with local equality groups. Preserve `Signals.reasons()` order and coalescing across calibration, repeat and check. Keep workflow upstream states and same/other version in the order read, with local references for the ids used in cap grouping. |
 | Actions | In final distinct order, an ordinal per proposal, its declared action ordinal or null, refusal code or null, effect, `allow_auto`, dispute and `free_text` flags. A repeated declared name can have several different proposals. Keep absence of an actions member distinct from an empty list. |
 | Texts | Only which declared output positions were present. The review state determines `held` or `not_released`. |
@@ -152,8 +163,20 @@ messages, provider strings, exception details, paths, resource ids, request keys
 tokens. Even declared names and apparently harmless short strings can carry text. Use
 closed tags, position and equality references. No new hashes of guessed text. Never trust
 a caller-supplied string just because it matches an identifier pattern. Only the engine's
-bounded format and version constants, validated digest and store-issued opaque ids have
-text representations beyond closed codes and numbers.
+bounded format and version constants and the agent's validated digest have text
+representations beyond closed codes and numbers. That digest is the member's only
+identifier. It names no decision, upstream decision, approval or action, not even by an
+opaque id the store issued.
+
+**What exact scores reveal.** The record rounds to six decimals. The member keeps all 64
+bits of every confidence, score and probability, since the policy compared those bits. (The
+row's `confidence` column already keeps one of them unrounded.) An agent's service chooses
+its numbers, so a careless or hostile one can hide an identifier in digits the record does
+not show, and no erasure removes it. Somebody who can run the same agent can compare a
+guessed input's scores with the kept ones. Six decimals already allow some of this. Exact
+values for every label make it stronger, and they outlast the input and the key of its hash.
+Do not round only the member: replay would then judge other numbers. Rounding before the
+policy could change decisions and is not approved. No view or export shows the member.
 
 `observed` contains the outcome, recommendation ordinal or null, priority, selected rule
 position or null, fallback selected, ordered structural reasons, `held_from` or null,
@@ -322,7 +345,29 @@ Results distinguish `same`, `changed`, `no_policy`, `legacy`, `unavailable`, `un
 and `invalid`. Report historical and candidate results separately. A mismatch names the
 field, rule or proposal position and closed codes. No raw record, free text, input-derived
 path or parser exception is echoed. File input is identified by ordinal. A database scan
-may name the authorized decision's UUID. Exit 0 means all required checks agreed, 1 means
+may name the authorized decision's UUID.
+
+`invalid` from a scan means a record that does not agree with itself, its digest, its row or
+its place in the chain. Two cases have evidence codes of their own.
+
+- **`envelope`.** The bytes match the chained digest and the record is only past a limit of
+  this reader's on the whole of it: 32 MiB, depth 65, 1,000,000 values or a lone surrogate.
+  It is `unavailable` and authenticated. A record past 32 MiB is hashed in the same bounded
+  ranges and not kept. Any other is read once to its end, to tell it from a malformed one.
+  A detached file has no digest to check, and stays `invalid`.
+- **`order`.** An engine that tags records tags all it writes, and the mark fences the one
+  before it. An untagged record created after a tagged one, in the chain's order, is
+  therefore `invalid`, also where it is past a limit of the reader's. The unhashed `writer` is no evidence of it. A scan of one
+  organization compares only its own records. The summary gives the first tagged place, and
+  a resumed scan reads that record again before relying on it. Without it the scan says the
+  order was not checked, and exits 2.
+
+A store that has been upgraded keeps its `legacy` records for good, so every scan of it
+exits 2. `--accept-legacy` keeps those before the first tagged record from raising the code.
+The scan still exits 2 if it replayed nothing, or for any `invalid`, `unsupported` or
+`unavailable` row. Without the option nothing changes.
+
+Exit 0 means all required checks agreed, 1 means
 a difference, 2 means incomplete or invalid input, with 2 taking precedence. Count every
 row, including no-policy and unsupported rows. A skipped row is never agreement.
 
@@ -431,6 +476,9 @@ column in E6.
 
 The provisional changes are engine `/6` for the first replay writer, then engine `/7`
 and registry `/5` for recovery enforcement. The registry stays at `/4` for replay alone.
+Engine `/6` holds the record's change and, beside it, only catalog objects that 0.5.2 already
+recognizes: the predecessor compares the whole catalog exactly and refuses any other, even a
+nullable column, and its own suite must pass on the expanded layout.
 The recovery expansion can be rehearsed at `/6` and `/4` with the tables dormant. Rebase
 these numbers on the latest shipped marks before cutting each release. Never reclaim a
 number after it ships. Keep the E5 bridge, first rows and registry `AfterDDL` attestation

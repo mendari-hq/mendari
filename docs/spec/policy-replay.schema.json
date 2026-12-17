@@ -702,10 +702,8 @@
           "type": "string"
         },
         "engine": {
-          "enum": [
-            "0.5.1",
-            "0.5.2"
-          ],
+          "maxLength": 32,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+((a|b|rc)[0-9]+)?$",
           "title": "Engine",
           "type": "string"
         },

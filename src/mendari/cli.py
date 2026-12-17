@@ -1483,11 +1483,22 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
     store's stored records, read only."""
     from mendari.core.replay import Report
 
-    scan_options = (args.org, args.all_orgs or None, args.end, args.resume, args.budget)
+    scan_options = (
+        args.org,
+        args.all_orgs or None,
+        args.end,
+        args.resume,
+        args.budget,
+        args.first_tagged,
+        args.accept_legacy or None,
+    )
     if args.db is not None:
         return _audit_replay_scan(args)
     if any(option is not None for option in scan_options):
-        raise MendariError("--org, --all-orgs, --end, --resume and --budget go with --db")
+        raise MendariError(
+            "--org, --all-orgs, --end, --resume, --first-tagged, --budget and --accept-legacy "
+            "go with --db"
+        )
     try:
         return _audit_replay_file(args)
     except OSError:
@@ -1567,6 +1578,15 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
         return status if n else 2
 
 
+def _first_tagged(text: str) -> int:
+    """`--first-tagged`: a place in the chain, or `none` (0 to the scan)."""
+    if text == "none":
+        return 0
+    if not (text.isascii() and text.isdigit() and int(text)):
+        raise argparse.ArgumentTypeError("a place in the chain, or none")
+    return int(text)
+
+
 def _audit_replay_scan(args: argparse.Namespace) -> int:
     """`mendari audit replay --db`: every decision of one organization (`--org`) or, named
     explicitly, of every one (`--all-orgs`), one line each and a summary. Read only: the store is
@@ -1578,6 +1598,8 @@ def _audit_replay_scan(args: argparse.Namespace) -> int:
         raise MendariError("--db scans one organization (--org ORG) or every one (--all-orgs)")
     if args.resume is not None and args.end is None:
         raise MendariError("--resume needs the --end its scan pinned")
+    if args.first_tagged is not None and args.resume is None:
+        raise MendariError("--first-tagged goes with --resume: a whole scan finds it itself")
     if args.budget is not None and args.budget < 1:
         raise MendariError("--budget is a number of decisions, at least 1")
     if args.org is not None and not tenancy.fits(args.org):
@@ -1596,6 +1618,8 @@ def _audit_replay_scan(args: argparse.Namespace) -> int:
                 resume=args.resume,
                 end=args.end,
                 budget=args.budget,
+                accept_legacy=args.accept_legacy,
+                first_tagged=args.first_tagged,
                 emit=emit,
             )
         except ScanRefused as refused:
@@ -5209,7 +5233,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="with --db and --end: a stopped scan's position, to continue after it",
     )
+    replay.add_argument(
+        "--first-tagged",
+        type=_first_tagged,
+        metavar="PLACE",
+        help="with --resume: the stopped scan's first_tagged, or none where it says null; "
+        "without it the order of the records is not checked",
+    )
     replay.add_argument("--budget", type=int, help="with --db: the most decisions this run checks")
+    replay.add_argument(
+        "--accept-legacy",
+        action="store_true",
+        help="with --db: records kept before the first that names its format do not raise the "
+        "exit code",
+    )
     replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")

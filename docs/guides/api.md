@@ -379,7 +379,10 @@ oldest first, or newest first with `order=desc`, and paged (`next` is the follow
 `after`, in the same order; `kind`, `subject` such as `key:<id>`, and `since` / `until` as
 instants with their offset narrow it), and export them as
 FHIR AuditEvents of ids and codes at `GET /api/audit/administrative/export/fhir`. A decision's
-own trail is `GET /api/audit/{id}`.
+own trail is `GET /api/audit/{id}`. A record shown or exported can leave out what only the store
+reads (the facts of an [offline replay](../spec/replay.md#member-format)), and then does not hash
+to the `record_sha256` of its `decision.created` event: `mendari audit verify` checks the stored
+bytes.
 
 What each call needs (public, `read`, `decide`, an administrator, …) comes from the server's route
 rules; a running server's `/docs` lists every call with it. Setting up sign-in, roles and keys is
