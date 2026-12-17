@@ -1,4 +1,7 @@
 name: load
+# Each experiment's dispatches are found by their title (tests/support/isolation_calibration.py
+# reads its own by it); a dispatch of none is `load`.
+run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_calibration && 'load: isolation calibration' || inputs.gil_sampling && 'load: GIL sampling' || inputs.late_refusal && 'load: late refusal runs') || 'load' }}"
 
 # Statement 5 of the engineering standard under load (docs/engineering-standard.md; E3's batch
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the
@@ -20,6 +23,19 @@ name: load
 # of the job's own, written in its summary), and run by hand for the slower shapes (the database
 # 1 or 5 ms away over two processes) or through PgBouncer, with nothing else of ci.yml. Not a
 # required check.
+#
+# By hand, three experiments beside the ordinary job, each run on a runner of its own at the
+# install's shape straight to Postgres whatever the other inputs say, reported and never judged
+# (notes/plans/e3-trials/load-diagnostics.md):
+# - `late_refusal`: ten runs of the overload part in which, at 30 s, the same rate passes to
+#   callers that have never connected (tests/support/late_refusal.py). Both trials that read such
+#   runs are over, so these are read by no rule: they are for the record.
+# - `gil_sampling`: ten such runs, with py-spy (pinned by hash, apart from the project's
+#   environment) recording which thread held the interpreter's lock at the start and in steady
+#   seconds (tests/support/gil_samples.py). A diagnostic: kept, read by no rule, never pooled.
+# - `isolation_calibration`: ten runs of the orgs part with nobody beside B, the noise floor of
+#   the 1.20 check, read by a rule written before any run (tests/support/
+#   isolation_calibration.py). Do not run a lost repeat again: the rule counts it as lost.
 on:
   workflow_call:
     inputs:
@@ -44,6 +60,18 @@ on:
         default: false
       runner_cpus:
         description: Compare the install on all available runner CPUs without placement
+        type: boolean
+        default: false
+      late_refusal:
+        description: Ten runs of the late refusal experiment beside the job (for the record)
+        type: boolean
+        default: false
+      gil_sampling:
+        description: Ten runs of it sampling the interpreter's lock with py-spy (a diagnostic)
+        type: boolean
+        default: false
+      isolation_calibration:
+        description: Ten runs of the orgs part with nobody beside B (the 1.20 check's noise)
         type: boolean
         default: false
 
@@ -131,3 +159,269 @@ jobs:
           docker logs --tail 80 mendari-pg || true
           docker logs --tail 80 mendari-pgbouncer || true
 
+  # The setup steps of these three are the job load's, held to it by their tests.
+  late-refusal:
+    if: github.event_name == 'workflow_dispatch' && inputs.late_refusal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_LATE_REFUSAL_REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: |
+          docker network create mendari-load
+          docker run -d --rm --name mendari-pg --network mendari-load \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --rm --name mendari-pgbouncer --network mendari-load \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - run: uv sync --locked
+      - name: Twice the capacity for 60 s, from new callers after 30 s
+        run: |
+          cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
+          docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
+          for service in mendari-pg mendari-pgbouncer; do
+            test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
+          done
+          export MENDARI_TEST_LOAD_CPUS="$cpus"
+          uv run python -m tests.support.load_job --part overload --move-callers --json late-refusal.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # The attempt too: a repeat run again never replaces the report of its first.
+          name: late-refusal-runs-${{ github.run_attempt }}-${{ matrix.repeat }}
+          path: late-refusal.json
+          if-no-files-found: ignore
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 80 mendari-pg || true
+          docker logs --tail 80 mendari-pgbouncer || true
+
+  gil-sampling:
+    if: github.event_name == 'workflow_dispatch' && inputs.gil_sampling
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: |
+          docker network create mendari-load
+          docker run -d --rm --name mendari-pg --network mendari-load \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --rm --name mendari-pgbouncer --network mendari-load \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - run: uv sync --locked
+      - name: py-spy, pinned by its hash, in an environment of its own, allowed to read the server
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/py-spy"
+          uv pip install --python "$RUNNER_TEMP/py-spy/bin/python" --require-hashes --no-deps \
+            -r tests/support/py_spy.txt
+          "$RUNNER_TEMP/py-spy/bin/py-spy" --version
+          # py-spy reads another process's memory: the servers are its siblings, not its children.
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: The late refusal experiment, sampling who holds the interpreter's lock
+        run: |
+          cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
+          docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
+          for service in mendari-pg mendari-pgbouncer; do
+            test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
+          done
+          export MENDARI_TEST_LOAD_CPUS="$cpus"
+          mkdir -p gil-samples
+          uv run python -m tests.support.load_job --part overload --move-callers --gil-samples gil-samples \
+            --py-spy "$RUNNER_TEMP/py-spy/bin/py-spy" --json gil-samples/report.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report and the samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: gil-samples-${{ github.run_attempt }}-${{ matrix.repeat }}
+          path: gil-samples/
+          if-no-files-found: ignore
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 80 mendari-pg || true
+          docker logs --tail 80 mendari-pgbouncer || true
+
+  isolation-calibration:
+    if: github.event_name == 'workflow_dispatch' && inputs.isolation_calibration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_ISOLATION_AA_REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: |
+          docker network create mendari-load
+          docker run -d --rm --name mendari-pg --network mendari-load \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --rm --name mendari-pgbouncer --network mendari-load \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - run: uv sync --locked
+      - name: B at a tenth of the capacity, beside nobody in every phase
+        run: |
+          cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
+          docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
+          for service in mendari-pg mendari-pgbouncer; do
+            test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
+          done
+          export MENDARI_TEST_LOAD_CPUS="$cpus"
+          uv run python -m tests.support.load_job --part orgs --calibrate-isolation --json isolation-aa.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # The attempt too: a repeat run again never replaces the report of its first.
+          name: isolation-aa-${{ github.run_attempt }}-${{ matrix.repeat }}
+          path: isolation-aa.json
+          if-no-files-found: ignore
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 80 mendari-pg || true
+          docker logs --tail 80 mendari-pgbouncer || true
+
+  isolation-calibration-verdict:
+    needs: isolation-calibration
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.isolation_calibration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: isolation-aa-*
+          path: isolation-aa-reports
+      - name: Read the ten runs by the rule
+        run: |
+          mkdir -p isolation-aa-reports
+          uv run --frozen python -m tests.support.isolation_calibration isolation-aa-reports --this-dispatch \
+            --summary "$GITHUB_STEP_SUMMARY"

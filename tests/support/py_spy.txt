@@ -1,0 +1,7 @@
+# py-spy for the load workflow's GIL sampling (tests/support/gil_samples.py), and only there:
+# installed by hash into a virtual environment of its own, never the project's (no pyproject.toml
+# entry, nothing in uv.lock, nothing shipped). MIT. 0.4.1 reads Python 3.12 and 3.13.
+py-spy==0.4.1 \
+    --hash=sha256:6a80ec05eb8a6883863a367c6a4d4f2d57de68466f7956b6367d4edd5c61bb29 \
+    --hash=sha256:ee776b9d512a011d1ad3907ed53ae32ce2f3d9ff3e1782236554e22103b5c084 \
+    --hash=sha256:1fb8bf71ab8df95a95cc387deed6552934c50feef2cf6456bc06692a5508fd0c
