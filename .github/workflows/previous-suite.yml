@@ -19,7 +19,10 @@ name: previous-suite
 # two halves of a pair to one inventory, one kind of machine and previous_suite.py's own
 # comparison. Each job seals its files and hands the seal's digest to the last one as an output.
 #
-# A failed session fails the run and its evidence is kept. Nothing is started again by itself.
+# A failed session fails the run and its evidence is kept. Nothing is started again by itself,
+# but one test of 0.5.2 a reviewed rule names (RERUNS in scripts/previous_suite.py): failing alone
+# and only in the way its known race makes it fail, it runs again alone in the same job, at most
+# three times, and every attempt is kept and named in the summaries.
 # Evidence names its run and attempt, and one attempt never uses another's: "Re-run failed jobs"
 # cannot pass. Start all jobs again, or a new run, and keep what failed.
 on:
@@ -350,6 +353,8 @@ jobs:
             --checkout "$PREVIOUS" --workers "$WORKERS" \
             --reports "$RUNNER_TEMP/reports" --out "$RUNNER_TEMP/reports/verified.json"
           jq -r '.cases | to_entries[] | "\(.key): \(.value.passed) passed and \(.value.skipped) skipped, each as reviewed, in each of four runs. Browser, slow and older tests are not part of this."' \
+            "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.cases | to_entries[] | .key as $case | .value.reruns | to_entries[] | .key as $cell | .value | to_entries[] | select(.value != null) | "\($case) \($cell) run \(.key + 1): \(.value.node) ran again by a reviewed rule (\(.value.reason)) and ended \(.value.attempts | join(", "))."' \
             "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

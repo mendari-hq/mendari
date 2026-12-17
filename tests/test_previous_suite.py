@@ -475,7 +475,8 @@ def test_failures_are_counted_past_the_limit_and_a_crashed_worker_is_named() -> 
 def test_the_failure_text_stays_in_the_private_run_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It neither enters a summary nor decides one. The reports of a passing pair are unchanged."""
+    """It enters no summary, and decides only whether a reviewed rerun rule names a failure. The
+    reports of a passing pair are unchanged."""
     ordinary = compare(session(), session())
     noted = session()
     noted.update(failures=[], failures_omitted=0)
@@ -1145,3 +1146,401 @@ def test_aggregate_totals_do_not_prove_which_nodes_read_the_layout(damage: str) 
         first["observed_children"] = 1
     with pytest.raises(ValueError):
         suite.compare(session(collect=True), [run, copy.deepcopy(run)], workers=0, layout=LAYOUT)
+
+
+# -- the reviewed rerun --------------------------------------------------------------------------
+
+FAILED = [["setup", "passed"], ["call", "failed"], ["teardown", "passed"]]
+STALLS = (
+    "tests/test_load_stalls.py::"
+    "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
+)
+
+
+def late(whose: str = "server", seen: str = "[]", line: int = 344) -> str:
+    """The end of pytest's text, as 0.5.2's race leaves it (CI runs 49977847984 and 50004311106)."""
+    return (
+        '        for whose, stalled in (("server", server), ("client", told)):\n'
+        '            late = [each["woke"] - each["due"] for each in stalled["late"]]\n'
+        ">           assert max(late, default=0.0) >= 0.1, (whose, late, len(answers))\n"
+        f"E           AssertionError: ('{whose}', {seen}, 80)\n"
+        "E           assert 0.0 >= 0.1\n"
+        "E            +  where 0.0 = max([], default=0.0)\n"
+        "\n"
+        f"tests/test_load_stalls.py:{line}: AssertionError"
+    )
+
+
+def failing(run: Document, node: str = FIRST, worker: str = "local", text: str = "") -> Document:
+    """The run as the race leaves it: that test alone failed, at its call."""
+    run["reports"][worker][node] = copy.deepcopy(FAILED)
+    run["failures"] = [
+        {
+            "worker": worker,
+            "node": node,
+            "phase": "call",
+            "type": "AssertionError",
+            "text": text or late(),
+        }
+    ]
+    run["failures_omitted"] = 0
+    run.update(exitstatus=1, controller_returncode=1, controller_command=1)
+    run["final_sessions"]["controller"] = 1
+    if worker != "local":
+        run["final_sessions"][worker] = run["worker_returncodes"][worker] = 1
+        cases = run["reports"][worker]
+        run["workers"][worker] = observe.witness(worker, SOURCE, COLLECTION, cases, 1)
+    return run
+
+
+def attempt(passed: bool, node: str = FIRST) -> Document:
+    """One run of that test alone, serially, in the same checkout and settings."""
+    run: Document = {
+        "source": copy.deepcopy(SOURCE),
+        "collection": {"modules": [node.partition("::")[0]], "selected": [node], "deselected": {}},
+        "reports": {"local": {node: copy.deepcopy(PASSED)}},
+        "workers": {},
+        "warnings": [],
+        "exitstatus": 0,
+        "controller_returncode": 0,
+        "controller_command": 0,
+        "final_sessions": {"controller": 0},
+        "worker_returncodes": {},
+        "worker_process_returncodes": {},
+        "worker_channel_errors": [],
+        "failures": [],
+        "failures_omitted": 0,
+    }
+    return run if passed else failing(run, node)
+
+
+def move_rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
+    """The reviewed rule, moved onto the small session's first test."""
+    (reviewed,) = suite.RERUNS
+    moved = replace(reviewed, node=FIRST)
+    monkeypatch.setattr(suite, "RERUNS", (moved,))
+    return moved
+
+
+@pytest.fixture
+def rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
+    return move_rule(monkeypatch)
+
+
+def test_the_rule_names_one_test_of_the_pinned_release_its_reason_and_its_signature() -> None:
+    (reviewed,) = suite.RERUNS
+    assert reviewed.release == LATEST.version == "0.5.2"
+    assert reviewed.node == STALLS and reviewed.attempts == 3
+    assert "#509" in reviewed.reason and "3619ad69" in reviewed.reason
+    # The test is in the release's subprocess cohort: it runs on a fresh store of its own.
+    cohorts = json.loads(
+        subprocess.run(
+            ["git", "show", f"{suite.release()['tag']}:tests/support/layout_cohorts.json"],
+            cwd=suite.ROOT,
+            capture_output=True,
+            check=True,
+            timeout=60,
+        ).stdout
+    )
+    assert STALLS in json.dumps(cohorts)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "server",
+        "client",
+        "a late tick",
+        "another line",
+        "another file",
+        "another type",
+        "at setup",
+        "another test",
+        "a second failure",
+        "an omitted failure",
+        "no text",
+        "setup failed too",
+    ],
+)
+def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(change: str) -> None:
+    text = {
+        "client": late("client"),
+        "a late tick": late(seen="[0.25]"),
+        "another line": late(line=345),
+        "another file": late().replace("test_load_stalls.py:344", "test_load_stall.py:344"),
+    }.get(change, late())
+    run = session()
+    run["reports"]["local"][STALLS] = []
+    failing(run, STALLS, text=text)
+    (failure,) = run["failures"]
+    if change == "another type":
+        failure["type"] = "ValueError"
+    elif change == "at setup":
+        failure["phase"] = "setup"
+    elif change == "another test":
+        del run["reports"]["local"][STALLS]
+        failing(run, FIRST, text=text)
+    elif change == "a second failure":
+        run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
+        run["failures"].append({**failure, "node": SECOND})
+    elif change == "an omitted failure":
+        run["failures_omitted"] = 1
+    elif change == "no text":
+        del failure["text"]
+    elif change == "setup failed too":
+        run["reports"]["local"][STALLS][0][1] = "failed"
+    found = suite.rerun_rule(run)
+    assert (found is not None) == (change in ("server", "client")), change
+    if found is not None:
+        assert found.node == STALLS
+
+
+@pytest.mark.parametrize("passes", [1, 2, 3])
+@pytest.mark.parametrize("distributed", [False, True])
+def test_a_rerun_that_passes_within_three_attempts_counts_once_and_says_so(
+    rule: suite.Rerun, passes: int, distributed: bool
+) -> None:
+    worker = "gw0" if distributed else "local"
+    run = failing(session(distributed=distributed), worker=worker)
+    run["reruns"] = [attempt(False)] * (passes - 1) + [attempt(True)]
+    clean = compare(
+        session(distributed=distributed), session(distributed=distributed), workers=2 * distributed
+    )
+    summary = compare(run, session(distributed=distributed), workers=2 * distributed)
+    # Node by node the same results: the test passed, and only the record says it was run again.
+    # The statuses are the run's own: its controller said the tests failed.
+    statuses = {
+        "controller_returncodes",
+        "controller_commands",
+        "final_sessions",
+        "worker_returncodes",
+    }
+    assert {k: v for k, v in summary.items() if k not in {"reruns", *statuses}} == {
+        k: v for k, v in clean.items() if k not in statuses
+    }
+    assert "reruns" not in clean
+    assert summary["reruns"] == [
+        {
+            "node": FIRST,
+            "release": rule.release,
+            "reason": rule.reason,
+            "attempts": ["failed"] * (passes - 1) + ["passed"],
+        },
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "none",
+        "three failed",
+        "four",
+        "pass then more",
+        "failed another way",
+        "another test",
+        "another source",
+        "a warning",
+        "on a worker",
+        "failed session",
+    ],
+)
+def test_a_rerun_without_one_full_pass_of_that_test_fails_the_cell(
+    rule: suite.Rerun, problem: str
+) -> None:
+    run = failing(session())
+    attempts = [attempt(True)]
+    if problem == "none":
+        attempts = []
+    elif problem == "three failed":
+        attempts = [attempt(False) for _ in range(3)]
+    elif problem == "four":
+        attempts = [attempt(False) for _ in range(3)] + [attempt(True)]
+    elif problem == "pass then more":
+        attempts = [attempt(True), attempt(True)]
+    elif problem == "failed another way":
+        attempts = [failing(attempt(True), text=late(line=345)), attempt(True)]
+    elif problem == "another test":
+        attempts = [attempt(True, SECOND)]
+    elif problem == "another source":
+        attempts[0]["source"]["python"] = "3.11.14"
+    elif problem == "a warning":
+        attempts[0]["warnings"] = [WARNING]
+    elif problem == "on a worker":
+        attempts[0]["reports"] = {"gw0": attempts[0]["reports"]["local"]}
+    else:
+        attempts[0]["controller_returncode"] = 1
+    run["reruns"] = attempts
+    with pytest.raises(ValueError) as refused:
+        compare(run, session())
+    if problem == "three failed":
+        assert "each of its 3 attempts" in str(refused.value)
+
+
+@pytest.mark.parametrize("beside", ["another test", "another way", "teardown"])
+def test_any_other_failure_fails_the_cell_however_many_passing_reruns(
+    rule: suite.Rerun, beside: str
+) -> None:
+    run = failing(session())
+    if beside == "another test":
+        run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
+        run["failures"].append({**run["failures"][0], "node": SECOND})
+    elif beside == "another way":
+        run["failures"][0]["text"] = late(seen="[0.25]")
+    else:
+        run["reports"]["local"][FIRST][2][1] = "failed"
+    assert suite.rerun_rule(run) is None
+    run["reruns"] = [attempt(True)]
+    with pytest.raises(ValueError):
+        compare(run, session())
+    del run["reruns"]
+    with pytest.raises(ValueError):
+        compare(run, session())
+
+
+def test_a_failed_run_without_its_attempts_is_refused_as_before(rule: suite.Rerun) -> None:
+    run = failing(session())
+    assert suite.rerun_rule(run) is rule
+    with pytest.raises(ValueError):
+        compare(run, session())
+    # Nor can a passing run carry attempts.
+    passing = session()
+    passing["reruns"] = [attempt(True)]
+    with pytest.raises(ValueError):
+        compare(passing, session())
+
+
+def test_the_rule_lapses_with_its_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever moves the pin removes the rule: the proof will not run with it."""
+    from tests.support import older
+
+    compare(session(), session())
+    monkeypatch.setattr(older, "LATEST", replace(older.LATEST, version="0.5.3"))
+    with pytest.raises(ValueError, match="lapsed"):
+        compare(session(), session())
+    out = tmp_path / "evidence"
+    with pytest.raises(ValueError, match="lapsed"):
+        suite.capture(tmp_path / "tag", out, 0)
+    assert not out.exists()
+    monkeypatch.setattr(suite, "RERUNS", ())
+    compare(session(), session())
+
+
+def test_a_rerun_on_the_template_keeps_the_same_template_and_cohort(rule: suite.Rerun) -> None:
+    def on_layout(passed: bool) -> Document:
+        found = attempt(passed)
+        found["layout"] = {
+            "format": "mendari.layout-run/1",
+            "template": copy.deepcopy(LAYOUT),
+            "whole": False,
+            "problems": [],
+            "assignments": {FIRST: "ordinary-store"},
+        }
+        return found
+
+    run = failing(on_the_template())
+    run["layout"]["nodes"][FIRST]["outcome"] = "failed"
+    run["reruns"] = [on_layout(False), on_layout(True)]
+    reference = session(collect=True)
+    summary = suite.compare(reference, [run, on_the_template()], workers=0, layout=LAYOUT)
+    assert summary["reruns"][0]["attempts"] == ["failed", "passed"]
+    for change in (
+        {"template": {"sha256": "f" * 64}},
+        {"problems": ["a problem"]},
+        {"assignments": {FIRST: "subprocess"}},
+        {"whole": True},
+    ):
+        broken = copy.deepcopy(run)
+        broken["reruns"][1]["layout"].update(change)
+        with pytest.raises(ValueError):
+            suite.compare(reference, [broken, on_the_template()], workers=0, layout=LAYOUT)
+    broken = copy.deepcopy(run)
+    del broken["reruns"][1]["layout"]
+    with pytest.raises(ValueError):
+        suite.compare(reference, [broken, on_the_template()], workers=0, layout=LAYOUT)
+    # The run on the stores it makes itself has no layout to keep.
+    plain = failing(session())
+    plain["reruns"] = [on_layout(True)]
+    with pytest.raises(ValueError):
+        compare(plain, session())
+
+
+def test_the_observer_runs_the_named_test_alone_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support import writer_pin
+
+    root = suite.ROOT
+    monkeypatch.chdir(root)
+    config: Any = SimpleNamespace(
+        rootpath=root,
+        inipath=root / "pyproject.toml",
+        args=[STALLS],
+        option=SimpleNamespace(markexpr=writer_pin.DEFAULT_MARKS, keyword=""),
+    )
+    simulated = SimpleNamespace(
+        prefix=str(root / ".venv"),
+        executable=str(root / ".venv/bin/python"),
+        modules={name: sys.modules[name] for name in ("mendari", "tests.support.writer_pin")},
+        version=sys.version,
+    )
+    monkeypatch.setattr(observe, "sys", simulated)
+    with pytest.raises(ValueError, match="default"):
+        observe.source(config)
+    config.option.previous_suite_rerun = STALLS
+    assert observe.source(config)["module"] == "src/mendari/__init__.py"
+    config.args = [STALLS, FIRST]
+    with pytest.raises(ValueError, match="default"):
+        observe.source(config)
+
+
+def test_a_real_failure_is_run_again_alone_until_it_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One real xdist worker, then the observer's serial runs of the one test. The test fails
+    twice in the way the moved rule names, then passes."""
+    root = tmp_path / "example"
+    root.mkdir()
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (root / "test_example.py").write_text(
+        "from pathlib import Path\n"
+        "def test_one():\n"
+        "    seen = Path(__file__).with_name('seen')\n"
+        "    late = [0.2] if seen.exists() and len(seen.read_text()) >= 2 else []\n"
+        "    seen.write_text(seen.read_text() + '.' if seen.exists() else '.')\n"
+        "    assert max(late, default=0.0) >= 0.1, ('server', late, 80)\n"
+        "def test_two(): pass\n"
+    )
+    (root / "conftest.py").write_text(
+        "import _previous_suite_observer as observer\n"
+        f"observer.source = lambda config: {SOURCE!r}\n"
+    )
+    node = "test_example.py::test_one"
+    (reviewed,) = suite.RERUNS
+    signature = reviewed.signature.replace(r"tests/test_load_stalls\.py:344", r"test_example\.py:6")
+    rule = replace(reviewed, node=node, signature=signature)
+    monkeypatch.setattr(suite, "RERUNS", (rule,))
+    run = subprocess.run
+
+    def local(command: list[str], **options: Any) -> Any:
+        return run([sys.executable, *command[1:]], **options)
+
+    monkeypatch.setattr(subprocess, "run", local)
+    reference = suite._run(root, tmp_path / "collection.json", 0, postgres=False, collect=True)
+    with pytest.raises(ValueError, match="failed or unfinished"):
+        suite._run(root, tmp_path / "refused.json", 1, postgres=False)
+    (root / "seen").unlink()
+    found = suite._run(root, tmp_path / "run-1.json", 1, postgres=False, rerun=True)
+    assert suite.rerun_rule(found) is rule
+    found["reruns"] = [
+        suite._run(
+            root, tmp_path / f"run-1.rerun-{n}.json", 0, postgres=False, rerun=True, alone=node
+        )
+        for n in (1, 2)
+    ]
+    assert [a["collection"]["selected"] for a in found["reruns"]] == [[node], [node]]
+    results = suite._results(reference, found, 1)
+    assert results == {node: PASSED, "test_example.py::test_two": PASSED}
+    record = suite.rerun_record(found)
+    assert record is not None and record["attempts"] == ["failed", "passed"]
+    assert (root / "seen").read_text() == "..."

@@ -171,7 +171,7 @@ def _cell(
         raise ValueError("unexpected predecessor database selection")
     if same_source is not None and reference["source"] != same_source:
         raise ValueError("ordinary and expanded runs used different interpreters or dependencies")
-    runs = [raw("run-1"), raw("run-2")]
+    runs = [collector.read_run(folder, number, 128 << 20) for number in (1, 2)]
     rebuilt = collector.compare(reference, runs, workers=workers, layout=wanted)
     if reference["warnings"] or rebuilt["warnings"]:
         raise ValueError("unexpected predecessor warnings")
@@ -209,6 +209,12 @@ def pair(
         "stores": wanted["stores"],
         "observations": readings,
         "cohorts": trial["layout"]["cohorts"],
+        # The test a reviewed rule ran again in a run, why, and how each attempt ended.
+        "reruns": {
+            name: found["reruns"]
+            for name, found in (("ordinary", base), ("expanded", trial))
+            if "reruns" in found
+        },
         "assignments_sha256": trial["layout"]["assignments_sha256"],
         **{
             k: trial[k]

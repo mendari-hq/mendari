@@ -332,8 +332,10 @@ def _pair(
     if reference["source"]["postgres_configured"] is not (backend == "paired"):
         raise ValueError("unexpected predecessor database configuration")
     collector.check_recorded(reference, recorded(backend))
+    # A run's report and the attempts of the test a reviewed rule ran again (RERUNS).
     paths = [half / f"run-{number}.json" for number, half in enumerate(halves, 1)]
-    runs = [check_contracts.read(path, limit=LIMIT) for path in paths]
+    runs = [collector.read_run(half, number, LIMIT) for number, half in enumerate(halves, 1)]
+    paths += [path for n, half in enumerate(halves, 1) for path in collector.rerun_files(half, n)]
     summary = collector.compare(reference, runs, workers=workers, layout=wanted)
     # Eight sessions that all skip one test more agree with each other, so compare() passes them.
     for run in runs:
@@ -395,11 +397,18 @@ def gather(
                 )
         # A refused comparison leaves no folder that could pass for a compared one.
         made.rename(out)
+    summaries = {
+        pair.name: check_contracts.read(pair / "summary.json", limit=LIMIT)
+        for pair in sorted(out.iterdir())
+        if pair.is_dir()
+    }
     return {
         "format": "mendari.previous-suite-proof/1",
         "release": collector.release(),
         "run": run,
         "seals": seals,
+        # Which test a reviewed rule ran again, in which pair, why, and how each attempt ended.
+        "reruns": {name: found["reruns"] for name, found in summaries.items() if "reruns" in found},
         "cells": {cell: record["files"] for cell, record in records.items()},
         "machine": {key: runs[0].get(key) for key in COMPARED},
         "runner_images": sorted({str(found.get("image_version")) for found in runs}),
