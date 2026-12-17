@@ -825,13 +825,14 @@ def test_each_machine_the_released_suite_compares_takes_its_programs_from_pinned
         assert "if" not in tools and steps.index(tools) < seal, name
         install = 'apt-get install -y --allow-downgrades "postgresql-client-16=$PG_CLIENT_16"'
         assert install in script, name
-        assert "apt-archive.postgresql.org" in script and "-pgdg-archive" in script
+        archive_source = 'https://apt-archive.postgresql.org/pub/repos/apt "$codename-pgdg-archive"'
+        assert archive_source in script, name
         nested = _shell_depths(script)
         # The image's client is taken only at the pinned build.
         assert nested.get('if [ "$installed" != "$PG_CLIENT_16" ]; then') == 0, name
         assert nested["sudo " + install] == 1, name
         # The archive is a second host to depend on: added only when the pool lacks the build.
-        archive = [line for line in nested if "apt-archive.postgresql.org" in line]
+        archive = [line for line in nested if line.startswith(archive_source)]
         assert archive and all(nested[line] == 2 for line in archive), name
         madison = (
             "if ! apt-cache madison postgresql-client-16"
