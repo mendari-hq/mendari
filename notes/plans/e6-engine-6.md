@@ -403,6 +403,31 @@ One change: splitting it would give one mark two meanings.
   each row of that section's table, and a client that connects after the dump. The fix to
   `deploy/site/mendari-site` and `upgrade.py` is in this batch, not batch 7.
 - `tests/contracts/releases/0.5.2/*` stays frozen.
+- **What the trial raise of 2026-12-16 left failing.** On a throwaway branch, since deleted,
+  the engine's mark was 6: the two queue indexes and the fence in its revision 0, the catalog
+  registered, `downgrade` taught `to=5`, and nothing else of batch 4. The whole suite ran on
+  SQLite. The files that failed, and five more that depend on the layout, ran again on SQLite
+  and Postgres 16 once batch 3 was finished. `-m older`, the browser tests and the whole suite
+  on Postgres did not run at `/6`, so this list can grow. Each group has one cause:
+
+| Cause | What fails | Who changes it |
+|---|---|---|
+| This release's mark, pinned on purpose | `test_migrate.py::test_the_marks_for_this_release`, `test_schema_baseline.py::test_the_mark_names_each_store_and_this_release` | Batch 4, by hand |
+| No `tests/pins/mendari-engine-6.json` | `test_writer_pin.py` (6 tests), `test_recovery_inventory.py` (3), `test_layout_bridge.py::test_each_historical_layout_matches_its_own_catalog_before_a_named_upgrade[engine-6]`, `test_contract_history.py::test_the_local_candidate_is_a_separate_producer`, `test_api_compatibility.py::test_this_tree_against_the_release_has_only_reviewed_differences` | Batch 4 writes the pin |
+| No stored contract for `/6` | `test_stored_contracts.py` (35 cases) | Batch 4 |
+| No pin or stored contract, so a pytest session that a test starts ends with an error | `test_isolation.py::test_the_tests_reach_nothing_the_shell_names`, `test_suite_parts.py::test_a_run_in_parts_collects_its_part_and_nothing_else`, `test_supply_chain.py::test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship`, `test_vercel.py::test_the_tests_never_reach_a_database_the_shell_exports`, two in `test_mutation_score.py` | Nobody: they pass once batch 4 writes both |
+| The lifetime inventory has not reviewed the `/6` layout | `test_data_lifetime*.py` (9 files, 246 cases) | Batch 4, a review of `data_lifetime.py` and not a number |
+| Frozen rows that hold `writer` 5 | `test_audit_store_rows.py::test_every_site_writes_what_it_wrote_before_batch_4`, `test_store_rows.py::test_every_site_matches_the_previous_writer_with_reviewed_sources`, `test_e7_row_trial.py::test_chain_rows_and_public_statements` | Batch 5: compare all but `writer`, or record the rows again |
+| A test adds the two indexes to a current store, as revision 1 | `test_queue_pages.py` (3 tests), `test_queue_layout_postgres.py` (3), `test_queue_layout_trial.py`, `test_layout_manifests.py` (3), `test_layout_hook.py` (16), `test_previous_suite.py::test_a_template_requires_the_releases_own_hook`, `test_later_mark.py` (4) | Batch 5: start from a `/5` store made at revision 1, or go with revision 1 |
+| The E6 fixture tools are for `/5` at revisions 0 and 1 | `e6_fixture_observer.py` (`WRITERS`), `test_e6_fixture_inventory.py`, `test_e6_fixture_observer.py`, `test_e6_prepared_fixtures.py` | Batch 5: retire them with revision 1, or keep them on a 0.5.2 tree |
+| A queue page now takes the indexed read | `test_queue_read_evidence.py::test_only_gets_count_even_when_evidence_and_setup_cost_more_than_requests` (its clock charges only the read a store without the indexes makes) | Batch 5 |
+| `mendari-engine/6` stands for an unknown mark | `test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open` | Batch 5: name a mark past this release's |
+| Not seen at either mark | `test_dco.py`, `test_bench_mounted.py`, `test_e7_mixed.py`, `test_e7_soak_driver.py`, `test_mixed_runner.py` (1): they run `git` without the shell's `PATH`, and that Mac's `/usr/bin/git` exits 69 | Run them where `git` works |
+
+  `test_later_mark.py`'s server and hosted starts pass at `/6`, against a fictional `/7`: no
+  start migrates. The trial also found one fault in the product, fixed before any raise: a
+  registry could not be made, migrated or signed beside an engine at any mark but `/5`
+  (`core/log/identity.py`).
 - **Proof:** `pytest -m older -rs` on Postgres 16 and 18, direct and pooled, every skip
   explained.
 
