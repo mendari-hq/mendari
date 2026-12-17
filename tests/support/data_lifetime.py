@@ -97,6 +97,24 @@ class Written(_Contract):
     written: list[str]
 
 
+class Shaped(_Contract):
+    """Columns a person read the writers of, where the source reader
+    (`data_lifetime_origin.py`) cannot prove it: what shape alone they hold, and why."""
+
+    shape: Literal["time", "day", "digest", "id", "kind", "word", "bytes"]
+    why: str
+    fields: list[str] = Field(min_length=1)
+
+
+class Text(_Contract):
+    """Which columns hold a person's words, a name, an address or case content in ordinary use,
+    and which cannot though the source reader does not prove it. Every other text or binary
+    column that is not proved could hold text, and needs no entry to count as such."""
+
+    holds: list[str] = Field(min_length=1)
+    reviewed: list[Shaped]
+
+
 class Table(_Contract):
     stores: list[str] = Field(min_length=1)
     purpose: str
@@ -117,6 +135,7 @@ class Inventory(_Contract):
     common_copies: list[str] = Field(min_length=1)
     retention: dict[str, Retention]
     observations: dict[str, Observation]
+    text: Text
     # By write witness (`tests/test_data_lifetime_writes.py`), then by its marker.
     writes: dict[str, dict[str, Written]]
     tables: dict[str, Table]

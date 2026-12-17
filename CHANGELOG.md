@@ -30,6 +30,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   in memory, including changes during a retry. A scan of a replayable record now
   checks the initial actions, held outputs and note ownership against the audit
   trail. Current records remain `legacy` and cannot supply missing replay inputs.
+- **Retained text, field by field.** The data lifetime tests now say of each of
+  the 592 stored fields whether it holds text (49), could (240) or cannot (303).
+  64 checks examine 327 of them, up from 39 checks and 116 fields: all 49 that
+  hold text and 223 of those that could. The new ones run on SQLite and
+  Postgres. The product's behaviour did not change.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay
