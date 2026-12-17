@@ -3732,7 +3732,7 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
     (trace,) = [step for step in run["steps"] if step.get("run") == measured]
     # Setup and the mandatory artifact upload must not consume the tracer's budget.
-    assert trace["timeout-minutes"] == 30
+    assert trace["timeout-minutes"] == 40
     assert run["timeout-minutes"] == trace["timeout-minutes"] + 5
     assert not trace.get("continue-on-error") and "if" not in trace
     database = run["env"]["MENDARI_TEST_DATABASE_URL"]
