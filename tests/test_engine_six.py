@@ -12,16 +12,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mendari import AuditStore, Decision, load_agent
+from mendari.core import db as db_module
 from mendari.core import layout
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.migration import migrate_database
+from mendari.errors import NotMigrated
 from tests.conftest import message, postgres_target
 from tests.support import stored_contracts
 from tests.support.queue_layout import AGENT, OWNER, prepare
@@ -193,6 +196,69 @@ def test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged(
             assert summary["counts"] == {"legacy": 3, "same": 1}
             assert summary["first_tagged"] is not None
             assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("revision", [0, 1])
+def test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five(
+    backend: str, revision: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real step from `/5`, at each of its layouts, to `/6` is whole or nothing (ADR-0040):
+    a failure before each statement of its script in turn (the indexes a store lacks, the
+    `layout` row, the fence), then one after the mark is set and before the commit. Each time
+    the store's catalog and every row stay as they were, and it opens as not migrated; then
+    the named step succeeds."""
+    agent = load_agent(writing(tmp_path))
+    with _target(backend, tmp_path, "five") as target:
+        with AuditStore(target) as store, _untagged():
+            Decision(agent, store=store).decide(message(LETTER))
+        downgrade(target, "engine", to=5)
+        if revision:
+            prepare(target)
+        before = (catalog(target), _held(target))
+        ran: list[str] = []  # the statements this attempt reached, whole
+        at = reached = 0
+        opened, marked = db_module._open_schema, db_module._mark
+
+        def failing(
+            db: Any, kind: str, baseline: Any, statements: Any, run_ddl: Any, *a: Any, **k: Any
+        ) -> Any:
+            def run(script: Sequence[str]) -> None:
+                place = at - len(ran)
+                if 0 <= place <= len(script):
+                    run_ddl([*script[:place], " SELECT n FROM no_such_table;", *script[place:]])
+                run_ddl(script)
+                ran.extend(script)
+
+            return opened(db, kind, baseline, statements, run, *a, **k)
+
+        def ends_after(*a: Any) -> None:
+            nonlocal reached
+            marked(*a)
+            reached += 1
+            raise RuntimeError("no_such_table: the process ended before the commit")
+
+        monkeypatch.setattr(db_module, "_open_schema", failing)
+        monkeypatch.setattr(db_module, "_mark", ends_after)
+        while not reached:
+            ran.clear()
+            with pytest.raises(Exception, match="no_such_table"):
+                AuditStore(target, migrate=True)
+            assert (catalog(target), _held(target)) == before, at
+            assert mark_of(target, "engine") == "mendari-engine/5"
+            at += 1
+        script = " ".join(ran)
+        assert "audit_events_writer" in script
+        # Revision 1 named itself in a `layout` row, which goes; revision 0 lacked the indexes.
+        laid = any(_names(row, ("layout",)) for row in before[1]["settings"][1])
+        assert laid == bool(revision) == ("'layout'" in script)
+        assert (OWNER in script and AGENT in script) == (revision == 0)
+        monkeypatch.undo()
+        with AuditStore(target) as store:
+            assert isinstance(store.writes_refused, NotMigrated) and store.verify()["ok"]
+        with AuditStore(target, migrate=True) as store:
+            assert store.migrated == (5, 6) and store.verify()["ok"]
+        assert mark_of(target, "engine") == ENGINE_SCHEMA.mark
 
 
 def _names(row: str, prefixes: tuple[str, ...]) -> bool:
