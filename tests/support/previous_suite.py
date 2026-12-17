@@ -34,18 +34,29 @@ WORKER_EXIT_GRACE_S = 60
 # What a failed phase leaves for whoever reads the run's own report. It decides nothing.
 FAILURES = 100
 FAILURE_TEXT = 4_000
+# Between a name and its value: a colon or an equals sign, or a comma after a quoted name, as a
+# header list or a pair prints.
+_BETWEEN = r"(?:\\?[\"']\s*[:=,]|\s*[:=])\s*"
 _SECRET_WORD = "password|passwd|pwd|secret|token|api[_-]?key|authorization|credential"
 _REDACTIONS = (
     (re.compile(r"-----BEGIN [^-]*-----.*?(?:-----END [^-]*-----|\Z)", re.S), "<key>"),
     (re.compile(r"[A-Za-z][\w+.-]{0,30}://[^\s\"'<>]+"), "<url>"),
+    # An Authorization value can be a scheme and several parts: all of it, or the line's rest.
     (
         re.compile(
-            rf"(?i)([\w-]{{0,40}}(?:{_SECRET_WORD})[\w-]{{0,40}})(\\?[\"'])?\s*[:=]\s*"
-            r"(?:(?:bearer|basic)\s+)?(?:(\\?[\"']).*?\3|[^\s,;)}\]]+)"
+            rf"(?i)\b((?:proxy-)?authorization){_BETWEEN}"
+            r"(?:b?([\"'])(?:\\.|(?!\2)[^\\\r\n])*\2|[^\r\n]*)"
         ),
         r"\1=<redacted>",
     ),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[\w+/=.~-]{8,}"), r"\1 <redacted>"),
+    (
+        re.compile(
+            rf"(?i)((?:{_SECRET_WORD})[\w-]{{0,40}}){_BETWEEN}"
+            r"(?:(?:bearer|basic)\s+)?(?:b?(\\?[\"']).*?\2|[^\s,;)}\]]+)"
+        ),
+        r"\1=<redacted>",
+    ),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[\w+/=.~-]+"), r"\1 <redacted>"),
     (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "<long value>"),
     # A random value mixes cases and digits. A test's name or a path does not.
     (
@@ -62,7 +73,8 @@ def digest(value: Any) -> str:
 
 
 def redact(text: str) -> str:
-    """Without a URL, a credential, a key or the test database's own password."""
+    """Without the test database's own password, or a URL, key, random value or named credential
+    in the forms above. A secret written another way, as in a sentence, can remain."""
     for name in ("MENDARI_TEST_DATABASE_URL", "MENDARI_TEST_POOLER_URL"):
         password = urlsplit(os.environ.get(name, "")).password
         for word in {password, unquote(password)} if password else ():

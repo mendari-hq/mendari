@@ -433,10 +433,20 @@ def test_redaction_keeps_names_and_drops_what_could_open_something() -> None:
         ('{"client_secret": "two words"}', "two words"),
         ("host=10.0.0.1 password='a b' user=x", "a b"),
         ("redis://:pw@cache", "pw"),
+        ("('password', 'hunter2')", "hunter2"),
+        ("[('x-api-key', 'sk_live_abc'), ('accept', 'json')]", "sk_live"),
+        ("(b'authorization', b'Bearer shorty')", "shorty"),
+        ("{b'x-token': b'abc'}", "abc"),
+        ("sent Bearer shorty", "shorty"),
+        ("Authorization: Digest abcdef", "abcdef"),
+        ('Authorization: Digest username="u", response="abcdef"', "abcdef"),
         ("\x1b[31mred\x00", "\x1b"),
     ):
         assert gone not in observe.redact(f"before {secret} after"), secret
     assert observe.redact(f"before {key} after").startswith("before ")
+    # A header's neighbours, and the line after an Authorization value, stay readable.
+    assert "'accept', 'json'" in observe.redact("[('x-api-key', 'sk'), ('accept', 'json')]")
+    assert observe.redact("Authorization: Digest abc\nE  StoreBusy").endswith("\nE  StoreBusy")
     started = time.perf_counter()
     observe.redact("aB3" * 400_000)  # one long word costs no more than its length
     assert time.perf_counter() - started < time_bound(5)
@@ -648,7 +658,22 @@ def test_postgres_is_explicit_local_test_only_and_never_in_the_evidence(
             suite.environment(tmp_path, tmp_path, postgres=True)
     monkeypatch.setenv(name, local)
     assert name not in suite.environment(tmp_path, tmp_path)
-    assert suite.environment(tmp_path, tmp_path, postgres=True)[name] == local
+    direct = suite.environment(tmp_path, tmp_path, postgres=True)
+    assert direct[name] == local
+    pool = "MENDARI_TEST_POOLER_URL"
+    assert pool not in direct and "MENDARI_LOCK_RATCHET" not in direct
+    # Asked for, the pooler is held to the same rule, and is not the server itself.
+    for bad in ("", local, "postgresql://remote.invalid:6432/mendari_test"):
+        monkeypatch.setenv(pool, bad)
+        with pytest.raises(ValueError, match="pooler"):
+            suite.environment(tmp_path, tmp_path, postgres=True, pooler=True)
+    beside = "postgresql://127.0.0.1:56433/mendari_test"
+    monkeypatch.setenv(pool, beside)
+    assert suite.environment(tmp_path, tmp_path, postgres=True, pooler=True) == {
+        **direct,
+        pool: beside,
+        "MENDARI_LOCK_RATCHET": "check",
+    }
 
 
 def test_worker_commands_share_a_deadline_before_xdist_teardown(

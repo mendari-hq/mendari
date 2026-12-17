@@ -671,6 +671,14 @@ def _named(job: dict[str, Any], words: str) -> dict[str, Any]:
     return step
 
 
+def _containers(script: str) -> list[str]:
+    """Each `docker run` without its network's name and `--rm`, which takes the log with it."""
+    joined = " ".join(script.replace("\\\n", " ").split(" "))
+    runs = [line for line in joined.splitlines() if "docker run" in line]
+    assert len(runs) == 2
+    return [" ".join(re.sub(r"--rm|--network \S+", "", run).split()) for run in runs]
+
+
 def test_the_released_suite_runs_by_hand_one_session_a_job_with_a_read_only_token() -> None:
     """previous-suite.yml (notes/plans/e6-previous-suite.md, "The proof on GitHub"): four pairs,
     each half in its own job well inside GitHub's six hours, on this repository's Postgres."""
@@ -690,10 +698,17 @@ def test_the_released_suite_runs_by_hand_one_session_a_job_with_a_read_only_toke
     (server,) = [s["run"] for s in ci if "--name mendari-pg " in s.get("run", "")]
     settings = re.findall(r"-c (\w+=\w+)", server)
     assert "max_connections=400" in settings
+    (pooled,) = [
+        s["run"]
+        for s in _workflow(ROOT / ".github/workflows/ci.yml")["jobs"]["round-trips"]["steps"]
+        if "--name mendari-pgbouncer " in s.get("run", "")
+    ]
     for name in ("prepare", "ordinary", "expanded"):
         start = _named(jobs[name], "docker run")["run"]
         assert re.findall(r"-c (\w+=\w+)", start) == settings
         assert "127.0.0.1:5432:5432" in start
+        # The server and the pooler of the job that made the recorded inventory.
+        assert _containers(start) == _containers(pooled)
     for name in ("ordinary", "expanded"):
         job = jobs[name]
         assert job["strategy"] == {
@@ -707,6 +722,8 @@ def test_the_released_suite_runs_by_hand_one_session_a_job_with_a_read_only_toke
         (minutes,) = re.findall(r"timeout --signal=ABRT --kill-after=1m (\d+)m ", script)
         assert int(minutes) + 25 <= job["timeout-minutes"]  # time to seal and upload
         assert ("--layout" in script) == (name == "expanded")
+        assert "set -- --postgres --pooler;" in script
+        assert "127.0.0.1:6432/mendari_test" in run["env"]["MENDARI_TEST_POOLER_URL"]
     assert jobs["expanded"]["needs"] == ["prepare", "ordinary"]
 
 

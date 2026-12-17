@@ -21,6 +21,7 @@ from tests.support.previous_suite import digest
 
 Document = dict[str, Any]
 COMMIT = "c" * 40
+REASON = "the pooler is Postgres's"
 RUN = {
     "GITHUB_RUN_ID": "49776946310",
     "GITHUB_RUN_ATTEMPT": "1",
@@ -29,6 +30,10 @@ RUN = {
 }
 MACHINE = {
     "python": "3.12.16",
+    "build": "3.12.16 (main)",
+    "git": "git version 2.51.0",
+    "uv": "uv 0.13.6",
+    "node": "v24.11.0",
     "sqlite": "3.50.4",
     "architecture": "x86_64",
     "system": "Ubuntu 24.04",
@@ -39,6 +44,29 @@ MACHINE = {
 
 def _write(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, sort_keys=True))
+
+
+def _reviewed(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The recorded inventory and skip list, of the synthetic session's own outcomes."""
+    reference = sample.session(collect=True)
+    (results,) = sample.session()["reports"].values()
+    results[sample.SECOND][0][2] = digest(f"Skipped: {REASON}")
+    for backend in evidence.BACKENDS:
+        source = {**reference["source"], "postgres_configured": backend == "paired"}
+        _write(
+            folder / f"{backend}-recorded.json",
+            {
+                "source_sha256": digest(source),
+                "collection_sha256": digest(reference["collection"]),
+                "results_sha256": digest(results),
+            },
+        )
+    skips = folder / "skips.json"
+    entry = {"tests": 1, "sha256": digest([sample.SECOND])}
+    _write(skips, {key: {REASON: entry} for key in evidence.BACKENDS})
+    monkeypatch.setattr(evidence, "recorded", lambda backend: folder / f"{backend}-recorded.json")
+    monkeypatch.setattr(collector, "reviewed_skips", lambda: skips)
+    return skips
 
 
 @pytest.fixture
@@ -52,6 +80,8 @@ def proof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Document:
     downloads.mkdir()
     made = tmp_path / "made"
     made.mkdir()
+    why = digest(f"Skipped: {REASON}")
+    _reviewed(tmp_path, monkeypatch)
     seals: dict[str, str] = {}
     wanted: Document = {}
     for backend in evidence.BACKENDS:
@@ -65,7 +95,10 @@ def proof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Document:
                 folder = downloads / evidence.artifact(cell)
                 folder.mkdir()
                 for name in ("collection", f"run-{number}"):
-                    document = json.loads((whole / f"{name}.json").read_text())
+                    text = (whole / f"{name}.json").read_text()
+                    document = json.loads(
+                        text.replace(f'"skipped", "{"a" * 64}"', f'"skipped", "{why}"')
+                    )
                     document["source"]["postgres_configured"] = backend == "paired"
                     _write(folder / f"{name}.json", document)
                 seals[cell] = evidence.seal(folder, cell, tmp_path)
@@ -237,6 +270,76 @@ def test_both_jobs_of_a_pair_collect_the_same_inventory(proof: Document) -> None
         _gather(proof)
 
 
+def test_a_skip_nobody_reviewed_is_refused_however_uniform(
+    proof: Document, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All eight sessions skip the same test. Only the reviewed list can tell it is one more."""
+    _write(proof["out"].parent / "skips.json", {key: {} for key in evidence.BACKENDS})
+    with pytest.raises(ValueError, match="reviewed") as refused:
+        _gather(proof)
+    assert sample.SECOND in str(refused.value)
+    assert not proof["out"].exists()
+
+
+@pytest.mark.parametrize("problem", ["one more", "fewer", "another reason", "another test"])
+@pytest.mark.parametrize("backend", evidence.BACKENDS)
+def test_skips_are_held_to_the_reviewed_tests_and_reasons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, problem: str
+) -> None:
+    _reviewed(tmp_path, monkeypatch)
+    (results,) = sample.session()["reports"].values()
+    skipped = results[sample.SECOND]
+    skipped[0][2] = digest(f"Skipped: {REASON}")
+    collector.check_outcomes(results, backend, evidence.recorded(backend))
+    if problem == "one more":
+        results[sample.FIRST] = copy.deepcopy(skipped)
+    elif problem == "fewer":
+        results[sample.SECOND] = sample.PASSED
+    elif problem == "another reason":
+        skipped[0][2] = digest("Skipped: pg_dump and pg_restore are not installed")
+    else:
+        results[sample.FIRST], results[sample.SECOND] = skipped, sample.PASSED
+    with pytest.raises(ValueError, match="reviewed"):
+        collector.check_outcomes(results, backend, evidence.recorded(backend))
+
+
+def test_the_outcomes_must_also_be_the_recorded_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same test and reason skipped in its body is another outcome than at its setup."""
+    _reviewed(tmp_path, monkeypatch)
+    (results,) = sample.session()["reports"].values()
+    why = digest(f"Skipped: {REASON}")
+    results[sample.SECOND] = [["setup", "passed"], ["call", "skipped", why], ["teardown", "passed"]]
+    with pytest.raises(ValueError, match="recorded inventory"):
+        collector.check_outcomes(results, "sqlite", evidence.recorded("sqlite"))
+
+
+def test_the_released_skip_list_is_whole_and_names_every_paired_test() -> None:
+    """Its counts are the recorded CI reports'. No skip there is for want of a server or pooler."""
+    skips = json.loads(collector.reviewed_skips().read_text())
+    for backend in evidence.BACKENDS:
+        recorded = json.loads(evidence.recorded(backend).read_text())
+        assert sum(row["tests"] for row in skips[backend].values()) == recorded["skipped"]
+    nodes = []
+    for reason, row in skips["paired"].items():
+        assert row["tests"] == len(row["nodes"]) and row["sha256"] == digest(row["nodes"])
+        assert "MENDARI_TEST" not in reason and "pooled path" not in reason
+        nodes += row["nodes"]
+    assert len(set(nodes)) == len(nodes)
+
+
+@pytest.mark.parametrize("key", evidence.COMPARED)
+def test_a_program_missing_everywhere_is_not_one_kind_of_machine(
+    proof: Document, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    monkeypatch.setattr(evidence, "machine", lambda root: {**MACHINE, key: "missing"})
+    for cell in evidence.CELLS[1:]:
+        _reseal(proof, cell, "collection.json", lambda document: None)
+    with pytest.raises(ValueError, match=f"missing.*{key}"):
+        _gather(proof)
+
+
 @pytest.mark.parametrize("key", ["python", "sqlite", "architecture", "system", "pg_dump"])
 def test_no_run_may_come_from_another_kind_of_machine(
     proof: Document, monkeypatch: pytest.MonkeyPatch, key: str
@@ -322,12 +425,17 @@ def test_the_recorded_inventory_is_there_for_the_release_and_both_backends() -> 
         assert collector.SHA256.fullmatch(recorded["source_sha256"])
 
 
-@pytest.mark.parametrize("case", ["ordinary", "expanded", "failed", "no match"])
+@pytest.mark.parametrize("case", ["ordinary", "expanded", "failed", "skipped", "no match"])
 def test_one_repetition_keeps_its_evidence_and_claims_no_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
+    skips = _reviewed(tmp_path, monkeypatch)
+    if case == "skipped":
+        _write(skips, {"sqlite": {}, "paired": {}})
     reference = sample.session(collect=True)
     run = sample.on_the_template() if case == "expanded" else sample.session()
+    for cases in run["reports"].values():
+        cases[sample.SECOND][0][2] = digest(f"Skipped: {REASON}")
     if case == "failed":
         run["reports"]["local"][sample.FIRST][1][1] = "failed"
     seen: list[str] = []
@@ -341,23 +449,16 @@ def test_one_repetition_keeps_its_evidence_and_claims_no_pair(
     monkeypatch.setattr(collector, "_run", observe)
     monkeypatch.setattr(collector, "checkout", lambda root: [sample.MODULE])
     monkeypatch.setattr(collector, "template", lambda named: copy.deepcopy(sample.LAYOUT))
-    recorded = tmp_path / "recorded.json"
-    _write(
-        recorded,
-        {
-            "source_sha256": digest(reference["source"]),
-            "collection_sha256": "0" * 64
-            if case == "no match"
-            else digest(reference["collection"]),
-        },
-    )
+    recorded = evidence.recorded("sqlite")
+    if case == "no match":
+        _write(recorded, {**json.loads(recorded.read_text()), "collection_sha256": "0" * 64})
     out = tmp_path / "evidence"
     arguments: Document = {
         "repetition": 2,
         "inventory": recorded,
         "layout": "file#digest" if case == "expanded" else "",
     }
-    if case in ("failed", "no match"):
+    if case in ("failed", "skipped", "no match"):
         with pytest.raises(ValueError):
             collector.capture(tmp_path / "tag", out, 0, **arguments)
         assert seen == ["collection.json", "run-2.json"][: 1 if case == "no match" else 2]
@@ -367,7 +468,13 @@ def test_one_repetition_keeps_its_evidence_and_claims_no_pair(
     assert seen == ["collection.json", "run-2.json"]
     assert sorted(path.name for path in out.iterdir()) == seen
     assert told["format"] != "mendari.previous-suite/1" and told["repetition"] == 2
-    for wrong in ({"repetition": 3}, {"repetition": 1, "ordinary": recorded}):
+    for wrong in (
+        {"repetition": 3},
+        {"repetition": 1, "ordinary": recorded},
+        {"pooler": True},
+        # The recorded Postgres outcomes are those through a pooler.
+        {"postgres": True, "inventory": recorded},
+    ):
         with pytest.raises(ValueError):
             collector.capture(tmp_path / "tag", tmp_path / "other", 0, **wrong)
 

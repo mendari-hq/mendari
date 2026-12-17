@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,7 +16,6 @@ import tempfile
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -54,14 +52,7 @@ SHARED_COMMANDS = (
 
 def environment(home: Path, *, postgres: bool) -> dict[str, str]:
     """Candidate CI adds the pooler and the lock check only on disposable Postgres."""
-    env = collector.environment(ROOT, home, postgres=postgres)
-    if postgres:
-        direct = urlsplit(env["MENDARI_TEST_DATABASE_URL"])
-        pool = os.environ.get("MENDARI_TEST_POOLER_URL", "")
-        if not collector.LOCAL_DATABASE.fullmatch(pool) or urlsplit(pool).port == direct.port:
-            raise ValueError("use a distinct loopback pooler for mendari_test")
-        env.update(MENDARI_TEST_POOLER_URL=pool, MENDARI_LOCK_RATCHET="check")
-    return env
+    return collector.environment(ROOT, home, postgres=postgres, pooler=postgres)
 
 
 def summarize(

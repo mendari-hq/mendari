@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -298,8 +299,11 @@ def check_ordinary(summary: Document, ordinary: Document) -> None:
         raise ValueError("--ordinary needs a summary of a run without a template")
 
 
-def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, str]:
-    """No ambient Python, pytest, database, pin-writing or deployment settings."""
+def environment(
+    root: Path, home: Path, *, postgres: bool = False, pooler: bool = False
+) -> dict[str, str]:
+    """No ambient Python, pytest, database, pin-writing or deployment settings. With `pooler`,
+    PgBouncer in front of the same server and the lock check, as candidate CI runs a suite."""
     bins = [
         path
         for path in os.get_exec_path()
@@ -324,6 +328,11 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
         if not LOCAL_DATABASE.fullmatch(url):
             raise ValueError("supply the dedicated loopback mendari_test URL for --postgres")
         env["MENDARI_TEST_DATABASE_URL"] = url
+        if pooler:
+            pool = os.environ.get("MENDARI_TEST_POOLER_URL", "")
+            if not LOCAL_DATABASE.fullmatch(pool) or urlsplit(pool).port == urlsplit(url).port:
+                raise ValueError("use a distinct loopback pooler for mendari_test")
+            env.update(MENDARI_TEST_POOLER_URL=pool, MENDARI_LOCK_RATCHET="check")
     return env
 
 
@@ -440,6 +449,42 @@ def check_recorded(reference: Document, inventory: Path) -> None:
             raise ValueError(f"the {name} differs from the recorded inventory ({inventory.name})")
 
 
+def reviewed_skips() -> Path:
+    """Every test the recorded reports skip, by its reason."""
+    return ROOT / f"notes/plans/e6-trials/released-{release()['version']}/skips.json"
+
+
+def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
+    """Hold one run's outcomes to the reviewed skips, then to the reviewed report's digest.
+
+    Runs that agree with each other can all skip the same test for want of a program or a
+    server. The list names what may be skipped, and the digest is every test's every phase."""
+    found: dict[str, list[str]] = {}
+    for node, phases in results.items():
+        for phase in phases:
+            if phase[1] == "skipped":
+                found.setdefault(phase[2], []).append(node)
+    reviewed = {
+        previous_suite.digest(f"Skipped: {reason}"): (reason, row)
+        for reason, row in check_contracts.read(reviewed_skips())[backend].items()
+    }
+    problems = []
+    for reason in sorted(found.keys() | reviewed.keys()):
+        nodes = sorted(found.get(reason, []))
+        said, row = reviewed.get(reason, (f"reason {reason}", {"tests": 0, "sha256": ""}))
+        if nodes and previous_suite.digest(nodes) == row["sha256"]:
+            continue
+        unknown = [node for node in nodes if node not in row.get("nodes", [])]
+        problems.append(
+            f"{len(nodes)} tests skipped and {row['tests']} reviewed for {said!r}"
+            + "".join(f", {node}" for node in unknown[:3])
+        )
+    if problems:
+        raise ValueError("skips differ from the reviewed list: " + "; ".join(problems[:20]))
+    if previous_suite.digest(results) != check_contracts.read(inventory)["results_sha256"]:
+        raise ValueError(f"the outcomes differ from the recorded inventory ({inventory.name})")
+
+
 def _results(reference: Document, run: Document, workers: int) -> Document:
     _check_session(run)
     inventory = reference["collection"]
@@ -551,6 +596,7 @@ def _run(
     workers: int,
     *,
     postgres: bool,
+    pooler: bool = False,
     collect: bool = False,
     layout: str = "",
 ) -> Document:
@@ -558,7 +604,7 @@ def _run(
         root,
         out,
         workers,
-        lambda folder: environment(root, folder, postgres=postgres),
+        lambda folder: environment(root, folder, postgres=postgres, pooler=pooler),
         collect=collect,
         layout=layout,
     )
@@ -622,6 +668,7 @@ def capture(
     workers: int,
     *,
     postgres: bool = False,
+    pooler: bool = False,
     layout: str = "",
     ordinary: Path | None = None,
     repetition: int | None = None,
@@ -636,10 +683,16 @@ def capture(
             raise ValueError("one repetition is the first or the second, compared with its pair")
     elif bool(layout) != (ordinary is not None):
         raise ValueError("a template and the summary of the ordinary runs go together")
+    if pooler and not postgres:
+        raise ValueError("a pooler goes with the server behind it")
+    if inventory is not None and pooler is not postgres:
+        raise ValueError("the recorded Postgres inventory was made through a pooler")
     wanted = template(layout) if layout else None
     modules = checkout(root)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    reference = _run(root, out / "collection.json", 0, postgres=postgres, collect=True)
+    reference = _run(
+        root, out / "collection.json", 0, postgres=postgres, pooler=pooler, collect=True
+    )
     check_inventory(reference, modules)
     if reference["source"]["postgres_configured"] is not postgres:
         raise ValueError("unexpected predecessor database configuration")
@@ -648,8 +701,11 @@ def capture(
     runs = []
     for number in (1, 2) if repetition is None else (repetition,):
         checkout(root)
-        run = _run(root, out / f"run-{number}.json", workers, postgres=postgres, layout=layout)
+        path = out / f"run-{number}.json"
+        run = _run(root, path, workers, postgres=postgres, pooler=pooler, layout=layout)
         results = _results(reference, run, workers)
+        if inventory is not None:
+            check_outcomes(results, "paired" if postgres else "sqlite", inventory)
         runs.append(run)
     checkout(root)
     if repetition is not None:
@@ -676,6 +732,11 @@ def main() -> None:
         "--postgres", action="store_true", help="also use a dedicated local test database"
     )
     parser.add_argument(
+        "--pooler",
+        action="store_true",
+        help="with --postgres: also its PgBouncer, and the lock check, as candidate CI does",
+    )
+    parser.add_argument(
         "--layout",
         default="",
         metavar="FILE#SHA256",
@@ -697,7 +758,7 @@ def main() -> None:
         "--inventory",
         type=Path,
         metavar="REPORT",
-        help="refuse another interpreter, dependency or test than this reviewed report's",
+        help="refuse another interpreter, dependency, test, skip or outcome than this report's",
     )
     args = parser.parse_args()
     try:
@@ -706,6 +767,7 @@ def main() -> None:
             args.out.resolve(),
             args.workers,
             postgres=args.postgres,
+            pooler=args.pooler,
             layout=args.layout,
             ordinary=args.ordinary,
             repetition=args.repetition,

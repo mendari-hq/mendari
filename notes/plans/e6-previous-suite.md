@@ -54,7 +54,9 @@ Set `MENDARI_TEST_DATABASE_URL` for that server only. The optional flag allows
 a direct `postgresql` URL to loopback by IP, an explicit port and database
 `mendari_test`, without connection options. The tag checks the server and
 creates and drops its own worker databases and temporary schemas. The URL is
-never written to the evidence. No pooler setting is forwarded.
+never written to the evidence. No pooler setting is forwarded, so this command
+skips the 347 tests that need one. `--pooler` adds a PgBouncer on loopback, named
+by `MENDARI_TEST_POOLER_URL`, and the lock check, as candidate CI runs the suite.
 
 ```sh
 : "${MENDARI_TEST_DATABASE_URL:?set only for the isolated project test server}"
@@ -160,10 +162,13 @@ released process can extend both chains. No writer mark changes in this trial.
   diagnostic files. Never reuse their directory.
 - `failures` in a run's own report names each failed phase, up to 100: worker,
   node, phase, the exception's type and at most 4,000 characters of the end
-  of pytest's text. URLs, credentials, keys and the test database's password
-  are removed first. The observer reads pytest's finished report, so no test
+  of pytest's text. The test database's password, URLs, PEM keys, long random
+  values and credentials printed as a name and its value (`name=value`, a JSON
+  member, a header line or a pair in a header list) are removed first. A secret
+  written any other way can remain, for example in a sentence ("the token is
+  abc") or under a name that does not say what it holds. The observer reads pytest's finished report, so no test
   sees a difference, and neither a comparison nor `summary.json` uses the
-  field. It is a best effort for synthetic data and no promise for other data.
+  field. It suits synthetic data only.
   The reports made before this, every local one of 16 December among them,
   lack it.
 - `summary.json` is written only after both runs agree on source, collection,
@@ -281,8 +286,12 @@ phases and skip reasons in both runs. The report kept only the word
 What was tried afterwards, on the same image and server:
 
 - The test alone passed 13 times, eight of them started under added CPU load.
-- It passed nine times while another session held the log identity lock, which
-  is scoped to the schema. The script is kept. Its output was not.
+- It passed nine times beside a script that took the log identity lock in
+  another session. That lock is scoped to the schema. The script took it in the
+  database's default schema and each test has a schema of its own, so it held
+  another lock than the test's. **These runs never contended with the test and
+  rule nothing out.** The script is kept. Its arguments, one of which would make
+  it hold nothing, and its output were not.
 - `tests/test_log_*.py` with two workers sharing one database ran six times.
   Five passed whole (3,082 passed, 156 skipped). The sixth took 24 minutes
   where the others took four to five, during a severe stall of the Mac, and
@@ -370,8 +379,10 @@ recovery time, loss limits or permission to restore a live registry.
 
 ## The proof on GitHub
 
-[previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the whole
-proof on GitHub's Ubuntu runners. **It has not been run yet.** Only a person
+[previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the release's
+default suite, without its 668 browser, slow and older tests, on GitHub's Ubuntu
+runners. The paired sessions have the direct server, PgBouncer and the lock check,
+as the CI jobs that recorded the same tree did. **It has not been run yet.** Only a person
 starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
 once the file is on `main`. It takes no input and changes nothing.
 
@@ -408,6 +419,36 @@ days and anyone signed in to GitHub can download them from a public repository.
 They hold synthetic test data only, the redacted failure texts, the server's
 settings and its log lines without statements.
 
+### Every skip is reviewed
+
+Runs that agree with each other can all skip the same test for want of a program
+or a server. So each session, and `verify` again, is held to the
+[reviewed list](e6-trials/released-0.5.2/skips.json): for each backend every skip
+reason, how many tests it covers and the digest of their ids, with the ids
+themselves for the paired run. A test more, fewer or skipped for another reason
+fails and is named. The digest of every test's phases must then equal the
+[recorded CI report's](e6-trials/candidate-0.5.2/). `verify` also refuses a
+machine without `pg_dump`, git, uv or Node, even if all eight lack it.
+
+The list was rebuilt from the local raw reports of 16 December and checked
+against CI's digests, because CI kept no test ids. These differences gave exactly
+the recorded SQLite digest `71ec2ae1` and paired digest `c3184cab`:
+
+- rsync and Docker are on the runner, so four tests run that the local image skipped.
+- `verifiers/log` was built locally and is not built in CI. Ten paired tests
+  (five on SQLite alone) pass their Python part there, then skip before the
+  TypeScript verifier reads the result. This workflow does not build it either.
+- With PgBouncer, 346 of the 347 tests that the local paired run skipped for
+  want of it run and pass. The other one, the pooled case of a crash while
+  signing without a key, skips because nothing is signed without a key.
+
+That leaves 158 paired skips, none for want of a server or a pooler. Most are
+the SQLite half of a Postgres test, or the reverse. These are not, and this
+proof does not run them: the five that start the one-machine install or need
+Cosign, the three that need HL7's cached packages, the last part of the ten
+above, the two that need LangGraph, the five that need a file system that
+ignores case and the three that need PostgreSQL 18.
+
 ### What the runner must match, and what differs
 
 Before its hour of tests each job refuses any other interpreter, installed
@@ -425,7 +466,7 @@ client beside one is another environment.
 | Workers | 4 | 2 | 4 |
 | Network | Open | Isolated namespace | Open |
 | Docker on the machine | Yes | Not recorded | Yes |
-| PgBouncer and lock ratchet | Yes | No | No: the collector forwards neither |
+| PgBouncer and lock check | Yes | No | Yes |
 | SQLite alone, passed and skipped | 21,644 and 5,154 | 21,645 and 5,153 | Not run yet |
 | With Postgres, passed and skipped | 26,640 and 158 | 26,300 and 498 (run 1) | Not run yet |
 
@@ -433,8 +474,7 @@ Postgres is the image the installs ship, by digest, with the settings of CI's
 job `test` (`fsync`, `synchronous_commit`, `full_page_writes` and `autovacuum`
 off, 400 connections). The local container's settings were not saved with its
 evidence, so they cannot be compared. The workflow keeps its own. The results
-digest need not equal the local one. The proof is the agreement of the
-workflow's own runs.
+digest differs from the local one for the reasons above.
 
 ## Focused checks
 

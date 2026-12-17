@@ -319,7 +319,7 @@ def _pair(
     *,
     modules: list[str],
     workers: int,
-    postgres: bool,
+    backend: str,
     wanted: Document | None,
     ordinary: Document | None,
 ) -> Document:
@@ -329,11 +329,17 @@ def _pair(
     if inventories[1] != reference:
         raise ValueError("the two runs of a pair have different inventories")
     collector.check_inventory(reference, modules)
-    if reference["source"]["postgres_configured"] is not postgres:
+    if reference["source"]["postgres_configured"] is not (backend == "paired"):
         raise ValueError("unexpected predecessor database configuration")
+    collector.check_recorded(reference, recorded(backend))
     paths = [half / f"run-{number}.json" for number, half in enumerate(halves, 1)]
     runs = [check_contracts.read(path, limit=LIMIT) for path in paths]
     summary = collector.compare(reference, runs, workers=workers, layout=wanted)
+    # Eight sessions that all skip one test more agree with each other, so compare() passes them.
+    for run in runs:
+        collector.check_outcomes(
+            collector._results(reference, run, workers), backend, recorded(backend)
+        )
     if ordinary is not None:
         collector.check_ordinary(summary, ordinary)
     out.mkdir()
@@ -362,6 +368,8 @@ def gather(
     for key in COMPARED:
         if len({json.dumps(found.get(key)) for found in runs}) != 1:
             raise ValueError(f"the runs were made on different machines: {key}")
+        if runs[0].get(key) in (None, "", "missing"):
+            raise ValueError(f"missing on the machine of every run: {key}")
     prepared = folders["prepare"]
     check_controls(check_contracts.read(prepared / "controls.json"), prepared)
     with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
@@ -379,7 +387,7 @@ def gather(
                     made / f"{backend}-{fixtures}",
                     modules=modules,
                     workers=workers,
-                    postgres=postgres,
+                    backend=backend,
                     wanted=qualification.template(made / name, postgres)
                     if fixtures == "expanded"
                     else None,
