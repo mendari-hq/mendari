@@ -60,9 +60,8 @@ def _kept_open(path: Path) -> Iterator[None]:
 def test_retained_sqlite_pages(
     tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, mode: str, secure: bool
 ) -> None:
-    """SQLite alone: an erased value's bytes stay in freed page space until something else is
-    written there, unless SQLite was built to overwrite them. Some builds are (Debian's), so
-    each connection is set here as each kind of build leaves it. The product sets neither."""
+    """Simulate both SQLite defaults. Each writer must clear freed page space in either case.
+    The old main file can still hold the value until the new pages replace it."""
     path = tmp_path / "pages.sqlite"
     opening = sqlite3.connect
 
@@ -108,17 +107,11 @@ def test_retained_sqlite_pages(
         assert not inspect_store(path, store.phi, marks)  # no row has it
         # Until a checkpoint the main file is as it was. What the new pages already carry of
         # the erased values is what they will leave in it.
-        residue = set() if secure else ({"head", "input"} if encrypted else {"head"})
-        assert held() == {"main": everything, "wal": residue}
+        assert held() == {"main": everything, "wal": set()}
         _checkpoint(path)
-        assert held() == {"main": residue, "wal": set()}
+        assert held() == {"main": set(), "wal": set()}
         assert store.verify(notes=True)["ok"]
-    assert held() == {"main": residue, "wal": set()}
-    if encrypted and not secure:
-        # Whole: the deleted row's seal still opens for whoever holds the file and the key.
-        raw, token = path.read_bytes(), needles["input"]
-        at = raw.index(token)
-        assert store.phi.decrypt(case.id, raw[at : at + len(token)].decode()) == message(INPUT)
+    assert held() == {"main": set(), "wal": set()}
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])

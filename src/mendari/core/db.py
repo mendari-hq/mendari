@@ -3476,6 +3476,13 @@ class SqliteBackend(Backend):
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
             elif made:
+                # This is a connection setting. Some builds leave the old bytes in freed
+                # page space by default, even after the WAL has been checkpointed. Require
+                # full overwriting on each file writer, including a replacement in the pool.
+                # A prior frame in the WAL or a backup can still hold the earlier page.
+                cleared = _sqlite(connection, "PRAGMA secure_delete=ON", timed).fetchone()
+                if cleared is None or cleared[0] != 1:
+                    raise MendariError("SQLite did not enable secure_delete for this file")
                 # WAL is persistent. Check a non-WAL file (for example a restored backup)
                 # before changing even its journal mode. The locked open checks again.
                 if (

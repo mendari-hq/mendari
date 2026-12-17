@@ -13,7 +13,13 @@ from mendari.core import clock, idempotency
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
 from mendari.core.audit._replay import _Replays
-from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
+from mendari.core.audit._schema import (
+    ERASE_REASONS,
+    PURGE_BATCH,
+    RETENTION_CHAIN,
+    SESSION_PURGE_BATCH,
+    SYSTEM_ID,
+)
 from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
@@ -226,6 +232,48 @@ class _Retention(_Replays):
         with self._db.session(exclusive=True, reads=[]) as db:  # its event, its one write
             self._append(db, RETENTION_CHAIN, "retention.purged", summary)
         return summary
+
+    def purge_access(self) -> int:
+        """Delete expired sign-in, launch and claim rows and expired machine tokens, even if
+        nobody signs in or issues another token: how many went.
+
+        Housekeeping apart from `purge`, run after its summary is chained, so a failure here
+        never hides a completed purge. Both tables use epoch seconds and their own expiry
+        index, with one cutoff for the run. Each page's rows are locked before they are
+        deleted by key, so none is renewed in between. One another transaction holds (a
+        sign-in deletes the oldest ones itself) is passed over, never waited for: a short page
+        therefore means that nothing else is free to remove. A page of each table commits at a
+        time, outside the chain's lock."""
+        now, removed = int(clock.epoch_s()), 0
+        reads = [
+            Read(
+                "SELECT key_sha256 FROM smart_sessions WHERE expires_at <= ? "
+                "ORDER BY expires_at LIMIT ?",
+                (now, SESSION_PURGE_BATCH),
+                lock=True,
+                skip=True,
+            ),
+            Read(
+                "SELECT token_sha256 FROM oauth_tokens WHERE expires_at <= ? "
+                "ORDER BY expires_at LIMIT ?",
+                (now, SESSION_PURGE_BATCH),
+                lock=True,
+                skip=True,
+            ),
+        ]
+        while True:
+            with self._db.unchained(reads) as db:
+                sessions, tokens = (tuple(tuple(row.values()) for row in page) for page in db.found)
+                gone: list[Write] = []
+                if sessions:
+                    gone.append(Delete("smart_sessions", ("key_sha256",), sessions))
+                if tokens:
+                    gone.append(Delete("oauth_tokens", ("token_sha256",), tokens))
+                if gone:
+                    db.commit_with(gone, "")
+            removed += len(sessions) + len(tokens)
+            if max(len(sessions), len(tokens)) < SESSION_PURGE_BATCH:
+                return removed
 
     def purge_keys(self) -> int:
         """Delete the idempotency keys past their day (ADR-0037, section 2, point 8), in batches

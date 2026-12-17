@@ -583,22 +583,34 @@ def test_the_break_glass_probe_is_tried_again_with_its_hold(
 def test_the_break_glass_behind_a_table_held_whole_holds_once_it_is_let_go(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The re-check's reproduction, nothing injected: another transaction holds `decisions`
-    whole (a migration's `ALTER TABLE`, a `VACUUM FULL`) for 2 s, past the lock's bound. The
-    probe reads it, is refused as busy, and is tried again: the hold is written once the table
-    is let go."""
+    """Another transaction holds `decisions` through a real probe refusal and for two
+    seconds more. A slow start of the command cannot spend the entire lock interval.
+    The client has to retry and write exactly one hold once the table is released."""
     if not db_target.startswith("postgres"):
         pytest.skip("a table held whole by another transaction: Postgres")
     server(db_target, monkeypatch)  # the server's database
     monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
     import psycopg
 
-    taken, done = threading.Event(), threading.Event()
+    taken, retrying, done = threading.Event(), threading.Event(), threading.Event()
+    probe = cli._probe
+    refusals: list[str] = []
+
+    def observe(*args: Any, **kwargs: Any) -> tuple[bool, bool]:
+        try:
+            return probe(*args, **kwargs)
+        except StoreBusy as busy:
+            refusals.append(busy.wait)
+            retrying.set()
+            raise
+
+    monkeypatch.setattr(cli, "_probe", observe)
 
     def hold_the_table() -> None:
         with psycopg.connect(db_target) as holder:
             holder.execute("LOCK TABLE decisions IN ACCESS EXCLUSIVE MODE")
             taken.set()
+            retrying.wait(15.0)  # also release on a regression that never reports a refusal
             done.wait(2.0)
             holder.rollback()
 
@@ -611,7 +623,9 @@ def test_the_break_glass_behind_a_table_held_whole_holds_once_it_is_let_go(
         took = time.monotonic() - started
     finally:
         done.set()
+        retrying.set()
         thread.join(5)
+    assert not thread.is_alive() and "lock" in refusals
     assert said == 0 and took >= 1.5, (said, took)
     assert "trying the hold again" in capsys.readouterr().err
     with AuditStore(db_target) as store:

@@ -209,12 +209,24 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
     (upload,) = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["path"].endswith(".json") and "*" not in upload["with"]["path"]
-    assert all(not s.get("continue-on-error") for s in job["steps"])
+    # Only login may fall back to anonymous pulls. Each database, suite and report
+    # step stays mandatory. Never attempt login in the SQLite half of the matrix.
+    (reference,) = [
+        s
+        for s in jobs["round-trips"]["steps"]
+        if s.get("uses", "").startswith("docker/login-action@")
+    ]
+    (login,) = [s for s in job["steps"] if s.get("uses", "").startswith("docker/login-action@")]
+    assert login == {**reference, "if": "matrix.backend == 'postgres' && " + reference["if"]}
+    assert all(not s.get("continue-on-error") for s in job["steps"] if s is not login)
     existing = {step.get("run") for step in jobs["round-trips"]["steps"]}
     database = [
         step["run"] for step in job["steps"] if step.get("if") == "matrix.backend == 'postgres'"
     ]
     assert len(database) == 2 and all(script in existing for script in database)
+    assert job["steps"].index(login) < next(
+        i for i, step in enumerate(job["steps"]) if step.get("run") in database
+    )
     assert any("pgbouncer:" in script and "pg_isready" in script for script in database)
     assert any("pg_dump" in script for script in database)
     steps = jobs["layout-compare"]["steps"]

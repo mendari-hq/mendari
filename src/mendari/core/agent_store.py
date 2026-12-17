@@ -110,7 +110,7 @@ CACHE_BYTES = 256 * 1024 * 1024
 MAX_REASON_CHARS = 500
 MAX_KEYS = 20  # an organization's authors' keys that are not revoked
 MAX_PENDING_UPLOADS = 3  # an organization's archives under way in parts at once
-STALE_BATCH = 100  # uploads left a day that one new upload removes, at most
+STALE_BATCH = 100  # at most this many abandoned or consumed uploads in one transaction
 MAX_PARTS = 64
 # Namespaces no agent in a store may take, whatever an organization is called.
 STORE_RESERVED = ("mendari", "openhealth")
@@ -1481,6 +1481,26 @@ class AgentStore:
         if len(data) != int(found["size"]) or hashlib.sha256(data).hexdigest() != found["sha256"]:
             raise StoreError("the parts do not join into the archive declared (size or sha256)")
         return data
+
+    def purge_uploads(self) -> int:
+        """Clear expired or consumed temporary uploads even when nobody starts another.
+
+        Use the same database clock and ownership check as begin_upload. Lock parents
+        first, skipping busy rows, and only then lock their parts. Each batch commits
+        independently outside the chain's lock. Keep the separate retry receipts.
+        """
+        removed = 0
+        while True:
+            with self.store._db.unchained(
+                [upload_lease.sweep(self.store, STALE_BATCH)], after=1
+            ) as db:
+                (uploads,) = db.found
+                if uploads:
+                    parts = _parts_of(db, uploads)
+                    db.commit_with(_dropped(uploads, parts), "")
+            removed += len(uploads)
+            if len(uploads) < STALE_BATCH:
+                return removed
 
     def finish_upload(self, org: str, upload_id: str) -> None:
         """An upload and its parts removed, once its archive was checked, whatever the check

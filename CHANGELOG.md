@@ -13,14 +13,34 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.
   It exits 3 when work remains and 1 when the scan fails.
 
+- **Upload cleanup.** Scheduled retention and `mendari phi purge` now reclaim
+  expired and consumed multipart uploads on quiet sites. Active transfers
+  and the original retry receipts keep their existing lifetimes.
+
+- **Idle sites.** The same retention run now removes expired sign-in,
+  launch and one-time claim rows and expired machine tokens, even when
+  nobody signs in or requests another token. Each keeps its own expiry.
+  A failed cleanup is named and never hides the completed purge.
+
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already
   opened the draft can no longer submit a new grade. Previously submitted
   grades still count.
+- **Decision replay.** Each attempt captures its original checks and stop sources
+  in memory, including changes during a retry. A scan of a replayable record now
+  checks the initial actions, held outputs and note ownership against the audit
+  trail. Current records remain `legacy` and cannot supply missing replay inputs.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay
   at engine `/5` and registry `/4`.
+- **SQLite file erasure.** Each new file writer now requires full SQLite secure
+  deletion. This clears freed page space regardless of the SQLite build default.
+  Old pages can remain in the database or write-ahead log until a checkpoint.
+  Earlier backups and copies keep their own contents.
+- **SQLite rotation checks.** Qualify the note's row identifier in a batched
+  lookup. On SQLite 3.40.1 the unqualified name made the survey fail before
+  it could report whether rotation was complete.
 
 ## 0.5.2
 

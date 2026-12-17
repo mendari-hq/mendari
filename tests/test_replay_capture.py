@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -13,15 +13,15 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore, Decision, load_agent
-from mendari.core import clock, replay, replay_wire
+from mendari.core import actions, clock, replay, replay_basis, replay_capture, replay_wire
 from mendari.core.audit import Answering
 from mendari.core.audit._decisions import answer_commitment
 from mendari.core.canonical import canonical
-from mendari.core.decision import ApprovedOverride, DecisionResult
+from mendari.core.decision import HOLD_UNREAD, ApprovedOverride, DecisionResult
 from mendari.core.policy import GovernanceOverride
 from mendari.core.replay_capture import Basis, capture
 from mendari.core.workflow_runs import RunLink, Upstream
-from mendari.errors import DecisionUnrecorded, StoreBusy
+from mendari.errors import DecisionUnrecorded, HubError, StoreBusy
 from tests.conftest import message
 from tests.support.replay_capture import attempts
 from tests.test_held_texts import MODES, writing
@@ -332,6 +332,111 @@ def test_final_replay_drops_a_revoked_or_expired_approval(
         assert final.facts.evaluation and final.facts.evaluation.governance is None
         assert any(s.code == "risk" and s.changed for s in final.observed.reasons)
         assert b"PRIVATE-" not in last.member + first_try.member
+
+
+def test_the_original_read_tells_an_unavailable_hold_from_identical_operator_text(
+    tmp_path: Path,
+) -> None:
+    agent = load_agent(writing(tmp_path))
+
+    def unavailable(_: Any) -> str:
+        raise StoreBusy("connection")
+
+    for source, reason in ((unavailable, "unavailable"), (lambda _: HOLD_UNREAD, "operator")):
+        made = Decision(agent, hold_source=source).decide(message(REFILL))
+        data = replay_capture.from_attempt(agent, made)
+        read = replay_wire.read(data)
+        assert read.facts.evaluation and read.facts.evaluation.holds == [reason]
+        assert replay.verify(data).status == "same"
+        assert HOLD_UNREAD.encode() not in data
+
+
+def test_the_private_attempt_contains_no_proposal_text_or_identifiers(tmp_path: Path) -> None:
+    agent = load_agent(writing(tmp_path))
+    engine = Decision(agent, hold_source=lambda _: "PRIVATE-REASON")
+    result = engine.decide(message("undeclared"))
+    assert result._replay is not None
+    assert "_replay" not in repr(result)
+    assert "_replay" not in result.to_dict()
+    saved = json.dumps(asdict(result._replay), sort_keys=True)
+    for marker in (
+        "delete_chart",
+        "send_reply",
+        "SENTINEL",
+        "PRIVATE-",
+        result.id,
+        result.agent_digest,
+    ):
+        assert marker not in saved
+    member = replay_capture.from_attempt(agent, result)
+    assert replay.verify(member).status == "same"
+    assert replay_capture.from_attempt(agent, result) == member
+    assert (
+        replay.verify(replay_capture.from_attempt(agent, replace(result, _replay=None))).status
+        == "unavailable"
+    )
+
+
+@pytest.mark.parametrize("source", ["yank", "withdrawn", "untrusted", "callback", "busy"])
+def test_origin_causes_are_classified_at_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from mendari.hub import client
+
+    agent = load_agent(writing(tmp_path), origin="hub")
+    pulled = {"yank": {"severity": "high"}} if source == "yank" else {}
+    monkeypatch.setattr(type(agent), "pulled", property(lambda _: pulled))
+
+    def withdrawn(*_: Any) -> bool:
+        if source == "untrusted":
+            raise HubError("PRIVATE-ERROR")
+        return source == "withdrawn"
+
+    def recalled(_: Any) -> str | None:
+        if source == "busy":
+            raise StoreBusy("connection")
+        return "recalled by its registry (high)" if source == "callback" else None
+
+    monkeypatch.setattr(client, "withdrawn", withdrawn)
+    result = Decision(
+        agent, origin_approval=lambda _: source != "busy", recall_source=recalled
+    ).decide(message(REFILL))
+    member = replay_capture.from_attempt(agent, result)
+    view = replay_wire.read(member).facts.evaluation
+    code = {"yank": "withdrawn", "callback": "unknown", "busy": "unavailable"}.get(source, source)
+    assert view and view.origin == [code]
+    assert b"PRIVATE-" not in member and b"recalled by" not in member
+    assert replay.verify(member).status == "same"
+
+
+def test_no_silent_substitution_of_a_missing_or_inconsistent_check(tmp_path: Path) -> None:
+    agent = load_agent(writing(tmp_path))
+    result = Decision(agent).decide(message(REFILL))
+    saved = result._replay
+    assert saved and saved.checks and saved.checks[0].declared is not None
+    first, *others = saved.checks
+    assert first.declared is not None
+    wrong = [
+        None,
+        (),
+        (replace(first, position=None), *others),
+        (replace(first, position=10000), *others),
+        (replace(first, declared=None), *others),
+        (
+            replace(
+                first, declared=replace(first.declared, free_text=not first.declared.free_text)
+            ),
+            *others,
+        ),
+    ]
+    for altered in wrong:
+        changed = replace(result, _replay=replace(saved, checks=altered))
+        assert replay.verify(replay_capture.from_attempt(agent, changed)).status == "unavailable"
+    spec = next(iter(agent.manifest.actions.values()))
+    check = actions.Checked(actions.Proposed("PRIVATE-NAME", {}), spec, None)
+    assert replay_basis.checks(agent.manifest, [check]) is None
+    assert replay_basis.checks(agent.manifest, [check] * 513) is None
+    assert replay_basis.checks(agent.manifest, [replace(check, refusal="not_named")]) is None
 
 
 def test_a_callback_identifier_is_never_store_provenance(db_target: str, tmp_path: Path) -> None:

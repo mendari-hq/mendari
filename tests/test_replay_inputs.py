@@ -45,7 +45,7 @@ from mendari.core.decision import DecisionResult
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride, PolicyInputs, apply_policy
 from mendari.core.policy_view import PolicyView
-from mendari.core.replay_capture import Basis, capture
+from mendari.core.replay_capture import Basis, capture, from_attempt
 from mendari.core.spec import AgentManifest
 from mendari.errors import ProviderError
 from mendari.evals.harness import load_dataset
@@ -420,7 +420,12 @@ def recorded() -> Iterator[list[Recorded]]:
             unreadable=(("synthetic", "not_fetched"),),
             not_offered=("synthetic list read without a source",),
         )
-        with patch.object(Decision, "_origin_holds", lambda self: ["synthetic origin hold"]):
+
+        def held(_self: Decision, sources: list[str]) -> list[str]:
+            sources.append("unknown")
+            return ["synthetic origin hold"]
+
+        with patch.object(Decision, "_origin_holds", held):
             first = decide(
                 loaded,
                 "loaded",
@@ -593,6 +598,7 @@ def test_a_detached_projection_carries_every_missing_input(recorded: list[Record
             governance="fixed" if policy.get("governance") is not None else None,
         )
         data = capture(_agent(), item.result, basis=basis, checked=policy.get("checked", ()))
+        assert from_attempt(_agent(), item.result) == data
         assert not any(word in data for word in (b"SYNTHETIC-", b"synthetic", b"loinc", b"refill"))
         assert _member(item) is None
         trial = dict(item.record, record_format=replay_wire.RECORD, policy_replay=json.loads(data))

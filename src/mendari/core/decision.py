@@ -25,6 +25,7 @@ from mendari.core import (
     failpoints,
     idempotency,
     input_schema,
+    replay_basis,
     telemetry,
     tenancy,
     workflow_runs,
@@ -216,6 +217,8 @@ class DecisionResult:
     # salt is kept nowhere, and served only in the answer's receipt.
     answer_salt: bytes | None = field(default=None, compare=False, repr=False)
     event_hash: str | None = field(default=None, compare=False)
+    # Private to this attempt. Keep it out of the answer, the /5 record and both commitments.
+    _replay: replay_basis.Attempt | None = field(default=None, compare=False, repr=False)
 
     @property
     def abstained_unreadable(self) -> bool:
@@ -602,15 +605,21 @@ class Decision:
 
             self._count_keys = patterns_on_keys(agent.input_schema)
 
-    def _origin_holds(self) -> list[str]:
+    def _origin_holds(self, sources: list[replay_basis.Origin] | None = None) -> list[str]:
         """Why an agent from a registry may not automate now: not approved by this organization
         for its digest, recalled when it was pulled, or withdrawn in a signed list the
         client has since verified for that registry."""
         if not self.origin_cap or self.agent.origin != "hub":
             return []
-        held = []
+        held: list[str] = []
+
+        def stop(reason: str, cause: replay_basis.Origin) -> None:
+            held.append(reason)
+            if sources is not None and cause not in sources:
+                sources.append(cause)
+
         if self.origin_approval is None or not self.origin_approval(self.agent):
-            held.append(UNAPPROVED)
+            stop(UNAPPROVED, "unapproved")
         from mendari.hub.client import withdrawn
 
         origin = self.agent.pulled
@@ -618,17 +627,18 @@ class Decision:
         if isinstance(recall, Mapping):
             severity = recall.get("severity")
             known = severity if severity in ("low", "medium", "high", "critical") else "unknown"
-            held.append(f"recalled by its registry ({known})")
+            stop(f"recalled by its registry ({known})", "withdrawn")
         else:
             try:
                 if withdrawn(self.agent, origin):
-                    held.append("recalled by its registry (unknown)")
+                    stop("recalled by its registry (unknown)", "withdrawn")
             except HubError:
-                held.append("its registry's withdrawal state could not be verified")
+                stop("its registry's withdrawal state could not be verified", "untrusted")
         if self.recall_source is not None:
             now = self.recall_source(self.agent)
             if now:
-                held.append(now)
+                # A callback may supply any text, even exactly a built-in reason.
+                stop(now, "unknown")
         return held
 
     def vouched(self) -> bool:
@@ -1132,12 +1142,15 @@ class Decision:
 
         # The risk approval's override, and the stored approval's id where it names one, which
         # its write reads again under the lock (ADR-0037).
+        fixed = self.governance is not None
         governance, approval_id = self._governance()
         # What a decision is rebuilt from when a stop moved while it was made (`rebuild`): the
         # policy's own inputs and how they make its result (`policed`). None: no policy ran.
         policed: Policed | None = None
         hold_read: str | None = None
         origin_holds: list[str] = []
+        holds: tuple[replay_basis.Hold, ...] = ()
+        origins: list[replay_basis.Origin] = []
         over_quota: ProviderError | None = None
         stopped: ProviderError | None = None  # a bounded agent's schema check used the budget
         if self.budget is not None:
@@ -1270,14 +1283,18 @@ class Decision:
                         hold_read = (
                             self.hold_source(self.agent) if self.hold_source is not None else None
                         )
+                        if hold_read:
+                            holds = ("operator",)
                     except StoreBusy:
                         hold_read = HOLD_UNREAD
+                        holds = ("unavailable",)
                     if failpoints.ENABLED:
                         failpoints.hit("decision.hold.after_read")
                     try:
-                        origin_holds = self._origin_holds()
+                        origin_holds = self._origin_holds(origins)
                     except StoreBusy:
                         origin_holds = [APPROVAL_UNREAD]
+                        origins = ["unavailable"]
                     # Each proposal against what the manifest declares (`core/actions.py`): one
                     # that could not be released with AUTO lowers the decision, no more.
                     checked = [
@@ -1312,6 +1329,21 @@ class Decision:
             hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
             created_at = clock.utc_iso()
             latency_ms = max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000
+
+            # Save what the policy actually used. No hold or approval influenced a branch
+            # that stopped before policy. A callback's identifier alone proves no store read.
+            if policed is None:
+                facts = replay_basis.Basis(shadow=bool(shadow), rejections=len(problems))
+            else:
+                facts = replay_basis.Basis(
+                    shadow=bool(shadow),
+                    holds=holds,
+                    origin=tuple(origins),
+                    quota=over_quota is not None,
+                    governance=None if governance is None else "fixed" if fixed else "external",
+                )
+            basis = Basis(hold_read, origin_holds, governance, approval_id, facts)
+            checks = replay_basis.checks(manifest, checked)
 
             def made(
                 policy: PolicyResult,
@@ -1365,14 +1397,13 @@ class Decision:
                     actions=acted,
                     signals=signals,
                     outputs=written,
+                    _replay=replay_basis.Attempt(basis.facts, checks),
                 )
 
             result = made(policy, policy_inputs, held_from, governance, vouched)
             if self.store is None:
                 return result
             store = self.store
-            # What it was decided under, kept to rebuild it from (ADR-0037).
-            basis = Basis(hold_read, origin_holds, governance, approval_id)
 
             def rebuild(
                 before: DecisionResult, moved: StopsMoved
@@ -1840,24 +1871,31 @@ class Basis:
     origin_holds: list[str]
     governance: GovernanceOverride | None
     approval_id: str | None
+    facts: replay_basis.Basis
 
     def moved(self, moved: StopsMoved, store: AuditStore) -> None:
         named = None if moved.hold is None else f"hold {moved.hold}"
         if named is not None and named not in (self.hold or "").split("; "):
             self.hold = "; ".join(filter(None, [self.hold, named]))
+        if named is not None and "operator" not in self.facts.holds:
+            self.facts = replace(self.facts, holds=(*self.facts.holds, "operator"))
         if moved.unvouched and UNAPPROVED not in self.origin_holds:
             self.origin_holds = [*self.origin_holds, UNAPPROVED]
+        if moved.unvouched and "unapproved" not in self.facts.origin:
+            self.facts = replace(self.facts, origin=(*self.facts.origin, "unapproved"))
         if moved.approval_moved:
             found = (
                 None if moved.approval_id is None else store.governance_approval(moved.approval_id)
             )
             if found is None:
                 self.governance, self.approval_id = None, None
+                self.facts = replace(self.facts, governance=None)
             else:
                 self.governance = GovernanceOverride(
                     approved_by=found["approver"], reference=found["reference"]
                 )
                 self.approval_id = str(found["id"])
+                self.facts = replace(self.facts, governance="stored")
 
 
 def _check_not_offered(

@@ -23,9 +23,11 @@ import re
 import secrets
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -33,6 +35,7 @@ from mendari import Agent, AuditStore, Decision, load_agent, log_format
 from mendari import cli as cli_module
 from mendari.cli import main
 from mendari.core.agent_store import AgentStore
+from mendari.core.db import Insert
 from mendari.core.log.integrator import Integrator
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError, StoreBusy
@@ -842,6 +845,163 @@ def test_a_scheduled_purge_whose_store_files_fail_keeps_its_purge_and_says_so(
         chained = db.all("SELECT event FROM audit_events WHERE event = 'retention.purged'")
     assert len(chained) == 1
     assert store.verify()["ok"] is True
+
+
+SWEEPS = {
+    "store_uploads": (AgentStore, "purge_uploads"),
+    "expired_access": (AuditStore, "purge_access"),
+}
+SAID = {
+    "store_uploads": "temporary upload cleanup failed",
+    "expired_access": "expired sign-in and token cleanup failed",
+}
+
+
+@pytest.mark.parametrize("failing", [["store_uploads"], ["expired_access"], list(SWEEPS)])
+def test_manual_retention_reports_a_failed_sweep_without_its_contents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failing: list[str],
+) -> None:
+    """Each sweep runs whatever became of the other, and the failure names what failed."""
+    encrypt_mode(monkeypatch)
+    target = str(tmp_path / "quiet.db")
+    with AuditStore(target, phi=policy("encrypt")):
+        pass
+    ran = []
+
+    def sweep(name: str) -> Any:
+        def run(self: Any) -> int:
+            ran.append(name)
+            if name in failing:
+                raise StoreBusy("row", SECRET)
+            return 2
+
+        return run
+
+    for name, (owner, method) in SWEEPS.items():
+        monkeypatch.setattr(owner, method, sweep(name))
+    assert main(["phi", "purge", "--db", target]) == 1
+    said = capsys.readouterr()
+    assert sorted(ran) == sorted(SWEEPS)
+    assert {name for name in SWEEPS if SAID[name] in said.err} == set(failing)
+    assert ("2 temporary upload(s) removed" in said.out) is ("store_uploads" not in failing)
+    assert ("2 expired sign-in or token row(s) removed" in said.out) is (
+        "expired_access" not in failing
+    )
+    assert "retention completed" in said.err and "Nothing was changed" not in said.err
+    assert SECRET not in said.out + said.err
+    with AuditStore(target, phi=policy("encrypt")) as store:
+        assert store.last_purge() and store.verify()["ok"]
+
+
+@pytest.mark.parametrize("failing", ["store_uploads", "expired_access"])
+@pytest.mark.parametrize("files_failed", [False, True])
+def test_a_failed_sweep_preserves_the_completed_retention_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files_failed: bool,
+    failing: str,
+) -> None:
+    client = cron_client(tmp_path, monkeypatch)
+
+    def busy(self: Any, **_: Any) -> int:
+        raise StoreBusy("row")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(*SWEEPS[failing], busy)
+        if files_failed:
+            patch.setattr(AgentStore, "purge", busy)
+        response = client.get(
+            "/api/internal/retention", headers={"authorization": f"Bearer {CRON}"}
+        )
+    assert response.status_code == 200 and response.json()[failing] == "failed"
+    assert not (set(SWEEPS) - {failing}) & set(response.json())
+    assert response.json()["store_files"] == ("failed" if files_failed else 0)
+    with AuditStore(tmp_path / "a.db", phi=policy("encrypt")) as store:
+        run = store.runs()["retention"]
+        assert run["outcome"] == "partial"
+        assert run["detail"] == (f"store_files:{failing}" if files_failed else failing)
+        assert store.last_purge() and store.verify()["ok"]
+
+
+def test_a_scheduled_purge_cut_in_its_sweeps_is_already_chained_and_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host ends a call at its limit with no exception to catch. What is already kept as
+    the first sweep starts is what such a cut leaves: the summary, and a `partial` run."""
+    client = cron_client(tmp_path, monkeypatch)
+    found: list[Any] = []
+
+    def seen(self: AgentStore, **_: Any) -> int:
+        with AuditStore(tmp_path / "a.db", phi=policy("encrypt")) as store:
+            run = store.runs()["retention"]
+            found.append((run["outcome"], run["detail"], store.last_purge() is not None))
+        return 0
+
+    monkeypatch.setattr(AgentStore, "purge", seen)
+    auth = {"authorization": f"Bearer {CRON}"}
+    assert client.get("/api/internal/retention", headers=auth).status_code == 200
+    assert found == [("partial", "cleanup", True)]
+    with AuditStore(tmp_path / "a.db", phi=policy("encrypt")) as store:
+        run = store.runs()["retention"]
+        assert (run["outcome"], run["detail"]) == ("ok", None)
+
+
+@pytest.mark.parametrize("via", ["command", "schedule"])
+@pytest.mark.parametrize("held", [False, True])
+def test_retention_removes_expired_access_rows_whoever_holds_one(
+    db_target: str,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    via: str,
+    held: bool,
+) -> None:
+    """A held session or token row used to fail the run after its inputs were gone and before
+    its summary was chained."""
+    if held and not db_target.startswith("postgres"):
+        pytest.skip("Postgres row locks")
+    encrypt_mode(monkeypatch)
+    sign_in_env(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    rows = Insert(
+        "smart_sessions",
+        ("key_sha256", "kind", "expires_at", "data"),
+        tuple((f"{n:064x}", "user", n, "{}") for n in (1, 2, 3)),
+    )
+    with AuditStore(db_target, phi=policy("encrypt")) as store:
+        Decision(triage_agent, store=store)(message(SECRET))
+        upload = AgentStore(store).begin_upload("org-a", by="user:a", size=3, sha256="a" * 64)
+        assert upload["upload"]
+        with store._db.session(exclusive=True) as db:
+            for table in ("decision_inputs", "store_uploads"):
+                db.all(f"UPDATE {table} SET created_at = '2020-01-01T00:00:00+00:00'")
+        with store._db.unchained() as db:
+            db.commit_with([rows], "")
+        with psycopg.connect(db_target) if held else nullcontext() as owner:
+            if owner is not None:
+                owner.execute("SELECT 1 FROM smart_sessions WHERE expires_at = 1 FOR UPDATE")
+            if via == "command":
+                assert main(["phi", "purge", "--db", db_target]) == 0
+                assert f"{3 - held} expired sign-in or token row(s)" in capsys.readouterr().out
+            else:
+                app = create_app(db_path=db_target)
+                with TestClient(app, base_url="https://mendari.test") as client:
+                    ran = client.get(
+                        "/api/internal/retention", headers={"authorization": f"Bearer {CRON}"}
+                    )
+                assert ran.status_code == 200 and ran.json()["expired_access"] == 3 - held
+                assert store.runs()["retention"]["outcome"] == "ok"
+        summary = store.last_purge()
+        assert summary and (summary["inputs"], summary["source"]) == (1, via)
+        assert "expired_access" not in summary  # the chain holds no figure of these rows
+        with store._db.snapshot() as db:
+            assert len(db.all("SELECT 1 AS n FROM smart_sessions")) == held
+            for table in ("decision_inputs", "store_uploads"):
+                assert not db.all(f"SELECT 1 AS n FROM {table}")
+        assert store.verify()["ok"]
 
 
 def test_without_a_cron_secret_there_is_no_scheduled_purge(

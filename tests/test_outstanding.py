@@ -535,6 +535,18 @@ def test_uploads_consumed_or_past_their_lifetime_are_listed_but_not_outstanding(
     assert f"org {ORG_A} {consumed} 2 parts, consumed" in text
     assert f"org {ORG_B} {expired} 2 parts, expired" in text
     assert text.rstrip().endswith("outstanding: nothing")
+    # The last completed request's answer remains available after the idle sweep.
+    assert AgentStore(world.db).purge_uploads() == 2
+    assert AgentStore(world.db).purge_uploads() == 0
+    assert report(target, capsys, "--strict")[1]["engine"]["uploads"] == {
+        "issued": [],
+        "pre_cutover": [],
+    }
+    again = world.client.post(
+        "/api/store/datasets", json=body, headers=headers(world, f"dataset-{SENTINEL}", ORG_A)
+    )
+    assert again.status_code == made.status_code
+    assert again.json() == {**made.json(), "replay": {"complete": True, "unavailable": {}}}
 
 
 def failed_cleanup(*args: Any, **kwargs: Any) -> None:

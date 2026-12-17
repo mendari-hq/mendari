@@ -2161,6 +2161,54 @@ each pause to register at least 100 ms late. No refusal deadline, queue
 threshold, placement rule or server setting changes. This fixes attribution
 and does not explain the earlier cold-connection result.
 
+### Cold-connection repeats and the SQL observer (2026-12-16 UTC)
+
+The [first GitHub run](https://github.com/mendari-hq/mendari/actions/runs/49887325262/job/153738885004)
+and [one unchanged repeat](https://github.com/mendari-hq/mendari/actions/runs/49887325262/job/153795348428)
+at test merge `c8d553a` missed the 100 ms refusal deadline 38 and 103 times.
+Every late response came on a new connection in the first second. The
+worst took 131.0 ms and 134.9 ms. Respectively 128.5 and 133.2 ms passed
+before the application saw the request. The observer attributed at least
+half the time in each late response to event-loop delay. These figures
+cannot identify the specific cause of that delay.
+
+The [40 local measurements and both CI failures](e3-trials/results/cold-refusals-2026-12-16.json)
+keep the original traffic and thresholds. Each local invocation ran
+`tests.support.load_job --part overload --shape install --seconds 60`
+with the CI chain baseline, direct PostgreSQL 16.16, synthetic data and
+268.2 requests/s. Linux ARM64 placed the engine and database on CPUs
+0 and 1 and the callers and synthetic agent on 2 and 3. The additional
+quota applied to the engine and driver together. PostgreSQL remained
+on the same two CPUs. These are local diagnostics, separate from CI.
+
+| Local variant | Default CPU allocation, passes | Median decisions/s | 0.75 CPU quota, passes | Median decisions/s |
+| --- | ---: | ---: | ---: | ---: |
+| Base `d0c72722` | 5/5 | 164.8 | 3/5 | 78.7 |
+| Replay `6cc19525` | 5/5 | 165.2 | 4/5 | 78.6 |
+| Replay with `MENDARI_MAX_DECISIONS=12` | 5/5 | 173.4 | 4/5 | 83.5 |
+
+Each median includes all five trials. In quota block 2 the base run
+missed the caller deadline too, with 1,685 ms p99 lag. Keep it as a
+failed measurement. All 40 local chains verified with no missing
+successful decisions. A lower slot limit still missed the deadline.
+No concurrency or routing default changes follow from this comparison.
+
+For the remaining ten runs, alternate the order within five pairs under
+the same 0.75 quota. Both arms run `6cc19525`. Only the test observer's
+SQL classification changes. It can now reuse a statement's shape and
+write list by digest. The map holds at most 256 entries. Parameter
+sizes, returned rows, physical calls, waits and lock timings are still
+measured per execution. The CPU cost of parsing SQL under the lock was
+part of the observed workload. Median throughput was 92.8 decisions/s
+with the former observer and 96.3 with reuse. The latter was higher in
+each pair. All ten passed. The original observer saw ten late refusals
+in one run, within that run's tolerance. The revised observer saw none.
+This measures test overhead and does not establish production latency.
+
+The [later reading](e3-trials/load-diagnostics.md#late-refusals-in-the-first-second-2026-12-16)
+of eight CI reports, the observer without statement analysis and the next experiment are in the
+load diagnostics note.
+
 ## 6. What it costs
 
 - **The suite.** The run for §1.2, the whole suite on Postgres with `-n 6`: 9 min 5 s on this machine at load 15 to 24 (§1.2). Each batch

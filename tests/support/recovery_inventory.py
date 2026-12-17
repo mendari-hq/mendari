@@ -475,6 +475,8 @@ _add(
     SIGN_INS,
     """
     core.audit._machines:_Machines.issue_token oauth_tokens
+    core.audit._retention:_Retention.purge_access oauth_tokens
+    core.audit._retention:_Retention.purge_access smart_sessions
     core.audit._sessions:_Sessions.smart_delete smart_sessions
     core.audit._sessions:_Sessions.smart_put smart_sessions
     core.audit._sessions:_Sessions.smart_read smart_sessions
@@ -549,6 +551,8 @@ _add(
     core.agent_store:AgentStore.begin_upload store_uploads
     core.agent_store:AgentStore.finish_upload store_upload_parts
     core.agent_store:AgentStore.finish_upload store_uploads
+    core.agent_store:AgentStore.purge_uploads store_upload_parts
+    core.agent_store:AgentStore.purge_uploads store_uploads
     hub.registry:RegistryStore._keep_archive hub_archives
     """,
 )
