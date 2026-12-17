@@ -97,13 +97,22 @@ class Written(_Contract):
     written: list[str]
 
 
+class Read(_Contract):
+    """One column as it was when a person read its writers: the hash of the code the answer
+    rests on (`data_lifetime_origin.rests_on`), its writers and the functions `through` names,
+    where the value they are given comes from."""
+
+    code: str = Field(pattern=r"^[0-9a-f]{12}$")
+    through: list[str] = Field(default_factory=list)
+
+
 class Shaped(_Contract):
     """Columns a person read the writers of, where the source reader
     (`data_lifetime_origin.py`) cannot prove it: what shape alone they hold, and why."""
 
     shape: Literal["time", "day", "digest", "id", "kind", "word", "bytes"]
     why: str
-    fields: list[str] = Field(min_length=1)
+    fields: dict[str, Read] = Field(min_length=1)
 
 
 class Text(_Contract):

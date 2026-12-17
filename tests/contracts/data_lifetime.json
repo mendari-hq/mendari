@@ -549,72 +549,405 @@
       {
         "shape": "time",
         "why": "Set from the engine's clock by its only writers, or copied from the row's own earlier value",
-        "fields": ["access_requests.handled_at", "agent_connections.allowed_at", "agent_connections.changed_at", "agent_connections.token_set_at", "alert_deliveries.created_at", "alert_deliveries.next_attempt_at", "alert_deliveries.updated_at", "api_keys.expires_at", "audit_checkpoints.created_at", "hub_acceptances.created_at", "hub_reviews.created_at", "hub_sites.closed_at", "hub_sites.created_at", "hub_sites.decided_at", "memberships.created_at", "monitor_days.claimed_at", "monitor_days.done_at", "notes.created_at", "notes.erased_at", "store_jobs.claimed_until", "store_jobs.created_at", "store_jobs.finished_at", "store_pins.pinned_at", "store_versions.created_at", "store_versions.state_at", "users.last_sign_in_at"]
+        "fields": {
+          "access_requests.handled_at": {"code": "944a3385350a", "through": [
+            "mendari.core.audit._accounts._Accounts._settled"
+          ]},
+          "agent_connections.allowed_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "agent_connections.changed_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "agent_connections.token_set_at": {"code": "45cdba2e4531", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "alert_deliveries.created_at": {"code": "33935c07ecda", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "alert_deliveries.next_attempt_at": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "alert_deliveries.updated_at": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "api_keys.expires_at": {"code": "88535c6d11eb"},
+          "audit_checkpoints.created_at": {"code": "cc70f25d555a"},
+          "automation_holds.lifted_at": {"code": "16ccaead5c6e"},
+          "automation_holds.set_at": {"code": "0f5fa16ef0c5"},
+          "hub_acceptances.created_at": {"code": "86f8f4372d34", "through": [
+            "mendari.hub.registry._countersign"
+          ]},
+          "hub_reviews.created_at": {"code": "2a8bd0ed800c"},
+          "hub_sites.closed_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "hub_sites.created_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "hub_sites.decided_at": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "memberships.created_at": {"code": "bdcc92faa966"},
+          "monitor_days.claimed_at": {"code": "73550b815ae9"},
+          "monitor_days.done_at": {"code": "caf1d8c3a7dc"},
+          "notes.created_at": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "notes.erased_at": {"code": "fb9f0e3d28da", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "store_jobs.claimed_until": {"code": "b6c6be149d8c"},
+          "store_jobs.created_at": {"code": "44acabd3ffe9"},
+          "store_jobs.finished_at": {"code": "c0073ea82716"},
+          "store_pins.pinned_at": {"code": "85abb6fcef0d"},
+          "store_versions.created_at": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "store_versions.state_at": {"code": "4c40de724161", "through": [
+            "mendari.core.agent_store.AgentStore.promote",
+            "mendari.core.agent_store.AgentStore.retire",
+            "mendari.core.agent_store.AgentStore.withdraw"
+          ]},
+          "users.last_sign_in_at": {"code": "40ea85cdf0af", "through": [
+            "mendari.core.audit._accounts._Accounts.record_user"
+          ]}
+        }
       },
       {
         "shape": "time",
         "why": "The chain's stamp, the database's or the engine's clock",
-        "fields": ["audit_events.created_at", "hub_events.created_at", "store_uploads.created_at"]
+        "fields": {
+          "audit_events.created_at": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_events.created_at": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "store_uploads.created_at": {"code": "e8f6ee6b7f82", "through": [
+            "mendari.core.upload_lease.pending"
+          ]}
+        }
       },
       {
         "shape": "time",
         "why": "The decision's own clock, read as it is made",
-        "fields": ["decision_inputs.created_at", "decisions.created_at"]
+        "fields": {
+          "decision_inputs.created_at": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "decisions.created_at": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]}
+        }
       },
       {
         "shape": "time",
         "why": "A signed record's time, parsed and refused unless it is now",
-        "fields": ["hub_evaluations.created_at"]
+        "fields": {
+          "hub_evaluations.created_at": {"code": "3bbbc1b22696", "through": [
+            "mendari.hub.evaluations.parse",
+            "mendari.hub.evaluations.skewed"
+          ]}
+        }
       },
       {
         "shape": "day",
         "why": "The local calendar day of the engine's clock, or one its writer parses as a date",
-        "fields": ["checkpoint_statements.day", "monitor_days.day", "org_usage.day", "principal_usage.day", "provider_usage.day", "usage_ledger.day"]
+        "fields": {
+          "checkpoint_statements.day": {"code": "845bf7824711", "through": [
+            "mendari.core.checkpoint.sign"
+          ]},
+          "monitor_days.day": {"code": "115feffe2f60"},
+          "org_usage.day": {"code": "7c600312a71b", "through": [
+            "mendari.core.audit._usage._Usage.consume_call",
+            "mendari.core.audit._usage._Usage.consume_org"
+          ]},
+          "principal_usage.day": {"code": "f8ddad86cda0"},
+          "provider_usage.day": {"code": "55e358dd8e7a", "through": [
+            "mendari.core.audit._usage._Usage.consume_call"
+          ]},
+          "usage_ledger.day": {"code": "e8e97fe4738c", "through": [
+            "mendari.core.audit._decisions._Decisions._write"
+          ]}
+        }
       },
       {
         "shape": "digest",
         "why": "A SHA-256 or keyed hash the engine computes",
-        "fields": ["audit_checkpoints.hash", "audit_events.hash", "audit_events.prev_hash", "hub_archives.archive_sha256", "hub_events.hash", "hub_events.prev_hash", "hub_idempotency.fingerprint", "hub_idempotency.key_hash", "hub_idempotency_parts.key_hash", "hub_versions.archive_sha256", "idempotency_keys.fingerprint", "idempotency_keys.key_hash", "idempotency_parts.key_hash", "store_datasets.sha256", "store_files.sha256", "store_jobs.dataset_sha256", "written_rounds.rubric_sha256"]
+        "fields": {
+          "audit_checkpoints.hash": {"code": "0193fbeebc5f", "through": [
+            "mendari.core.audit._verify._Verification._verify"
+          ]},
+          "audit_events.hash": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "audit_events.prev_hash": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_archives.archive_sha256": {"code": "9722952564ca", "through": [
+            "mendari.hub.registry.RegistryStore.publish",
+            "mendari.hub.archive.verify"
+          ]},
+          "hub_evaluations.id": {"code": "7d5623f13b97"},
+          "hub_events.hash": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "hub_events.prev_hash": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "hub_idempotency.fingerprint": {"code": "b5b528909dcc", "through": [
+            "mendari.core.request_key.fingerprint"
+          ]},
+          "hub_idempotency.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "hub_idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "hub_versions.archive_sha256": {"code": "f2b75f0fb35b", "through": [
+            "mendari.hub.archive.verify"
+          ]},
+          "idempotency_keys.fingerprint": {"code": "2e337c07a639", "through": [
+            "mendari.core.request_key.fingerprint"
+          ]},
+          "idempotency_keys.key_hash": {"code": "3628648dc517", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
+            "mendari.core.request_key.key_hash"
+          ]},
+          "store_datasets.sha256": {"code": "b18d4ddadc6b", "through": [
+            "mendari.evals.harness.load_dataset"
+          ]},
+          "store_files.sha256": {"code": "3687955f9d3a", "through": [
+            "mendari.core.agent_store.AgentStore._insert",
+            "mendari.core.agent_store._prepare"
+          ]},
+          "store_jobs.dataset_sha256": {"code": "2d18891c7dcf", "through": [
+            "mendari.evals.harness.load_dataset"
+          ]},
+          "written_rounds.rubric_sha256": {"code": "1769a4328440", "through": [
+            "mendari.core.written.rubric_header"
+          ]}
+        }
       },
       {
         "shape": "digest",
         "why": "A version's digest, computed from its files or matched to a version that is there",
-        "fields": ["decisions.agent_digest", "hub_reviews.digest", "hub_site_reports.digest", "hub_tickets.digest", "store_promotions.digest", "store_proposals.digest", "store_versions.digest", "store_versions.parent_digest", "written_rounds.agent_digest"]
+        "fields": {
+          "decisions.agent_digest": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "hub_reviews.digest": {"code": "2a8bd0ed800c"},
+          "hub_site_reports.digest": {"code": "822f2ac2ab02"},
+          "hub_tickets.digest": {"code": "8e1c2e658348"},
+          "store_promotions.digest": {"code": "cedaa49d7702"},
+          "store_proposals.digest": {"code": "540063373a2b"},
+          "store_versions.digest": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "store_versions.parent_digest": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "written_rounds.agent_digest": {"code": "2169b21fb8f9"}
+        }
       },
       {
         "shape": "id",
         "why": "Drawn at random by the engine, or copied from the row that was",
-        "fields": ["agent_connections.id", "alert_deliveries.id", "decision_inputs.decision_id", "decisions.id", "hub_idempotency.claim", "hub_reviews.id", "hub_sites.id", "hub_token_use.token_id", "idempotency_keys.claim", "memberships.id", "notes.decision_id", "notes.id", "store_promotions.version_id", "store_upload_parts.upload_id", "store_uploads.id", "store_versions.id", "written_assignments.item_id", "written_assignments.membership_id", "written_assignments.round_id"]
+        "fields": {
+          "agent_connections.id": {"code": "0edc1020e665", "through": [
+            "mendari.core.connections.ConnectionStore.set"
+          ]},
+          "alert_deliveries.id": {"code": "33935c07ecda", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "decision_inputs.decision_id": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "decisions.id": {"code": "fa3a2b9a8e29", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared",
+            "mendari.core.decision.Decision.decide"
+          ]},
+          "hub_idempotency.claim": {"code": "288a02ceaff0"},
+          "hub_reviews.id": {"code": "2a8bd0ed800c"},
+          "hub_sites.id": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "idempotency_keys.claim": {"code": "78a49ae3e946"},
+          "memberships.id": {"code": "bdcc92faa966"},
+          "notes.decision_id": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "notes.id": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "store_promotions.version_id": {"code": "cedaa49d7702"},
+          "store_upload_parts.upload_id": {"code": "2d93465185a4"},
+          "store_uploads.id": {"code": "3e17ac5bd5dc", "through": [
+            "mendari.core.upload_lease.new_id"
+          ]},
+          "store_versions.id": {"code": "31756537bdba", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put"
+          ]},
+          "written_assignments.item_id": {"code": "e6310bc62ab4"},
+          "written_assignments.membership_id": {"code": "e6310bc62ab4"},
+          "written_assignments.round_id": {"code": "e6310bc62ab4"}
+        }
       },
       {
         "shape": "id",
         "why": "A key's id, the start of its SHA-256, matched by a pattern or to a key that is there",
-        "fields": ["hub_evaluations.key_id", "hub_key_revocations.key_id", "hub_site_reports.key_id", "hub_tickets.key_id"]
+        "fields": {
+          "hub_evaluations.key_id": {"code": "7d5623f13b97"},
+          "hub_key_revocations.key_id": {"code": "0db60d31dcfc"},
+          "hub_site_reports.key_id": {"code": "822f2ac2ab02"},
+          "hub_tickets.key_id": {"code": "8e1c2e658348"}
+        }
       },
       {
         "shape": "id",
-        "why": "Hexadecimal of a fixed length, held to a pattern when the signed record is read",
-        "fields": ["hub_site_nonces.nonce", "hub_site_reports.supersedes", "hub_site_reports.ticket", "hub_ticket_corrections.supersedes", "hub_tickets.commitment", "hub_tickets.nonce"]
+        "why": "The id of a ticket or a report, matched to one that is there",
+        "fields": {
+          "hub_site_reports.supersedes": {"code": "822f2ac2ab02"},
+          "hub_site_reports.ticket": {"code": "822f2ac2ab02"},
+          "hub_ticket_corrections.supersedes": {"code": "75d4ec269d87", "through": [
+            "mendari.hub.site_reports.SiteReportStore.correction_target"
+          ]}
+        }
       },
       {
         "shape": "id",
         "why": "A hash of the person's issuer and subject",
-        "fields": ["users.id"]
+        "fields": {
+          "users.id": {"code": "32fb2239f58d", "through": [
+            "mendari.core.audit._accounts._Accounts.record_user",
+            "mendari.core.accounts.person_id"
+          ]}
+        }
       },
       {
         "shape": "kind",
         "why": "A kind each store lists, which the inspector refuses any other of",
-        "fields": ["audit_events.event", "hub_events.event", "notes.event"]
+        "fields": {
+          "audit_events.event": {"code": "47fd92421556", "through": [
+            "mendari.core.audit._chain._linked",
+            "mendari.core.audit._chain._hashed",
+            "mendari.core.audit._decisions._Decisions._write"
+          ]},
+          "hub_events.event": {"code": "ac72fc615e2f", "through": [
+            "mendari.hub.registry.record_event",
+            "mendari.hub.registry._event_values"
+          ]},
+          "notes.event": {"code": "3ac55bae3cc0", "through": [
+            "mendari.core.audit._notes._Notes._made_note",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]}
+        }
       },
       {
         "shape": "word",
         "why": "One of a list of the code's own",
-        "fields": ["access_requests.outcome", "alert_deliveries.status", "decisions.held_from", "decisions.outcome", "decisions.priority", "decisions.review_status", "hub_idempotency.state", "hub_idempotency_parts.state", "hub_namespaces.publisher_type", "hub_sites.status", "idempotency_keys.state", "idempotency_parts.state", "smart_sessions.kind", "store_jobs.state", "store_versions.source", "store_versions.state", "usage_ledger.purpose"]
+        "fields": {
+          "access_requests.outcome": {"code": "944a3385350a", "through": [
+            "mendari.core.audit._accounts._Accounts._settled"
+          ]},
+          "alert_deliveries.status": {"code": "260bcaf51797", "through": [
+            "mendari.alerts.send",
+            "mendari.alerts.retry_due",
+            "mendari.alerts.send_test",
+            "mendari.alerts._outcome"
+          ]},
+          "decisions.held_from": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.outcome": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.priority": {"code": "406c2ca4978c", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "decisions.review_status": {"code": "84c4b5837fa0", "through": [
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]},
+          "hub_evaluations.rerun": {"code": "7d5623f13b97"},
+          "hub_evaluations.status": {"code": "7d5623f13b97"},
+          "hub_idempotency.state": {"code": "288a02ceaff0"},
+          "hub_idempotency_parts.state": {"code": "288a02ceaff0"},
+          "hub_sites.status": {"code": "718dd8f75fe6", "through": [
+            "mendari.hub.sites.SiteStore.close_site",
+            "mendari.hub.sites.SiteStore.decide_site"
+          ]},
+          "idempotency_keys.state": {"code": "11a18f9d6ddc"},
+          "idempotency_parts.state": {"code": "288a02ceaff0"},
+          "store_jobs.state": {"code": "eab23303a774"},
+          "store_versions.source": {"code": "636799a2dae7", "through": [
+            "mendari.core.agent_store.AgentStore.admit",
+            "mendari.core.agent_store.AgentStore.put",
+            "mendari.core.agent_store._check_source"
+          ]},
+          "store_versions.state": {"code": "4c40de724161", "through": [
+            "mendari.core.agent_store.AgentStore.promote",
+            "mendari.core.agent_store.AgentStore.retire",
+            "mendari.core.agent_store.AgentStore.withdraw"
+          ]},
+          "usage_ledger.purpose": {"code": "4c6dc9462d54", "through": [
+            "mendari.core.audit._usage.usage_rows",
+            "mendari.core.audit._write._summed",
+            "mendari.core.audit._decisions._Decisions._prepared"
+          ]}
+        }
       },
       {
         "shape": "bytes",
         "why": "Hashes, a random nonce or a keyed seal the log computes",
-        "fields": ["hub_log_heads.root", "hub_log_leaves.nonce", "hub_log_tiles.hashes", "hub_log_walked.mac", "log_heads.root", "log_leaves.nonce", "log_tiles.hashes", "log_walked.mac"]
+        "fields": {
+          "hub_log_heads.root": {"code": "86c532ae798a"},
+          "hub_log_leaves.nonce": {"code": "f51fa4d604b8"},
+          "hub_log_tiles.hashes": {"code": "86c532ae798a"},
+          "hub_log_walked.mac": {"code": "bdbdacb0e698"},
+          "log_heads.root": {"code": "86c532ae798a"},
+          "log_leaves.nonce": {"code": "14e38f0b5797"},
+          "log_tiles.hashes": {"code": "86c532ae798a"},
+          "log_walked.mac": {"code": "bdbdacb0e698"}
+        }
       }
     ]
   },

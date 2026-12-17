@@ -195,29 +195,42 @@ answer is "could".
 | Answer | Fields | Observed | Not observed |
 | --- | ---: | ---: | ---: |
 | Holds a person's words, a name, an address or case content in ordinary use | 49 | 49 | 0 |
-| Could hold it: nothing proves otherwise | 240 | 223 | 17 |
-| Cannot: a number, a time, a digest, a random id or a word the code lists | 303 | 55 | 248 |
+| Could hold it: nothing proves otherwise | 246 | 225 | 21 |
+| Cannot: a number, a time, a digest, a random id or a word the code lists | 297 | 53 | 244 |
 
 "Cannot" needs one of three grounds.
 
 - **Its type (83).** The column stores numbers.
-- **The source (98).** [The source reader](../../tests/support/data_lifetime_origin.py) follows
+- **The source (93).** [The source reader](../../tests/support/data_lifetime_origin.py) follows
   the expression each insert and update gives the column, through names, rows and functions,
   to what the engine makes for itself. A parameter, a value read from a row, a call it does not
-  follow or a statement it does not read ends the proof. A statement whose table the code works
-  out proves nothing, and the tables such statements can name are listed by a test.
-- **A review (122).** A person read the writers of the column. The
-  [manifest](../../tests/contracts/data_lifetime.json) gives the reason and the shape.
+  follow, or a dict or list that other code may have changed ends the proof. A statement it
+  cannot read ends the proof of every column of its table. One whose table the code works out
+  ends it for the tables its module may name, which the reader lists (`COMPUTED`), and in any
+  other module for every table. It does not look for code that hides a write, such as `setattr`.
+- **A review (121).** A person read the writers of the column. The
+  [manifest](../../tests/contracts/data_lifetime.json) gives the reason, the shape and a hash of
+  the code read: the column's writers, which the source reader finds, the functions the review
+  names besides, and the module's constants they use.
 
-A new column, or one whose writer changes, goes back to "could" until somebody looks. The
-inspector also refuses a stored value that is not of the shape its field is held to, so each
-witness checks the classification against what the product stored. A digest or an id can still
+A new column is "could" until somebody looks, and so is a reviewed one as soon as any code under
+its hash changes. `uv run python -m tests.support.data_lifetime_text` lists those to read again,
+and `--read FIELD` records one that has been. The hash does not watch a caller the review does
+not name.
+
+The inspector also refuses a stored value that is not of the shape its field is held to: text
+in a digest, a sentence in a column that takes one word of the code's, printable text where
+random bytes belong. So each witness checks the classification against what the product stored.
+The 244 fields that cannot and have no observation do not get that check, and a lone word passes
+for any other: which word it is rests on the source or the review. A digest or an id can still
 name a person to somebody who holds the other half: "cannot hold text" is not "anonymous".
 
-The 17 that could and have no observation: `checkpoint_statements.statement`, the four fields
+The 21 that could and have no observation: `checkpoint_statements.statement`, the four fields
 that name and hold `hub_acceptances`, the signed log's `note`, `walk` and `introduction` in both
 stores, `hub_log_leaves.org`, `hub_meta.key` and `value`, `store_jobs.claim`,
-`store_versions.validation` and `store_versions.pulled`.
+`store_versions.validation` and `store_versions.pulled`, and four whose writer takes what its
+caller gives: `hub_namespaces.publisher_type`, `hub_tickets.commitment`, `hub_tickets.nonce` and
+`hub_token_use.token_id`.
 
 ### Original observations
 

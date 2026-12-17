@@ -280,6 +280,11 @@ def test_retained_site_report(registry: Registry, db_target: str, tmp_path: Path
     registry.operator.close_site(site.id, org=None, by="operator", reason="done")
 
     with RegistryStore(db_target) as reopened:
+        (ended,) = _rows(reopened, "SELECT status FROM hub_sites")
+        assert ended["status"] == "closed" and not _rows(reopened, "SELECT * FROM hub_archives")
+        for table in ("yanks", "deletions"):
+            (row,) = _rows(reopened, f"SELECT namespace, name, version FROM hub_{table}")
+            assert tuple(row.values()) == version, table
         named = "SELECT site, namespace, name, version, configuration FROM "
         for table in ("hub_tickets", "hub_site_reports"):
             (row,) = _rows(reopened, named + table)
