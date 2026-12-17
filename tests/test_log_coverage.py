@@ -330,6 +330,12 @@ def listing(tmp_path: Path, versions: Sequence[dict[str, Any]], **more: Any) -> 
     return str(path)
 
 
+def first_tile(folder: Path) -> Path:
+    """The first full tile of level 0, by name: a listing's order is the file system's, and a
+    partial tile is a folder (`001.p`) beside them."""
+    return min(path for path in (folder / "tile" / "0").iterdir() if path.is_file())
+
+
 @built
 def test_a_stores_listing_times_each_head_of_a_whole_export(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -393,7 +399,7 @@ def test_an_export_that_holds_a_link_is_no_verdict(
     log = Log()
     folder = whole(log, tmp_path, [(280, START)])
     moved = tmp_path / "elsewhere"
-    tile = next((folder / "tile" / "0").iterdir())
+    tile = first_tile(folder)
     tile.rename(moved)
     tile.symlink_to(moved)
     path = evidence(tmp_path, log.seen(START, 270, START))
@@ -419,7 +425,7 @@ def test_an_export_of_another_history_than_the_saved_heads_is_a_fork(
     assert "valid: the export\n" in said
     assert "refused: the export against the saved heads: fork at 270" in said
     # And one that is no valid log is refused by both verifiers.
-    tile = next((good / "tile" / "0").iterdir())
+    tile = first_tile(good)
     tile.write_bytes(bytes(32) + tile.read_bytes()[32:])
     code, _, said = ran(log, tmp_path, capsys, START + HOUR, *args, str(good))
     assert code == check.REFUSED and "refused: the export: tiles" in said, said
