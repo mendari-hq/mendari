@@ -74,6 +74,8 @@ from mendari.core.audit._schema import (
     GENESIS,
     HASH_EPOCH,
     KEYS_CHAIN,
+    NO_BASIS,
+    RECORD_FORMAT,
     RETIRED,
     USAGE_PURPOSES,
 )
@@ -301,6 +303,10 @@ def main_record(
     evidence = {} if in_record else _take_evidence(record)
     status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
     org = tenancy.current() or tenancy.DEFAULT_ORG
+    # mendari-engine/6 (record /2): what a direct call's record keeps since, the omission
+    # `no_basis` and the record's format (`_decisions._with_member`), as main's path now writes.
+    record["policy_replay"] = json.loads(NO_BASIS)
+    record["record_format"] = RECORD_FORMAT
     kept_record = _canonical(record)
     with store._db.session(exclusive=True) as db:
         if in_record:
