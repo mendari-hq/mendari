@@ -266,6 +266,37 @@ def test_a_record_rewritten_as_equal_json_in_other_text_breaks_verification(
     assert store.verify()["ok"] is True
 
 
+@pytest.mark.parametrize("digest", ["of the record", "of the text"])
+def test_a_record_in_other_text_with_its_chain_rehashed_is_judged_by_the_text_chained(
+    store: AuditStore, decide: Decide, digest: str
+) -> None:
+    """The same record kept in other text (keys in another order) and the chain rewritten whole,
+    and `verify` raises nothing. Chaining the record's digest (of its canonical JSON), which is
+    not the text kept, fails at its `decision.created`. Chaining the digest of the new text
+    passes: the chain holds that text, and the record in it is the one decided, as the row's
+    columns say. A chain rewritten whole could as well hold a canonical text of another record,
+    which no check of the row alone tells either (a checkpoint does)."""
+    import hashlib
+
+    automated = decide(message(ROUTINE))
+    (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (automated.id,))
+    record = json.loads(row["record"])
+    other = json.dumps(dict(reversed(record.items())))
+    assert other != row["record"] and json.loads(other) == record
+    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (other, automated.id))
+    seq = seq_of(store, automated.id, "decision.created")
+    (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))
+    of_text = hashlib.sha256(other.encode()).hexdigest()
+    chained = _sha(record) if digest == "of the record" else of_text
+    rehash(store, seq, json.dumps({**json.loads(event["payload"]), "record_sha256": chained}))
+    found = store.verify()
+    assert found == store.verify(since_checkpoint=True)
+    if digest == "of the record":
+        assert found == {"ok": False, "events": 1, "broken_at": seq, "reason": "decision"}
+    else:
+        assert found["ok"] is True
+
+
 def test_verification_hashes_a_records_text_and_never_writes_it_again(
     store: AuditStore, decide: Decide, monkeypatch: pytest.MonkeyPatch
 ) -> None:
