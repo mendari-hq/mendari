@@ -696,21 +696,6 @@ def begin_recovery(mode: str, tail: str, chosen: str) -> None:
     site.publish(RECOVERY, (recovery.line + "\n").encode())
 
 
-def password_statement() -> str:
-    """Another password in .env, then the statement that sets it in the server, for the database's
-    own psql through a pipe: never shown, and in no process's arguments. Cut in between, the
-    recovery's record has the resumed command do both again."""
-    require(Recovery.read().mode == "live", "no recovery over a live database")
-    new_password()
-    password = site.file_settings()["POSTGRES_PASSWORD"].replace("'", "''")
-    return (
-        "SET standard_conforming_strings = on;\n"
-        f"ALTER ROLE mendari PASSWORD '{password}';\n"
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE datname = 'mendari' AND backend_type = 'client backend';"
-    )
-
-
 def recover(action: str, *args: str) -> None:
     if action == "recover-begin":
         begin_recovery(*args)
@@ -722,8 +707,11 @@ def recover(action: str, *args: str) -> None:
         print("site-recover/1", found.mode, found.tail, found.chosen, state)
         return
     elif action == "recover-password":
-        print(password_statement())
-        return
+        # Another password, in .env alone: the site script sets it in the server through the
+        # database's own psql, so that no process here shows it or takes it as an argument. Cut in
+        # between, the recovery's record has the resumed command do both again.
+        require(Recovery.read().mode == "live", "no recovery over a live database")
+        new_password()
     elif action in ("recover-finish", "recover-withdraw"):
         found = Recovery.read()
         finished = found.restored

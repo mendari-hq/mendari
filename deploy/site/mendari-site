@@ -1964,10 +1964,20 @@ EOF
     else
         need_database
         # Another one each time it is asked, in .env first. Set inside the database's own
-        # container, which needs no password of this script.
-        restore_file recover-password | compose exec -T postgres psql -Xq -v ON_ERROR_STOP=1 \
-            -U mendari -d postgres >/dev/null ||
+        # container, which needs no password of this script, by a statement on psql's input:
+        # printf is the shell's own, so the password is in no process's arguments.
+        restore_record recover-password ||
             die "the database's password could not be changed. Run ./mendari-site recover --resume."
+        password=$(setting POSTGRES_PASSWORD)
+        case $password in
+        '' | *[!0-9a-f]*) die "the database's password in .env is not one recover makes. Run ./mendari-site recover --resume." ;;
+        esac
+        printf '%s\n' "SET standard_conforming_strings = on;" \
+            "ALTER ROLE mendari PASSWORD '$password';" \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'mendari' AND backend_type = 'client backend';" |
+            compose exec -T postgres psql -Xq -v ON_ERROR_STOP=1 -U mendari -d postgres >/dev/null ||
+            die "the database's password could not be changed. Run ./mendari-site recover --resume."
+        unset password
     fi
     cmd_restore "$chosen" --yes
     recovered_outstanding

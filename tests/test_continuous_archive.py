@@ -371,6 +371,20 @@ def test_a_database_still_there_gets_another_password_before_the_restore(tmp_pat
     assert password not in ran.stdout + ran.stderr
 
 
+def test_a_password_that_could_not_be_made_stops_the_recovery(tmp_path: Path) -> None:
+    """Not an empty statement on psql's input, which psql would take and the restore go on: the
+    database would keep the password the recovery was asked to change."""
+    site = archived(tmp_path)
+    with (site.site / ".env").open("a") as env:
+        env.write("POSTGRES_PASSWORD=synthetic-password-twice\n")  # no single one to change
+    ran = site.run("recover", stdin="recover\n")
+    assert ran.returncode == 1, ran.stdout[-3000:] + ran.stderr[-3000:]
+    assert "the database's password could not be changed" in ran.stdout + ran.stderr
+    lines = site.lines()
+    assert not [line for line in lines if line.startswith("exec -T postgres psql")]
+    assert not [line for line in lines if "jobs swap" in line or "restore-into" in line]
+
+
 @pytest.mark.parametrize(
     ("mode", "at"),
     [
