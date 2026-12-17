@@ -873,6 +873,30 @@ The engine itself refuses to sign over a rewrite that leaves the first key writt
 power of two no proof shows a fork (section 6.4), and the head is refused as `consistency`: the test goes
 past such sizes.
 
+**After an independent review, the same day.** Nine findings, all real, all fixed in the script, with tests in
+`tests/test_log_coverage.py` on a simulated operator (no engine process) and on the served engine for the
+log cut short:
+
+- The evidence has two kinds of line: the head as it arrived, saved first, then what came with it (the
+  size its proof is from, the proof, the keys). An engine that drops the keys or proof request leaves the
+  first alone. The next runs ask again. Before, the head was lost, and so was the export's check.
+- With no answer to a proof request, both verifiers still get the head with an empty proof: a late export, a
+  bad signature or a fork at one size is refused, and `consistency` alone is no verdict.
+- `coverage` exits 20 on a saved head whose proof does not hold and 2 on one never shown to extend the
+  others. Both were 0. Empty evidence, and a store with none of the heads, exit 2.
+- A folder with evidence and neither verifier's state is not followed again.
+- A failure of this machine (disk, permission, address, key, state file) is exit 2, never a traceback, and a
+  line that could not be saved whole is taken back.
+- A head counts as stored under the `Size` and `ETag` of its bytes alone (MD5, so S3's own encryption: the
+  archive's bucket policy requires it).
+- The export's host is compared by name, whatever its case, last dot or port. An alias is not seen.
+- Each of 33 protections was removed from the script one at a time, and a test failed each time.
+
+Known limits: a follower restored from an older copy of its state leaves heads that `coverage` can never
+place, and it says so with exit 2 from then on. An engine that always drops the proof of one head it
+served keeps the follower at exit 2, not 20: that is not evidence of a fork, only of a head it would not
+prove.
+
 **What a caller learns** (`tests/test_log_isolation.py`, every route of the log by every caller):
 
 - Nobody signed in, or a wrong key: `401`, the same for every address, existing or not.

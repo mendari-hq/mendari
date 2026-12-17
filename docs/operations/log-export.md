@@ -194,14 +194,23 @@ uv run python scripts/check_engine_log.py follow --engine https://mendari.exampl
 ```
 
 Run it on a schedule. Leave `--export` out where there is no published export, or give it the folder the
-export was copied to. `--receipt <decision id>` also checks that decision's receipt. `followed/` holds each
-verifier's state and `evidence.jsonl`: every new head, as it was served, with this machine's time. Copy
-that file somewhere the operator cannot write.
+export was copied to. The export's address must be on another host than the engine's. The script compares
+the names: two names for one machine look like two hosts. `--receipt <decision id>` also checks that
+decision's receipt. `followed/` holds each verifier's state and `evidence.jsonl`: every new head, as it was
+served, with this machine's time. Copy that file somewhere the operator cannot write.
+
+A head is saved before the engine is asked for its keys or proof. If the engine then drops the
+connection, the run gives no verdict on that head, still checks the export, and the next runs ask about the
+head again, 16 at a time. An engine that answers without a proof that holds is refused.
+
+Keep the whole folder. If both verifiers' states are lost and the evidence is still there, `follow` stops:
+it would otherwise trust the next head it is served, whatever came before. Put the states back, or keep the
+old folder and follow in a new one.
 
 | Exit | Meaning |
 |---|---|
 | 0 | Both verifiers accept what was served |
-| 2 | No verdict: an address, a file or the credential failed |
+| 2 | No verdict: an address, a file, the disk or the credential failed, a saved head was never shown to extend the others, or nothing is covered |
 | 20 | Refused by both, with the specification's code |
 | 21 | The two verifiers disagree: one of them, or the specification, is wrong |
 | 22 | Late: the newest head is older than `--max-age` (two hours), or a gap is over `--at-most` |
@@ -224,15 +233,26 @@ It measures up to three timelines, each by one clock that is not the operator's:
 - `archive`: the checkpoints it read from the export, by the same clock;
 - `store`: the heads of the whole export, each at the time the store's own listing gives
   (`aws s3api list-object-versions --bucket <bucket> --prefix <prefix> --output json > listing.json`,
-  run with the archive custodian's read access, not the operator's).
+  run with the archive custodian's read access, not the operator's). A head counts as stored only where the
+  listing gives its name with the `Size` and `ETag` of its bytes. The ETag is compared as an MD5, which
+  it is for objects put whole under S3's own encryption (`AES256`), as the hosted archive's are. Under a KMS
+  key it is not, and no head counts.
 
 A gap runs from the time a head was signed (or arrived, where that is sooner) to the arrival of the next
 newer one. Until then, what was chained after the first head was in the operator's hands alone. The last
-gap runs to now, or to `--until`. `--export` takes a whole export here, not its checkpoint alone.
+gap runs to now, or to `--until`. `--export` takes a whole export here, not its checkpoint alone, as
+regular files: a copy that holds links gives no verdict.
+
+`coverage` refuses what `follow` refused: a saved head with no proof that holds, as after a log is cut
+short, exits 20. It exits 2 for a saved head that nothing ever came with, or whose proof is from a head
+that is not the newest saved before it. Run `follow` again for the first. The second comes from a follower that lost its
+state, or from evidence with lines missing. Neither kind covers anything.
 
 The report prints what it assumes, and a result is worth no more than that:
 
 - The outside clock is right. A follower's clock that went back gives no verdict.
+- The listing is the store's own, made by someone the operator does not control. The script opens no
+  object in the store.
 - The start of a gap is a time the operator signed. A signer's clock that ran behind makes a gap look
   longer. One that ran ahead hides at most as much as it was ahead, and the figure from arrival to arrival
   is printed beside it.

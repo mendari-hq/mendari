@@ -15,6 +15,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   and prints its clock assumptions. Both were tested on a local engine with
   synthetic data. No deployment has been checked this way yet. Tests on a served
   engine also hold what each kind of caller can learn from the log's routes.
+  A head is saved before the engine is asked anything more about it. An engine that
+  then drops the connection cannot hide the head or put off the export's check, and
+  later runs ask about it again. `coverage` fails on a saved head that was never
+  shown to extend the others. It counts a head as stored only where the store's
+  listing gives the size and ETag of its bytes.
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.

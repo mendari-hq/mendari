@@ -232,10 +232,8 @@ def test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key(
     entry = str(tmp_path / "entry.json")
     code = check.main(["coverage", "--entry", entry, "--evidence", str(evidence)])
     said = capsys.readouterr().out
-    if act == "truncated":
-        assert "unproved: 2 saved heads" in said
-    else:
-        assert code == check.REFUSED and "refused: 2 saved heads: fork" in said
+    shown = "consistency" if act == "truncated" else "fork"
+    assert code == check.REFUSED and f"refused: 2 saved heads: {shown}" in said
 
 
 def test_both_verifiers_refuse_an_export_left_behind_and_a_stopped_log_is_late(
