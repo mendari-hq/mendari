@@ -366,6 +366,44 @@ def test_a_claim_that_could_not_be_given_back_holds_its_slice_until_it_runs_out(
     assert ended["state"] == "done" and _ledger(world, ended["report_id"]) == wanted
 
 
+def test_a_slice_whose_read_and_release_were_refused_waits_for_confirmation(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the busy store of the callers-at-once test met in CI: a slice's read of its dataset
+    refused (before any call), then its claim's release refused in its own session. The claim
+    was written before any call could be sent and nothing could say otherwise, so once it runs
+    out the job asks for confirmation; confirmed, it ends in the report a free store writes."""
+    made = Counted(world, monkeypatch)
+    wanted = _ledger(world, made.to_its_end(made.a_job())["report_id"])
+    job_id = made.a_job()
+    backend = made.jobs.store._db
+    release = JobStore._release
+    released: list[int] = []
+
+    def refused_release(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        released.append(1)
+        with monkeypatch.context() as inside:  # the release's own session meets a busy store
+            inside.setattr(backend, "unchained", always_busy)
+            return release(self, *args, **kwargs)
+
+    read = refused_once(monkeypatch, JobStore, "_job_dataset")
+    monkeypatch.setattr(JobStore, "_release", refused_release)
+    with pytest.raises(StoreBusy):
+        made.advance(job_id)
+    monkeypatch.setattr(JobStore, "_release", release)
+    row = made.row(job_id)
+    assert read == [1] and released == [1]
+    assert (row["done"], row["claimed_until"] is not None) == (0, True)
+    assert row["claim"].startswith("step:")
+    built = made.built
+    made.claim_runs_out(job_id)
+    with pytest.raises(JobPaused, match="without confirmation"):
+        made.advance(job_id)
+    assert made.built == built and made.row(job_id)["done"] == 0
+    ended = made.to_its_end(job_id, confirm_expired=True)
+    assert ended["state"] == "done" and _ledger(world, ended["report_id"]) == wanted
+
+
 def test_a_report_s_write_refused_once_is_written_by_the_next_call_and_once(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -531,9 +569,13 @@ def test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job(
     assert not failures, failures
     for job_id in jobs:
         shown = made.jobs.job(ORG_A, job_id)
-        if shown["state"] != "done":  # a claim left behind by a refused release: it runs out
+        if shown["state"] != "done":
+            # A claim left behind by a refused release (a slice's read refused, then its claim
+            # given back refused too): the claim was written before any call, so once it runs
+            # out nothing says whether that slice paid, and the job waits for a person to
+            # confirm (`JobPaused`) rather than risk paying twice. Confirmed, it goes on.
             made.claim_runs_out(job_id)
-            shown = made.to_its_end(job_id)
+            shown = made.to_its_end(job_id, confirm_expired=True)
         assert shown["state"] == "done" and shown["done"] == CASES, shown
         assert _ledger(world, shown["report_id"]) == wanted
     assert made.reports() == reports_before + JOBS_AT_ONCE  # one report a job, however many call
