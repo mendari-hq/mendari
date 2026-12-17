@@ -141,9 +141,16 @@ its **mark**, and once a database is migrated to a mark, a release before it can
   the mark opens it read only with `not_migrated`. That is the expected state. If you need that
   preview to write, run `mendari migrate` on **that preview's own** database, check the host name
   first, and redeploy the preview.
+- **A merge deploys nothing to Production.** `vercel.json` turns off deployments from `main`
+  (`git.deploymentEnabled`), so a merge that raises a mark never reaches production's database
+  by itself. Deploy by hand, from a clean checkout of the commit you chose, with the project
+  linked: `vercel deploy --prod`. Branches keep their previews, and the Hub's project
+  (`hub/vercel.json`) still deploys from `main`. To go back to automatic deployments, remove
+  `"main": false`.
 - **Upgrading across a mark.** Choose a time when nothing may be written:
-  1. Promote the new release whole. Until the migration it answers every write with a `503`. A
-     Rolling Release or a staged promotion keeps the older deployment writing.
+  1. Deploy the new release by hand and promote it whole. Until the migration it answers every
+     write with a `503`. A Rolling Release or a staged promotion keeps the older deployment
+     writing.
   2. Wait until the older deployment serves nothing. Once the database is migrated, one of its
      warm instances has every chained write refused, but not its other writes.
   3. Make a restore point in Neon (a branch of production's database).

@@ -18,6 +18,62 @@ from tests import test_previous_suite as sample
 SHA = "1" * 40
 
 
+def test_a_mounted_copy_must_report_both_stores_from_every_expected_worker() -> None:
+    names = matrix.MOUNTED_COMMANDS
+    assert sorted(names.values()) == [2, 6] and names.keys() <= matrix.layout_hook.declared().keys()
+    evidence: dict[str, Any] = {
+        "nodes": {
+            node: {
+                "outcome": "passed",
+                "children": count,
+                "observed_children": count,
+                "prepared": count,
+                "opens": {"sqlite engine template": count, "sqlite registry template": count},
+            }
+            for node, count in names.items()
+        }
+    }
+    matrix.check_mounted_workers(evidence)
+    for node in names:
+        for change in (
+            {"outcome": "skipped"},
+            {"children": 1, "observed_children": 1},
+            {"observed_children": 1},
+            {"prepared": 0},
+            {"opens": {"sqlite engine template": 10}},
+        ):
+            broken = deepcopy(evidence)
+            broken["nodes"][node].update(change)
+            with pytest.raises(ValueError, match="mounted"):
+                matrix.check_mounted_workers(broken)
+
+
+def test_a_child_launch_without_the_prepared_file_and_reopen_is_not_layout_coverage() -> None:
+    names = matrix.SHARED_COMMANDS
+    assert len(names) == 4 and set(names) <= set(matrix.layout_hook.declared())
+    good = {
+        "children": 1,
+        "prepared": 1,
+        "outcome": "passed",
+        "opens": {"sqlite engine template": 2},
+    }
+    evidence = {"nodes": {name: dict(good) for name in names}}
+    matrix.check_command_stores(evidence)
+    changes: list[dict[str, Any]] = [
+        {"children": 0},
+        {"prepared": 0},
+        {"outcome": "skipped"},
+        {"opens": {"sqlite engine template": 1}},
+        {"opens": {"sqlite registry template": 2}},
+    ]
+    for name in names:
+        for change in changes:
+            broken = deepcopy(evidence)
+            broken["nodes"][name].update(change)
+            with pytest.raises(ValueError, match="command"):
+                matrix.check_command_stores(broken)
+
+
 def test_the_summary_reconciles_real_phases_and_rejects_failed_exits() -> None:
     reference = sample.session(collect=True)
     run = sample.on_the_template()
@@ -183,6 +239,9 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
         "src/mendari/__init__.py",
         "tests/support/layout_hook.py",
         "tests/support/layout_cohorts.json",
+        "scripts/check_previous_layout.py",
+        "tests/test_previous_layout.py",
+        "tests/test_layout_releases.py",
     ):
         assert path in script
 

@@ -59,13 +59,14 @@ def test_retained_invitation_address(db_target: str) -> None:
     def ended(current: AuditStore) -> None:
         rows = _rows(
             current,
-            "SELECT email, token_sha256, accepted_at, accepted_by, revoked_at, revoked_by "
-            "FROM invitations ORDER BY email",
+            "SELECT org, roles, email, token_sha256, accepted_at, accepted_by, revoked_at, "
+            "revoked_by FROM invitations ORDER BY email",
         )
         assert [(r["email"], r["token_sha256"]) for r in rows] == [
             (accepted, _sha(first["token"])),
             (revoked, _sha(second["token"])),
         ]
+        assert {(r["org"], r["roles"]) for r in rows} == {(ORG_A, '["viewer"]')}
         assert rows[0]["accepted_at"] and rows[0]["accepted_by"] == user
         assert rows[0]["revoked_at"] is None and rows[0]["revoked_by"] is None
         assert rows[1]["revoked_at"] and rows[1]["revoked_by"] == ADMIN
@@ -541,6 +542,8 @@ def test_retained_alerts(
             for row in current.alert_deliveries()
         }
         assert rows == {"delivered": (2, 200, None), "failed": (1, 400, "http_400")}
+        named = _rows(current, "SELECT event, org FROM alert_deliveries")
+        assert named == [{"event": "synthetic", "org": ORG_A}] * 2
         assert inspect_store(
             db_target,
             current.phi,

@@ -17,12 +17,14 @@ release run while on its tag. Both images must then verify, with no local build 
 - **0.5.2, there and back.** The same marks and retry protocol: the release writes, the candidate
   writes, the release resumes. Both sets of work persist, with no restore.
 - **0.5.2, cut.** The command is killed before and after each durable step, and run again.
+- **Both stores.** A separate loopback-only PostgreSQL instance exercises the signed
+  release on the proposed queue indexes. It restores two stopped dumps into empty
+  databases, interrupts removal, then returns to layout zero and extends both chains.
 
 It starts from that release alone (`tests/support/older.py`), and a new release takes its place.
-Nothing between the two migrates now, so no run here stops the engine, migrates with the images
-or goes back by a restore: `tests/test_site_upgrade.py`, `tests/test_site_cutover.py` and
-`tests/test_deploy.py` hold those steps with stores made by hand and a stand-in Docker. The
-release that raises a mark next brings its own rehearsal of them.
+Both dumps use the same writer marks. A migration to a new writer mark and recovery with
+signed images still need a release that crosses that boundary. The existing stand-ins are
+in `tests/test_site_upgrade.py`, `tests/test_site_cutover.py` and `tests/test_deploy.py`.
 
 Each transition's digests, marks, outage, refusals and invariants are printed, and written as
 JSON lines to the file MENDARI_REHEARSAL_REPORT names.
@@ -119,6 +121,20 @@ def test_the_pin_is_signed_by_its_release(tmp_path: Path) -> None:
     release = verifier(tmp_path)
     assert verified_image(release, check_provenance.IMAGE_DIGEST) == RELEASED
     report("the pin's signature and provenance", verified=RELEASED)
+
+
+@pytest.mark.skipif(shutil.which("cosign") is None, reason="the signed image requires cosign")
+def test_the_signed_reader_extends_and_restores_both_stores_across_the_queue_layout(
+    tmp_path: Path,
+) -> None:
+    """Only the signed release and a new network-isolated database. No writer mark changes."""
+    from tests.support import released_layout
+
+    image = verified_image(verifier(tmp_path), check_provenance.IMAGE_DIGEST)
+    assert image == RELEASED
+    postgres = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())["image"]
+    result = released_layout.rehearse(image, postgres, LATEST.version)
+    report("published queue expansion and return", image=image, postgres=postgres, **result)
 
 
 # -- the install, and how its command is cut -------------------------------------------------------

@@ -1774,7 +1774,6 @@ def test_a_callers_request_id_is_logged_as_the_id_it_is_and_is_on_no_span(
 PROCESS_WIDE = r"""
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 from tests.support.otel_capture import Capture
@@ -1816,15 +1815,14 @@ def broken(*_, **__):
 
 
 result = {"listening": telemetry.listening()}
-with tempfile.TemporaryDirectory() as folder:
-    app = create_app(db_path=Path(folder) / "audit.db")
-    with TestClient(app, raise_server_exceptions=False) as client:
-        said = {"message": {"body": f"I need a refill. {CANARY}"}}
-        statuses = [client.post(DECIDE, params={"q": CANARY}, json=said).status_code]
-        statuses.append(client.get(f"/api/audit/{CANARY}", params={"agent_id": CANARY}).status_code)
-        decide, Decision.decide = Decision.decide, broken
-        statuses.append(client.post(DECIDE, json=said).status_code)
-        Decision.decide = decide
+app = create_app(db_path=Path(sys.argv[2]))
+with TestClient(app, raise_server_exceptions=False) as client:
+    said = {"message": {"body": f"I need a refill. {CANARY}"}}
+    statuses = [client.post(DECIDE, params={"q": CANARY}, json=said).status_code]
+    statuses.append(client.get(f"/api/audit/{CANARY}", params={"agent_id": CANARY}).status_code)
+    decide, Decision.decide = Decision.decide, broken
+    statuses.append(client.post(DECIDE, json=said).status_code)
+    Decision.decide = decide
 result["statuses"] = statuses
 result["mendari"] = kept()
 
@@ -1844,7 +1842,9 @@ print("RESULT " + json.dumps(result))
 
 
 def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    prepare_child_store: Callable[[str | Path], None],
 ) -> None:
     """The process's own providers, set as an SDK sets them, are given Mendari's spans and
     measurements and nothing else: none of FastAPI's own (whose spans carry the raw path and
@@ -1855,8 +1855,10 @@ def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
     # The repository's root on its path, for the listener, before whatever this run's has.
     path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH", "")]))
     environment = {**os.environ, "MENDARI_RATE_LIMITS": "off", "PYTHONPATH": path}
+    target = tmp_path / "audit.db"
+    prepare_child_store(target)
     ran = subprocess.run(
-        [sys.executable, "-c", PROCESS_WIDE, CANARY],
+        [sys.executable, "-c", PROCESS_WIDE, CANARY, str(target)],
         cwd=tmp_path,
         env=environment,
         capture_output=True,
@@ -1868,6 +1870,8 @@ def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
     (line,) = [line for line in ran.stdout.splitlines() if line.startswith("RESULT ")]
     result = json.loads(line.removeprefix("RESULT "))
     assert result["listening"] and result["statuses"] == [200, 404, 500]
+    with AuditStore(target, read_only=True) as store:
+        assert store.verify()["ok"] and len(store.query()) == 1
     mine = result["mendari"]
     assert mine["scopes"] == ["mendari"] and mine["logs"] == 0 and mine["problems"] == []
     assert set(mine["spans"]) >= {

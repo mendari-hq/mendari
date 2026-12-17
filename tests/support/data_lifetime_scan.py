@@ -22,6 +22,7 @@ from mendari.evals.written import WrittenLedger
 from mendari.hub import archive
 from tests.support import data_lifetime as lifetime
 from tests.support import writer_pin
+from tests.support.data_lifetime_text import check_shape, literal
 
 # A bound for these tiny witnesses, not a product size limit. Fail rather than skip a cell.
 _CELL = 2 * 1024 * 1024
@@ -139,7 +140,7 @@ def locations(
                 # marker or put it under a key that the writer pin treats as opaque.
                 if isinstance(value, bytes):
                     value = value.decode("utf-8", errors="surrogateescape")
-                if isinstance(value, str):
+                if isinstance(value, str) and not literal(field):
                     value = _decoded(value)
                 found = {
                     name
@@ -368,6 +369,7 @@ def inspect_store(
                     # An upload's parts are inspected above as one body, once per upload.
                     if value is None or (table, column) == ("store_upload_parts", "data"):
                         continue
+                    check_shape(table, column, value)
                     cells[f"{table}.{column}"].append(
                         opened(rules, table, column, row, phi, secrets)
                     )
