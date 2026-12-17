@@ -19,7 +19,7 @@ from mendari.errors import HubError, MendariError, NotMigrated
 from mendari.hub.registry import RegistryStore, _row_sha
 from tests.conftest import Registry
 from tests.support.log_tables import direct
-from tests.support.released import catalog, contents, downgrade, mark_of
+from tests.support.released import BASELINES, catalog, contents, downgrade, mark_of
 from tests.test_hub_client import SHIPPED
 from tests.test_registry_chain import NAME, NAMESPACE, TRIAGE
 from tests.test_registry_claims import Claimed
@@ -636,7 +636,7 @@ def test_migrating_a_registry_beside_an_engine_preserves_the_signed_engine_log(
         assert registry.publish().status_code == 201
         as_released(registry.operator, db_target)
         assert main(["migrate", "--db", db_target]) == 0
-        assert mark_of(db_target, "engine") == "mendari-engine/5"
+        assert mark_of(db_target, "engine") == BASELINES["engine"].mark
         assert mark_of(db_target, "registry") == "mendari-registry/4"
         assert taken(db_target) == engine_log and engine.verify()["ok"]
         with RegistryStore(db_target) as upgraded:

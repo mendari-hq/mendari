@@ -74,8 +74,8 @@ def test_each_historical_layout_matches_its_own_catalog_before_a_named_upgrade(
         assert db.all(f"SELECT value FROM {baseline.table} WHERE {baseline.key} = 'layout'") == []
 
 
-@pytest.mark.parametrize("engine", range(1, 6))
-@pytest.mark.parametrize("registry", range(1, 5))
+@pytest.mark.parametrize("engine", range(1, BASELINES["engine"].version + 1))
+@pytest.mark.parametrize("registry", range(1, BASELINES["registry"].version + 1))
 def test_mounted_stores_have_distinct_layouts_and_share_the_rate_table(
     db_target: str, engine: int, registry: int
 ) -> None:
@@ -86,8 +86,12 @@ def test_mounted_stores_have_distinct_layouts_and_share_the_rate_table(
     states = migrate_database(db_target, check=True)
     assert [(s.found, s.layout) for s in states] == [(engine, 0), (registry, 0)]
     assert (catalog(db_target), contents(db_target)) == before
-    assert [s.migrated for s in migrate_database(db_target)] == [engine < 5, registry < 4]
-    assert [s.found for s in migrate_database(db_target, check=True)] == [5, 4]
+    current = [baseline.version for baseline in BASELINES.values()]
+    assert [s.migrated for s in migrate_database(db_target)] == [
+        engine < current[0],
+        registry < current[1],
+    ]
+    assert [s.found for s in migrate_database(db_target, check=True)] == current
 
 
 @pytest.mark.parametrize(
@@ -358,7 +362,7 @@ def test_postgres_catalog_qualification_is_independent_of_the_schema_name() -> N
             AuditStore(target).close()
             RegistryStore(target).close()
             assert [s.layout for s in migrate_database(target, check=True)] == [0, 0]
-            assert found_version(target, BASELINES["engine"]) == 5
+            assert found_version(target, BASELINES["engine"]) == BASELINES["engine"].version
         finally:
             db.execute(rename.format(sql.Identifier(name), sql.Identifier(original)))
 

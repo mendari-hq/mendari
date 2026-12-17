@@ -14,7 +14,7 @@ import pytest
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core import actions, clock, replay, replay_basis, replay_capture, replay_wire
-from mendari.core.audit import Answering
+from mendari.core.audit import ENGINE_SCHEMA, Answering
 from mendari.core.audit._decisions import answer_commitment
 from mendari.core.canonical import canonical
 from mendari.core.decision import HOLD_UNREAD, ApprovedOverride, DecisionResult
@@ -39,7 +39,7 @@ from tests.test_stops_moved import (
 
 
 def paired(store: AuditStore, result: DecisionResult, member: bytes) -> replay_wire.Member:
-    """Check a detached projection against the exact /5 row. Never relabel it in the store."""
+    """Check a detached projection against the exact row. Never relabel it in the store."""
     with store._db.snapshot() as db:
         row = db.one(
             "SELECT d.record, d.review_status, e.payload, e.writer, e.hash "
@@ -51,7 +51,7 @@ def paired(store: AuditStore, result: DecisionResult, member: bytes) -> replay_w
             "SELECT event, payload FROM audit_events WHERE decision_id = ? ORDER BY seq",
             (result.id,),
         )
-    assert row is not None and row["writer"] == 5
+    assert row is not None and row["writer"] == ENGINE_SCHEMA.version
     assert row["hash"] == result.event_hash and result.answer_salt
     expected = answer_commitment(result, Answering(result.answer_salt))
     assert json.loads(row["payload"])["answer_sha256"] == expected

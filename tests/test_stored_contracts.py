@@ -27,6 +27,7 @@ import pytest
 from scripts import event_schemas
 
 from mendari import AuditStore
+from mendari.core.audit import ENGINE_SCHEMA
 from tests.support import stored_contracts, writer_pin
 from tests.support.older import LATEST
 from tests.support.stored_contracts import RECORD, Contract
@@ -715,14 +716,14 @@ def test_a_test_made_to_break_a_kind_is_excused_for_that_kind_alone(seen: list[A
         assert f"def {function}(" in (stored_contracts.ROOT / file).read_text()
         assert kinds and why
         for kind in (min(kinds), "notice.acknowledged"):
-            row = {"event": kind, "payload": "{}", "record": "{}", "writer": 5}
+            row = {"event": kind, "payload": "{}", "record": "{}", "writer": ENGINE_SCHEMA.version}
             seen.append(("engine", kind, row, f"{name}[sqlite]"))
         lines = stored_contracts.finish(CURRENT)
         assert lines and all(" notice.acknowledged: " in line for line in lines[1:])
 
 
 def test_what_several_workers_found_is_said_once_with_every_row_counted(seen: list[Any]) -> None:
-    row = {"event": "notice.acknowledged", "payload": "{}", "writer": 5}
+    row = {"event": "notice.acknowledged", "payload": "{}", "writer": ENGINE_SCHEMA.version}
     seen.append(("engine", "notice.acknowledged", row, "tests/c.py::d"))
     here = stored_contracts.verdict(CURRENT)
     line = next(line for line, _, _ in here if line.endswith("lacks actor, org, version"))
@@ -737,7 +738,9 @@ def test_what_several_workers_found_is_said_once_with_every_row_counted(seen: li
 def test_a_row_that_is_not_json_is_said_and_hides_no_other(seen: list[Any], text: Any) -> None:
     """It is a line like any other: the run still says the rest, and forgets the rows."""
     test = "tests/a.py::b"
-    seen.append(("engine", "user.recorded", {"payload": text, "writer": 5}, test))
+    seen.append(
+        ("engine", "user.recorded", {"payload": text, "writer": ENGINE_SCHEMA.version}, test)
+    )
     seen.append(("engine", RECORD, {"record": text}, test))
     seen.append(
         ("engine", "notice.acknowledged", {"event": "notice.acknowledged", "payload": "{}"}, test)

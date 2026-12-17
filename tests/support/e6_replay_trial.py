@@ -21,6 +21,7 @@ from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import clock, ids, replay, replay_wire
 from mendari.core import replay_arithmetic as math64
 from mendari.core.actions import Proposed
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.canonical import canonical
 from mendari.core.phi import PhiPolicy
 from mendari.core.spec import AgentManifest
@@ -136,7 +137,7 @@ def capture() -> dict[str, Case]:
                     "ON e.decision_id = d.id WHERE d.id = ? AND e.event = 'decision.created'",
                     (result.id,),
                 )
-            assert row and row["writer"] == 5
+            assert row and row["writer"] == ENGINE_SCHEMA.version
             stored = row["record"].encode()
             committed = json.loads(row["payload"])["record_sha256"]
             assert hashlib.sha256(stored).hexdigest() == committed
@@ -315,7 +316,7 @@ def run(cases: dict[str, Case], python: str, seed: int) -> dict[str, Any]:
         },
         "target": result["target"],
         "bridge": {
-            "writer": 5,
+            "writer": ENGINE_SCHEMA.version,
             "rows": len(bridge),
             "legacy": sum(r.status == "legacy" for r in bridge),
             "replayed": sum(r.status == "same" for r in bridge),

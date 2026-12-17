@@ -424,7 +424,7 @@ def test_migrate_check_says_when_the_migration_opens_the_log(
 ) -> None:
     """What the upgrade reads to know a log is about to be opened: a database without the
     engine's store, or one before `mendari-engine/5`, is told so; one whose log is open is not."""
-    from tests.support.released import downgrade
+    from tests.support.released import BASELINES, downgrade
 
     target = tmp_path / "mendari.db"
     monkeypatch.setenv("DATABASE_URL", str(target))
@@ -436,7 +436,9 @@ def test_migrate_check_says_when_the_migration_opens_the_log(
     downgrade(str(target), "engine", to=4)
     install.migrate(check=True)
     said = capsys.readouterr().out
-    assert "would be migrated to /5" in said and install.LOG_OPENS in said
+    assert (
+        f"would be migrated to /{BASELINES['engine'].version}" in said and install.LOG_OPENS in said
+    )
 
 
 def test_a_restore_records_the_new_log_s_name_and_only_a_log_s_name(

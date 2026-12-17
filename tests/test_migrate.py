@@ -180,10 +180,10 @@ def test_a_store_at_mark_2_migrates_to_this_mark_and_matches_a_new_store(
         assert catalog(db_target) == schema and contents(db_target) == rows
     assert main(["migrate", "--db", db_target]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: migrated from /2 to /5",
+        f"mendari-engine: migrated from /2 to /{ENGINE_SCHEMA.version}",
         "mendari-registry: not in this database",
     ]
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
     fresh = released_target(db_target, tmp_path)
     AuditStore(fresh).close()
     assert catalog(db_target) == catalog(fresh)
@@ -199,7 +199,7 @@ def test_migrate_check_says_2_would_be_migrated_to_this_mark(
     schema, rows = catalog(db_target), contents(db_target)
     assert main(["migrate", "--db", db_target, "--check"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: /2, would be migrated to /5",
+        f"mendari-engine: /2, would be migrated to /{ENGINE_SCHEMA.version}",
         "mendari-registry: not in this database",
         "nothing was written: run it without --check to migrate",
     ]
@@ -399,10 +399,10 @@ def test_mendari_migrate_migrates_every_store_and_says_what_it_did(
     assert main(["migrate", "--db", db_target]) == 0
     said = capsys.readouterr().out.splitlines()
     assert said == [
-        "mendari-engine: migrated from /1 to /5",
+        f"mendari-engine: migrated from /1 to /{ENGINE_SCHEMA.version}",
         "mendari-registry: migrated from /1 to /4",
     ]
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
     assert mark_of(db_target, "registry") == "mendari-registry/4"
     after = contents(db_target)
     assert without_writer(after) == before  # every row as it was
@@ -416,7 +416,7 @@ def test_mendari_migrate_migrates_every_store_and_says_what_it_did(
         assert registry.verify()["ok"]
     assert main(["migrate", "--db", db_target]) == 0  # a second time: nothing to do
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: /5, up to date",
+        f"mendari-engine: /{ENGINE_SCHEMA.version}, up to date",
         "mendari-registry: /4, up to date",
     ]
 
@@ -428,7 +428,7 @@ def test_mendari_migrate_check_says_what_it_would_do_and_writes_nothing(
     schema, rows = catalog(db_target), contents(db_target)
     assert main(["migrate", "--db", db_target, "--check"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: /1, would be migrated to /5",
+        f"mendari-engine: /1, would be migrated to /{ENGINE_SCHEMA.version}",
         "mendari-registry: /1, would be migrated to /4",
         "nothing was written: run it without --check to migrate",
     ]
@@ -508,16 +508,18 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
             assert out == ""
             assert catalog(db_target) == schema and contents(db_target) == rows
         else:
-            assert out.splitlines() == ["mendari-engine: migrated from /1 to /5"]
+            assert out.splitlines() == [
+                f"mendari-engine: migrated from /1 to /{ENGINE_SCHEMA.version}"
+            ]
             assert mark_of(db_target, "registry") == "mendari-registry/1"
     assert main(["migrate", "--db", db_target]) == 0  # the reader has ended
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: migrated from /1 to /5"
+        f"mendari-engine: migrated from /1 to /{ENGINE_SCHEMA.version}"
         if kind == "engine"
-        else "mendari-engine: /5, up to date",
+        else f"mendari-engine: /{ENGINE_SCHEMA.version}, up to date",
         "mendari-registry: migrated from /1 to /4",
     ]
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
     assert mark_of(db_target, "registry") == "mendari-registry/4"
 
 
@@ -553,7 +555,7 @@ def test_mendari_migrate_says_when_the_registry_is_not_there(
     make_released(db_target, "engine")
     assert main(["migrate", "--db", db_target]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "mendari-engine: migrated from /1 to /5",
+        f"mendari-engine: migrated from /1 to /{ENGINE_SCHEMA.version}",
         "mendari-registry: not in this database",
     ]
 
@@ -689,12 +691,12 @@ def test_the_site_s_migrate_migrates_database_url(
     monkeypatch.setenv("DATABASE_URL", db_target)
     assert install_main(["migrate"]) == 0
     out = capsys.readouterr().out
-    assert "mendari-engine: migrated from /1 to /5" in out
+    assert f"mendari-engine: migrated from /1 to /{ENGINE_SCHEMA.version}" in out
     assert "mendari-registry: migrated from /1 to /4" in out
-    assert mark_of(db_target, "engine") == "mendari-engine/5"
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
     monkeypatch.setenv("DATABASE_URL", db_target)
     assert install_main(["migrate", "--check"]) == 0
-    assert "mendari-engine: /5, up to date" in capsys.readouterr().out
+    assert f"mendari-engine: /{ENGINE_SCHEMA.version}, up to date" in capsys.readouterr().out
 
 
 # -- the server ----------------------------------------------------------------------------------
