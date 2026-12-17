@@ -309,6 +309,47 @@ def test_a_torn_stack_is_counted_and_its_window_kept(tmp_path: Path) -> None:
     assert found["harness"] == []
 
 
+@pytest.mark.parametrize(
+    ("torn", "no_utf8"),
+    [
+        (b"\x1c\x01", 0),
+        (b"\x0b", 0),
+        (b"\x0c", 0),
+        (b"\xc2\x85", 0),
+        (b"\xe2\x80\xa8", 0),
+        (b"\xff\x1c", 1),
+    ],
+)
+def test_a_line_ends_only_at_a_newline(torn: bytes, no_utf8: int) -> None:
+    """Characters `str.splitlines` would end a line at, inside a torn stack, keep it one line:
+    the window keeps its other samples and the torn one is its thread's."""
+    raw = (
+        b"thread (1): AnyIO worker thread;a (x.py:1) 5\n"
+        b"thread (2): AnyIO worker thread;" + torn + b"garbled (y.py:2) 1\n"
+    )
+    found = gil.read(raw, 1)
+    assert "unread" not in found
+    assert found["samples"] == 6
+    assert found["torn"] == no_utf8
+
+
+def test_py_spys_error_that_is_no_utf8_is_kept_and_stops_nothing(tmp_path: Path) -> None:
+    tool = tmp_path / "py-spy"
+    tool.write_text("#!/bin/sh\nprintf 'denied \\377\\376' >&2\nexit 1\n")
+    tool.chmod(0o755)
+    sampler = gil.Sampler(
+        str(tool), [1, 2], time.perf_counter(), tmp_path, windows={"start": (0.0, 1)}
+    )
+    sampler.start()
+    found = sampler.join()
+    assert [each["server"] for each in found["samples"]] == [0, 1]
+    assert all(each["error"].startswith("denied ") for each in found["samples"])
+    assert found["harness"] == [
+        "py-spy did not sample server 0 in the window start",
+        "py-spy did not sample server 1 in the window start",
+    ]
+
+
 def test_output_it_cannot_read_is_said_and_the_next_window_still_sampled(tmp_path: Path) -> None:
     sampler = gil.Sampler(
         _writing(tmp_path, r"not a stack\n"),

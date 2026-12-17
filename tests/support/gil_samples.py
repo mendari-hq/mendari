@@ -122,11 +122,12 @@ def _thread(frame: str) -> tuple[str, str]:
 
 def summary(text: str, rate: int, seconds: float) -> Found:
     """py-spy's raw output of one window, read: each line a stack from its thread down, and how
-    many samples had it."""
+    many samples had it. A line ends only where py-spy ends one, at a newline: a torn stack can
+    hold any other character a line could otherwise be split at."""
     counts: Counter[str] = Counter()
     roles: dict[str, str] = {}
     leaves: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         stack, _, count = line.rpartition(" ")
@@ -168,7 +169,7 @@ def read(raw: bytes, seconds: float) -> Found:
     unreadable bytes replaced, and how many lines were torn so is said (`torn`). Output py-spy's
     raw format does not make is not read at all, and why is kept (`unread`)."""
     torn = 0
-    for line in raw.splitlines():
+    for line in raw.split(b"\n"):
         try:
             line.decode("utf-8")
         except UnicodeDecodeError:
@@ -239,13 +240,23 @@ class Sampler:
             time.sleep(left)
         started = time.perf_counter() - self.began
         running = []
-        for server, pid in enumerate(self.pids):
-            out = self.folder / f"{window}-{server}.txt"
-            asked = command(self.py_spy, pid, seconds, out)
-            process = subprocess.Popen(
-                asked, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            running.append((server, out, process))
+        try:
+            for server, pid in enumerate(self.pids):
+                out = self.folder / f"{window}-{server}.txt"
+                asked = command(self.py_spy, pid, seconds, out)
+                process = subprocess.Popen(
+                    asked,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                )
+                running.append((server, out, process))
+        except BaseException:
+            for _, _, started_process in running:  # none is left sampling unwaited
+                started_process.kill()
+                started_process.communicate()
+            raise
         for server, out, process in running:
             try:
                 _, err = process.communicate(timeout=seconds + WAIT_S)
