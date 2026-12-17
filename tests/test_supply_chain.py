@@ -832,7 +832,15 @@ def test_dependabot_watches_every_manifest() -> None:
 def test_dependabot_branches_get_no_vercel_preview() -> None:
     # A preview would also create a Neon branch, and Dependabot's own runs cannot clean it up.
     vercel = json.loads((ROOT / "vercel.json").read_text())
-    assert vercel["git"]["deploymentEnabled"] == {"dependabot/**": False}
+    assert vercel["git"]["deploymentEnabled"]["dependabot/**"] is False
+
+
+def test_a_merge_never_deploys_the_engine_to_production() -> None:
+    """`main` is the production branch. A merge that raised a store's mark would migrate
+    production's database at its next start, or leave it read-only (deploy/vercel/README.md).
+    Nothing else is turned off: a branch still gets its preview."""
+    vercel = json.loads((ROOT / "vercel.json").read_text())
+    assert vercel["git"]["deploymentEnabled"] == {"dependabot/**": False, "main": False}
 
 
 def test_the_secret_scan_is_pinned_in_one_place() -> None:
