@@ -660,6 +660,106 @@ def test_a_member_in_a_record_holds_at_most_its_bytes() -> None:
     assert lexically(outer(grammar.MAX_BYTES + 1), member=False) == "member size"
 
 
+# -- a member as its writer makes it, told from its text (`_parsed`) -----------------------------
+
+
+def told(data: bytes) -> bool:
+    """Whether `read` takes this text whole without its checks before the tree."""
+    return grammar._parsed(data) is not None
+
+
+def padded(pad: Any) -> bytes:
+    return wire({**member(), "pad": pad})
+
+
+def nested(depth: int) -> Any:
+    value: Any = 0
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def zeros(count: int) -> bytes:
+    """An object of one list of `count` zeros: `count + 2` values, and as many commas and
+    opening brackets with one."""
+    return b'{"a":[' + b",".join([b"0"] * count) + b"]}"
+
+
+def test_a_member_as_its_writer_makes_it_is_read_without_the_checks_before_the_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = wire(member())
+    whole = grammar.Member.model_validate(grammar._checked(data))
+    assert grammar._parsed(data) == json.loads(data)
+
+    def unread(_: bytes) -> Any:
+        pytest.fail("a member its text tells whole was checked again")
+
+    monkeypatch.setattr(grammar, "_checked", unread)
+    assert grammar.read(data) == whole
+
+
+DEEP = b'{"a":' + b"[" * 5_000 + b"0" + b"]" * 5_000 + b"}"  # past what the parser reads
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        padded("x" * 256),
+        padded(nested(15)),  # 16 deep, the member's own object the first
+        zeros(grammar.MAX_VALUES - 2),
+    ],
+)
+def test_a_text_told_whole_at_each_limit_is_the_one_the_checks_give(data: bytes) -> None:
+    assert told(data)
+    assert grammar._parsed(data) == grammar._checked(data)
+
+
+def test_a_text_past_what_its_commas_tell_is_left_to_the_checks_which_take_it() -> None:
+    data = b'{"a":[' + b",".join([b"[]"] * 60_000) + b"]}"  # 60,002 values, 60,001 brackets
+    assert not told(data)
+    assert grammar._checked(data) == json.loads(data)
+
+
+@pytest.mark.parametrize(
+    ("data", "said"),
+    [
+        (padded("x" * 257), "string"),
+        # An escaped quote: the text's pieces between quotes are each short, its string is not.
+        (padded("e" * 200 + '"' + "e" * 200), "string"),
+        (padded(chr(0xD800)), "unicode"),
+        (padded(nested(16)), "size"),
+        (DEEP, "size"),
+        (padded(float("nan")), "atom"),
+        (padded(float("inf")), "atom"),
+        (padded(float("-inf")), "atom"),
+        (zeros(grammar.MAX_VALUES - 1), "values"),
+        (b'{"format": 1}', "atom"),
+        (b'{"spec":1,"format":1}', "canonical"),
+        (b'{"a":1,"a":1}', "canonical"),
+        (b'["x"]', "canonical"),
+        (b'"x"', "canonical"),
+    ],
+)
+def test_a_text_not_told_whole_is_refused_by_the_checks_by_name(data: bytes, said: str) -> None:
+    assert not told(data)
+    refused_for(data, said)
+
+
+def test_a_text_no_parser_reads_is_refused_as_its_reader_refuses_it() -> None:
+    for data, refusal in ((b'{"a":"\xff"}', UnicodeDecodeError), (b'{"a":}', json.JSONDecodeError)):
+        assert not told(data)
+        with pytest.raises(refusal):
+            grammar.read(data)
+
+
+def test_a_value_more_than_its_commas_and_brackets_tell_is_never_taken() -> None:
+    assert told(zeros(grammar.MAX_VALUES - 2))
+    assert not told(zeros(grammar.MAX_VALUES - 1))
+    assert lexically(zeros(grammar.MAX_VALUES - 2).decode()) is False
+    assert lexically(zeros(grammar.MAX_VALUES - 1).decode()) == "values"
+
+
 # -- a stored record and its member ---------------------------------------------------------------
 
 

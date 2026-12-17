@@ -22,6 +22,17 @@ def canonical(value: Any) -> str:
     return json.dumps(json_keyed(value), sort_keys=True, separators=(",", ":"), default=str)
 
 
+def text_keyed(value: Any) -> str:
+    """`canonical(value)` for a value whose every key is a string and that holds no cycle, by
+    construction: one JSON parsed, or one built here of literal keys. It is not walked to find
+    out (`json_keyed`), which costs as much as writing it, nor its containers kept to find a
+    cycle. A key of another kind is written as JSON writes it, in the order of its kind's own
+    sort, and the text is then not `canonical`'s; a cycle is a `RecursionError`."""
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), default=str, check_circular=False
+    )
+
+
 def json_keyed(value: Any) -> Any:
     """`value` itself when every key in it is a string (all but a Python caller's input), else a
     copy with each key as JSON writes it (`10` as `"10"`, `True` as `"true"`). Two keys that
