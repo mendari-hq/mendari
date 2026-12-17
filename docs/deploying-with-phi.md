@@ -508,7 +508,10 @@ What the decision record (whose digest is chained for good) keeps of an input, i
 - **a keyed input hash.** `hmac-sha256:<key id>:<64 hex>`, an HMAC-SHA256 under
   `MENDARI_INPUT_HASH_KEY`. A plain SHA-256 of a short or structured input (an age, a sex and an
   order code) is found by guessing in seconds, and anyone who may read a decision sees its hash;
-  without the key, guesses match nothing. The engine refuses to start in `hash` or `encrypt`
+  without the key, guesses match nothing by the hash. A decision's scores are another matter:
+  somebody who can run the same agent can compare a guessed input's scores with the kept ones,
+  which neither the key nor erasure prevents (see
+  [what a replay member reveals](spec/replay.md#what-a-member-reveals)). The engine refuses to start in `hash` or `encrypt`
   without this key, and so does `mendari decide --db`, which records a decision under the PHI
   mode set where it runs (set the deployment's). In `off` mode without it, the hash stays the
   plain `sha256:` of earlier releases, as on records already chained.
@@ -539,6 +542,16 @@ notes), in batches of 500, and records each deletion in the chain, then a summar
 it). Decisions, reviews and the chain itself stay, and `mendari audit verify` still passes.
 `--days 0 --yes` deletes and erases everything kept; no setting can ask for that, so a typo in a
 scheduled job never does.
+
+Both the command and the schedule also remove expired sign-in and launch
+state, one-time claim digests and OAuth access token rows. They use each
+row's own expiry in seconds, including equality as the cleanup starts.
+Changing the input retention period leaves those expiries alone. Cleanup
+runs in batches of 100 outside the audit lock, including on an idle site.
+It starts once `retention.purged` is in the chain, whose counts exclude these
+temporary rows. A row another transaction holds, such as one a sign-in is
+removing, is passed over and left to a later run. An interrupted cleanup can
+be retried. This does not remove copies in backups or on a client.
 
 **Checkpoints.** Schedule `mendari audit checkpoint --db "$DATABASE_URL"` daily too, after the
 purge (the `deploy/` templates do). It verifies the chain from its last checkpoint (the whole of
@@ -600,6 +613,20 @@ around it, which the server ignores with a warning rather than refusing to start
 not exist and nothing is purged, checked or signed; `/api/health`
 shows `retention_days`, `retention_scheduled` and `last_purge` (the last summary, with when) to
 those who may read.
+
+The retention command and the scheduled route also clear temporary multipart
+uploads after consumption or expiry, including when no one starts another upload.
+Their 24-hour lifetime uses the database clock and is independent of `--days`.
+A live lease or row lock can defer cleanup to a later sweep. Each batch removes
+the parent and its parts together and leaves the retry receipts alone.
+The same sweep empties the partial results that an earlier release left on a failed
+evaluation job. An evaluation that can still go on is left alone, however old it is.
+The scheduled response includes `store_uploads` when a batch removed uploads
+and `expired_access` when expired sign-in or token rows went, each `"failed"` when
+its cleanup failed. A failure of either leaves the other to run and is recorded as
+`partial`, as is a run its host ended during the cleanups. The already committed
+input and note purge stands. Check the next scheduled run or rerun the command
+with the same retention period.
 
 **Erasing one decision's input.** On request, or for a case recorded by mistake:
 

@@ -18,7 +18,6 @@ from mendari.core.audit._base import (
     _commitment_salt,
     _now,
     _parsed,
-    _record,
     _sha,
 )
 from mendari.core.audit._chain import _chain_hash
@@ -40,6 +39,7 @@ from mendari.core.audit._schema import (
 from mendari.core.db import Session as _Session
 from mendari.core.db import Update
 from mendari.core.log.tiles import check_log
+from mendari.core.nesting import MAX_DEPTH, loads
 from mendari.core.phi import token_key
 from mendari.errors import MendariError, Unavailable
 from mendari.log_format import LogRefused
@@ -970,7 +970,7 @@ def _kept(text: Any) -> Any:
         return None
     except RecursionError:
         try:
-            cut = _ReadAsText(_record(text))
+            cut = _ReadAsText(loads(text, MAX_DEPTH + 1))
         except (ValueError, TypeError):  # deep and malformed past the bound, or not an object
             return None
         cut.kept_sha256 = hashlib.sha256(text.encode()).hexdigest()

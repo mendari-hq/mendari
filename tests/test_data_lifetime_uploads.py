@@ -12,9 +12,11 @@ from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision, load_agent
-from mendari.core import clock, tenancy
+from mendari.cli import main
+from mendari.core import agent_store, clock, tenancy
 from mendari.core.agent_store import AgentStore, StoreError
 from mendari.core.phi import PhiPolicy
 from mendari.errors import HubError
@@ -23,7 +25,8 @@ from mendari.evals.corrections import jsonl
 from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
-from tests.conftest import encrypted_store, message
+from mendari.server.app import create_app
+from tests.conftest import encrypt_mode, encrypted_store, message
 from tests.support import data_lifetime as lifetime
 from tests.support.data_lifetime_scan import inspect_store
 from tests.test_agent_store import ORG_A, ORG_B, files_of, renamed
@@ -76,6 +79,90 @@ def _gone(agents: AgentStore, upload: str, status: int) -> None:
     with pytest.raises(StoreError) as missing:
         agents.uploaded(ORG_A, upload)
     assert missing.value.status == 404
+
+
+@pytest.mark.parametrize("via", ["schedule", "command"])
+def test_covered_expired_upload(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], via: str
+) -> None:
+    """The last uploader can leave. Retention still removes expired bytes, in batches."""
+    from tests.test_hosted_data import CRON, sign_in_env
+
+    encrypt_mode(monkeypatch)
+    monkeypatch.setattr(agent_store, "STALE_BATCH", 1)
+    old = "2000-01-01T00:00:00.000+00:00"
+    raw = jsonl([{"input": message(TEXT)}])
+    control = jsonl([{"input": message("another-synthetic-upload")}])
+    marker = hashlib.sha256(raw).hexdigest()
+
+    def purge() -> str:
+        if via == "command":
+            capsys.readouterr()
+            assert main(["phi", "purge", "--days", "30", "--db", db_target]) == 0
+            return capsys.readouterr().out
+        sign_in_env(monkeypatch)
+        monkeypatch.setenv("CRON_SECRET", CRON)
+        with TestClient(create_app(db_path=db_target), base_url="https://mendari.test") as client:
+            reply = client.get(
+                "/api/internal/retention", headers={"authorization": f"Bearer {CRON}"}
+            )
+        assert reply.status_code == 200, reply.text
+        return reply.text
+
+    with encrypted_store(db_target) as store:
+        agents = AgentStore(store)
+        expired = _stage(agents, raw, 5)
+        fresh = _stage(agents, control, 3)
+        owned = _stage(agents, jsonl([{"input": message("owned-synthetic")}]), 3)
+        other = agents.begin_upload(ORG_B, by=AUTHOR, size=len(raw), sha256=marker)["upload"]
+        agents.add_part(ORG_B, other, 0, raw)
+        lease = agents.claim_upload(ORG_A, owned, None)
+        # Move just these uploads beyond their lifetime while a consumer still owns one.
+        with store._db.session(exclusive=False, counter=True) as db:
+            db.all(
+                "UPDATE store_uploads SET created_at = ? WHERE id IN (?, ?, ?)",
+                (old, expired, owned, other),
+            )
+            assert db.all("SELECT * FROM store_uploads WHERE id = ?", (expired,)) == [
+                {
+                    "id": expired,
+                    "org": ORG_A,
+                    "created_at": old,
+                    "created_by": AUTHOR,
+                    "sha256": marker,
+                    "size": len(raw),
+                }
+            ]
+            assert db.all(
+                "SELECT upload_id, n, data FROM store_upload_parts WHERE upload_id = ? ORDER BY n",
+                (expired,),
+            ) == [
+                {"upload_id": expired, "n": n, "data": value}
+                for n, value in enumerate((raw[:5], raw[5:]))
+            ]
+        answer = purge()
+        with store._db.snapshot() as db:
+            assert {r["id"] for r in db.all("SELECT id FROM store_uploads")} == {fresh, owned}
+            assert {r["upload_id"] for r in db.all("SELECT upload_id FROM store_upload_parts")} == {
+                fresh,
+                owned,
+            }
+        assert all(word not in answer for word in (expired, marker, AUTHOR, TEXT))
+        if via == "schedule":
+            assert json.loads(answer)["store_uploads"] == 2
+        else:
+            assert "2 temporary upload" in answer
+        lease.release()
+        purge()
+        assert agents.uploaded(ORG_A, fresh) == control
+    with encrypted_store(db_target) as current:
+        with current._db.snapshot() as db:
+            assert db.all("SELECT id FROM store_uploads") == [{"id": fresh}]
+            assert db.all("SELECT upload_id FROM store_upload_parts") == [{"upload_id": fresh}] * 2
+        assert not inspect_store(
+            db_target, current.phi, {"text": TEXT, "digest": marker, "id": expired}
+        )
+        assert current.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("cleanup", ["finish", "next_begin"])

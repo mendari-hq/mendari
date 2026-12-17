@@ -30,10 +30,28 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   nightly backup can be restored. Recovery still starts by hand and records
   nothing off the machine; statement 9 stays open.
 
+- **Replay scans.** `mendari audit replay --db` reads records of any later
+  engine that keeps the same formats. It tells an intact record past the
+  reader's limits (`unavailable`, evidence `envelope`) from a damaged one, and
+  reports an untagged record after a tagged one as `invalid`, evidence
+  `order`. Evidence `size` is gone. The new `--accept-legacy` keeps earlier
+  records from raising the exit code. A resumed scan takes `--first-tagged`
+  with the stopped scan's `first_tagged`, and exits 2 without it. No release
+  stores replay facts yet. See [offline policy replay](docs/spec/replay.md).
+
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.
   It exits 3 when work remains and 1 when the scan fails.
+
+- **Upload cleanup.** Scheduled retention and `mendari phi purge` now reclaim
+  expired and consumed multipart uploads on quiet sites. Active transfers
+  and the original retry receipts keep their existing lifetimes.
+
+- **Idle sites.** The same retention run now removes expired sign-in,
+  launch and one-time claim rows and expired machine tokens, even when
+  nobody signs in or requests another token. Each keeps its own expiry.
+  A failed cleanup is named and never hides the completed purge.
 
 - **Grading after erasure.** When retention erases a draft, its ungraded
   assignments leave the queue and count as withdrawn. A grader who already
@@ -43,6 +61,16 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   in memory, including changes during a retry. A scan of a replayable record now
   checks the initial actions, held outputs and note ownership against the audit
   trail. Current records remain `legacy` and cannot supply missing replay inputs.
+- **Retained text, field by field.** The data lifetime tests now say of each of
+  the 592 stored fields whether it holds text (49), could (246) or cannot (297).
+  72 checks examine 348 of them, up from 39 checks and 116 fields: all 49 that
+  hold text and all 246 that could. The new ones run on SQLite and Postgres.
+- **A failed evaluation job keeps no case results.** An evaluation in the agent
+  store that fails now clears the results it had saved, which could name a
+  subgroup in clear, in the same step that marks it failed. Scheduled retention
+  and `mendari phi purge` clear those that earlier releases left on failed jobs.
+  An evaluation that can still go on keeps them until it ends, and one nobody
+  advances never ends.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
   interrupted transitions on a disposable site. The database marks stay

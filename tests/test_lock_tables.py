@@ -94,7 +94,8 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
     "oauth_tokens": (
         "b",
         "4",
-        "`issue_token` deletes every expired token and inserts one outside the lock; "
+        "`issue_token` deletes expired tokens and inserts one outside the lock. Retention "
+        "also deletes expired tokens outside the lock, a page at a time, locked past held rows. "
         "`replace_client_keys` and `revoke_client` lock the client's tokens `FOR UPDATE NOWAIT` "
         "in their opening and delete them by key in their one write: a token an issue holds "
         "(its purge of expired ones) ends them at once (`StoreBusy`), never waited for",
@@ -103,7 +104,7 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "b",
         "4",
         "SMART launch and member sessions are written outside the lock (put, take, claim, "
-        "replace, delete, their purge); `end_sessions`, the break-glass, locks a whole kind's "
+        "replace, delete, their purge and the idle retention sweep). `end_sessions` locks a kind's "
         "rows `FOR UPDATE NOWAIT` in its opening and deletes them by key with its event: a row "
         "a sign-in holds ends it at once (`StoreBusy`), never waited for under the lock",
     ),

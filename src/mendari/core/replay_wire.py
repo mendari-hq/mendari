@@ -24,9 +24,11 @@ MAX_BYTES = 1_048_576
 MAX_RECORD = 32 * MAX_BYTES
 MAX_VALUES = 100_000
 MAX_DEPTH = 16
-# Reviewed input revisions. Bumping the package version by itself neither drops
-# an old reader nor attests compatibility with a future writer.
-ENGINES = frozenset({"0.5.1", "0.5.2"})
+# Who wrote the member: every version a release can be tagged with (`scripts/check_release.py`),
+# and nothing else. It is provenance, never a gate: what a reader supports is decided by the
+# format, the policy, the arithmetic and the manifest's spec, and a change of meaning raises one
+# of those.
+ENGINE = r"^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$"
 _ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 Ordinal = Annotated[int, Field(ge=0, le=16_383)]
@@ -45,6 +47,11 @@ class Unsupported(ValueError):
 
 class Unavailable(ValueError):
     """A valid omission explicitly reported by the original writer."""
+
+
+class Outside(ValueError):
+    """A whole text whose record is past a limit of this reader's, its member (if it holds one)
+    within its own. The message is the first limit met: `depth`, `values` or `unicode`."""
 
 
 class Record(BaseModel):
@@ -259,7 +266,7 @@ class Bindings(Record):
 class Member(Record):
     format: Literal["mendari.policy-replay/1"]
     policy: Literal["mendari.policy/1"]
-    engine: str
+    engine: Annotated[str, Field(max_length=32, pattern=ENGINE)]
     arithmetic: Literal["left64/1", "compensated64/1"]
     spec: Literal["0.4"]
     agent_digest: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -279,7 +286,6 @@ def schema() -> dict[str, Any]:
     """Wire structure. Aggregate sizes, equality references and arithmetic need the reader."""
     result = TypeAdapter(Member | Omitted).json_schema()
     result["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    result["$defs"]["Member"]["properties"]["engine"]["enum"] = sorted(ENGINES)
     return result
 
 
@@ -650,15 +656,34 @@ def _constraints(data: Member) -> None:
                 raise ValueError("mass")
 
 
+def _past(limit: str, member: bool) -> str:
+    """A limit passed: a member's refuses it at once, a record's is named once all is read."""
+    if member:
+        raise ValueError(limit)
+    return limit
+
+
+def _encodes(word: str) -> bool:
+    """False for a lone surrogate, which the encoder refuses wherever it is escaped."""
+    try:
+        word.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def bounds(text: str, *, member: bool) -> bool:
     """Count values and detect both embedded and standalone members before JSON loading.
 
     Only an outer document can contain a replay member. Its exact span can be
     checked with the smaller limits while the rest of the record is still text.
+    A record past its own limits is read to its end all the same: `Outside` says that this
+    reader cannot hold it, any other `ValueError` that it is malformed.
     """
     decoder = json.JSONDecoder()
     offset = count = depth = 0
     projection: int | None = None
+    outside: str | None = None
     standalone = False
     while offset < len(text):
         char = text[offset]
@@ -679,11 +704,12 @@ def bounds(text: str, *, member: bool) -> bool:
         if char in "[{":
             depth += 1
             if depth > (MAX_DEPTH if member else 65):
-                raise ValueError("depth")
+                outside = outside or _past("depth", member)
         elif char == '"':
             word, offset = decoder.raw_decode(text, offset - 1)
-            # The encoder refuses lone surrogate escapes even outside a member.
-            if len(word.encode()) > 256 and member:
+            if not _encodes(word):
+                outside = outside or _past("unicode", member)
+            elif member and len(word.encode()) > 256:
                 raise ValueError("string")
             if text[offset : offset + 1] == ":":
                 if depth == 1 and not member:
@@ -701,9 +727,11 @@ def bounds(text: str, *, member: bool) -> bool:
             offset = atom.end()
         count += 1
         if count > (MAX_VALUES if member else 1_000_000):
-            raise ValueError("values")
+            outside = outside or _past("values", member)
     if depth or projection is not None:
         raise ValueError("unfinished")
+    if outside is not None:
+        raise Outside(outside)
     return standalone
 
 
@@ -727,7 +755,6 @@ def read(data: bytes) -> Member:
         raise ValueError("revision")
     if (
         raw.get("policy") != POLICY
-        or raw["engine"] not in ENGINES
         or raw.get("arithmetic") not in (math64.LEFT, math64.COMPENSATED)
         or raw.get("spec") != "0.4"
     ):

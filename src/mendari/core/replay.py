@@ -332,12 +332,21 @@ def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Repor
 
 def document(data: bytes, *, candidate: bool = False) -> Report:
     """A detached stored record or member. A missing projection is never imputed."""
-    import json
-
     from mendari.core.nesting import text_too_deep
 
     if len(data) > wire.MAX_RECORD or text_too_deep(data, 65):
         return Report("invalid")
+    try:
+        return recorded(data, candidate=candidate)
+    except wire.Outside:
+        return Report("invalid")
+
+
+def recorded(data: bytes, *, candidate: bool) -> Report:
+    """A record whose bytes its reader has authenticated, at most `wire.MAX_RECORD` of them:
+    as `document`, but `wire.Outside` is raised for one only past another limit of the whole."""
+    import json
+
     try:
         text = data.decode()
         if wire.bounds(text, member=False):
@@ -361,5 +370,7 @@ def document(data: bytes, *, candidate: bool = False) -> Report:
             if optional in record and record[optional] is None:
                 return Report("invalid")
         return _verified(canonical(stored.policy_replay).encode(), stored, candidate)
+    except wire.Outside:
+        raise
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return Report("invalid")
