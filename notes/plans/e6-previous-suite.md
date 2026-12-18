@@ -521,33 +521,46 @@ cells and their reruns), and **has not run on GitHub**.
   or a Postgres URL without user, password or any key that names a secret), each catalog its
   store code checked (`_checked_layout`: the stores present, object count, catalog digest,
   triggers and marks, in the form the tag's hook reports), whether an open raised or migrated,
-  and each committed write (`mendari.core.db._wrote`). At startup it imports only `time`, so a
-  fresh interpreter's modules are otherwise unchanged; it wraps the store modules only when the
-  child imports them.
+  each committed write (`mendari.core.db._wrote`), and each connection to a database made by any
+  code, SQLite's (its own `sqlite3.connect` audit event) and psycopg's (`psycopg.connect`,
+  `Connection.connect`), by where it went. At startup it imports only `time`, so a fresh
+  interpreter's modules are otherwise unchanged; it wraps the store modules and psycopg only when
+  the child imports them. The line loads it once a process, though `site` may read the same
+  site-packages twice.
 - **The launches.** The tag's hook counts each launch on a test or a shared fixture. On a
   template, each pytest process of the collector keeps a ledger beside it: its audit hook, added
   after the hook's, reads the hook's own count on the same event, and around a multiprocessing
-  start, and records the owner and the instant. A count it did not see rise as it happened is
-  refused.
-- **The matching.** A process belongs to the nearest observed process above it. The processes
-  directly below a pytest process are matched to its ledger in the order of launches, each to
-  the first launch before it began. Everything below one, a grandchild behind a shell or `uv
-  run`, a fork, is that launch's.
+  start, and records the owner, the instant, the process the launch started (its pid and, on
+  Linux, its start time, read when `subprocess.Popen`, `os.posix_spawn`, `os.fork` or the
+  multiprocessing start returns) and, for a Python command line, the options it gave the
+  interpreter. A count it did not see rise as it happened is refused.
+- **The matching.** By pid, never by order: a launch's process is the one the ledger says it
+  started, or, where that one reports nothing (a shell, `uv run`), each nearest observed process
+  below it. Everything observed below those, a grandchild, a fork, is that launch's. A process a
+  pytest process starts for itself, with no launch (multiprocessing's resource tracker, a
+  forkserver), is spare; a spare that opened a store or connected to a database fails the run.
 - **What `verify` accepts.** A launch is accepted by what its processes read: the template (the
   parent's prepared store, or a peer on it), or the release's own layout in a store a child of
-  the same test made itself, or nothing at all (a child that opens no store, shown by its
-  report). It fails a launch with no report, whatever its reason; a read of any other catalog,
-  unless the test is in a cohort the tag names for making its own catalogs; a store at the
-  release's own layout that no child of the test made; a process that opened a store and is no
-  launch's; a lost record; and ledgers that count other launches than the hook. The declared
+  the same test made itself, or nothing at all (a child that opens no store and connects to no
+  database, shown by its report). A child that read no catalog but connected to a database
+  outside a store's backend (the release's CLI probes a target with SQLite's or psycopg's own
+  connection) is `connected`, and `connected` counts every launch with such a connection. A
+  launch the ledger shows started a Python with `-I -S` (the tag's
+  `test_the_local_candidate_is_a_separate_producer`), which reads no site-packages and so can
+  neither load the recorder nor import the release unless its own code adds them, is accepted by
+  those options, as `site-less`. It fails any other launch with no report, whatever its reason;
+  a read of any other catalog, unless the test is in a cohort the tag names for making its own
+  catalogs; a store at the release's own layout that no child of the test made; a process that
+  opened a store or connected to a database and is no launch's; a lost record; and ledgers that count other launches than the hook. The declared
   reasons stay as a cross-check: each reason's launches are listed by what they were observed
   to read (`by_reason`).
 
 The tests use stand-in children: real interpreters loading the recorder by the collector's own
 line, opening this tree's stores. One builds a real environment with the line in its `.pth`
 file and runs the observer's own ledger over a stand-in of the tag's hook
-(`tests/test_previous_suite_children.py`). A Python behind a shell is matched through `/proc`,
-so that case runs on Linux only.
+(`tests/test_previous_suite_children.py`), with a multiprocessing spawn, whose resource
+tracker starts first and takes no launch. A Python behind a shell is matched through the
+shell's pid, its parent.
 
 **What one dispatch must show.** Once this is on `main`, start the workflow from the Actions
 page or with
@@ -559,11 +572,11 @@ gh workflow run previous-suite.yml --ref main
 and `verify` must pass. In `verified.json`, `cases.paired.observations` and
 `cases.sqlite.observations` each hold `children` for the two expanded repetitions:
 `launches` 478 and 396 as before (the hook's own count), every launch in `classes` as
-`template`, `own`, `nothing` or `own-catalog`, no `missing` or `other`, and `spare` only
-processes that opened nothing. `verify` prints the same to the run's summary. A refusal names
+`template`, `own`, `nothing`, `connected`, `site-less` or `own-catalog`, no `missing` or
+`other`, and `spare` only processes that opened nothing. `verify` prints the same to the run's summary. A refusal names
 the owner and what was not shown. The likely ones, which the first dispatch would show: a
 launch the hook counted that started no Python of the tag's environment (another interpreter,
-`-S`, a process killed before its interpreter started), a process re-parented before its
+`-S` without `-I`, a process killed before its interpreter started), a process re-parented before its
 recorder read its parent, or a tag test that looks at what the recorder adds (its `.pth` file,
 `sys.meta_path`, one more open file). Record the run here, as for the passing run, before
 closing the first half of statement 8's open column.

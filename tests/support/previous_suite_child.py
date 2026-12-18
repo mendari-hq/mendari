@@ -20,13 +20,17 @@ killed part way leaves every line before its death:
   catalog holds, its object count and digest, its triggers and its writer and layout marks, in
   the form the tag's own hook reports them (`tests/support/layout_hook.py`);
 - `opened`: the open ended: whether it raised, and the versions a migration left;
+- `connect`: a connection to a database, by any code: SQLite's own (its `sqlite3.connect` audit
+  event) and psycopg's (`psycopg.connect`, `psycopg.Connection.connect`), where, and the open it
+  was made in, if any; a connection made outside a store's backend reads what no `read` shows;
 - `wrote`: a session of that open committed a write (`mendari.core.db._wrote`);
 - `lost`: a record could not be made; the collector refuses the run's evidence.
 
 At startup it imports nothing but `time` (`os` and `sys` are loaded already) and adds itself to
-`sys.modules` and a finder to the front of `sys.meta_path`. The finder wraps the store's
-modules once they are imported (`TARGETS`), and then leaves. A wrapper records and then calls
-what it wraps, which returns or raises as before. Nothing of this module may raise into a test.
+`sys.modules`, an audit hook and a finder to the front of `sys.meta_path`. The finder wraps the
+store's modules once they are imported (`TARGETS`), and then leaves. A wrapper records and then
+calls what it wraps, which returns or raises as before. Nothing of this module may raise into a
+test.
 """
 
 import os
@@ -40,8 +44,11 @@ if TYPE_CHECKING:
     from typing import Any
 
 NAME = "_previous_suite_child"
-# The modules that hold a store's check of a catalog by name, as the tag's hook's READERS.
-TARGETS = ("mendari.core.db", "mendari.core.preflight")
+# The modules that hold a store's check of a catalog by name, as the tag's hook's READERS, and
+# the Postgres driver, whose connections are recorded wherever they are made.
+TARGETS = ("mendari.core.db", "mendari.core.preflight", "psycopg")
+# What a Postgres location keeps: where the database is and which schema, never who or how.
+KEPT = ("host", "hostaddr", "port", "dbname", "options")
 HELD = {"engine": "table settings", "registry": "table hub_meta"}
 DEPTH = 32
 WRAPPED = "_previous_suite_child_wraps"
@@ -57,13 +64,14 @@ _backends: dict[int, int] = {}  # id(backend) -> the open that made it
 
 
 def line(module: str, folder: str) -> str:
-    """The `.pth` line that loads this file from `module` and writes to `folder`."""
-    return (
-        f"import sys; m = type(sys)({NAME!r}); m.__file__ = {module!r}; "
-        "sys.modules[m.__name__] = m; "
+    """The `.pth` line that loads this file from `module` and writes to `folder`, once in a
+    process: `site` can read the same site-packages twice (a venv's, then the prefix's)."""
+    body = (
+        f"m = type(sys)({NAME!r}); m.__file__ = {module!r}; sys.modules[m.__name__] = m; "
         "exec(compile(open(m.__file__, encoding='utf-8').read(), m.__file__, 'exec'), "
-        f"m.__dict__); m.start({folder!r})\n"
+        f"m.__dict__); m.start({folder!r})"
     )
+    return f"import sys; {NAME!r} in sys.modules or exec({body!r}, {{'sys': sys}})\n"
 
 
 # -- who this process is --------------------------------------------------------------------------
@@ -152,8 +160,20 @@ def start(folder: str) -> None:
         ACTIVE = True
         sys.meta_path.insert(0, Finder)
         os.register_at_fork(after_in_child=_forked)
+        sys.addaudithook(_audit)
     except Exception:
         ACTIVE = False
+
+
+def _audit(event: str, args: tuple["Any", ...]) -> None:
+    """A connection SQLite makes, whoever asks for it: SQLite raises the event itself."""
+    if event == "sqlite3.connect" and ACTIVE:
+        try:
+            where = _sqlite_file(args[0])
+            if where is not None:
+                _connected("sqlite", where)
+        except Exception:
+            _lost()
 
 
 def session() -> None:
@@ -204,7 +224,7 @@ class Finder:
             return None
         for finder in sys.meta_path:
             find = getattr(finder, "find_spec", None)
-            if finder is cls or find is None:
+            if finder is cls or find is None or getattr(finder, "__module__", None) == NAME:
                 continue
             spec = find(name, path, target)
             if spec is not None:
@@ -244,7 +264,11 @@ def _patch(name: str, module: "Any") -> None:
 
         if _current is None:
             _current = threading.local()
-        _wrap(module, "_checked_layout", _checked)
+        if name == "psycopg":
+            _wrap(module, "connect", _connecting)
+            _wrap_class(module.Connection, "connect", _connecting)
+        else:
+            _wrap(module, "_checked_layout", _checked)
         if name == "mendari.core.db":
             _wrap(module, "_wrote", _wrote)
             _wrap(module.SqliteBackend, "__init__", _opening("sqlite"))
@@ -262,6 +286,53 @@ def _wrap(owner: "Any", attribute: str, make: "Any") -> None:
     wrapper = make(found)
     setattr(wrapper, WRAPPED, found)
     setattr(owner, attribute, wrapper)
+
+
+def _wrap_class(owner: "Any", attribute: str, make: "Any") -> None:
+    """As `_wrap`, for a class method: the wrapper is given the class it was called on."""
+    found = getattr(owner, attribute)
+    if getattr(found, WRAPPED, None) is not None:
+        return
+    function = found.__func__
+
+    def method(cls: "Any", *args: "Any", **kwargs: "Any") -> "Any":
+        return make(lambda *a, **k: function(cls, *a, **k))(*args, **kwargs)
+
+    setattr(method, WRAPPED, found)
+    setattr(owner, attribute, classmethod(method))
+
+
+def _connecting(original: "Any") -> "Any":
+    def connect(*args: "Any", **kwargs: "Any") -> "Any":
+        if ACTIVE:
+            try:
+                conninfo = args[0] if args else kwargs.get("conninfo", "")
+                given = {key: kwargs[key] for key in KEPT if key in kwargs}
+                _connected("postgres", _where("postgres", conninfo, given))
+            except Exception:
+                _lost()
+        return original(*args, **kwargs)
+
+    return connect
+
+
+def _connected(backend: str, where: str) -> None:
+    _record(connect=getattr(_current, "open", None), backend=backend, location=where)
+
+
+def _sqlite_file(database: "Any") -> str | None:
+    """The file a SQLite connection names, as a path; None for one in memory or a temporary."""
+    name = os.fsdecode(database)
+    if name.startswith("file:"):
+        from urllib.parse import parse_qsl, unquote, urlsplit
+
+        parts = urlsplit(name)
+        if dict(parse_qsl(parts.query)).get("mode") == "memory":
+            return None
+        name = unquote(parts.path or parts.netloc)
+    if name in ("", ":memory:"):
+        return None
+    return os.path.realpath(name)
 
 
 def _checked(original: "Any") -> "Any":
@@ -317,22 +388,26 @@ def _wrote(original: "Any") -> "Any":
     return wrote
 
 
-def _where(backend: str, target: "Any") -> str:
+def _where(backend: str, target: "Any", given: "dict[str, Any] | None" = None) -> str:
+    """A SQLite file's real path, or a Postgres database as a URL of its host, port, database
+    and options alone, whether it was given as a URL, a libpq string or keywords."""
     if backend == "sqlite":
         path = os.fspath(target)
-        return path if path == ":memory:" else os.path.abspath(path)
-    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        return path if path == ":memory:" else os.path.realpath(path)
+    from urllib.parse import quote, urlencode
 
-    url = urlsplit(str(target))
-    host = url.hostname or ""
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+
+        found = conninfo_to_dict(str(target or ""), **(given or {}))
+    except Exception:  # what psycopg cannot read it cannot connect to
+        return "postgresql:unread"
+    host = str(found.get("host") or found.get("hostaddr") or "")
     host = f"[{host}]" if ":" in host else host
-    port = f":{url.port}" if url.port else ""
-    kept = [
-        (key, value)
-        for key, value in parse_qsl(url.query)
-        if not any(word in key.lower() for word in ("pass", "key", "user", "token", "cert"))
-    ]
-    return urlunsplit((url.scheme, host + port, url.path, urlencode(kept), ""))
+    port = f":{found['port']}" if found.get("port") else ""
+    dbname = quote(str(found.get("dbname") or ""), safe="")
+    options = urlencode([("options", found["options"])]) if found.get("options") else ""
+    return f"postgresql://{host}{port}/{dbname}" + (f"?{options}" if options else "")
 
 
 def _opening(backend: str) -> "Any":

@@ -12,11 +12,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import venv
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,8 +37,6 @@ NODE = "tests/test_example.py::test_one"
 OTHER = "tests/test_example.py::test_two"
 FIXTURE = "fixture tests::server"
 Document = dict[str, Any]
-# No /proc: a child knows its parent, not the parent's parent, nor any start time.
-LINUX = Path("/proc/self/stat").exists()
 
 
 # -- a stand-in of the run ------------------------------------------------------------------------
@@ -85,11 +85,20 @@ def session_process(process: Sequence[int | None]) -> Document:
         "opens": [],
         "outside": [],
         "wrote_outside": 0,
+        "connects": [],
     }
 
 
+def entry(
+    owner: str, at: int, process: Sequence[int | None] | None, options: str | None = None
+) -> Document:
+    """A launch as the observer's ledger keeps it."""
+    started = None if process is None else list(process)
+    return {"owner": owner, "at": at, "how": "x", "process": started, "options": options}
+
+
 def evidence(
-    reports: Path, launches: list[list[Any]], unledgered: Document | None = None
+    reports: Path, launches: list[Document], unledgered: Document | None = None
 ) -> Document:
     """What the children reported, and this test process as the pytest process that launched
     them, with its ledger."""
@@ -111,20 +120,31 @@ def boot(reports: Path) -> str:
     return child.line(str(reports.parent / f"{child.NAME}.py"), str(reports))
 
 
-def launch(reports: Path, code: str, *python: str, env: dict[str, str] | None = None) -> int:
-    """A child as the collector's line starts it, and the instant before it was launched."""
+def started(command: list[str], owner: str = NODE, **options: Any) -> Document:
+    """Runs a command to its end, and the launch as the ledger keeps it: the instant before,
+    and the process it started."""
     at = time.monotonic_ns()
+    with subprocess.Popen(command, **options) as process:
+        found = child._stat(process.pid)
+        _, errors = process.communicate(timeout=120)
+    assert process.returncode == 0, errors
+    return entry(owner, at, [process.pid, found[1] if found else None])
+
+
+def launch(
+    reports: Path, code: str, *python: str, env: dict[str, str] | None = None, owner: str = NODE
+) -> Document:
+    """A child as the collector's line starts it, as the ledger keeps its launch."""
     environment = {k: v for k, v in os.environ.items() if not k.startswith("MENDARI_TEST_")}
-    done = subprocess.run(
+    return started(
         [sys.executable, *python, "-c", boot(reports) + code],
+        owner,
         cwd=ROOT,
         env=environment if env is None else env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=120,
     )
-    assert done.returncode == 0, done.stderr
-    return at
 
 
 @pytest.fixture(scope="module")
@@ -197,7 +217,11 @@ def test_a_store_the_child_opens_is_named_with_its_catalog_and_without_credentia
     found = child._where("postgres", url)
     assert "s3cret" not in found and "someone" not in found and "password" not in found
     assert found.startswith("postgresql://127.0.0.1:5432/mendari_test?options=")
-    assert child._where("sqlite", Path("a.db")) == os.path.abspath("a.db")
+    # A libpq string and keywords are read as psycopg reads them, and keep only where it is.
+    dsn = child._where("postgres", "host=db port=5433 dbname=x user=me password=s3cret")
+    assert dsn == "postgresql://db:5433/x"
+    assert child._where("postgres", "", {"host": "h", "dbname": "y"}) == "postgresql://h/y"
+    assert child._where("sqlite", Path("a.db")) == os.path.realpath("a.db")
     assert child._where("sqlite", ":memory:") == ":memory:"
 
 
@@ -207,13 +231,14 @@ def test_a_child_on_the_prepared_store_reads_the_template(
     target = tmp_path / "audit.db"
     prepared(templates["queue"], target)
     at = launch(reports, WRITE.format(path=str(target)))
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     wanted = templates["queue"].summary()
     seen = suite.check_children(run, wanted)
-    assert (seen["launches"], seen["classes"], seen["wrote"]) == (
+    assert (seen["launches"], seen["classes"], seen["wrote"], seen["connected"]) == (
         1,
         {"template": 1},
         {"template": 1},
+        0,
     )
     (process,) = [p for p in run["children"]["processes"] if not p["session"]]
     (opened,) = process["opens"]
@@ -241,7 +266,7 @@ def test_a_child_on_another_layout_fails_the_run(
         f"try:\n    AuditStore({str(target)!r}).close()\nexcept Exception:\n    pass\n"
     )
     at = launch(reports, code)
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     with pytest.raises(ValueError, match=f"a launch of {NODE} read another layout"):
         suite.check_children(run, templates["queue"].summary())
     # In a cohort the tag names for making its own catalogs, the same read is that cohort's.
@@ -257,10 +282,7 @@ def test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not(
     first = launch(reports, code)
     second = launch(reports, code)  # another child of the test reopens what the first made
     wanted = templates["queue"].summary()
-    run = {
-        "layout": layout({NODE: 2}),
-        "children": evidence(reports, [[NODE, first, "x"], [NODE, second, "x"]]),
-    }
+    run = {"layout": layout({NODE: 2}), "children": evidence(reports, [first, second])}
     seen = suite.check_children(run, wanted)
     assert seen["classes"] == {"own": 2} and seen["wrote"].get("own", 0) >= 1
     states = [
@@ -274,10 +296,10 @@ def test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not(
     # that no child of the test made: the parent's, not on the template.
     alone = copy.deepcopy(run)
     alone["children"]["processes"] = [
-        p for p in alone["children"]["processes"] if p["session"] or p["at"] > second
+        p for p in alone["children"]["processes"] if p["session"] or p["at"] > second["at"]
     ]
     alone["layout"] = layout({NODE: 1})
-    alone["children"]["ledgers"][0]["launches"] = [[NODE, second, "x"]]
+    alone["children"]["ledgers"][0]["launches"] = [second]
     with pytest.raises(ValueError, match="no child of the test made"):
         suite.check_children(alone, wanted)
 
@@ -286,17 +308,44 @@ def test_a_child_that_opens_nothing_is_accepted_by_its_report(
     reports: Path, templates: dict[str, hook.Template]
 ) -> None:
     at = launch(reports, "print('no store')\n", "-I", env={})
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     assert suite.check_children(run, templates["queue"].summary())["classes"] == {"nothing": 1}
+
+
+def test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """SQLite's own connection to the prepared store, as the release's CLI probes a target, and
+    psycopg's to a database that is not there: no store's backend opened either, and no catalog
+    was checked, yet the report names both, the second without who connected or how."""
+    target = tmp_path / "audit.db"
+    prepared(templates["queue"], target)
+    code = (
+        "import sqlite3, psycopg\n"
+        f"sqlite3.connect({target.as_uri() + '?mode=ro'!r}, uri=True).close()\n"
+        "sqlite3.connect(':memory:').close()\n"
+        "try:\n"
+        "    psycopg.connect('postgresql://me:s3cret@127.0.0.1:1/x', connect_timeout=2)\n"
+        "except psycopg.OperationalError:\n"
+        "    pass\n"
+    )
+    at = launch(reports, code)
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    seen = suite.check_children(run, templates["queue"].summary())
+    assert (seen["classes"], seen["connected"]) == ({"connected": 1}, 1)
+    (process,) = [p for p in run["children"]["processes"] if not p["session"]]
+    assert process["connects"] == [
+        {"backend": "postgres", "location": "postgresql://127.0.0.1:1/x", "in_open": False},
+        {"backend": "sqlite", "location": os.path.realpath(target), "in_open": False},
+    ]
 
 
 def test_a_launch_without_a_report_fails_whatever_its_reason(
     reports: Path, templates: dict[str, hook.Template]
 ) -> None:
     """The hook counted a launch, and no process of it reported: nothing proves what it read."""
-    at = time.monotonic_ns()
-    subprocess.run([sys.executable, "-I", "-c", "pass"], env={}, check=True)  # without the line
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    at = started([sys.executable, "-I", "-c", "pass"], env={})  # without the line
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     run["layout"]["declared"][NODE][1] = "A process of its own opens no store."
     with pytest.raises(ValueError, match=f"no report from a launch of {NODE}"):
         suite.check_children(run, templates["queue"].summary())
@@ -320,34 +369,36 @@ def test_a_grandchild_and_a_fork_are_their_launchs(
         "os.waitpid(pid, 0)\n"
     )
     at = launch(reports, code)
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     seen = suite.check_children(run, templates["queue"].summary())
     assert (seen["launches"], seen["below"], seen["classes"]) == (1, 2, {"template": 1})
     hows = sorted(p["how"][0] for p in run["children"]["processes"] if not p["session"])
     assert hows == ["exec", "exec", "fork"]
 
 
-@pytest.mark.skipif(not LINUX, reason="a parent's parent is read from /proc")
 def test_a_python_behind_a_shell_is_the_shells_launch(
     reports: Path, templates: dict[str, hook.Template]
 ) -> None:
-    at = time.monotonic_ns()
+    """The ledger holds the shell, which reports nothing; the Python it starts names it as its
+    parent."""
     inner = boot(reports) + "print('behind a shell')\n"
-    subprocess.run(
-        ["/bin/sh", "-c", f'{sys.executable} -I -c "$CODE"; true'],
+    at = started(
+        ["/bin/sh", "-c", f'{shlex.quote(sys.executable)} -I -c "$CODE"; true'],
         env={"CODE": inner},
-        check=True,
+        stdout=subprocess.DEVNULL,
     )
-    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [[NODE, at, "x"]])}
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     assert suite.check_children(run, templates["queue"].summary())["classes"] == {"nothing": 1}
 
 
 # -- matching launches with reports ---------------------------------------------------------------
 
 
-def synthetic(owner_at: list[tuple[str, int]], children: list[tuple[int, list[Any]]]) -> Document:
-    """A ledger of launches and reports of processes that opened nothing: each child's start
-    instant and its ancestry."""
+def synthetic(
+    launches: list[tuple[str, int, int]], children: list[tuple[int, list[Any]]]
+) -> Document:
+    """A ledger of launches (an owner, an instant, the pid it started) and reports of processes
+    that opened nothing: process 100 + n is the n-th child, by its start instant and ancestry."""
     worker = [10, 1]
     processes = [session_process(worker)]
     for n, (at, ancestry) in enumerate(children):
@@ -358,9 +409,25 @@ def synthetic(owner_at: list[tuple[str, int]], children: list[tuple[int, list[An
         "format": suite.CHILDREN,
         "processes": processes,
         "ledgers": [
-            {"process": worker, "launches": [[o, at, "x"] for o, at in owner_at], "unledgered": {}}
+            {
+                "process": worker,
+                "launches": [entry(o, at, [pid, 1]) for o, at, pid in launches],
+                "unledgered": {},
+            }
         ],
     }
+
+
+# A read of a catalog that is neither the template nor the release's own layout.
+ELSEWHERE = {
+    "backend": "sqlite",
+    "store": "mendari-engine",
+    "present": ["engine"],
+    "objects": 5,
+    "catalog_sha256": "0" * 64,
+    "triggers": [],
+    "marks": {},
+}
 
 
 WANTED = {"sha256": "e" * 64, "stores": {}, "combined": {}}
@@ -375,15 +442,67 @@ def no_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_launches_are_matched_in_order_and_a_fixtures_go_to_the_fixture() -> None:
     worker = [[10, 1]]
     found = synthetic(
-        [(FIXTURE, 5), (NODE, 7)],
+        [(FIXTURE, 5, 100), (NODE, 7, 101)],
         [(6, worker), (9, worker), (12, [[100, 1], *worker])],  # a server, a command, below it
     )
     run = {"layout": layout({NODE: 1, FIXTURE: 1}), "children": found}
     seen = suite.check_children(run, WANTED)
-    assert (seen["launches"], seen["below"], seen["ambiguous"]) == (2, 1, 0)
-    # A process that began before any launch is no launch's: it opened nothing, so it is spare.
+    assert (seen["launches"], seen["below"], seen["spare"]) == (2, 1, 0)
+    # A process that began before its launch is not that launch's: it and what is below it
+    # are spare, and the launch has no report.
     found["processes"][1]["at"] = 4
-    with pytest.raises(ValueError, match=f"no report from a launch of {NODE}"):
+    with pytest.raises(ValueError, match=f"no report from a launch of {FIXTURE}"):
+        suite.check_children(run, WANTED)
+
+
+@pytest.mark.usefixtures("no_manifests")
+def test_a_launch_is_its_own_process_whatever_order_the_children_start_in() -> None:
+    """Two owners launch, the second's child starts first and reads another layout: it is the
+    second launch's, by its pid, and fails the run, though the first owner's cohort makes its
+    own catalogs. By start order alone the reads would swap, and the run pass."""
+    worker = [[10, 1]]
+    historical = "tests/test_example.py::test_historical"
+    found = synthetic([(historical, 5, 101), (NODE, 7, 100)], [(8, worker), (9, worker)])
+    found["processes"][1]["opens"] = [
+        {
+            "backend": "sqlite",
+            "store": "mendari-engine",
+            "location": "/elsewhere.db",
+            "read_only": True,
+            "reads": [ELSEWHERE],
+            "raised": True,
+            "migrated": None,
+            "wrote": False,
+            "count": 1,
+        }
+    ]
+    run = {"layout": layout({NODE: 1, historical: 1}), "children": found}
+    run["layout"]["assignments"][historical] = "historical-mark"
+    with pytest.raises(ValueError, match=f"a launch of {NODE} read another layout"):
+        suite.check_children(run, WANTED)
+    run["layout"]["assignments"][NODE] = "historical-mark"
+    assert suite.check_children(run, WANTED)["classes"] == {"nothing": 1, "own-catalog": 1}
+
+
+@pytest.mark.usefixtures("no_manifests")
+def test_a_pytest_processs_own_helpers_take_no_launch() -> None:
+    """multiprocessing's resource tracker starts before the child a spawn launches, below the
+    same pytest process, with no launch of its own: the child is the launch's by its pid, and
+    the tracker is spare."""
+    worker = [[10, 1]]
+    found = synthetic([(NODE, 5, 101)], [(6, worker), (7, worker)])  # the tracker, the child
+    found["processes"][2]["outside"] = [ELSEWHERE]
+    run = {"layout": layout({NODE: 1}), "children": found}
+    with pytest.raises(ValueError, match=f"a launch of {NODE} read another layout"):
+        suite.check_children(run, WANTED)
+    found["processes"][2]["outside"] = []
+    seen = suite.check_children(run, WANTED)
+    assert (seen["spare"], seen["classes"]) == (1, {"nothing": 1})
+    # A helper that opened a store fails the run: it belongs to no launch.
+    found["processes"][1]["connects"] = [
+        {"backend": "sqlite", "location": "/a.db", "in_open": False}
+    ]
+    with pytest.raises(ValueError, match="belongs to no launch"):
         suite.check_children(run, WANTED)
 
 
@@ -393,7 +512,7 @@ def test_launches_are_matched_in_order_and_a_fixtures_go_to_the_fixture() -> Non
 )
 def test_what_the_ledgers_and_reports_cannot_show_fails(damage: str) -> None:
     worker = [[10, 1]]
-    found = synthetic([(NODE, 5)], [(6, worker)])
+    found = synthetic([(NODE, 5, 100)], [(6, worker)])
     run = {"layout": layout({NODE: 1}), "children": found}
     suite.check_children(copy.deepcopy(run), WANTED)
     if damage == "unledgered":
@@ -477,17 +596,30 @@ def test_the_hook_is_one_per_environment_and_is_removed_after_its_session(
         suite.install_child_hook(root, tmp_path / "scratch2")
 
 
+SPAWNED = "tests/test_example.py::test_spawned"
 PARENT = """
-import json, os, subprocess, sys, time
+import json, multiprocessing, os, subprocess, sys, time
+from multiprocessing.process import BaseProcess
 from types import SimpleNamespace
 sys.path.insert(0, {root!r})
 from tests.support import previous_suite as observe
 recorder = sys.modules[observe.CHILD]
 recorder.session()  # as the observer's pytest_configure does in the collector's pytest
-hook = SimpleNamespace(owner="collection", nodes={{}})
+hook = SimpleNamespace(owner="collection", nodes={{}}, spawning=False)
+def count():
+    hook.nodes.setdefault(hook.owner, {{"children": 0}})["children"] += 1
 def counted(event, args):  # as the tag's hook counts a Python it starts
-    if event == "subprocess.Popen" and args[1][0] == sys.executable:
-        hook.nodes.setdefault(hook.owner, {{"children": 0}})["children"] += 1
+    if event == "subprocess.Popen" and args[1][0] == sys.executable and not hook.spawning:
+        count()
+start = BaseProcess.start
+def spawned(process):  # and as it counts a multiprocessing start, after it
+    hook.spawning = True
+    try:
+        start(process)
+    finally:
+        hook.spawning = False
+    count()
+BaseProcess.start = spawned
 sys.addaudithook(counted)
 ledger = observe.Ledger(recorder, hook)
 ledger.install()
@@ -495,7 +627,15 @@ hook.owner = {node!r}
 inner = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], env={{}})"
 subprocess.run([sys.executable, "-c", inner], env={{}}, check=True)
 hook.owner = {other!r}
-subprocess.run([sys.executable, {flag!r}, "-c", "pass"], env={{}}, check=True)
+subprocess.run([sys.executable, *{flags!r}, "-c", "pass"], env={{}}, check=True)
+hook.owner = {spawn!r}
+# A spawn starts multiprocessing's resource tracker first, below this process and no launch,
+# then the child, which makes a store of its own.
+code = "from mendari import AuditStore; AuditStore({store!r}).close()"
+process = multiprocessing.get_context("spawn").Process(target=exec, args=(code,))
+process.start()
+process.join(120)
+assert process.exitcode == 0, process.exitcode
 hook.owner = "collection"
 with open(os.path.join(recorder.FOLDER, f"ledger-{{recorder.STEM}}.json"), "x") as out:
     json.dump(ledger.report(), out)
@@ -503,46 +643,69 @@ print(json.dumps(hook.nodes))
 """
 
 
-@pytest.mark.parametrize("flag", ["-I", "-S"])
+@pytest.mark.parametrize("flags", [["-I"], ["-I", "-S"], ["-IS"], ["-S"]])
 def test_every_python_of_the_environment_reports_through_its_pth_file(
-    tmp_path: Path, flag: str, templates: dict[str, hook.Template]
+    tmp_path: Path, flags: list[str], templates: dict[str, hook.Template]
 ) -> None:
     """The collector's hook in a real environment's site-packages, the observer's own ledger
-    over a stand-in of the tag's hook, and children given no environment at all. `-S` starts a
-    Python that reads no site-packages: its launch has no report, and fails."""
+    over a stand-in of the tag's hook, children given no environment at all, and a spawn. A
+    Python started isolated and without `site` (`-I -S`, as the tag's
+    test_the_local_candidate_is_a_separate_producer starts one) reads no site-packages: it
+    cannot report, and its launch is accepted by the options the ledger saw, as `site-less`.
+    `-S` alone is not isolated: its launch has no report, and fails."""
     root = tmp_path / "tag"
     environment(root)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     installed = suite.install_child_hook(root, scratch)
+    parent = PARENT.format(
+        root=str(ROOT),
+        node=NODE,
+        other=OTHER,
+        flags=flags,
+        spawn=SPAWNED,
+        store=str(tmp_path / "spawned.db"),
+    )
     try:
         done = subprocess.run(
-            [
-                str(root / ".venv/bin/python"),
-                "-I",
-                "-c",
-                PARENT.format(root=str(ROOT), node=NODE, other=OTHER, flag=flag),
-            ],
+            [str(root / ".venv/bin/python"), "-I", "-c", parent],
             env={},
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=180,
         )
     finally:
         installed.unlink()
     assert done.returncode == 0, done.stderr
     found = suite.gather_children(scratch / "children")
+    # One report a process: `site` reads this environment's site-packages twice, the line once.
+    assert len(list((scratch / "children").glob("*.jsonl"))) == len(found["processes"])
     counts = {owner: n["children"] for owner, n in json.loads(done.stdout).items()}
-    assert counts == {NODE: 1, OTHER: 1}
+    assert counts == {NODE: 1, OTHER: 1, SPAWNED: 1}
     run = {"layout": layout(counts), "children": found}
     wanted = templates["queue"].summary()
-    if flag == "-S":
+    if flags == ["-S"]:
         with pytest.raises(ValueError, match=f"no report from a launch of {OTHER}"):
             suite.check_children(run, wanted)
         return
     seen = suite.check_children(run, wanted)
-    assert (seen["launches"], seen["below"], seen["classes"]) == (2, 1, {"nothing": 2})
+    classes = Counter({"nothing": 1, "own": 1})
+    classes["nothing" if flags == ["-I"] else "site-less"] += 1
+    assert (seen["launches"], seen["below"], seen["classes"]) == (3, 1, dict(classes))
+    assert seen["spare"] == 1  # the resource tracker
     assert [p["session"] for p in found["processes"]].count(True) == 1
+    (ledger,) = found["ledgers"]
+    assert all(entry["process"] for entry in ledger["launches"])
+
+
+def test_the_ledger_reads_an_interpreters_options_before_its_program() -> None:
+    assert observe.interpreter_options(["/x/python3.12", "-I", "-S", "a.py", "-S"]) == "IS"
+    assert observe.interpreter_options([b"python", "-ISB", "-c", "pass"]) == "BIS"
+    assert observe.interpreter_options(["python", "-X", "dev", "-S"]) == ""
+    assert observe.interpreter_options(["python", "-c", "-S"]) == ""
+    assert observe.interpreter_options(["/bin/sh", "-c", "python -I -S"]) is None
+    assert observe.interpreter_options([]) is None
+    assert observe.interpreter_options("python") == ""
 
 
 def test_the_observer_keeps_no_ledger_without_the_recorder(monkeypatch: pytest.MonkeyPatch) -> None:

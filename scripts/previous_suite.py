@@ -355,6 +355,7 @@ CHILD_LIMIT = 64 << 20
 # it), nothing yet (a store the child then makes), the release's own layout at the template's
 # marks (a store a child of the same test made), or another catalog.
 TEMPLATE, ABSENT, RELEASE, OTHER = "template", "absent", "release", "other"
+BACKENDS = ("sqlite", "postgres")
 _TABLES = {table.partition(" ")[2]: store for store, table in layout_hook.HELD.items()}
 
 
@@ -416,8 +417,10 @@ def _process(path: Path) -> Document:
         "opens": [],
         "outside": [],
         "wrote_outside": 0,
+        "connects": [],
     }
     opens: dict[int, Document] = {}
+    connects: set[tuple[str, str, bool]] = set()
     reads, wrote = [], []
     for line in lines[1:]:
         if not isinstance(line, dict):
@@ -441,6 +444,10 @@ def _process(path: Path) -> Document:
                 opens[line["opened"]].update(raised=line["raised"], migrated=line["migrated"])
         elif "wrote" in line:
             wrote.append(line["wrote"])
+        elif "connect" in line:
+            if not isinstance(line["location"], str) or line["backend"] not in BACKENDS:
+                raise ValueError("a child report's connection names no database")
+            connects.add((line["backend"], line["location"], line["connect"] is not None))
         else:
             raise ValueError("an unknown line in a child report")
     if type(record["at"]) is not int or record["how"] not in (["exec"], ["fork"]):
@@ -460,6 +467,11 @@ def _process(path: Path) -> Document:
         key = json.dumps(opens[number], sort_keys=True)
         alike.setdefault(key, {**opens[number], "count": 0})["count"] += 1
     record["opens"] = list(alike.values())
+    # A connection is kept once by where it went, and whether a backend's open made it.
+    record["connects"] = [
+        {"backend": backend, "location": where, "in_open": inside}
+        for backend, where, inside in sorted(connects)
+    ]
     return record
 
 
@@ -479,6 +491,12 @@ def gather_children(folder: Path) -> Document:
                 kept = processes[key]
                 for name in ("opens", "outside", "how"):
                     kept[name] += found[name]
+                kept["connects"] = [
+                    dict(c)
+                    for c in sorted(
+                        {tuple(sorted(c.items())) for c in kept["connects"] + found["connects"]}
+                    )
+                ]
                 for name in ("lost", "wrote_outside"):
                     kept[name] += found[name]
                 kept["session"] |= found["session"]
@@ -585,74 +603,106 @@ def _owners(report: Document) -> dict[str, set[str]]:
     return users
 
 
-def _attribute(evidence: Document, problems: list[str]) -> tuple[list[Document], int, int]:
-    """Each launch a ledger holds, with the processes that were it: the one its pytest process
-    started (the first observed process below that pytest process started after the launch, in
-    the order of launches) and everything below that. Also how many observed processes are no
-    launch's, and how many launches had more than one owner waiting when matched."""
+def _same(seen: tuple[int, int | None], started: Any) -> bool:
+    """Whether a process seen in a report is the one a ledger says a launch started: the same
+    pid, and the same start time where both know it (Linux)."""
+    if not isinstance(started, list):
+        return False
+    pid, at = _key(started)
+    return seen[0] == pid and (at is None or seen[1] is None or seen[1] == at)
+
+
+def site_less(launch: Document) -> bool:
+    """A Python started isolated (`-I`: no environment variables, no user or current folder on
+    its path) and without `site` (`-S`): it reads no site-packages, so it loads neither the
+    recorder nor any package of the release's environment, mendari among them, unless its own
+    code adds them to its path. Accepted by its command line, the one launch that is."""
+    options = launch.get("options")
+    return isinstance(options, str) and {"I", "S"} <= set(options)
+
+
+def _attribute(evidence: Document, problems: list[str]) -> tuple[list[Document], int]:
+    """Each launch a ledger holds, with the processes that were it, by the process the ledger
+    says it started: that process, or each nearest observed process below it (behind a shell or
+    `uv run`, which report nothing), and everything observed below those. A process in two
+    launches' reach goes to the later launch. Also how many observed processes are no launch's
+    (a pytest process's own helpers: multiprocessing's resource tracker, a forkserver)."""
     processes = {_key(p["process"]): p for p in evidence["processes"]}
     sessions = {key for key, p in processes.items() if p["session"]}
     ledgers = {_key(ledger["process"]): ledger for ledger in evidence["ledgers"]}
     if not ledgers or ledgers.keys() != sessions:
         problems.append("a pytest process of the run kept no ledger, or a ledger no report")
     parent: dict[tuple[int, int | None], tuple[int, int | None] | None] = {}
+    between: dict[tuple[int, int | None], list[tuple[int, int | None]]] = {}
     for key, found in processes.items():
         if key in sessions:
             continue
-        parent[key] = next((_key(a) for a in found["ancestry"] if _key(a) in processes), None)
+        chain = [_key(a) for a in found["ancestry"]]
+        observed = next((n for n, up in enumerate(chain) if up in processes), len(chain))
+        parent[key] = chain[observed] if observed < len(chain) else None
+        between[key] = chain[:observed]  # unobserved: a shell, `uv`, a site-less Python
     launches: list[Document] = []
     below: dict[tuple[int, int | None], Document] = {}
-    ambiguous = 0
     for worker, ledger in ledgers.items():
         if ledger["unledgered"]:
             problems.append(
                 f"{sum(ledger['unledgered'].values())} launches counted but not seen as they "
                 f"happened, for {sorted(ledger['unledgered'])[:3]}"
             )
-        waiting = [
-            {"owner": owner, "at": at, "how": how, "processes": []}
-            for owner, at, how in sorted(ledger["launches"], key=lambda entry: entry[1])
-        ]
-        launches += waiting
-        direct = sorted(
-            (key for key, up in parent.items() if up == worker), key=lambda k: processes[k]["at"]
-        )
-        for key in direct:
-            began = processes[key]["at"]
-            open_ = [entry for entry in waiting if not entry["processes"] and entry["at"] <= began]
-            if not open_:
+        ordered = sorted(ledger["launches"], key=lambda entry: entry["at"])
+        entries = [{**entry, "processes": []} for entry in ordered]
+        launches += entries
+        by_pid: dict[int, list[Document]] = {}
+        for entry in entries:
+            if entry["process"] is not None:
+                by_pid.setdefault(_key(entry["process"])[0], []).append(entry)
+        for key in sorted(parent, key=lambda k: processes[k]["at"]):
+            if key in below:
                 continue
-            ambiguous += len({entry["owner"] for entry in open_}) > 1
-            open_[0]["processes"].append(key)
-            below[key] = open_[0]
+            began = processes[key]["at"]
+            ups = between[key] if parent[key] in (worker, None) else []
+            reach = sorted(
+                (
+                    entry
+                    for seen in (key, *ups)
+                    for entry in by_pid.get(seen[0], [])
+                    if entry["at"] <= began and _same(seen, entry["process"])
+                ),
+                key=lambda entry: entry["at"],
+            )
+            if reach:
+                reach[-1]["processes"].append(key)
+                below[key] = reach[-1]
     # Everything below a launch's process is that launch's: a grandchild, a forked worker.
     spare = 0
     for key in parent:
+        if key in below:
+            continue
         chain, up = [key], parent[key]
         while up is not None and up not in below and up not in sessions and len(chain) <= 64:
             chain.append(up)
             up = parent.get(up)
         launch = below.get(up) if up is not None else None
-        if key in below:
-            continue
         if launch is None:
             spare += 1
-            if processes[key]["opens"] or processes[key]["outside"]:
-                problems.append("a process that opened a store belongs to no launch")
+            if processes[key]["opens"] or processes[key]["outside"] or processes[key]["connects"]:
+                problems.append("a process that opened a store or a database belongs to no launch")
             continue
         launch["processes"].append(key)
         below[key] = launch
     for launch in launches:
         launch["processes"] = [processes[key] for key in launch["processes"]]
-    return launches, spare, ambiguous
+    return launches, spare
 
 
 def check_children(run: Document, wanted: Document) -> Document:
     """Every launch the tag's hook counted is accepted by what its processes reported reading,
-    never by a reason given for it. A launch with no report fails; so does one that read a
+    never by a reason given for it. A launch with no report fails, unless the ledger shows it
+    started a Python that reads no site-packages (`site_less`); so does one that read a
     catalog that is neither the template nor a store a child of the same test made at the
-    release's own layout, except in a cohort the tag names for making its own catalogs. The
-    declared reasons stay beside what was observed, as a cross-check."""
+    release's own layout, except in a cohort the tag names for making its own catalogs. A launch
+    that read no catalog but connected to a database outside a store's backend is `connected`,
+    never `nothing`. The declared reasons stay beside what was observed, as a cross-check."""
     evidence, report = run.get("children"), run["layout"]
     if not isinstance(evidence, dict) or evidence.get("format") != CHILDREN:
         raise ValueError("missing child process reports")
@@ -661,7 +711,7 @@ def check_children(run: Document, wanted: Document) -> Document:
     if lost:
         problems.append(f"{lost} records a child could not make")
     records = report["nodes"] | report["fixtures"]
-    launches, spare, ambiguous = _attribute(evidence, problems)
+    launches, spare = _attribute(evidence, problems)
     counted = Counter(launch["owner"] for launch in launches)
     if any(counted[owner] != record["children"] for owner, record in records.items()) or (
         counted.keys() - records.keys()
@@ -673,6 +723,7 @@ def check_children(run: Document, wanted: Document) -> Document:
     wrote: Counter[str] = Counter()
     by_reason: dict[tuple[str, ...], Counter[str]] = {}
     made: dict[str, set[str | None]] = {}
+    connected = 0
     for launch in launches:  # first, every store a child of each owner made itself
         for found in launch["processes"]:
             for opened in found["opens"]:
@@ -695,11 +746,23 @@ def check_children(run: Document, wanted: Document) -> Document:
             for read in found["outside"]
         ]
         states = {state for _, state in reads}
-        if not launch["processes"]:
+        # A connection no backend's open made, to a database none of the launch's opens named:
+        # what it read no `read` shows.
+        opened_at = {o["location"] for found in launch["processes"] for o in found["opens"]}
+        raw = any(
+            not c["in_open"] and c["location"] not in opened_at
+            for found in launch["processes"]
+            for c in found["connects"]
+        )
+        connected += raw
+        quiet = "connected" if raw else "nothing"
+        if not launch["processes"] and site_less(launch):
+            kind = "site-less"
+        elif not launch["processes"]:
             kind = "missing"
             problems.append(f"no report from a launch of {owner}")
         elif own_catalog:
-            kind = "own-catalog" if reads else "nothing"
+            kind = "own-catalog" if reads else quiet
         elif OTHER in states:
             kind = "other"
             problems.append(f"a launch of {owner} read another layout than the template's")
@@ -712,7 +775,7 @@ def check_children(run: Document, wanted: Document) -> Document:
                 "test made"
             )
         else:
-            kind = TEMPLATE if TEMPLATE in states else "own" if reads else "nothing"
+            kind = TEMPLATE if TEMPLATE in states else "own" if reads else quiet
         classes[kind] += 1
         if any(
             found["wrote_outside"]
@@ -733,9 +796,10 @@ def check_children(run: Document, wanted: Document) -> Document:
     return {
         "launches": len(launches),
         "processes": len(evidence["processes"]),
-        "below": sum(len(launch["processes"]) - 1 for launch in launches),
+        "below": sum(max(len(launch["processes"]) - 1, 0) for launch in launches),
         "spare": spare,
-        "ambiguous": ambiguous,
+        # Launches that connected to a database outside a store's backend, whatever their class.
+        "connected": connected,
         "classes": dict(sorted(classes.items())),
         "wrote": dict(sorted(wrote.items())),
         "by_reason": [
