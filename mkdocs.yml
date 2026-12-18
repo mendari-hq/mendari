@@ -137,6 +137,7 @@ nav:
       - "ADR-0039: The log": decisions/ADR-0039-the-log.md
       - "ADR-0040: Replay, upgrades and recovery": decisions/ADR-0040-replay-upgrades-and-recovery.md
       - "ADR-0041: Organization data and scale": decisions/ADR-0041-organization-data-and-scale.md
+      - "ADR-0042: Erasures survive a restore": decisions/ADR-0042-erasures-survive-a-restore.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

@@ -217,26 +217,29 @@ def reports(folders: Sequence[Path]) -> list[first.Report]:
     return [kept[name] for name in sorted(kept)]
 
 
-def dispatches(listing: Path, given: Sequence[first.Report]) -> tuple[list[int], list[int]]:
+def dispatches(
+    listing: Path, given: Sequence[first.Report], title: str = TITLE, rule: str = RULE
+) -> tuple[list[int], list[int]]:
     """From GitHub's listing, the calibration's dispatches at the first commit it was dispatched
     at, in the order made, and the numbers of those at other commits. Reports of another commit
-    are refused: a dispatch at a later commit is no new calibration."""
+    are refused: a dispatch at a later commit is no new calibration. Another trial tied to its
+    first commit (`matched_cap.py`) reads its own by its `title` and `rule`."""
     listed = [
         each
         for each in json.loads(listing.read_bytes())
-        if each["displayTitle"] == TITLE and each["event"] == "workflow_dispatch"
+        if each["displayTitle"] == title and each["event"] == "workflow_dispatch"
     ]
     if not listed:
-        raise SystemExit(f"{listing} lists no dispatch titled {TITLE!r}")
+        raise SystemExit(f"{listing} lists no dispatch titled {title!r}")
     if not given:
         raise SystemExit("no report given names the commit whose dispatches are to be read")
     calibrated = min(listed, key=lambda each: each["number"])["headSha"]
     if not calibrated.startswith(given[0].commit):
         raise SystemExit(
-            f"the calibration was first dispatched at {calibrated[:12]}, and these reports are of "
-            f"{given[0].commit}: its verdict stands unless {RULE} is raised with a written reason"
+            f"the trial was first dispatched at {calibrated[:12]}, and these reports are of "
+            f"{given[0].commit}: its verdict stands unless {rule} is raised with a written reason"
         )
-    return first.dispatches(listing, given, TITLE)
+    return first.dispatches(listing, given, title)
 
 
 def by_dispatch(given: Sequence[first.Report], made: Sequence[int]) -> list[dict[int, Found]]:

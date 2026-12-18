@@ -39,6 +39,11 @@ both trials that read them are over (`late_refusal.py`, `late_refusal_pairs.py`)
 so B's p99 "beside A" is B's alone again. It judges nothing either, and records what the 1.20
 check would have said of a server nothing disturbed (`tests/support/isolation_calibration.py`).
 
+`--matched-cap ARM` is one arm of a pair of the matched cap trial (`tests/support/matched_cap.py`):
+both parts as the ordinary job runs them, with the shipped slots (`default`) or
+`MENDARI_MAX_DECISIONS=12` (`cap12`), each server saying what it runs at once. It judges nothing
+(`unjudged`), and its record for the trial's rule is the report's `matched_cap`.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -191,6 +196,8 @@ NOT_YET_HELD = {
 ROW_WAIT_S = 1.0
 # Settings given to the servers beside the bench's (`--setting NAME=VALUE`: a trial's).
 EXTRA_SETTINGS: dict[str, str] = {}
+# The arms of the matched cap trial (`--matched-cap`, `tests/support/matched_cap.py`, `ARMS`).
+MATCHED_CAP_ARMS = ("default", "cap12")
 # How long the stopped writer may take to start and stop (its imports, its store's open).
 STOPPING_S = 10.0
 # How often each probe asks, in seconds.
@@ -1237,8 +1244,18 @@ def unrecorded(run: Run, answers: Sequence[Answer], held: set[str] | None = None
 def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[str, Any]:
     wrong = misanswered(answers, expected=expected)
     late = late_refusals(answers)
+    neither = [
+        each
+        for each in answers
+        if each.status
+        and not (each.status == expected or (each.status == 503 and each.retry_after))
+    ]
     return {
         "late": len(late),
+        # Neither `expected` nor a refusal with `Retry-After`, however soon: a wrong answer.
+        "neither": len(neither),
+        # No answer came (a transport error: the server's or the runner's, which none can tell).
+        "unanswered": len([each for each in answers if not each.status]),
         "latest_ms": round(max((each.took for each in late), default=0.0) * 1000, 1),
         "count": len(wrong),
         "examples": [
@@ -1652,6 +1669,9 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
+        if getattr(args, "matched_cap", None):
+            # What each server said it runs at once: the arm's setting, as it took effect.
+            found["limits"] = [server.get("limits") for server in taken]
     if run.diagnostics:
         _aggregate_errors(found)
     found["failures"] = judge_overload(found)
@@ -1894,6 +1914,13 @@ def orgs(
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
+        if getattr(args, "matched_cap", None):
+            # What each server said it runs at once, and what B's stream sent in each phase.
+            found["limits"] = [server.get("limits") for server in during_stop]
+            found["b_offered"] = {
+                phase: offered_found(b_in[phase], b_rate, span[1] - span[0])
+                for phase, span in phases.items()
+            }
     if trial:
         holds = [
             (g, r)
@@ -2022,7 +2049,7 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
     for name, found in report["parts"].items():
         moved = found.get("late_refusal_runs")
         calibrated = found.get("isolation_calibration")
-        unjudged = moved or calibrated
+        unjudged = moved or calibrated or "unjudged" in found
         verdict = "not judged" if unjudged else "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
         lines.append("")
@@ -2063,6 +2090,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         if calibrated:
             lines.append(f"isolation calibration: {json.dumps(calibrated)}")
         lines.append("```")
+    if paired := report.get("matched_cap"):
+        lines += ["```", f"matched cap arm (not judged): {json.dumps(paired)}", "```"]
     return lines
 
 
@@ -2116,6 +2145,12 @@ def main(argv: list[str] | None = None) -> int:
         help="the orgs part with nobody beside B, reported and not judged: the isolation "
         "check's noise floor (needs --part orgs alone)",
     )
+    parser.add_argument(
+        "--matched-cap",
+        choices=MATCHED_CAP_ARMS,
+        help="one arm of the matched cap trial, reported and not judged: the ordinary job's two "
+        "parts with the shipped slots (default) or MENDARI_MAX_DECISIONS=12 (cap12)",
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
@@ -2168,7 +2203,27 @@ def main(argv: list[str] | None = None) -> int:
             "--calibrate-isolation is one fixed experiment: --part orgs alone, as the ordinary job "
             "runs it at the install's shape straight to Postgres, and no other option of a trial's"
         )
+    if args.matched_cap and (
+        (args.part, args.shape, args.seconds, args.factor)
+        != (["overload", "orgs"], "install", 60.0, 1.0)
+        or args.pooler
+        or args.setting
+        or args.tree
+        or args.diagnostics
+        or args.trial
+        or args.move_callers
+        or args.calibrate_isolation
+    ):
+        parser.error(
+            "--matched-cap is one fixed experiment: --part overload --part orgs, as the ordinary "
+            "job runs them at the install's shape straight to Postgres, and no other option of a "
+            "trial's"
+        )
     EXTRA_SETTINGS.update(dict(each.split("=", 1) for each in args.setting))
+    if args.matched_cap:
+        from tests.support import matched_cap
+
+        EXTRA_SETTINGS.update(matched_cap.SETTINGS[args.matched_cap])
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
         raise SystemExit("MENDARI_TEST_DATABASE_URL names the Postgres to run on")
@@ -2181,6 +2236,8 @@ def main(argv: list[str] | None = None) -> int:
     args.compared = args.tree is not None
     args.tree = (args.tree or ROOT).resolve()
     started, load = time.monotonic(), [round(os.getloadavg()[0], 1)]
+    # On the clock every process of a machine reads alike: the order of a pair's two arms.
+    began_at = time.time()
     report: dict[str, Any] = {
         "format": FORMAT,
         "tree": str(args.tree),
@@ -2222,6 +2279,14 @@ def main(argv: list[str] | None = None) -> int:
                 }
             load.append(round(os.getloadavg()[0], 1))
             print(json.dumps({part: report["parts"][part]}, indent=1, default=str), flush=True)
+    if args.matched_cap:
+        from tests.support import matched_cap
+
+        report[matched_cap.PART] = matched_cap.run_found(
+            report["parts"], args.matched_cap, began_at
+        )
+        for found in report["parts"].values():
+            found["unjudged"], found["failures"] = found["failures"], []
     report["minutes"] = round((time.monotonic() - started) / 60, 2)
     report["load"] = load
     failures = [

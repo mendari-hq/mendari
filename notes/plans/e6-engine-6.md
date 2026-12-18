@@ -910,7 +910,7 @@ One change: splitting it would give one mark two meanings.
 |---|---|
 | Layout recognition, the census before DDL, the predecessor's fixture hook | Met, in 0.5.2 |
 | Activation controller | Its code shipped in 0.5.2 with no deployment adapter |
-| Predecessor's suite on the expanded catalog | Not complete. Batch 0 |
+| Predecessor's suite on the expanded catalog | Met for `/5` revision 1 (the queue indexes), in-process opens checked; child processes without reports accepted by declared reason (run 50170957509, `e6-previous-suite.md`, "The passing run") |
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
 | Corpus of an emitting release | Batch 6 makes it, 7 freezes it, 8 checks it |
