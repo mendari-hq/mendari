@@ -8,7 +8,9 @@
   `record_format`; without them it is the reference's record, byte for byte;
 - so the chain's `record_sha256` of that record is another, and the reference's is the digest of
   the record less the two keys; and so is every event's `hash` and `prev_hash` from the first such
-  event on: what they chain is checked by `verify`, which each test runs;
+  event on. Each is checked twice: the rows `/6` wrote chain, in `seq` order from GENESIS, by
+  `_chain_hash` over what they hold, and the same chain over the settled rows is the reference's,
+  hash for hash;
 - the engine's mark.
 
 Nothing else may differ."""
@@ -20,6 +22,8 @@ import json
 from typing import Any
 
 from mendari.core.audit._base import _canonical
+from mendari.core.audit._chain import _chain_hash
+from mendari.core.audit._schema import GENESIS
 
 RECORD_FORMAT = "mendari.decision-record/2"
 MEMBER_FORMAT = "mendari.policy-replay/1"
@@ -54,7 +58,7 @@ def records(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
 
 def settle(table: str, found: dict[str, Any], kept: dict[str, tuple[str, str]]) -> None:
     """`found`, a row of `table` as the database holds it, as the `/5` writer wrote it, each
-    difference checked on the way. An event loses its `hash` and `prev_hash`."""
+    difference checked on the way, but for an event's `hash` and `prev_hash` (`settle_table`)."""
     if "writer" in found:
         assert found["writer"] == 6, (table, found)
         found["writer"] = 5
@@ -63,8 +67,6 @@ def settle(table: str, found: dict[str, Any], kept: dict[str, tuple[str, str]]) 
     if table == "settings" and found.get("value") in MARKS.values():
         found["value"] = next(old for old, new in MARKS.items() if new == found["value"])
     if table == "audit_events":
-        found.pop("hash")
-        found.pop("prev_hash")
         payload = found.get("payload")
         if isinstance(payload, str) and payload.startswith("{"):
             body = json.loads(payload)
@@ -75,13 +77,25 @@ def settle(table: str, found: dict[str, Any], kept: dict[str, tuple[str, str]]) 
                 found["payload"] = _canonical(body)
 
 
-def unhashed(table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A reference's rows of `table`, an event's without its `hash` and `prev_hash`."""
-    if table == "audit_events":
+def _link(row: dict[str, Any], prev: str) -> str:
+    return _chain_hash(prev, row["decision_id"], row["event"], row["payload"], row["created_at"])
+
+
+def settle_table(table: str, rows: list[dict[str, Any]], kept: dict[str, tuple[str, str]]) -> None:
+    """Every row of `table` settled (`settle`). The events, in `seq` order, must chain from
+    GENESIS over what `/6` wrote, and are given the hashes the same chain gives over what they
+    settle to: the `/5` writer's, which the reference must hold."""
+    if table != "audit_events":
         for row in rows:
-            row.pop("hash")
-            row.pop("prev_hash")
-    return rows
+            settle(table, row, kept)
+        return
+    now = before = GENESIS
+    for row in sorted(rows, key=lambda event: event["seq"]):
+        assert (row["prev_hash"], row["hash"]) == (now, _link(row, now)), row
+        now = row["hash"]
+        settle(table, row, kept)
+        row["prev_hash"], row["hash"] = before, _link(row, before)
+        before = row["hash"]
 
 
 def compare(found: dict[str, list[str]], expected: dict[str, list[str]]) -> None:
@@ -90,9 +104,8 @@ def compare(found: dict[str, list[str]], expected: dict[str, list[str]]) -> None
     assert sorted(found) == sorted(expected)
     kept = records(_rows(found.get("decisions", [])))
     for table in expected:
-        now, before = _rows(found[table]), unhashed(table, _rows(expected[table]))
-        for row in now:
-            settle(table, row, kept)
+        now, before = _rows(found[table]), _rows(expected[table])
+        settle_table(table, now, kept)
         # The reference's order is its rows' text, which a changed hash may change.
         assert sorted(map(_key, now)) == sorted(map(_key, before)), table
 

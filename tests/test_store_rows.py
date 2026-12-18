@@ -403,7 +403,8 @@ def _value(value: Any) -> Any:
 
 def dump(target: str, *, at_five: bool = False) -> dict[str, list[str]]:
     """Every table's rows, each as canonical JSON, sorted: what the reference holds. `at_five`:
-    each row first as the `/5` writer wrote it (`rows_at_six.settle`), less an event's hashes."""
+    each row first as the `/5` writer wrote it, an event's hashes too
+    (`rows_at_six.settle_table`)."""
     with AuditStore(target, marks=False, read_only=True) as store, store._db.snapshot() as db:
         if store.backend == "sqlite":
             names = [
@@ -425,8 +426,7 @@ def dump(target: str, *, at_five: bool = False) -> dict[str, list[str]]:
     if at_five:
         kept = rows_at_six.records(tables.get("decisions", []))
         for name, rows in tables.items():
-            for row in rows:
-                rows_at_six.settle(name, row, kept)
+            rows_at_six.settle_table(name, rows, kept)
     return {
         name: sorted(
             json.dumps({k: _value(v) for k, v in row.items()}, sort_keys=True, default=str)
@@ -479,5 +479,4 @@ def test_every_site_matches_the_previous_writer_with_reviewed_sources(
     # Written at `/5`: every byte the same, but for what `/6` changes (`rows_at_six`).
     assert sorted(found) == sorted(expected)
     for table in expected:
-        before = rows_at_six.unhashed(table, [json.loads(row) for row in expected[table]])
-        assert found[table] == sorted(json.dumps(row, sort_keys=True) for row in before), table
+        assert found[table] == expected[table], table
