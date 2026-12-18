@@ -510,7 +510,10 @@ of such an upgrade still hold the marks they had before it, resume never reuses
 the copy: a writer that ran and exited since may have written what it lacks.
 Resume takes a new stopped backup and records it in place of the first. The
 first stays in `backups/` until the daily jobs prune it after
-`BACKUP_KEEP_DAYS`: copy it elsewhere to keep it longer.
+`BACKUP_KEEP_DAYS`: copy it elsewhere to keep it longer. Start nothing by hand,
+such as `docker compose up`, while an upgrade runs or is pending: a writer that
+starts and exits between the backup and the migration is seen by no check, and
+a restore of that backup drops what it wrote.
 
 Resume checks the images, stores, input key and configured log origins, current
 and next public keys and registry acceptance key. If writing

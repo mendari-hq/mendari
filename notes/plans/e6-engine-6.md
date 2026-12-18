@@ -235,7 +235,7 @@ same guards at each of these places:**
 | 789-795 | On resume with a recorded backup, refuse a running writer or another client **before** any stop |
 | 947 | Do not stop writers again after that check, which would hide one |
 | 958-961 | Verify the stopped trail |
-| 988 | Check again, after the dump, that nothing is connected. `upgrade-backup` already checks before the dump (`deploy/site/jobs.sh:668-691`). What is open is the time from the dump to the migration |
+| 988 | Check again, after the dump, that nothing is connected. `upgrade-backup` already checks before the dump (`deploy/site/jobs.sh:668-691`). What is open is the time from that check to the migration: a client there is seen only while it is still connected |
 | 1010-1014 | Check marks and clients again after the image is recorded |
 
 **A stale backup.** The upgrade takes backup B, the migration fails, and the store is still
@@ -252,8 +252,12 @@ and leaves the old dump in place. A cut during `renew` leaves the old record, an
 resume renews again. This also covers writes that are not chained, which comparing chain
 heads would miss. A same-mark retry cutover is unchanged. If the migration's reply was lost
 and the store is already `/6`, B stays: 0.5.2 can write no chained event after the commit.
-What remains open is a 0.5.2 started by hand between the check at 988 and that commit. Its
-decisions stay in the live trail, and only a restore of B would drop them.
+What remains open is a 0.5.2 started by hand after `upgrade-backup`'s own check, before the dump,
+that has exited by the check at 988, or one started after that check and before the commit. No
+check after the dump compares the database with what the dump holds, and a writer that came and
+went leaves nothing an idle check can see. Its decisions stay in the live trail, and only a
+restore of B would drop them. The install guide tells the operator to start nothing by hand while
+an upgrade runs or is pending.
 
 **A failure after the stop and before the intent has one outcome.** Today 958-961 ends with
 every service stopped, nothing pending and no instruction. Only a failed backup starts the
@@ -830,6 +834,15 @@ One change: splitting it would give one mark two meanings.
   - `test_site_upgrade.py`: the lost reply at the old marks and the repaired note publication now
     resume on a renewed record; the lost reply runs for 5.3 to 5.4, 5.0 to 6.0 and 5.4 to 6.4.
     The install guide and `docs/operations/upgrades.md` no longer say a resume keeps its dump.
+  - **Review of the site's part, 2026-12-17.** A resume refused for a writer or a client at
+    the new marks (or the engine's alone) gave the old marks' advice ("Nothing was migrated", a
+    new backup), both false once a store moved: `across_advice` now names the backup the upgrade
+    keeps, a case for each refusal first failing. The install guide said a same-mark retry
+    cutover takes a new backup; it keeps it. A superseded dump stays in `backups/` only until
+    the daily jobs prune it after `BACKUP_KEEP_DAYS`, which the guide, the upgrade page and the
+    renew message now say. The window a writer that came and went can use starts at
+    `upgrade-backup`'s check, not at 988 (above). The stopped trail's report is printed when it
+    fails.
   - The real-Docker site E2E and the rehearsal did not run: batch 7 rehearses section 6 with
     published images by digest.
 
