@@ -862,18 +862,29 @@ def test_a_report_is_read_only_by_the_code_it_was_made_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rule is pre-registered in the reader too: each run records the hash of the code that
-    reads it, and a reader changed after (a floor lowered, a threshold moved) refuses it (review)."""
-    assert cap.READER == (
-        Path(cap.__file__),
-        Path(pairs.__file__),
-        Path(aa.__file__),
-        Path(first.__file__),
-    )
+    reads it, and a reader changed after (a floor lowered, a threshold moved) refuses it."""
+    read_by = (Path(cap.__file__), Path(pairs.__file__), Path(aa.__file__), Path(first.__file__))
+    assert read_by == cap.READER
     assert record("cap12", 1.0)["reader"] == cap.reader_digest()
     keep(tmp_path / "reports", 11, dispatch())
     assert len(cap.reports([tmp_path / "reports"])) == 20
     edited = tmp_path / "matched_cap.py"
     edited.write_bytes(cap.READER[0].read_bytes().replace(b'"0.80"', b'"0.75"'))
     monkeypatch.setattr(cap, "READER", (edited, *cap.READER[1:]))
-    with pytest.raises(SystemExit, match="other code .* at its commit c0ffee"):
+    with pytest.raises(SystemExit, match=r"other code .* at its commit c0ffee"):
         cap.reports([tmp_path / "reports"])
+
+
+@pytest.mark.parametrize("phase", job.PHASES)
+def test_b_falling_behind_in_any_phase_spoils_the_run(phase: str) -> None:
+    lagged = orgs_part(
+        "cap12",
+        b_offered={**orgs_part()["b_offered"], phase: {**OFFERED, "sent_per_s": 6.0}},
+    )
+    assert any(f"B {phase}" in each for each in record("cap12", 1.0, orgs=lagged)["harness"])
+
+
+def test_phases_of_two_lengths_spoil_a_pair() -> None:
+    longer = {**cap_with(), "phase_s": 30.0}
+    read = cap.reading(1, a_pair(cap12=longer))
+    assert read["outcome"] == "spoiled" and "one length" in read["why"]
