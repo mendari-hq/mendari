@@ -1,0 +1,473 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What each child process of the predecessor's suite opened, seen from inside the child.
+
+`scripts/previous_suite.py` copies this file beside its observer and, for a run on a template,
+adds one line (`line`) to a `.pth` file in the release's own environment for that session alone.
+Every Python of that environment then loads it before it runs anything of its own, whatever
+environment the test gave it, `-I` included. A fork of an observed process is observed too
+(`os.register_at_fork`). The line names the folder of reports. Each process writes one file of
+JSON lines there, `<pid>-<ns>.jsonl`, each line in one `write`, as it happens, so that a process
+killed part way leaves every line before its death:
+
+- `start`: the process (its pid and, on Linux, its start time), its ancestors nearest first, the
+  instant it started (`time.monotonic_ns`) and how (`exec` or `fork`);
+- `session`: this process is the collector's own pytest, a controller or worker, whose launches
+  its ledger holds (`tests/support/previous_suite.py`); it records nothing more;
+- `open`: a store's backend began to open: its number in the process, the backend, the store,
+  where (a file's absolute path, or a Postgres URL without its credentials) and whether
+  read-only;
+- `read`: a check of a catalog (`_checked_layout`), in an open or outside one: the stores the
+  catalog holds, its object count and digest, its triggers and its writer and layout marks, in
+  the form the tag's own hook reports them (`tests/support/layout_hook.py`);
+- `opened`: the open ended: whether it raised, and the versions a migration left;
+- `connect`: a connection to a database, by any code: SQLite's own (its `sqlite3.connect` audit
+  event) and psycopg's (`psycopg.connect`, `psycopg.Connection.connect`), where, and the open it
+  was made in, if any; a connection made outside a store's backend reads what no `read` shows;
+  coverage.py's own connection to its data file, when it measures the process, is not one;
+- `wrote`: a session of that open committed a write (`mendari.core.db._wrote`);
+- `lost`: a record could not be made; the collector refuses the run's evidence.
+
+At startup it imports nothing but `time` (`os` and `sys` are loaded already) and adds itself to
+`sys.modules`, an audit hook and a finder to the front of `sys.meta_path`. The finder wraps the
+store's modules once they are imported (`TARGETS`), and then leaves. A wrapper records and then
+calls what it wraps, which returns or raises as before. Nothing of this module may raise into a
+test.
+"""
+
+import os
+import sys
+import time
+
+# No `from __future__` and no `typing` at runtime: each would add modules a fresh interpreter's
+# test looks at. Annotations that name Any are strings.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
+
+NAME = "_previous_suite_child"
+# The modules that hold a store's check of a catalog by name, as the tag's hook's READERS, and
+# the Postgres driver, whose connections are recorded wherever they are made.
+TARGETS = ("mendari.core.db", "mendari.core.preflight", "psycopg")
+# What a Postgres location keeps: where the database is and which schema, never who or how.
+KEPT = ("host", "hostaddr", "port", "dbname", "options")
+HELD = {"engine": "table settings", "registry": "table hub_meta"}
+DEPTH = 32
+WRAPPED = "_previous_suite_child_wraps"
+
+FOLDER: str | None = None
+ACTIVE = False
+PROCESS: list[int | None] = []
+STEM = ""
+_fd: int | None = None
+_opens = 0
+_current: "Any" = None  # threading.local, made when the stores are first wrapped
+_backends: dict[int, int] = {}  # id(backend) -> the open that made it
+
+
+def line(module: str, folder: str) -> str:
+    """The `.pth` line that loads this file from `module` and writes to `folder`, once in a
+    process: `site` can read the same site-packages twice (a venv's, then the prefix's)."""
+    body = (
+        f"m = type(sys)({NAME!r}); m.__file__ = {module!r}; sys.modules[m.__name__] = m; "
+        "exec(compile(open(m.__file__, encoding='utf-8').read(), m.__file__, 'exec'), "
+        f"m.__dict__); m.start({folder!r})"
+    )
+    return f"import sys; {NAME!r} in sys.modules or exec({body!r}, {{'sys': sys}})\n"
+
+
+# -- who this process is --------------------------------------------------------------------------
+
+
+def _stat(pid: int) -> tuple[int, int] | None:
+    """Its parent and start time (clock ticks since boot), from Linux's /proc; None elsewhere."""
+    try:
+        fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        raw = os.read(fd, 4096)
+    finally:
+        os.close(fd)
+    fields = raw[raw.rindex(b")") + 2 :].split()
+    return int(fields[1]), int(fields[19])
+
+
+def _ancestry(pid: int) -> tuple[list[int | None], list[list[int | None]]]:
+    found = _stat(pid)
+    if found is None:  # no /proc: the parent alone, without start times
+        return [pid, None], [[os.getppid(), None]]
+    parent, started = found
+    chain: list[list[int | None]] = []
+    while parent > 1 and len(chain) < DEPTH:
+        above = _stat(parent)
+        if above is None:
+            break
+        chain.append([parent, above[1]])
+        parent = above[0]
+    return [pid, started], chain
+
+
+def _number(value: int | None) -> str:
+    return "null" if value is None else str(int(value))
+
+
+def _begin(how: str) -> None:
+    global _fd, STEM, PROCESS, _opens
+    assert FOLDER is not None
+    now = time.monotonic_ns()
+    process, chain = _ancestry(os.getpid())
+    PROCESS = process
+    STEM = f"{os.getpid()}-{now}"
+    _opens = 0
+    _backends.clear()
+    _fd = os.open(
+        os.path.join(FOLDER, f"{STEM}.jsonl"),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
+        0o600,
+    )
+    ancestors = ",".join(f"[{_number(p)},{_number(s)}]" for p, s in chain)
+    # By hand: json may not be imported yet, and a fresh interpreter's modules are what some
+    # tests look at.
+    _write(
+        f'{{"start":[{_number(process[0])},{_number(process[1])}],'
+        f'"ancestry":[{ancestors}],"at":{now},"how":"{how}"}}\n'
+    )
+
+
+def _write(text: str) -> None:
+    if _fd is not None:
+        os.write(_fd, text.encode())
+
+
+def _record(**fields: "Any") -> None:
+    import json
+
+    _write(json.dumps(fields, sort_keys=True, separators=(",", ":")) + "\n")
+
+
+def _lost() -> None:
+    import contextlib
+
+    with contextlib.suppress(Exception):  # nothing of this may reach the test
+        _write('{"lost":1}\n')
+
+
+def start(folder: str) -> None:
+    """At interpreter startup, from the `.pth` line. Never raises."""
+    global FOLDER, ACTIVE
+    try:
+        FOLDER = folder
+        _begin("exec")
+        ACTIVE = True
+        sys.meta_path.insert(0, Finder)
+        os.register_at_fork(after_in_child=_forked)
+        sys.addaudithook(_audit)
+    except Exception:
+        ACTIVE = False
+
+
+def _audit(event: str, args: tuple["Any", ...]) -> None:
+    """A connection SQLite makes, whoever asks for it: SQLite raises the event itself."""
+    if event == "sqlite3.connect" and ACTIVE:
+        try:
+            where = _sqlite_file(args[0])
+            if where is not None and not _measuring(sys._getframe(1)):
+                _connected("sqlite", where)
+        except Exception:
+            _lost()
+
+
+def _measuring(frame: "Any") -> bool:
+    """Whether coverage.py, measuring this process, asks for the connection: its data file is
+    SQLite, and it is the measurement's, never the suite's. Known by the code's file being in the
+    coverage package this process imported, not by a module's name, which any code could take."""
+    package = sys.modules.get("coverage")
+    folder = os.path.dirname(getattr(package, "__file__", None) or "")
+    if not folder:
+        return False
+    folder = os.path.join(folder, "")
+    depth = 0
+    while frame is not None and depth < DEPTH:
+        if frame.f_code.co_filename.startswith(folder):
+            return True
+        frame = frame.f_back
+        depth += 1
+    return False
+
+
+def session() -> None:
+    """This process is the collector's pytest: it records nothing, but forks it makes are."""
+    global ACTIVE, _fd
+    if FOLDER is None:
+        return
+    ACTIVE = False
+    _drop_finder()
+    try:
+        _write('{"session":1}\n')
+    finally:
+        if _fd is not None:
+            os.close(_fd)
+            _fd = None
+
+
+def _forked() -> None:
+    """A fork of an observed process, or of the collector's pytest, is a process of its own."""
+    global ACTIVE, _fd
+    if FOLDER is None:
+        return
+    try:
+        if _fd is not None:
+            os.close(_fd)  # the parent's file: the parent keeps writing to it
+            _fd = None
+        _begin("fork")
+        ACTIVE = True
+        _install()
+    except Exception:
+        ACTIVE = False
+
+
+# -- what it opens --------------------------------------------------------------------------------
+
+
+def _drop_finder() -> None:
+    while Finder in sys.meta_path:
+        sys.meta_path.remove(Finder)
+
+
+class Finder:
+    """Wraps each store module once it has run, then steps aside."""
+
+    @classmethod
+    def find_spec(cls, name: str, path: "Any" = None, target: "Any" = None) -> "Any":
+        if name not in TARGETS:
+            return None
+        for finder in sys.meta_path:
+            find = getattr(finder, "find_spec", None)
+            if finder is cls or find is None or getattr(finder, "__module__", None) == NAME:
+                continue
+            spec = find(name, path, target)
+            if spec is not None:
+                break
+        else:
+            return None
+        loader = spec.loader
+        run = getattr(loader, "exec_module", None)
+        if run is None:
+            return spec
+
+        def exec_module(module: "Any") -> None:
+            run(module)
+            _patch(name, module)
+
+        loader.exec_module = exec_module
+        return spec
+
+
+def _install() -> None:
+    """In a fork: wrap the store modules already imported, and watch for the others."""
+    missing = False
+    for name in TARGETS:
+        module = sys.modules.get(name)
+        if module is None:
+            missing = True
+        else:
+            _patch(name, module)
+    if missing and Finder not in sys.meta_path:
+        sys.meta_path.insert(0, Finder)
+
+
+def _patch(name: str, module: "Any") -> None:
+    global _current
+    try:
+        import threading
+
+        if _current is None:
+            _current = threading.local()
+        if name == "psycopg":
+            _wrap(module, "connect", _connecting)
+            _wrap_class(module.Connection, "connect", _connecting)
+        else:
+            _wrap(module, "_checked_layout", _checked)
+        if name == "mendari.core.db":
+            _wrap(module, "_wrote", _wrote)
+            _wrap(module.SqliteBackend, "__init__", _opening("sqlite"))
+            _wrap(module.PostgresBackend, "__init__", _opening("postgres"))
+        if all(name in sys.modules for name in TARGETS):
+            _drop_finder()
+    except Exception:
+        _lost()
+
+
+def _wrap(owner: "Any", attribute: str, make: "Any") -> None:
+    found = getattr(owner, attribute)
+    if getattr(found, WRAPPED, None) is not None:
+        return  # this process, or the process it was forked from, wrapped it already
+    wrapper = make(found)
+    setattr(wrapper, WRAPPED, found)
+    setattr(owner, attribute, wrapper)
+
+
+def _wrap_class(owner: "Any", attribute: str, make: "Any") -> None:
+    """As `_wrap`, for a class method: the wrapper is given the class it was called on."""
+    found = getattr(owner, attribute)
+    if getattr(found, WRAPPED, None) is not None:
+        return
+    function = found.__func__
+
+    def method(cls: "Any", *args: "Any", **kwargs: "Any") -> "Any":
+        return make(lambda *a, **k: function(cls, *a, **k))(*args, **kwargs)
+
+    setattr(method, WRAPPED, found)
+    setattr(owner, attribute, classmethod(method))
+
+
+def _connecting(original: "Any") -> "Any":
+    def connect(*args: "Any", **kwargs: "Any") -> "Any":
+        if ACTIVE:
+            try:
+                conninfo = args[0] if args else kwargs.get("conninfo", "")
+                given = {key: kwargs[key] for key in KEPT if key in kwargs}
+                _connected("postgres", _where("postgres", conninfo, given))
+            except Exception:
+                _lost()
+        return original(*args, **kwargs)
+
+    return connect
+
+
+def _connected(backend: str, where: str) -> None:
+    _record(connect=getattr(_current, "open", None), backend=backend, location=where)
+
+
+def _sqlite_file(database: "Any") -> str | None:
+    """The file a SQLite connection names, as a path; None for one in memory or a temporary."""
+    name = os.fsdecode(database)
+    if name.startswith("file:"):
+        from urllib.parse import parse_qsl, unquote, urlsplit
+
+        parts = urlsplit(name)
+        if dict(parse_qsl(parts.query)).get("mode") == "memory":
+            return None
+        name = unquote(parts.path or parts.netloc)
+    if name in ("", ":memory:"):
+        return None
+    return os.path.realpath(name)
+
+
+def _checked(original: "Any") -> "Any":
+    def checked_layout(
+        backend: str, baseline: "Any", read: "Any", *args: "Any", **kwargs: "Any"
+    ) -> "Any":
+        if ACTIVE:
+            try:
+                _read(backend, baseline, read)
+            except Exception:
+                _lost()
+        return original(backend, baseline, read, *args, **kwargs)
+
+    return checked_layout
+
+
+def _read(backend: str, baseline: "Any", read: "Any") -> None:
+    import hashlib
+    import json
+    import re
+
+    objects = dict(read.objects)
+    body = json.dumps(objects, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    _record(
+        read=getattr(_current, "open", None),
+        backend=backend,
+        store=baseline.name,
+        present=[store for store, table in HELD.items() if table in objects],
+        objects=len(objects),
+        catalog_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        triggers=sorted(v for k, v in objects.items() if k.startswith("trigger ")),
+        marks={
+            # As the tag's hook keeps them: a writer's own words, any other as "?".
+            table: [
+                value if re.fullmatch(r"mendari-[a-z]+/[0-9]+|[0-9]{1,9}", value) else "?"
+                for _, value in sorted(rows.items())
+            ]
+            for table, rows in sorted(read.metadata.items())
+        },
+    )
+
+
+def _wrote(original: "Any") -> "Any":
+    def wrote() -> None:
+        if ACTIVE:
+            try:
+                caller = sys._getframe(1).f_locals.get("self")
+                _record(wrote=_backends.get(id(caller)))
+            except Exception:
+                _lost()
+        original()
+
+    return wrote
+
+
+def _where(backend: str, target: "Any", given: "dict[str, Any] | None" = None) -> str:
+    """A SQLite file's real path, or a Postgres database as a URL of its host, port, database
+    and options alone, whether it was given as a URL, a libpq string or keywords."""
+    if backend == "sqlite":
+        path = os.fspath(target)
+        return path if path == ":memory:" else os.path.realpath(path)
+    from urllib.parse import quote, urlencode
+
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+
+        found = conninfo_to_dict(str(target or ""), **(given or {}))
+    except Exception:  # what psycopg cannot read it cannot connect to
+        return "postgresql:unread"
+    host = str(found.get("host") or found.get("hostaddr") or "")
+    host = f"[{host}]" if ":" in host else host
+    port = f":{found['port']}" if found.get("port") else ""
+    dbname = quote(str(found.get("dbname") or ""), safe="")
+    options = urlencode([("options", found["options"])]) if found.get("options") else ""
+    return f"postgresql://{host}{port}/{dbname}" + (f"?{options}" if options else "")
+
+
+def _opening(backend: str) -> "Any":
+    def make(original: "Any") -> "Any":
+        def __init__(self: "Any", target: "Any", *args: "Any", **options: "Any") -> None:
+            global _opens
+            if not ACTIVE:
+                original(self, target, *args, **options)
+                return
+            number = None
+            outer = getattr(_current, "open", None)
+            try:
+                _opens += 1
+                number = _opens
+                _backends[id(self)] = number
+                _current.open = number
+                _record(
+                    open=number,
+                    backend=backend,
+                    store=options["baseline"].name,
+                    location=_where(backend, target),
+                    read_only=bool(options.get("read_only")),
+                )
+            except Exception:
+                _lost()
+            raised = True
+            try:
+                original(self, target, *args, **options)
+                raised = False
+            finally:
+                try:
+                    _current.open = outer
+                    migrated = getattr(self, "migrated", None)
+                    _record(
+                        opened=number,
+                        raised=raised,
+                        migrated=list(migrated) if migrated else None,
+                    )
+                except Exception:
+                    _lost()
+
+        return __init__
+
+    return make

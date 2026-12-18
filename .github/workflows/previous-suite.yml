@@ -388,6 +388,8 @@ jobs:
             --reports "$RUNNER_TEMP/reports" --out "$RUNNER_TEMP/reports/verified.json"
           jq -r '.cases | to_entries[] | "\(.key): \(.value.passed) passed and \(.value.skipped) skipped, each as reviewed, in each of four runs. Browser, slow and older tests are not part of this."' \
             "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.cases | to_entries[] | .key as $case | .value.observations[] | "\($case): \(.children.launches) child launches, each accepted by what its own processes reported reading: \(.children.classes | to_entries | map("\(.value) \(.key)") | join(", "))."' \
+            "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
           jq -r '.cases | to_entries[] | .key as $case | .value.reruns | to_entries[] | .key as $cell | .value | to_entries[] | select(.value != null) | "\($case) \($cell) run \(.key + 1): \(.value.node) ran again by a reviewed rule (\(.value.reason)) and ended \(.value.attempts | join(", "))."' \
             "$RUNNER_TEMP/reports/verified.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

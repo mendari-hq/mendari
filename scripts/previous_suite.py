@@ -32,7 +32,7 @@ if __name__ == "__main__":
 from scripts import check_contracts, contract_snapshot  # noqa: E402
 from scripts.check_coverage import git_environment  # noqa: E402
 from scripts.check_release import version_problems  # noqa: E402
-from tests.support import layout_hook, older, previous_suite  # noqa: E402
+from tests.support import layout_hook, older, previous_suite, previous_suite_child  # noqa: E402
 
 Document = dict[str, Any]
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -344,6 +344,468 @@ def check_layout(run: Document, wanted: Document, selected: list[str]) -> Docume
         "declarations_sha256": previous_suite.digest(found["declared"]),
         "prepared": found["prepared"],
         "opens": found["opens"],
+    }
+
+
+# -- what each child process read, from inside the child (statement 8) ---------------------------
+
+CHILDREN = "mendari.previous-suite-children/1"
+CHILD_LIMIT = 64 << 20
+# What a child's catalog read may be: the template (the parent's prepared store, or a peer on
+# it), nothing yet (a store the child then makes), the release's own layout at the template's
+# marks (a store a child of the same test made), or another catalog.
+TEMPLATE, ABSENT, RELEASE, OTHER = "template", "absent", "release", "other"
+BACKENDS = ("sqlite", "postgres")
+_TABLES = {table.partition(" ")[2]: store for store, table in layout_hook.HELD.items()}
+
+
+def site_packages(root: Path) -> Path:
+    """The one site-packages folder of the tag's own environment."""
+    found = [path for path in (root / ".venv/lib").glob("python*/site-packages") if path.is_dir()]
+    if len(found) != 1 or found[0].is_symlink():
+        raise ValueError("the predecessor's environment has no single site-packages folder")
+    return found[0]
+
+
+def install_child_hook(root: Path, folder: Path) -> Path:
+    """For one session: every Python of the tag's environment, whatever its environment
+    variables, loads previous_suite_child.py and reports to `folder/children`. Returns the
+    `.pth` file, which the caller removes. Refuses a second hook in the same environment."""
+    hook = site_packages(root) / f"{previous_suite.CHILD}.pth"
+    if hook.exists() or hook.is_symlink():
+        raise FileExistsError("a child hook is already in the predecessor's environment")
+    module = folder / f"{previous_suite.CHILD}.py"
+    reports = folder / "children"
+    if any("\n" in str(path) for path in (module, reports)):
+        raise ValueError("a scratch path that a .pth line cannot hold")
+    shutil.copyfile(previous_suite_child.__file__, module)
+    reports.mkdir()
+    with hook.open("x", encoding="utf-8") as stream:
+        stream.write(previous_suite_child.line(str(module), str(reports)))
+    return hook
+
+
+def _key(process: Any) -> tuple[int, int | None]:
+    if (
+        not isinstance(process, list)
+        or len(process) != 2
+        or type(process[0]) is not int
+        or not (process[1] is None or type(process[1]) is int)
+    ):
+        raise ValueError("a child report names no process")
+    return process[0], process[1]
+
+
+def _process(path: Path) -> Document:
+    """One process's lines, gathered: its opens with what each read and whether it wrote."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > CHILD_LIMIT:
+        raise ValueError("a missing, linked or oversized child report")
+    raw = path.read_bytes()
+    if not raw.endswith(b"\n"):
+        raise ValueError("a child report ends part way through a line")
+    lines = [json.loads(line) for line in raw.splitlines()]
+    first = lines[0]
+    if not isinstance(first, dict) or set(first) != {"start", "ancestry", "at", "how"}:
+        raise ValueError("a child report does not begin with its start")
+    record: Document = {
+        "process": list(_key(first["start"])),
+        "ancestry": [list(_key(entry)) for entry in first["ancestry"]],
+        "at": first["at"],
+        "how": [first["how"]],
+        "session": False,
+        "lost": 0,
+        "opens": [],
+        "outside": [],
+        "wrote_outside": 0,
+        "connects": [],
+    }
+    opens: dict[int, Document] = {}
+    connects: set[tuple[str, str, bool]] = set()
+    reads, wrote = [], []
+    for line in lines[1:]:
+        if not isinstance(line, dict):
+            raise ValueError("an unreadable line in a child report")
+        if "session" in line:
+            record["session"] = True
+        elif "lost" in line:
+            record["lost"] += 1
+        elif "open" in line:
+            opens[line["open"]] = {
+                **{k: line[k] for k in ("backend", "store", "location", "read_only")},
+                "reads": [],
+                "raised": None,
+                "migrated": None,
+                "wrote": False,
+            }
+        elif "read" in line:
+            reads.append(line)
+        elif "opened" in line:
+            if line["opened"] in opens:
+                opens[line["opened"]].update(raised=line["raised"], migrated=line["migrated"])
+        elif "wrote" in line:
+            wrote.append(line["wrote"])
+        elif "connect" in line:
+            if not isinstance(line["location"], str) or line["backend"] not in BACKENDS:
+                raise ValueError("a child report's connection names no database")
+            connects.add((line["backend"], line["location"], line["connect"] is not None))
+        else:
+            raise ValueError("an unknown line in a child report")
+    if type(record["at"]) is not int or record["how"] not in (["exec"], ["fork"]):
+        raise ValueError("a child report's start is incomplete")
+    # An open's reads beside it; a read outside an open (a preflight) stays the process's.
+    for read in reads:
+        number = read.pop("read")
+        (opens[number]["reads"] if number in opens else record["outside"]).append(read)
+    for number in wrote:
+        if number in opens:
+            opens[number]["wrote"] = True
+        else:
+            record["wrote_outside"] += 1
+    # The same open made again (a benchmark's thousand) is kept once, with how many times.
+    alike: dict[str, Document] = {}
+    for number in sorted(opens):
+        key = json.dumps(opens[number], sort_keys=True)
+        alike.setdefault(key, {**opens[number], "count": 0})["count"] += 1
+    record["opens"] = list(alike.values())
+    # A connection is kept once by where it went, and whether a backend's open made it.
+    record["connects"] = [
+        {"backend": backend, "location": where, "in_open": inside}
+        for backend, where, inside in sorted(connects)
+    ]
+    return record
+
+
+def gather_children(folder: Path) -> Document:
+    """Every report and ledger of a session, as the run's report keeps them."""
+    processes: dict[tuple[int, int | None], Document] = {}
+    ledgers = []
+    for path in sorted(folder.iterdir()):
+        if path.name.startswith("ledger-") and path.suffix == ".json":
+            if path.is_symlink() or path.stat().st_size > CHILD_LIMIT:
+                raise ValueError("a linked or oversized ledger")
+            ledgers.append(json.loads(path.read_bytes()))
+        elif path.suffix == ".jsonl":
+            found = _process(path)
+            key = _key(found["process"])
+            if key in processes:  # a fork that then ran Python again: one process
+                kept = processes[key]
+                for name in ("opens", "outside", "how"):
+                    kept[name] += found[name]
+                kept["connects"] = [
+                    dict(c)
+                    for c in sorted(
+                        {tuple(sorted(c.items())) for c in kept["connects"] + found["connects"]}
+                    )
+                ]
+                for name in ("lost", "wrote_outside"):
+                    kept[name] += found[name]
+                kept["session"] |= found["session"]
+                kept["at"] = min(kept["at"], found["at"])
+            else:
+                processes[key] = found
+        else:
+            raise ValueError(f"an unexpected file among the child reports: {path.name}")
+    return {
+        "format": CHILDREN,
+        "processes": sorted(processes.values(), key=lambda p: (p["at"], p["process"][0])),
+        "ledgers": sorted(ledgers, key=lambda ledger: ledger["process"][0]),
+    }
+
+
+def release_catalogs(wanted: Document) -> Document:
+    """What the release makes itself at the template's writer marks: its own layout, revision
+    0, in the template summary's form (`layout_hook.Template.summary`)."""
+    from mendari.core.layout import manifests
+
+    known = manifests()
+    stores: Document = {}
+    combined: dict[str, dict[str, str]] = {}
+    for name, spec in wanted["stores"].items():
+        backend = name.split("-")[1]
+        objects = dict(known[backend, spec["mark"], 0].objects)
+        stores[name] = {
+            "mark": spec["mark"],
+            "layout": None,
+            **layout_hook._catalog_summary(objects),
+        }
+        combined.setdefault(backend, {}).update(objects)
+    return {
+        "stores": stores,
+        "combined": {
+            backend: layout_hook._catalog_summary(objects)
+            for backend, objects in combined.items()
+            if backend in wanted.get("combined", {})
+        },
+    }
+
+
+def child_state(read: Document, wanted: Document, release: Document) -> str:
+    """A child's catalog read, held to the template first, then to the release's own layout."""
+    present = read["present"]
+    if read["objects"] == 0 and not present:
+        return ABSENT
+    if not present or any(store not in layout_hook.HELD for store in present):
+        return OTHER
+    backend = read["backend"]
+    for state, summary in ((TEMPLATE, wanted), (RELEASE, release)):
+        if len(present) == 1:
+            expected = summary["stores"].get(f"{present[0]}-{backend}")
+        else:
+            expected = summary["combined"].get(backend)
+        if (
+            expected is None
+            or read["catalog_sha256"] != expected["catalog_sha256"]
+            or read["objects"] != expected["objects"]
+            or read["triggers"] != sorted(expected["triggers"].values())
+            or not read["marks"]
+        ):
+            continue
+        marks = read["marks"]
+        if all(
+            table in _TABLES
+            and _TABLES[table] in present
+            and values
+            == [
+                v
+                for v in (
+                    summary["stores"][f"{_TABLES[table]}-{backend}"]["layout"],
+                    summary["stores"][f"{_TABLES[table]}-{backend}"]["mark"],
+                )
+                if v is not None
+            ]
+            for table, values in marks.items()
+        ):
+            return state
+    return OTHER
+
+
+def _made(opened: Document, wanted: Document, release: Document) -> bool:
+    """A writable open that found nothing there and did not raise: it made its store."""
+    return (
+        not opened["read_only"]
+        and opened["raised"] is False
+        and any(child_state(read, wanted, release) == ABSENT for read in opened["reads"])
+    )
+
+
+def _wrote(opened: Document, wanted: Document, release: Document) -> bool:
+    return bool(opened["wrote"] or opened["migrated"] or _made(opened, wanted, release))
+
+
+def _owners(report: Document) -> dict[str, set[str]]:
+    """Each owner of launches and the tests it ran for: a test itself, or each that used a
+    fixture wider than a test."""
+    records = report["nodes"] | report["fixtures"]
+    users: dict[str, set[str]] = {owner: set() for owner in records}
+    for node, case in report["nodes"].items():
+        for owner in {node, *layout_hook.with_fixtures(case, records)["fixtures"]}:
+            users[owner].add(node)
+    return users
+
+
+def _same(seen: tuple[int, int | None], started: Any) -> bool:
+    """Whether a process seen in a report is the one a ledger says a launch started: the same
+    pid, and the same start time where both know it (Linux)."""
+    if not isinstance(started, list):
+        return False
+    pid, at = _key(started)
+    return seen[0] == pid and (at is None or seen[1] is None or seen[1] == at)
+
+
+def site_less(launch: Document) -> bool:
+    """A Python started isolated (`-I`: no environment variables, no user or current folder on
+    its path) and without `site` (`-S`): it reads no site-packages, so it loads neither the
+    recorder nor any package of the release's environment, mendari among them, unless its own
+    code adds them to its path. Accepted by its command line, the one launch that is."""
+    options = launch.get("options")
+    return isinstance(options, str) and {"I", "S"} <= set(options)
+
+
+def _attribute(evidence: Document, problems: list[str]) -> tuple[list[Document], int]:
+    """Each launch a ledger holds, with the processes that were it, by the process the ledger
+    says it started: that process, or each nearest observed process below it (behind a shell or
+    `uv run`, which report nothing), and everything observed below those. A process in two
+    launches' reach goes to the later launch. Also how many observed processes are no launch's
+    (a pytest process's own helpers: multiprocessing's resource tracker, a forkserver)."""
+    processes = {_key(p["process"]): p for p in evidence["processes"]}
+    sessions = {key for key, p in processes.items() if p["session"]}
+    ledgers = {_key(ledger["process"]): ledger for ledger in evidence["ledgers"]}
+    if not ledgers or ledgers.keys() != sessions:
+        problems.append("a pytest process of the run kept no ledger, or a ledger no report")
+    parent: dict[tuple[int, int | None], tuple[int, int | None] | None] = {}
+    between: dict[tuple[int, int | None], list[tuple[int, int | None]]] = {}
+    for key, found in processes.items():
+        if key in sessions:
+            continue
+        chain = [_key(a) for a in found["ancestry"]]
+        observed = next((n for n, up in enumerate(chain) if up in processes), len(chain))
+        parent[key] = chain[observed] if observed < len(chain) else None
+        between[key] = chain[:observed]  # unobserved: a shell, `uv`, a site-less Python
+    launches: list[Document] = []
+    below: dict[tuple[int, int | None], Document] = {}
+    for worker, ledger in ledgers.items():
+        if ledger["unledgered"]:
+            problems.append(
+                f"{sum(ledger['unledgered'].values())} launches counted but not seen as they "
+                f"happened, for {sorted(ledger['unledgered'])[:3]}"
+            )
+        ordered = sorted(ledger["launches"], key=lambda entry: entry["at"])
+        entries = [{**entry, "processes": []} for entry in ordered]
+        launches += entries
+        by_pid: dict[int, list[Document]] = {}
+        for entry in entries:
+            if entry["process"] is not None:
+                by_pid.setdefault(_key(entry["process"])[0], []).append(entry)
+        for key in sorted(parent, key=lambda k: processes[k]["at"]):
+            if key in below:
+                continue
+            began = processes[key]["at"]
+            ups = between[key] if parent[key] in (worker, None) else []
+            reach = sorted(
+                (
+                    entry
+                    for seen in (key, *ups)
+                    for entry in by_pid.get(seen[0], [])
+                    if entry["at"] <= began and _same(seen, entry["process"])
+                ),
+                key=lambda entry: entry["at"],
+            )
+            if reach:
+                reach[-1]["processes"].append(key)
+                below[key] = reach[-1]
+    # Everything below a launch's process is that launch's: a grandchild, a forked worker.
+    spare = 0
+    for key in parent:
+        if key in below:
+            continue
+        chain, up = [key], parent[key]
+        while up is not None and up not in below and up not in sessions and len(chain) <= 64:
+            chain.append(up)
+            up = parent.get(up)
+        launch = below.get(up) if up is not None else None
+        if launch is None:
+            spare += 1
+            if processes[key]["opens"] or processes[key]["outside"] or processes[key]["connects"]:
+                problems.append("a process that opened a store or a database belongs to no launch")
+            continue
+        launch["processes"].append(key)
+        below[key] = launch
+    for launch in launches:
+        launch["processes"] = [processes[key] for key in launch["processes"]]
+    return launches, spare
+
+
+def check_children(run: Document, wanted: Document) -> Document:
+    """Every launch the tag's hook counted is accepted by what its processes reported reading,
+    never by a reason given for it. A launch with no report fails, unless the ledger shows it
+    started a Python that reads no site-packages (`site_less`); so does one that read a
+    catalog that is neither the template nor a store a child of the same test made at the
+    release's own layout, except in a cohort the tag names for making its own catalogs. A launch
+    that read no catalog but connected to a database outside a store's backend is `connected`,
+    never `nothing`. The declared reasons stay beside what was observed, as a cross-check."""
+    evidence, report = run.get("children"), run["layout"]
+    if not isinstance(evidence, dict) or evidence.get("format") != CHILDREN:
+        raise ValueError("missing child process reports")
+    problems: list[str] = []
+    lost = sum(p["lost"] for p in evidence["processes"])
+    if lost:
+        problems.append(f"{lost} records a child could not make")
+    records = report["nodes"] | report["fixtures"]
+    launches, spare = _attribute(evidence, problems)
+    counted = Counter(launch["owner"] for launch in launches)
+    if any(counted[owner] != record["children"] for owner, record in records.items()) or (
+        counted.keys() - records.keys()
+    ):
+        problems.append("the ledgers and the tag's hook count different launches")
+    users = _owners(report)
+    release = release_catalogs(wanted)
+    classes: Counter[str] = Counter()
+    wrote: Counter[str] = Counter()
+    by_reason: dict[tuple[str, ...], Counter[str]] = {}
+    made: dict[str, set[str | None]] = {}
+    connected = 0
+    for launch in launches:  # first, every store a child of each owner made itself
+        for found in launch["processes"]:
+            for opened in found["opens"]:
+                if _made(opened, wanted, release):
+                    made.setdefault(launch["owner"], {None}).add(opened["location"])
+    for launch in launches:
+        owner = launch["owner"]
+        nodes = users.get(owner) or set()
+        own_catalog = bool(nodes) and all(
+            report["assignments"].get(node) in layout_hook.OWN_CATALOG for node in nodes
+        )
+        reads = [
+            (opened["location"], child_state(read, wanted, release))
+            for found in launch["processes"]
+            for opened in found["opens"]
+            for read in opened["reads"]
+        ] + [
+            (None, child_state(read, wanted, release))
+            for found in launch["processes"]
+            for read in found["outside"]
+        ]
+        states = {state for _, state in reads}
+        # A connection no backend's open made, to a database none of the launch's opens named:
+        # what it read no `read` shows.
+        opened_at = {o["location"] for found in launch["processes"] for o in found["opens"]}
+        raw = any(
+            not c["in_open"] and c["location"] not in opened_at
+            for found in launch["processes"]
+            for c in found["connects"]
+        )
+        connected += raw
+        quiet = "connected" if raw else "nothing"
+        if not launch["processes"] and site_less(launch):
+            kind = "site-less"
+        elif not launch["processes"]:
+            kind = "missing"
+            problems.append(f"no report from a launch of {owner}")
+        elif own_catalog:
+            kind = "own-catalog" if reads else quiet
+        elif OTHER in states:
+            kind = "other"
+            problems.append(f"a launch of {owner} read another layout than the template's")
+        elif any(
+            state == RELEASE and where not in made.get(owner, set()) for where, state in reads
+        ):
+            kind = "other"
+            problems.append(
+                f"a launch of {owner} read the release's own layout in a store no child of the "
+                "test made"
+            )
+        else:
+            kind = TEMPLATE if TEMPLATE in states else "own" if reads else quiet
+        classes[kind] += 1
+        if any(
+            found["wrote_outside"]
+            or any(_wrote(opened, wanted, release) for opened in found["opens"])
+            for found in launch["processes"]
+        ):
+            wrote[kind] += 1
+        reasons = tuple(
+            sorted({report["declared"][n][1] for n in nodes if n in report["declared"]})
+        )
+        by_reason.setdefault(reasons, Counter())[kind] += 1
+    if problems:
+        shown = Counter(problems)
+        raise ValueError(
+            "child processes not accounted for by what they read: "
+            + "; ".join(f"{text} ({n})" if n > 1 else text for text, n in list(shown.items())[:20])
+        )
+    return {
+        "launches": len(launches),
+        "processes": len(evidence["processes"]),
+        "below": sum(max(len(launch["processes"]) - 1, 0) for launch in launches),
+        "spare": spare,
+        # Launches that connected to a database outside a store's backend, whatever their class.
+        "connected": connected,
+        "classes": dict(sorted(classes.items())),
+        "wrote": dict(sorted(wrote.items())),
+        "by_reason": [
+            {"reasons": list(reasons), "classes": dict(sorted(found.items()))}
+            for reasons, found in sorted(by_reason.items())
+        ],
     }
 
 
@@ -762,11 +1224,17 @@ def compare(
         if _results(reference, run, workers) != first or run["warnings"] != warnings:
             raise ValueError("predecessor outcomes, skips or warnings changed")
     layouts = []
+    children = []
     for run in runs:
         if layout is not None:
             layouts.append(check_layout(run, layout, inventory["selected"]))
             _check_rerun_layouts(run, layout)
-        elif "layout" in run or any("layout" in found for found in run.get("reruns", [])):
+            children.append(check_children(run, layout))
+            for found in run.get("reruns", []):
+                check_children(found, layout)
+        elif any(
+            "layout" in found or "children" in found for found in [run, *run.get("reruns", [])]
+        ):
             raise ValueError("a layout report from a run that was given no template")
     if any(
         found[key] != layouts[0][key]
@@ -784,6 +1252,8 @@ def compare(
         "release": pinned,
         "fixtures": "template" if layout is not None else "ordinary",
         **({"layout": layouts[0]} if layouts else {}),
+        # What each repetition's child processes read, by what they reported (check_children).
+        **({"children": children} if children else {}),
         "layout_hook": pinned["layout_hook"],
         "postgres_configured": reference["source"]["postgres_configured"],
         "workers": workers,
@@ -840,6 +1310,7 @@ def _run(
         layout=layout,
         rerun=rerun,
         alone=alone,
+        children=bool(layout),
     )
 
 
@@ -854,10 +1325,13 @@ def observe_session(
     show_output: bool = False,
     rerun: bool = False,
     alone: str = "",
+    children: bool = False,
 ) -> Document:
     """Run the same observer for a tagged suite and for candidate CI, with separate settings.
     With `rerun`, a failure a rerun rule names is left for capture to run again; with `alone`,
-    only that test runs, serially."""
+    only that test runs, serially. With `children` (a tagged suite on a template), every Python
+    the tag's environment starts in the session reports what it opened (`install_child_hook`),
+    and the run's report keeps those reports beside the pytest processes' ledgers."""
     print(f"Observing {out.name}", flush=True)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
@@ -870,14 +1344,19 @@ def observe_session(
         if layout:
             env[layout_hook.ENV] = layout
             env[layout_hook.REPORT] = str(folder / "layout.json")
-        done = subprocess.run(
-            [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
-            cwd=root,
-            env=env,
-            stdout=None if show_output else subprocess.DEVNULL,
-            stderr=None if show_output else subprocess.DEVNULL,
-            timeout=4 * 60 * 60,
-        )
+        hook = install_child_hook(root, folder) if children else None
+        try:
+            done = subprocess.run(
+                [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
+                cwd=root,
+                env=env,
+                stdout=None if show_output else subprocess.DEVNULL,
+                stderr=None if show_output else subprocess.DEVNULL,
+                timeout=4 * 60 * 60,
+            )
+        finally:
+            if hook is not None:
+                hook.unlink()
         path = folder / "report.json"
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 << 20:
             raise ValueError("missing or oversized pytest observation")
@@ -888,6 +1367,8 @@ def observe_session(
             if opened.is_symlink() or not opened.is_file() or opened.stat().st_size > 64 << 20:
                 raise ValueError("missing or oversized predecessor layout report")
             data["layout"] = json.loads(opened.read_bytes())
+        if hook is not None:
+            data["children"] = gather_children(folder / "children")
         data["final_sessions"] = _codes(folder, "session")
         returns = _codes(folder, "return")
         data["controller_command"] = returns.pop("controller", None)
@@ -972,6 +1453,8 @@ def capture(
     if repetition is not None:
         if wanted is not None:
             check_layout(run, wanted, reference["collection"]["selected"])
+            for found in [run, *run.get("reruns", [])]:
+                check_children(found, wanted)
         record = rerun_record(run)
         return {
             "format": "mendari.previous-suite-repetition/1",

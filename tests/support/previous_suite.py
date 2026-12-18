@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read-only pytest observer. Only this file crosses into a tagged suite's interpreter.
+"""Read-only pytest observer. Only this file and, on a template, previous_suite_child.py cross
+into a tagged suite's interpreter.
 
 The driver copies it into a fresh directory outside both checkouts. Load by name
 so local xdist workers receive the same plugin. No fixture, selector or application
-import path is supplied by the candidate.
+import path is supplied by the candidate. On a template each pytest process also keeps a ledger
+of the child launches the tag's own hook counted (`Ledger`), for the collector to match with
+the reports the children write of themselves.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import warnings
@@ -27,6 +31,10 @@ import pytest
 
 Document = dict[str, Any]
 EXCLUDED = {"browser", "slow", "older"}
+# The module previous_suite_child.py is loaded as, by the line the collector adds to the tag's
+# environment for a run on a template; and the events on which the tag's hook counts a launch.
+CHILD = "_previous_suite_child"
+LAUNCHES = frozenset({"subprocess.Popen", "os.posix_spawn", "os.system", "os.fork"})
 # xdist hands execnet ten seconds to terminate a worker after pytest finishes.
 # A full-suite interpreter can still be releasing its objects then. Bound this
 # phase separately from the test run and continue to require a clean OS exit.
@@ -179,6 +187,159 @@ def witness(
     }
 
 
+# A Python's own name, and the options it may be given before its program that take no value.
+PYTHON = re.compile(r"python[0-9.]*")
+FLAGS = re.compile(r"-[bBdEhiIOPqRsSuvVx]+")
+
+
+def interpreter_options(words: Any) -> str | None:
+    """The single-letter options a Python command line gives the interpreter before its program
+    (`-I -S` and `-IS` alike: "IS"), sorted; None for a command that is not a Python's."""
+    if isinstance(words, (str, bytes, os.PathLike)):  # one word: the program alone
+        words = [words]
+    words = [os.fsdecode(word) for word in words or ()]
+    if not words or not PYTHON.fullmatch(os.path.basename(words[0])):
+        return None
+    letters: set[str] = set()
+    for word in words[1:]:
+        if not FLAGS.fullmatch(word):
+            break
+        letters.update(word[1:])
+    return "".join(sorted(letters))
+
+
+class Ledger:
+    """Each child launch the tag's hook counted in this process, for whom, when and which process.
+
+    The hook counts a launch on an audit event or after a multiprocessing start, on its current
+    owner (a test, or a fixture wider than one). This ledger reads that count right after the
+    hook does, on the same event (its audit hook is added after the hook's) or around the same
+    start, and keeps one entry per launch: the owner, the instant before the process began
+    (`time.monotonic_ns`, one clock for every process of the machine), the process it started
+    (its pid and, on Linux, its start time, read once the call that started it returns:
+    `subprocess.Popen`, `os.posix_spawn`, a multiprocessing start) and, for a Python command
+    line, the options it gave the interpreter. `os.fork` is not wrapped: the warning it gives in
+    a process with threads names its caller, which a wrapper would change; a bare fork's launch
+    and an `os.system` shell's have no process, and the collector refuses them unreported.
+    A count it did not see rise as it happened is `unledgered`, which the collector refuses.
+    Nothing here changes what the hook counts or what a test sees: each wrapper returns or
+    raises what it wraps."""
+
+    def __init__(self, child: Any, hook: Any) -> None:
+        self.child = child
+        self.hook = hook
+        self.seen: dict[str, int] = {}
+        self.launches: list[Document] = []
+        self.guard = threading.Lock()
+        self.pending = threading.local()
+
+    def sync(self, at: int, how: str, options: str | None = None) -> list[Document]:
+        owner = self.hook.owner
+        record = self.hook.nodes.get(owner)
+        count = record["children"] if record else 0
+        made: list[Document] = []
+        with self.guard:
+            new = count - self.seen.get(owner, 0)
+            if new > 0:
+                self.seen[owner] = count
+                made = [
+                    {"owner": owner, "at": at, "how": how, "process": None, "options": options}
+                    for _ in range(new)
+                ]
+                self.launches.extend(made)
+        return made
+
+    def started(self, entries: list[Document], pid: Any) -> None:
+        """The process those launches started, once the call that started it has returned."""
+        if not entries or type(pid) is not int or pid <= 0:
+            return
+        found = self.child._stat(pid)
+        with self.guard:
+            for entry in entries:
+                entry["process"] = [pid, found[1] if found else None]
+
+    def _waiting(self) -> list[Document]:
+        waiting: list[Document] = getattr(self.pending, "entries", None) or []
+        self.pending.entries = []
+        return waiting
+
+    def audit(self, event: str, args: tuple[Any, ...]) -> None:
+        if event not in LAUNCHES:
+            return
+        options = None
+        if event in ("subprocess.Popen", "os.posix_spawn"):
+            options = interpreter_options(args[1])
+        made = self.sync(time.monotonic_ns(), event, options)
+        if made and event in ("subprocess.Popen", "os.posix_spawn"):
+            self.pending.entries = [*(getattr(self.pending, "entries", None) or []), *made]
+
+    def install(self) -> None:
+        import subprocess
+        from multiprocessing.process import BaseProcess
+
+        start = BaseProcess.start
+        execute = subprocess.Popen._execute_child  # type: ignore[attr-defined]
+        ledger = self
+
+        def started(process: BaseProcess) -> None:
+            at = time.monotonic_ns()
+            try:
+                start(process)
+            finally:
+                ledger.started(ledger.sync(at, "multiprocessing"), process.pid)
+
+        def execute_child(popen: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return execute(popen, *args, **kwargs)
+            finally:
+                ledger.started(ledger._waiting(), getattr(popen, "pid", None))
+
+        def returning(original: Any) -> Any:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                pid = None
+                try:
+                    pid = original(*args, **kwargs)
+                    return pid
+                finally:  # a start that raised leaves nothing waiting for the next
+                    ledger.started(ledger._waiting(), pid)
+
+            return call
+
+        # Over the hook's own patch, which restores the original at its session's end.
+        BaseProcess.start = started  # type: ignore[method-assign,assignment]
+        subprocess.Popen._execute_child = execute_child  # type: ignore[attr-defined]
+        for name in ("posix_spawn", "posix_spawnp"):
+            if hasattr(os, name):
+                setattr(os, name, returning(getattr(os, name)))
+        sys.addaudithook(self.audit)
+
+    def report(self) -> Document:
+        with self.guard:
+            unledgered = {
+                owner: record["children"] - self.seen.get(owner, 0)
+                for owner, record in self.hook.nodes.items()
+                if record["children"] != self.seen.get(owner, 0)
+            }
+            return {
+                "process": list(self.child.PROCESS),
+                "launches": [dict(entry) for entry in self.launches],
+                "unledgered": unledgered,
+            }
+
+
+def ledger(config: pytest.Config) -> Ledger | None:
+    """On a template with child reports, a ledger over the tag's hook; else none."""
+    child = sys.modules.get(CHILD)
+    if child is None or getattr(child, "FOLDER", None) is None:
+        return None
+    hook = config.pluginmanager.get_plugin("layout-hook")
+    if hook is None:
+        return None
+    found = Ledger(child, hook)
+    found.install()
+    return found
+
+
 class Observer:
     def __init__(self) -> None:
         self.modules: list[str] = []
@@ -195,10 +356,13 @@ class Observer:
         self.failures_omitted = 0
         self.local = "local"
         self.exitstatus: int | None = None
+        self.ledger: Ledger | None = None
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         self.source = source(session.config)
         self.local = getattr(session.config, "workerinput", {}).get("workerid", "local")
+        # After every pytest_configure: the tag's hook has added its audit hook by now.
+        self.ledger = ledger(session.config)
 
     def pytest_collectreport(self, report: Any) -> None:
         if not report.passed:
@@ -309,6 +473,10 @@ class Observer:
         if source(session.config) != self.source:
             raise ValueError("predecessor imports changed during the run")
         self.exitstatus = int(session.exitstatus)
+        if self.ledger is not None:
+            child = self.ledger.child
+            with Path(child.FOLDER, f"ledger-{child.STEM}.json").open("x") as stream:
+                json.dump(self.ledger.report(), stream, sort_keys=True)
         if self.local != "local":
             output: Document = session.config.workeroutput  # type: ignore[attr-defined]
             if not self.collection or set(self.reports) != {self.local}:
@@ -382,6 +550,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    child = sys.modules.get(CHILD)
+    if child is not None:
+        child.session()  # this pytest process is the collector's, not a test's child
     config.pluginmanager.register(OBSERVER)
 
 
