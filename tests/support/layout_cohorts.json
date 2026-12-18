@@ -209,6 +209,40 @@
   ]
  },
  {
+  "cohort": "historical-mark",
+  "reason": "Takes the engine back to an earlier mark, at the layout revision each case names, and migrates it to /6, whole or not at all.",
+  "nodes": [
+   "tests/test_engine_six.py::test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five[0-postgres]",
+   "tests/test_engine_six.py::test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five[0-sqlite]",
+   "tests/test_engine_six.py::test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five[1-postgres]",
+   "tests/test_engine_six.py::test_a_failure_at_any_statement_of_the_step_to_six_leaves_the_store_at_five[1-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[1-0-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[1-0-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[2-0-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[2-0-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[3-0-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[3-0-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[4-0-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[4-0-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[5-0-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[5-0-sqlite]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[5-1-postgres]",
+   "tests/test_engine_six.py::test_every_earlier_store_reaches_one_catalog_with_its_rows_unchanged[5-1-sqlite]"
+  ]
+ },
+ {
+  "cohort": "historical-mark",
+  "reason": "Makes the registry at an earlier mark beside this release's engine, and checks both catalogs and the rate table they share.",
+  "nodes": [
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[postgres-1-6]",
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[postgres-2-6]",
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[postgres-3-6]",
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[sqlite-1-6]",
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[sqlite-2-6]",
+   "tests/test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[sqlite-3-6]"
+  ]
+ },
+ {
   "cohort": "broken-catalog",
   "reason": "Opens a database that holds another application's tables.",
   "nodes": [
@@ -1246,6 +1280,13 @@
    "tests/test_dco.py::test_the_command_fails_an_unsigned_commit_and_says_how_to_fix_it",
    "tests/test_ehr_profile.py::test_the_profile_carries_no_snomed_ct",
    "tests/test_fixture_agents.py::test_the_command_writes_where_it_is_told_the_same_on_every_run",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[empty]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[marks]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[note]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[old-dump]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[same]",
+   "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[source]",
    "tests/test_vendor.py::test_the_vendored_files_match_the_pin"
   ]
  },

@@ -276,7 +276,7 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The engine's schema at its mark, `mendari-engine/5` (`core/db.py`): the first release's, the
+# The engine's schema at its mark, `mendari-engine/6` (`core/db.py`): the first release's, the
 # baseline, with its migrations (`_migrate`). Refused at open when made by a pre-release
 # Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
