@@ -66,8 +66,8 @@ rollback_from=
 resume_rollback=
 retry_cut=
 # The way on when a resume of a change of mark, or the check after its backup, finds a writer
-# or a client: the backup can lack what it wrote.
-mark_advice="A writer or client since the upgrade's backup may have written what that backup lacks. Nothing was migrated. Stop it, then run ./mendari-site upgrade --resume, which takes a new backup unless a store was already migrated."
+# or a client, at the old marks: the backup can lack what it wrote.
+mark_advice="A writer or client since the upgrade's backup may have written what that backup lacks. Nothing was migrated. Stop it, then run ./mendari-site upgrade --resume, which takes a new backup."
 # Set by a recovery for the restore it runs.
 recover_run=
 
@@ -856,7 +856,7 @@ upgrade_to() {
                 # decisions, without moving either mark. Refuse it before any
                 # stop: another stop would hide it.
                 advice=
-                [ "$before_marks" = "$after_marks" ] || advice=$mark_advice
+                [ "$before_marks" = "$after_marks" ] || advice=$(across_advice)
                 writers_stopped "$advice"
                 require_idle_database "$database" "$advice"
             fi
@@ -1011,6 +1011,16 @@ start_original() {
     die "$1 failed (the lines above say why), so nothing was migrated: $current serves again, and .env still names it."
 }
 
+# The way on for a writer or a client found by a change of mark ($seen: the marks the stores hold).
+# Once a store has moved, the version before can chain nothing, and the backup stays the upgrade's.
+across_advice() {
+    if [ "$seen" = "$before_marks" ]; then
+        printf '%s' "$mark_advice"
+    else
+        printf '%s' "A store was already migrated, so backups/$backup_made stays this upgrade's backup. Stop it, then run ./mendari-site upgrade --resume to finish what is left."
+    fi
+}
+
 # The audit trail, checked again with every writer stopped: 0 when it verifies, 1 when it does
 # not (or holds a fork, or the check for forks could not read it), 2 when the verifier itself
 # failed. Its JSON says which: `"ok": false` is a trail that does not verify.
@@ -1114,7 +1124,7 @@ upgrade_across() {
     if [ "$before_marks" = "$after_marks" ]; then
         require_idle_database "$database"
     else
-        require_idle_database "$database" "$mark_advice"
+        require_idle_database "$database" "$(across_advice)"
     fi
     upgrade_step "The database, brought up to date by the new version"
     if [ -n "$due" ]; then
