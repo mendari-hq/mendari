@@ -827,3 +827,32 @@ def test_a_request_no_answer_came_to_is_no_wrong_answer() -> None:
     unanswered = {**LATE, "count": 1, "late": 0, "neither": 0, "unanswered": 1}
     found = record("cap12", 1.0, overload_part("cap12", misanswered=unanswered))
     assert found["broken"] == [] and found["failed"]["overload"]
+
+
+def test_the_test_against_12_weighs_each_way_alike() -> None:
+    """A floor makes a pair `worse` for 12 alone; were the arms alike, noise in what they accepted
+    would make it as often for 32. So 32 under the same floor of 12's (and 32's run that ended in
+    an error) weighs for 12 in the test of `not shown`, never in `shown`: the coin stays fair."""
+    slower = a_pair(default=default_with(overload=overload_part(successes=5000)))
+    read = cap.reading(1, slower)
+    assert (read["outcome"], read["ahead"], read["useful"]) == ("alike", True, True)
+    assert not cap.reading(1, a_pair())["ahead"]
+    assert cap.reading(1, made_as("better", 1))["ahead"]
+    assert not cap.reading(1, made_as("worse", 1))["ahead"]
+    gone = cap.reading(1, {"cap12": cap_with()})
+    assert (gone["outcome"], gone["ahead"], gone["ended"]) == ("lost", True, False)
+    short = a_pair(cap12=cap_with(overload=overload_part("cap12", successes=5000)))
+    made = of()
+    for repeat in range(1, 7):
+        made[0][repeat] = a_pair(
+            repeat, cap12=cap_with(repeat, overload=overload_part("cap12", successes=5000))
+        )
+        made[1][repeat] = a_pair(
+            repeat, default=default_with(repeat, overload=overload_part(successes=5000))
+        )
+    said = cap.verdict(made)
+    assert (said["counted"]["worse"], said["ahead"]) == (6, 6)
+    assert said["verdict"] == "undecided"  # 6 of 12, no more than a coin; it was 6 of 6 before
+    assert cap.reading(1, short)["outcome"] == "worse"
+    assert cap.verdict([made[0]] * 3)["verdict"] == "not shown"
+    assert cap.verdict([made[1]] * 3)["verdict"] == "undecided"  # never `shown` by a floor of 32's

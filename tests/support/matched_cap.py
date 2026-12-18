@@ -52,17 +52,23 @@ only sets the offers):
   default may not trade one held check for another).
 - `better`: `cap12` met both floors, held every comparison `default` held, and one more.
 - `alike`: both floors met, the same comparisons held.
+- `ahead` (beside the outcome, read only by the test of `not shown`): the mirror of `worse`, 12 not
+  worse and 32 under a floor of what 12 accepted or failing a comparison 12 held (every `better`
+  pair, and an `alike` one where 32 accepted under a floor of 12's). A floor makes a pair `worse`
+  for 12 alone; were the arms alike, noise in what they accepted would do it as often to 32, so
+  the test against 12 weighs both and stays a fair coin's.
 - `spoiled`: the harness did not do what it says in either arm (it fell behind or lagged, timed no
   session, a server ran with other slots than its arm's, or the overload refused nothing), or the
   pair ran in the other order or on two processors. It counts against `shown` and for nothing else.
 - `lost`: a report missing, or its repeat run again (not read). It counts against `shown`. A run of
   `cap12` that left no report where `default` left one ended in an error: that counts as `worse`
-  too. One of `default`'s never counts for `cap12`.
+  too. One of `default`'s weighs for 12 in the test of `not shown` (its mirror), never in `shown`.
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
-answer neither a success nor a refusal with `Retry-After`; a request no answer came to, a
-transport error the runner may have made, is no answer and fails only the comparison) is counted in every pair with a report
-of `cap12`, a spoiled one too: where `default` left none, 12's break counts as it is.
+answer neither a success nor a refusal with `Retry-After`) is counted in every pair with a report
+of `cap12`, a spoiled one too: where `default` left none, 12's break counts as it is. A request no
+answer came to (a transport error, which the runner may have made) is no answer: it fails the
+comparison, read in both arms, and breaks nothing.
 
 **All pairs**: `PAIRS`, three dispatches of `PAIRS_A_DISPATCH` at the commit the trial was first
 dispatched at, in the order made; a dispatch after them is not read, and none at another commit
@@ -71,8 +77,8 @@ something when a fair coin would give as many or more at most 2.5% of the time
 (`late_refusal_pairs.shown`: 6 of 6, 9 of 10, 12 of 15, 21 of 30). Then:
 
 - `not shown`: `cap12` broke something in a pair where `default` did not, or `worse` (with the runs
-  of `cap12` that ended in an error) is shown among the pairs that differ (`better` and `worse`).
-  The pairs go against 12.
+  of `cap12` that ended in an error) is shown among the pairs that go either way (those and the
+  `ahead` ones). The pairs go against 12.
 - `shown`: not that, and `better` is shown among every pair that is not `alike` (spoiled and lost
   ones counted as not better). A pair under a floor is `worse`, so this needs useful throughput in
   most of the pairs that differ, and every `alike` pair had it.
@@ -199,12 +205,17 @@ def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
     }
 
 
-def _useful(pair: Pair) -> bool:
-    """Whether `cap12` accepted enough of what `default` did, in both parts: exact, no division."""
-    default, cap = pair["default"], pair["cap12"]
-    return cap["accepted"] >= USEFUL_OVERLOAD * default["accepted"] and (
-        cap["a_beside"] >= USEFUL_BESIDE * default["a_beside"]
+def _short(of: Found, against: Found) -> bool:
+    """Whether the run `of` accepted under a floor of what `against` did, in either part: exact,
+    no division."""
+    return of["accepted"] < USEFUL_OVERLOAD * against["accepted"] or (
+        of["a_beside"] < USEFUL_BESIDE * against["a_beside"]
     )
+
+
+def _useful(pair: Pair) -> bool:
+    """Whether `cap12` accepted enough of what `default` did, in both parts."""
+    return not _short(pair["cap12"], pair["default"])
 
 
 def _held(found: Found) -> set[str]:
@@ -228,20 +239,29 @@ def _spoiled(repeat: int, pair: Pair) -> str | None:
 
 def reading(repeat: int, pair: Pair) -> Found:
     """What one pair shows, by the rule above."""
-    read: Found = {"outcome": None, "ended": False, "broke": False, "useful": None}
+    read: Found = {"outcome": None, "ended": False, "ahead": False, "broke": False, "useful": None}
     if "cap12" in pair:
         # Where 32 left no report, what it would have shown is unknown: 12's break counts.
         read["broke"] = bool(pair["cap12"]["broken"]) and not pair.get("default", {}).get("broken")
     if missing := [arm for arm in ARMS if arm not in pair]:
-        ended = missing == ["cap12"]
+        ended, ahead = missing == ["cap12"], missing == ["default"]
         lost = f"lost: no report of {' or '.join(missing)}"
         if ended:
             lost += ", whose run ended in an error: counted as worse"
-        return {**read, "outcome": "lost", "ended": ended, "why": lost}
+        if ahead:
+            lost += ", whose run ended in an error: weighs for 12 against `not shown`"
+        return {**read, "outcome": "lost", "ended": ended, "ahead": ahead, "why": lost}
     if spoiled := _spoiled(repeat, pair):
         return {**read, "outcome": "spoiled", "why": f"spoiled: {spoiled}"}
     default, cap = (_held(pair[arm]) for arm in ARMS)
     read["useful"] = _useful(pair)
+    # The mirror of `worse`, for the test of `not shown` alone: 32 under a floor of what 12
+    # accepted, or failing a comparison 12 held, and 12 not worse.
+    read["ahead"] = (
+        read["useful"]
+        and not default - cap
+        and (_short(pair["default"], pair["cap12"]) or bool(cap - default))
+    )
     if not read["useful"]:
         outcome, why = "worse", "12 accepted under a floor"
     elif default - cap:
@@ -250,6 +270,8 @@ def reading(repeat: int, pair: Pair) -> Found:
         outcome, why = "better", f"12 held {', '.join(sorted(cap - default))} too"
     else:
         outcome, why = "alike", f"both held {', '.join(sorted(cap)) or 'none'}"
+        if read["ahead"]:
+            why += "; 32 accepted under a floor of 12's"
     if read["broke"]:
         why += "; 12 broke what 32 did not"
     return {**read, "outcome": outcome, "why": why}
@@ -270,6 +292,7 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
     counted = Counter(each["outcome"] for each in read)
     better, worse, alike = (counted[name] for name in ("better", "worse", "alike"))
     ended = sum(each["ended"] for each in read)
+    ahead = sum(each["ahead"] for each in read)
     broke = sum(each["broke"] for each in read)
     useful = sum(each["useful"] is True for each in read)
     more = len(read) < PAIRS
@@ -277,13 +300,14 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
     if more:
         why = f"{len(read)} of the {PAIRS} pairs made: dispatch again"
     else:
-        if broke or shown(worse + ended, better + worse + ended):
+        if broke or shown(worse + ended, worse + ended + ahead):
             said = "not shown"
         elif shown(better, len(read) - alike):
             said = "shown"
         why = (
             f"of {len(read)} pairs, 12 did better in {better}, worse in {worse} (and {ended} of "
-            f"its runs ended in an error), alike in {alike}; {counted['spoiled']} spoiled and "
+            f"its runs ended in an error), alike in {alike}; 32 behind 12 in {ahead}; "
+            f"{counted['spoiled']} spoiled and "
             f"{counted['lost']} lost; both floors met in {useful}; 12 broke what 32 did not in "
             f"{broke}"
         )
@@ -295,6 +319,7 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
         "dispatches_read": used,
         "counted": dict(counted),
         "ended": ended,
+        "ahead": ahead,
         "broke": broke,
         "useful": useful,
         "pairs": read,
