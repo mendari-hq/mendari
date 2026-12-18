@@ -12,6 +12,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -422,6 +423,7 @@ def _process(path: Path) -> Document:
         "wrote_outside": 0,
         "connects": [],
         "created": [],
+        "file_reads": [],
     }
     opens: dict[int, Document] = {}
     connects: set[tuple[str, str, bool]] = set()
@@ -434,18 +436,26 @@ def _process(path: Path) -> Document:
         elif "lost" in line:
             record["lost"] += 1
         elif "open" in line:
+            if type(line.get("at")) is not int:
+                raise ValueError("a child report's open has no instant")
             opens[line["open"]] = {
                 **{k: line[k] for k in ("backend", "store", "location", "read_only")},
                 "reads": [],
                 "raised": None,
                 "migrated": None,
                 "wrote": False,
+                "at": line["at"],
+                "ended": None,
             }
         elif "read" in line:
             reads.append(line)
         elif "opened" in line:
+            if type(line.get("at")) is not int:
+                raise ValueError("a child report's open ended at no instant")
             if line["opened"] in opens:
-                opens[line["opened"]].update(raised=line["raised"], migrated=line["migrated"])
+                opens[line["opened"]].update(
+                    raised=line["raised"], migrated=line["migrated"], ended=line["at"]
+                )
         elif "wrote" in line:
             wrote.append(line["wrote"])
         elif "connect" in line:
@@ -456,6 +466,10 @@ def _process(path: Path) -> Document:
             if not isinstance(line["created"], str) or type(line["at"]) is not int:
                 raise ValueError("a child report's created file names no path or instant")
             record["created"].append({"location": line["created"], "at": line["at"]})
+        elif "file_read" in line:
+            if not isinstance(line["file_read"], str) or type(line["at"]) is not int:
+                raise ValueError("a child report's read file names no path or instant")
+            record["file_reads"].append({"location": line["file_read"], "at": line["at"]})
         else:
             raise ValueError("an unknown line in a child report")
     if type(record["at"]) is not int or record["how"] not in (["exec"], ["fork"]):
@@ -469,11 +483,19 @@ def _process(path: Path) -> Document:
             opens[number]["wrote"] = True
         else:
             record["wrote_outside"] += 1
-    # The same open made again (a benchmark's thousand) is kept once, with how many times.
+    # The same open made again (a benchmark's thousand) is kept once, with how many times, and
+    # the earliest instant each began and ended.
     alike: dict[str, Document] = {}
     for number in sorted(opens):
-        key = json.dumps(opens[number], sort_keys=True)
-        alike.setdefault(key, {**opens[number], "count": 0})["count"] += 1
+        found = opens[number]
+        key = json.dumps(
+            {k: v for k, v in found.items() if k not in ("at", "ended")}, sort_keys=True
+        )
+        kept = alike.setdefault(key, {**found, "count": 0})
+        kept["count"] += 1
+        kept["at"] = min(kept["at"], found["at"])
+        ended = [e for e in (kept["ended"], found["ended"]) if e is not None]
+        kept["ended"] = min(ended) if ended else None
     record["opens"] = list(alike.values())
     # A connection is kept once by where it went, and whether a backend's open made it.
     record["connects"] = [
@@ -497,7 +519,7 @@ def gather_children(folder: Path) -> Document:
             key = _key(found["process"])
             if key in processes:  # a fork that then ran Python again: one process
                 kept = processes[key]
-                for name in ("opens", "outside", "how", "created"):
+                for name in ("opens", "outside", "how", "created", "file_reads"):
                     kept[name] += found[name]
                 kept["connects"] = [
                     dict(c)
@@ -713,33 +735,63 @@ def _place(location: str) -> tuple[str, ...]:
     return ("file", location)
 
 
-def _parents(
-    launch: Document, ledger: Document, made: set[tuple[str, ...]]
-) -> dict[tuple[int, int | None], set[tuple[str, ...]]]:
-    """For each process of a launch, the stores a parent of it made for it to read: what the
-    launch's pytest process created during the same owner before the launch (its ledger), and
-    what the process itself, or a process of the launch above it, created before it began.
-    Only where a child of the owner made a store of its own (`made`); and a database copied
-    from a template only where a child of the owner made that template."""
-    if not made:
-        return {}
-    session = set()
-    for found in ledger.get("created", []):
-        if found["owner"] != launch["owner"] or found["at"] >= launch["at"]:
-            continue
+def _ready(
+    created: list[Document], reads: list[Document], made: dict[tuple[str, ...], int], before: float
+) -> dict[tuple[str, ...], int]:
+    """What one maker made for a child before `before`, each place with the instant from which
+    it holds a store a child of the owner made (`made`, each with the instant its open ended): a
+    database copied from a template a child had made by then (with no TEMPLATE, Postgres copies
+    `template1`, which no child makes), or a file, once the maker had also read a store a child
+    had made by then. A file's bytes are not followed from the one to the other."""
+    taken = [
+        read["at"]
+        for read in reads
+        if read["at"] < before and made.get(_place(read["location"]), read["at"]) < read["at"]
+    ]
+    places: dict[tuple[str, ...], int] = {}
+    for found in created:
         place = _place(found["location"])
-        if found.get("source") is None or (*place[:2], found["source"]) in made:
-            session.add(place)
+        if found["at"] >= before:
+            continue
+        if found.get("how") == "database":
+            template = (*place[:2], found.get("source") or "template1")
+            if made.get(template, found["at"]) >= found["at"]:
+                continue
+            ready = found["at"]
+        elif not taken:
+            continue
+        else:
+            ready = max(found["at"], min(taken))
+        places[place] = min(places.get(place, ready), ready)
+    return places
+
+
+def _parents(
+    launch: Document, ledger: Document, made: dict[tuple[str, ...], int]
+) -> dict[tuple[int, int | None], dict[tuple[str, ...], int]]:
+    """For each process of a launch, the stores a parent of it made for it to read, each with
+    the instant from which it was ready (`_ready`): what the launch's pytest process made during
+    the same owner before the launch (its ledger), what a process of the launch above the reader
+    made before the reader began, and what the reader made itself, which counts only for an open
+    that began after it (`check_children`)."""
+    owner = launch["owner"]
+    session = _ready(
+        [c for c in ledger.get("created", []) if c["owner"] == owner],
+        [r for r in ledger.get("file_reads", []) if r["owner"] == owner],
+        made,
+        launch["at"],
+    )
     processes = {_key(p["process"]): p for p in launch["processes"]}
     places = {}
     for key, found in processes.items():
+        ready = dict(session)
         above = [processes[_key(a)] for a in found["ancestry"] if _key(a) in processes]
-        places[key] = session | {
-            _place(c["location"])
-            for p in (found, *above)
-            for c in p.get("created", [])
-            if p is found or c["at"] < found["at"]
-        }
+        for maker, before in [*((p, found["at"]) for p in above), (found, math.inf)]:
+            for place, at in _ready(
+                maker.get("created", []), maker.get("file_reads", []), made, before
+            ).items():
+                ready[place] = min(ready.get(place, at), at)
+        places[key] = ready
     return places
 
 
@@ -774,26 +826,33 @@ def check_children(run: Document, wanted: Document) -> Document:
     wrote: Counter[str] = Counter()
     by_reason: dict[tuple[str, ...], Counter[str]] = {}
     made: dict[str, set[str | None]] = {}
+    # By owner, where each store a child made is, and the instant its open ended.
+    made_at: dict[str, dict[tuple[str, ...], int]] = {}
     connected = 0
     for launch in launches:  # first, every store a child of each owner made itself
         for found in launch["processes"]:
             for opened in found["opens"]:
                 if _made(opened, wanted, release):
                     made.setdefault(launch["owner"], {None}).add(opened["location"])
+                    if opened["location"] != MEMORY and type(opened.get("ended")) is int:
+                        places = made_at.setdefault(launch["owner"], {})
+                        place = _place(opened["location"])
+                        places[place] = min(places.get(place, opened["ended"]), opened["ended"])
     for launch in launches:
         owner = launch["owner"]
         nodes = users.get(owner) or set()
         own_catalog = bool(nodes) and all(
             report["assignments"].get(node) in layout_hook.OWN_CATALOG for node in nodes
         )
-        ours = {_place(where) for where in made.get(owner, set()) if where is not None}
-        parents = _parents(launch, ledgers.get(launch["worker"], {}), ours)
-        # Each read with where it was and whether a parent of the reader made that store.
+        parents = _parents(launch, ledgers.get(launch["worker"], {}), made_at.get(owner, {}))
+        # Each read with where it was and whether a parent of the reader made that store, ready
+        # before the open began.
         reads = [
             (
                 opened["location"],
                 child_state(read, wanted, release),
-                _place(opened["location"]) in parents.get(_key(found["process"]), set()),
+                parents.get(_key(found["process"]), {}).get(_place(opened["location"]), math.inf)
+                < opened["at"],
             )
             for found in launch["processes"]
             for opened in found["opens"]

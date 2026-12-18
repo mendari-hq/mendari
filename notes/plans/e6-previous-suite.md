@@ -566,19 +566,28 @@ cells and their reruns), and **has not run on GitHub**.
   path, and the copy is no open; the recorder records nothing for a pytest process of the
   collector. So the record is new, on both sides. The ledger keeps, by owner and instant, once
   that owner has launched a child, each file the pytest process creates or empties (Python's
-  `open` audit event with `O_CREAT` or `O_TRUNC`, or a SQLite connection to a file not there
-  yet) and each database it makes (psycopg's `Cursor.execute`, wrapped once psycopg is
-  imported, its statement read for `CREATE DATABASE` and the template it copies). Each child's
-  report holds the same for its own process (`created`, written by hand as the start line is,
-  since an import's own cached bytecode is a creation too). A read of the release's own layout
-  in a store no child of the test made is accepted only when the store is one the launch's
-  pytest process made during the same owner before the launch, or one the reading process, or
-  a process of the launch above it, made before the reader began; and only where a child of the
-  same owner made a store of its own, and, for a database copied from a template, made that
-  template. A file is matched by its real path, a database by its host and name, whatever port
-  reached it (the tag's grid reads the copy through PgBouncer and proxies of its own). It shows
-  who made the store, when, and from which template a database was copied; it does not follow a
-  file's bytes from the seed to the copy.
+  `open` audit event, raised before the open, with `O_TRUNC`, or with `O_CREAT` of a file not
+  there yet: an append or a lock on a file already there makes nothing; or a SQLite connection
+  to a file not there yet), each file it reads (an `open` that may read and empties nothing, of
+  a regular file that is no code and outside the interpreter's own folders, or a SQLite
+  connection to a file already there; nothing is opened to tell), and each database it makes
+  (psycopg's `Cursor.execute`, wrapped once psycopg is imported, its statement read for
+  `CREATE DATABASE` and the template it copies). Each child's report holds the same for its own
+  process (`created` and `file_read`, written by hand as the start line is, since an import's
+  own cached bytecode is a creation too), and each open's start and end instants. A read of the
+  release's own layout in a store no child of the test made is accepted only when the store is
+  one the launch's pytest process made during the same owner before the launch, or one a
+  process of the launch above the reader made before the reader began, or one the reader made
+  itself before the open that read it began; and only where that maker also read, by the same
+  instant, a store a child of the same owner had made by then (the open that made it had
+  ended), or, for a database, copied a template a child had made before the copy. A database
+  made with no `TEMPLATE` copies `template1`, which no child makes, and is refused. The tag's
+  copy creates its target (`path.open("xb")`) before it reads the seed, so the read need not
+  come before the creation, only before the reader. A file is matched by its real path, a
+  database by its host and name, whatever port reached it (the tag's grid reads the copy through
+  PgBouncer and proxies of its own). It shows who made the store, when, what the maker read of
+  the owner's children's stores, and from which template a database was copied; it does not
+  follow a file's bytes from the seed to the copy.
 - **Each launch names its program.** The ledger keeps the program a launch ran, as the
   launch's own PATH and folder find it (by the name it was run by, a link not followed), and a
   launch with no report is refused naming it.
@@ -591,7 +600,11 @@ tracker starts first and takes no launch. A Python behind a shell is matched thr
 shell's pid, its parent. A stand-in of the tag's benchmark copies in a real environment, with
 the observer's own ledger: a store a child made, copied by the session and read by a later
 child of the same test, is `parent`; the same copy read during another test, a copy made before
-the test's first launch and a store made outside the session are refused. A launched Python's
+the test's first launch, a store made outside the session and the copy without the session's
+read of the seed are refused. Synthetic runs refuse a copy whose maker read no store a child of
+the test made, or read it before the child had made it or after the reader began, a reader's
+own copy made after its read, a database copied before its template was made, and one made
+with no `TEMPLATE`; and an append or a lock on a file already there is no creation. A launched Python's
 own copy for its child, a database made on the test server with `TEMPLATE` and read through
 another port, an in-memory database, and another environment's Python with and without the
 collector's line in its site-packages are covered too.

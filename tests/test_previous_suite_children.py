@@ -516,6 +516,8 @@ def test_a_launch_is_its_own_process_whatever_order_the_children_start_in() -> N
             "raised": True,
             "migrated": None,
             "wrote": False,
+            "at": 9,
+            "ended": 9,
             "count": 1,
         }
     ]
@@ -865,7 +867,16 @@ def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
     for owner in (OTHER, THIRD):
         with pytest.raises(ValueError, match=f"a launch of {owner} read the release's own"):
             suite.check_children(alone(run, owner), wanted)
-    # Without what the ledger saw, the copy is no parent's.
+    # The session read the seed a child made, for the copy: without that read, it is a copy of
+    # nothing seen.
+    assert (NODE, "seed.db") in {
+        (r["owner"], Path(r["location"]).name) for r in ledger["file_reads"]
+    }
+    taken, ledger["file_reads"] = ledger["file_reads"], []
+    with pytest.raises(ValueError, match=f"a launch of {NODE} read the release's own"):
+        suite.check_children(alone(run, NODE), wanted)
+    ledger["file_reads"] = taken
+    # Without what the ledger saw made, the copy is no parent's.
     ledger["created"] = []
     with pytest.raises(ValueError, match=f"a launch of {NODE} read the release's own"):
         suite.check_children(alone(run, NODE), wanted)
@@ -892,6 +903,14 @@ def test_a_store_a_launched_process_made_for_its_own_child_is_the_parents(
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     wanted = templates["queue"].summary()
     assert suite.check_children(run, wanted)["classes"] == {"parent": 1}
+    # Without the launched process's read of the seed, the copy is of nothing seen.
+    without = copy.deepcopy(run)
+    for found in without["children"]["processes"]:
+        found["file_reads"] = [
+            r for r in found.get("file_reads", []) if Path(r["location"]) != seed
+        ]
+    with pytest.raises(ValueError, match="no child of the test made, nor a parent"):
+        suite.check_children(without, wanted)
     # Without the launched process's report of the copy, nothing shows who made it.
     for found in run["children"]["processes"]:
         found["created"] = [c for c in found.get("created", []) if Path(c["location"]) != copied]
@@ -934,28 +953,39 @@ def test_the_ledger_reads_the_database_a_statement_makes(statement: Any, found: 
     assert observe.database_made(statement) == found
 
 
-def postgres_run(*, source: str | None, at: int, reader: str) -> Document:
-    """A launch's child that makes the seed database, then the test's own process makes the
-    benchmark database from it (the ledger's record, at `at`), then a later launch's child reads
-    it through `reader`, a pooler or a proxy, at the release's own layout."""
+def opened_store(
+    location: str, state: str, *, at: int, ended: int, backend: str = "postgres"
+) -> Document:
+    """An open as a child's report gives it: where, what its one read found, and when it began
+    and ended."""
+    return {
+        "backend": backend,
+        "store": "mendari-engine",
+        "location": location,
+        "read_only": False,
+        "reads": [{**ELSEWHERE, "backend": backend, "state": state}],
+        "raised": False,
+        "migrated": None,
+        "wrote": False,
+        "at": at,
+        "ended": ended,
+        "count": 1,
+    }
+
+
+def postgres_run(*, source: str | None, at: int, reader: str, seeded: int = 8) -> Document:
+    """A launch's child that makes the seed database (its open ends at `seeded`), then the
+    test's own process makes the benchmark database from it (the ledger's record, at `at`),
+    then a later launch's child reads it through `reader`, a pooler or a proxy, at the
+    release's own layout."""
     found = synthetic([(NODE, 5, 100), (NODE, 20, 101)], [(6, [[10, 1]]), (21, [[10, 1]])])
     server = "postgresql://127.0.0.1:5432"
-
-    def opened(location: str, state: str) -> Document:
-        return {
-            "backend": "postgres",
-            "store": "mendari-engine",
-            "location": location,
-            "read_only": False,
-            "reads": [{**ELSEWHERE, "backend": "postgres", "state": state}],
-            "raised": False,
-            "migrated": None,
-            "wrote": False,
-            "count": 1,
-        }
-
-    found["processes"][1]["opens"] = [opened(f"{server}/e7_ab_seed", "absent")]
-    found["processes"][2]["opens"] = [opened(f"{reader}/e7_ab_bench", "release")]
+    found["processes"][1]["opens"] = [
+        opened_store(f"{server}/e7_ab_seed", "absent", at=7, ended=seeded)
+    ]
+    found["processes"][2]["opens"] = [
+        opened_store(f"{reader}/e7_ab_bench", "release", at=25, ended=26)
+    ]
     found["ledgers"][0]["created"] = [
         {
             "owner": NODE,
@@ -985,26 +1015,99 @@ def test_a_database_the_tests_own_process_copied_for_its_child_is_the_parents() 
         postgres_run(source="e7_other", at=10, reader="postgresql://127.0.0.1:6432"),
         postgres_run(source="e7_ab_seed", at=30, reader="postgresql://127.0.0.1:6432"),
         postgres_run(source="e7_ab_seed", at=10, reader="postgresql://10.0.0.9:5432"),
+        # The seed a child made, but only after the copy was taken: the copy holds another.
+        postgres_run(source="e7_ab_seed", at=10, reader="postgresql://127.0.0.1:6432", seeded=15),
+        # No TEMPLATE: Postgres copies template1, which no child made.
+        postgres_run(source=None, at=10, reader="postgresql://127.0.0.1:6432"),
     ):
         with pytest.raises(ValueError, match="nor a parent of the reader"):
             suite.check_children(damaged, WANTED)
+
+
+SEED, COPY = "/run/node/seed.db", "/run/node/copy.db"
+
+
+def file_run(
+    *, session: Document | None = None, reader: Document | None = None, seeded: int = 8
+) -> Document:
+    """A launch's child makes the seed file (its open ends at `seeded`); a later launch's child,
+    started at 21, opens a copy at 25 and finds the release's own layout. `session` and `reader`
+    are what the test's own process and the reader each made (`created`) and read
+    (`file_reads`)."""
+    found = synthetic([(NODE, 5, 100), (NODE, 20, 101)], [(6, [[10, 1]]), (21, [[10, 1]])])
+    found["processes"][1]["opens"] = [
+        opened_store(SEED, "absent", at=7, ended=seeded, backend="sqlite")
+    ]
+    found["processes"][2]["opens"] = [
+        opened_store(COPY, "release", at=25, ended=26, backend="sqlite")
+    ]
+    for place, made in ((found["ledgers"][0], session), (found["processes"][2], reader)):
+        made = made or {}
+        place["created"] = [
+            {"owner": NODE, "location": where, "at": at, "how": "file", "source": None}
+            for where, at in made.get("created", [])
+        ]
+        place["file_reads"] = [
+            {"owner": NODE, "location": where, "at": at} for where, at in made.get("read", [])
+        ]
+    return {"layout": layout({NODE: 2}), "children": found}
+
+
+@pytest.mark.usefixtures("stated")
+def test_a_copy_is_the_parents_only_where_its_maker_read_a_store_a_child_made_first() -> None:
+    """A file at the release's own layout is a parent's copy only where the process that made it
+    also read a store a child of the same test had made, both before the reader read it: the
+    tag's `path.open("xb")` before the seed's `open("rb")`, and SQLite's backup from the seed
+    into a file the reader made itself before it opened it."""
+    copied = {"created": [(COPY, 10)], "read": [(SEED, 12)]}
+    assert suite.check_children(file_run(session=copied), WANTED)["classes"] == {
+        "own": 1,
+        "parent": 1,
+    }
+    own = {"created": [(COPY, 22)], "read": [(SEED, 23)]}
+    assert suite.check_children(file_run(reader=own), WANTED)["classes"] == {
+        "own": 1,
+        "parent": 1,
+    }
+    for damaged in (
+        file_run(session={"created": [(COPY, 10)]}),  # a copy of nothing anyone was seen to read
+        file_run(session={"created": [(COPY, 10)], "read": [("/elsewhere/stray.db", 12)]}),
+        file_run(session=copied, seeded=13),  # read before a child had made the seed
+        file_run(session={"created": [(COPY, 10)], "read": [(SEED, 22)]}),  # after the launch
+        file_run(reader={"created": [(COPY, 30)], "read": [(SEED, 23)]}),  # after its read
+        file_run(reader={"created": [(COPY, 22)], "read": [(SEED, 27)]}),
+    ):
+        with pytest.raises(ValueError, match="nor a parent of the reader"):
+            suite.check_children(damaged, WANTED)
+
+
+def test_an_open_of_a_file_already_there_creates_nothing(reports: Path, tmp_path: Path) -> None:
+    """`O_CREAT` makes a file only where none was: appending to one, or opening it for a lock,
+    makes nothing; emptying it (`O_TRUNC`) does. And a SQLite file it reads is kept, once."""
+    there, emptied, new = tmp_path / "there.db", tmp_path / "emptied.db", tmp_path / "new.txt"
+    there.write_bytes(b"SQLite format 3\x00")
+    emptied.write_bytes(b"x")
+    code = (
+        "import os\n"
+        f"open({str(there)!r}, 'ab').close()\n"
+        f"os.close(os.open({str(there)!r}, os.O_RDWR | os.O_CREAT))\n"
+        f"open({str(there)!r}, 'rb').close()\nopen({str(there)!r}, 'rb').close()\n"
+        f"open({str(emptied)!r}, 'wb').close()\n"
+        f"open({str(new)!r}, 'ab').close()\n"
+    )
+    launch(reports, code, "-I", env={})
+    (process,) = suite.gather_children(reports)["processes"]
+    assert [Path(c["location"]).name for c in process["created"]] == ["emptied.db", "new.txt"]
+    assert [Path(c["location"]).name for c in process["file_reads"]] == ["there.db"]
+    assert child.made_file(str(there), os.O_RDWR | os.O_CREAT) is None
+    assert child.made_file(str(there), os.O_WRONLY | os.O_TRUNC) == str(there.resolve())
 
 
 @pytest.mark.usefixtures("stated")
 def test_an_in_memory_database_is_the_reading_processs_own() -> None:
     found = synthetic([(NODE, 5, 100)], [(6, [[10, 1]])])
     found["processes"][1]["opens"] = [
-        {
-            "backend": "sqlite",
-            "store": "mendari-engine",
-            "location": ":memory:",
-            "read_only": False,
-            "reads": [{**ELSEWHERE, "state": "release"}],
-            "raised": False,
-            "migrated": None,
-            "wrote": False,
-            "count": 1,
-        }
+        opened_store(":memory:", "release", at=7, ended=8, backend="sqlite")
     ]
     run = {"layout": layout({NODE: 1}), "children": found}
     assert suite.check_children(run, WANTED)["classes"] == {"own": 1}

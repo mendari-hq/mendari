@@ -20,16 +20,22 @@ killed part way leaves every line before its death:
   catalog holds, its object count and digest, its triggers and its writer and layout marks, in
   the form the tag's own hook reports them (`tests/support/layout_hook.py`);
 - `opened`: the open ended: whether it raised, and the versions a migration left;
+  `open` and `opened` each hold the instant (`at`);
 - `connect`: a connection to a database, by any code: SQLite's own (its `sqlite3.connect` audit
   event) and psycopg's (`psycopg.connect`, `psycopg.Connection.connect`), where, and the open it
   was made in, if any; a connection made outside a store's backend reads what no `read` shows;
   coverage.py's own connection to its data file, when it measures the process, is not one;
 - `wrote`: a session of that open committed a write (`mendari.core.db._wrote`);
 - `created`: a file this process created or emptied, once a path, with the instant: an `open`
-  with `O_CREAT` or `O_TRUNC` by any code (Python's own `open` audit event), or a SQLite
-  connection to a file that is not there yet (`sqlite3.connect`, which SQLite creates). A store
-  a parent made for a child to read, a copy, is known by it (`scripts/previous_suite.py`,
-  `check_children`);
+  with `O_TRUNC`, or with `O_CREAT` of a file not there yet, by any code (Python's own `open`
+  audit event, raised before the open), or a SQLite connection to a file that is not there yet
+  (`sqlite3.connect`, which SQLite creates). An `open` with `O_CREAT` of a file already there
+  (an append, a lock) makes nothing;
+- `file_read`: a file this process read, once a path, with the instant of the first time: an
+  `open` that may read and empties nothing, of a regular file that is no code (`CODE`) and is
+  outside the interpreter's own folders, or a SQLite connection to a file already there. A store
+  a parent made for a child to read, a copy, is known by both: its maker created it and read a
+  store a child made (`scripts/previous_suite.py`, `check_children`);
 - `lost`: a record could not be made; the collector refuses the run's evidence.
 
 At startup it imports nothing but `time` (`os` and `sys` are loaded already) and adds itself to
@@ -68,8 +74,10 @@ _opens = 0
 _current: "Any" = None  # threading.local, made when the stores are first wrapped
 _backends: dict[int, int] = {}  # id(backend) -> the open that made it
 _created: set[str] = set()  # the files this process created, each recorded once
-# What makes an `open` a creation: the file is made, or emptied, by it.
-MAKES = os.O_CREAT | os.O_TRUNC
+_taken: set[str] = set()  # the files this process read, each recorded once
+# Files whose reads are not kept: what an interpreter loads, never a store.
+CODE = (".py", ".pyc", ".pyi", ".pyd", ".so", ".dylib", ".pth")
+_prefixes: tuple[str, ...] | None = None  # the interpreter's own folders, made once
 
 
 def line(module: str, folder: str) -> str:
@@ -129,6 +137,7 @@ def _begin(how: str) -> None:
     _opens = 0
     _backends.clear()
     _created.clear()
+    _taken.clear()
     _fd = os.open(
         os.path.join(FOLDER, f"{STEM}.jsonl"),
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
@@ -180,7 +189,10 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
     file this process creates, whoever creates it: Python raises `open` for every open."""
     if event == "sqlite3.connect" and ACTIVE:
         try:
-            _creating(sqlite_made(args[0]))
+            made = sqlite_made(args[0])
+            _creating(made)
+            if made is None:
+                _taking(sqlite_read(args[0]))
             where = _sqlite_file(args[0])
             if where is not None and not _measuring(sys._getframe(1)):
                 _connected("sqlite", where)
@@ -188,7 +200,10 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
             _lost()
     elif event == "open" and ACTIVE:
         try:
-            _creating(made_file(args[0], args[2]))
+            made = made_file(args[0], args[2])
+            _creating(made)
+            if made is None:
+                _taking(file_read(args[0], args[2]))
         except Exception:
             _lost()
 
@@ -199,6 +214,13 @@ def _creating(where: str | None) -> None:
     _created.add(where)
     # By hand, as `start`: the open may be an import's own (its cached bytecode), json's too.
     _write(f'{{"created":{_quoted(where)},"at":{time.monotonic_ns()}}}\n')
+
+
+def _taking(where: str | None) -> None:
+    if where is None or where in _taken or where.startswith(os.path.join(FOLDER or "", "")):
+        return
+    _taken.add(where)
+    _write(f'{{"file_read":{_quoted(where)},"at":{time.monotonic_ns()}}}\n')
 
 
 def _quoted(text: str) -> str:
@@ -216,10 +238,56 @@ def _quoted(text: str) -> str:
 
 def made_file(path: "Any", flags: "Any") -> str | None:
     """The real path of the file an `open` audit event creates or empties; None for any other
-    open, or one of a descriptor, which names no file."""
-    if type(flags) is not int or not flags & MAKES or not isinstance(path, (str, bytes)):
+    open, or one of a descriptor, which names no file. The event comes before the open: with
+    `O_CREAT` alone, the file is made only where none is there yet."""
+    if type(flags) is not int or not isinstance(path, (str, bytes)):
         return None
-    return os.path.realpath(os.fsdecode(path))
+    name = os.fsdecode(path)
+    if flags & os.O_TRUNC or (flags & os.O_CREAT and not os.path.lexists(name)):
+        return os.path.realpath(name)
+    return None
+
+
+def file_read(path: "Any", flags: "Any") -> str | None:
+    """The real path of the file an `open` audit event may read: one that is there, regular, no
+    code (`CODE`) and outside the interpreter's own folders, opened for reading without being
+    emptied; None for any other open. Nothing is opened to tell."""
+    if (
+        type(flags) is not int
+        or not isinstance(path, (str, bytes))
+        or flags & os.O_TRUNC
+        or flags & os.O_ACCMODE == os.O_WRONLY
+    ):
+        return None
+    name = os.fsdecode(path)
+    if name.endswith(CODE):
+        return None
+    try:
+        mode = os.stat(name).st_mode
+    except (OSError, ValueError):
+        return None
+    if mode & 0o170000 != 0o100000:  # a regular file (stat.S_ISREG, without importing stat)
+        return None
+    where = os.path.realpath(name)
+    return None if where.startswith(_interpreter()) else where
+
+
+def _interpreter() -> tuple[str, ...]:
+    global _prefixes
+    if _prefixes is None:
+        _prefixes = tuple(
+            {
+                os.path.join(os.path.realpath(folder), "")
+                for folder in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+            }
+        )
+    return _prefixes
+
+
+def sqlite_read(database: "Any") -> str | None:
+    """The file a SQLite connection reads: the one it names, where a regular file is there."""
+    where = _sqlite_file(database)
+    return where if where is not None and os.path.isfile(where) else None
 
 
 def sqlite_made(database: "Any") -> str | None:
@@ -503,6 +571,7 @@ def _opening(backend: str) -> "Any":
                 _current.open = number
                 _record(
                     open=number,
+                    at=time.monotonic_ns(),
                     backend=backend,
                     store=options["baseline"].name,
                     location=_where(backend, target),
@@ -520,6 +589,7 @@ def _opening(backend: str) -> "Any":
                     migrated = getattr(self, "migrated", None)
                     _record(
                         opened=number,
+                        at=time.monotonic_ns(),
                         raised=raised,
                         migrated=list(migrated) if migrated else None,
                     )

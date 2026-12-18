@@ -1683,6 +1683,7 @@
   "nodes": [
    "tests/test_previous_suite_children.py::test_a_child_records_each_file_it_creates_once_and_a_sqlite_file_it_makes",
    "tests/test_previous_suite_children.py::test_a_report_is_its_lines_and_a_torn_or_unknown_line_is_refused",
+   "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
   ]
  }

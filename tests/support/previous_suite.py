@@ -274,11 +274,14 @@ class Ledger:
 
     Once an owner has launched a child, the ledger also keeps what this process made for its
     children to read (`created`): each file it creates or empties (Python's `open` audit event
-    with `O_CREAT` or `O_TRUNC`, or a SQLite connection to a file not there yet: the recorder's
-    `made_file` and `sqlite_made`) and each Postgres database it makes with `CREATE DATABASE`
-    (psycopg's `Cursor.execute`, wrapped once psycopg is imported), by owner, with the instant.
-    A store at the release's own layout that a later child of the same owner reads is accepted
-    by it (`parent`), and by nothing else of this process.
+    with `O_TRUNC`, or `O_CREAT` of a file not there yet, or a SQLite connection to a file not
+    there yet: the recorder's `made_file` and `sqlite_made`) and each Postgres database it makes
+    with `CREATE DATABASE` (psycopg's `Cursor.execute`, wrapped once psycopg is imported, and the
+    template it copies), by owner, with the instant; and each file it read (`file_reads`: the
+    recorder's `file_read` and `sqlite_read`), by owner, with the first instant. A store at the
+    release's own layout that a later child of the same owner reads is accepted by them
+    (`parent`): a file only where this process also read a store a child of the owner had made,
+    a database only where a child had made its template; and by nothing else of this process.
     Nothing here changes what the hook counts or what a test sees: each wrapper returns or
     raises what it wraps."""
 
@@ -288,6 +291,7 @@ class Ledger:
         self.seen: dict[str, int] = {}
         self.launches: list[Document] = []
         self.created: dict[tuple[str, str], Document] = {}
+        self.taken: dict[tuple[str, str], Document] = {}
         self.guard = threading.Lock()
         self.pending = threading.local()
         self.postgres = False
@@ -331,6 +335,15 @@ class Ledger:
                 "how": how,
                 "source": source,
             }
+
+    def took(self, location: str) -> None:
+        """A file this process read, while its owner has launched a child already."""
+        at = time.monotonic_ns()
+        owner = self.hook.owner
+        with self.guard:
+            if not self.seen.get(owner) or (owner, location) in self.taken:
+                return
+            self.taken[owner, location] = {"owner": owner, "location": location, "at": at}
 
     def watch_postgres(self) -> None:
         """Once psycopg is imported: each database a cursor of this process makes."""
@@ -377,12 +390,16 @@ class Ledger:
             try:
                 if event == "open":
                     where = self.child.made_file(args[0], args[2])
+                    read = None if where else self.child.file_read(args[0], args[2])
                 else:
                     where = self.child.sqlite_made(args[0])
+                    read = None if where else self.child.sqlite_read(args[0])
             except Exception:  # unrecorded: a child's read of it is then refused
-                where = None
+                where = read = None
             if where is not None:
                 self.made(where, "file")
+            if read is not None:
+                self.took(read)
             return
         if event not in LAUNCHES:
             return
@@ -455,6 +472,7 @@ class Ledger:
                 "process": list(self.child.PROCESS),
                 "launches": [dict(entry) for entry in self.launches],
                 "created": [dict(made) for made in self.created.values()],
+                "file_reads": [dict(read) for read in self.taken.values()],
                 "unledgered": unledgered,
             }
 
