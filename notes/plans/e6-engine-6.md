@@ -799,11 +799,15 @@ One change: splitting it would give one mark two meanings.
     16). The skips, two of each: the registry's fence (0.5.2 writes this tree's registry mark),
     and the two sharing cases of `test_older_releases.py` (0.5.2 writes `/5`). The whole suite on
     Postgres 16, direct and pooled, under `MENDARI_LOCK_RATCHET=check`: every lock figure holds.
-  - **Left failing on purpose:**
-    `test_previous_layout.py::test_the_signed_return_is_bound_to_the_release_and_current_writer_marks`
-    ("New writer marks require the signed migration, refusal and restore rehearsal"). Its saved
-    proof is bound to 0.5.2 and the marks `/5` and `/4`; batch 7's signed rehearsal is the one
-    that can replace it (`e6-previous-suite.md`).
+  - **The signed return's proof**
+    (`test_previous_layout.py::test_the_signed_return_is_bound_to_the_release_and_current_writer_marks`).
+    Its saved proof is bound to 0.5.2 and the marks `/5` and `/4`, and batch 7's signed
+    rehearsal is the one that can replace it (`e6-previous-suite.md`). It failed here from the
+    raise on, which would have kept batches 4 and 5 from `main` (section 8: they reach it before
+    batch 7). It now refuses new writer marks at the commit that makes them a release: one whose
+    `__version__` is not the release's (it stays `0.5.2` until batch 7's release commit), with
+    the same message, and its three other cases hold the rule's edges. Until that commit the
+    saved proof is still held to 0.5.2's tag, commit, image and marks.
 
 - **The site's part, section 6** (`deploy/site/mendari-site`, `deploy/site/upgrade.py`, tests
   first in `tests/test_site_cutover.py`, 2026-12-17). Stand-in images of 0.5.2 (writer 5.4) and
@@ -841,8 +845,9 @@ One change: splitting it would give one mark two meanings.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
 
 ### Batch 7. Site rehearsal, gates and release
-- **The signed return's proof** (`tests/test_previous_layout.py`, failing since batch 5): bound
-  again to this release's writer marks by the signed migration, refusal and restore below.
+- **The signed return's proof** (`tests/test_previous_layout.py`, which refuses the release
+  commit of new marks without it since batch 5): bound again to this release's writer marks by
+  the signed migration, refusal and restore below, before the version becomes 0.6.0.
 - **Rehearse** 0.5.2 by digest to the local image in `tests/test_upgrade_rehearsal.py`: each
   row of section 6, the stale backup, plain rollback refused with nothing changed, restore,
   restore refused on a signed registry, forward repair. Its "Nothing needed migrating" case
