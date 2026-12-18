@@ -20,7 +20,7 @@ pair share (the runner, its processor, its moment) cancels in the pair. The rule
 tested before any run, judges no job, and changes only with `RULE`. A verdict changes no default:
 the owner decides `MENDARI_MAX_DECISIONS`, and this feeds that decision.
 
-**Three comparisons**, each read in each arm exactly as the job reads it, with the job's own
+**Four comparisons**, each read in each arm exactly as the job reads it, with the job's own
 functions and margins (this module has none of its own):
 
 - `overload`: everything `load_job.judge_overload` holds (each answer a success or a refusal with
@@ -33,6 +33,10 @@ functions and margins (this module has none of its own):
   The A/A calibration (`mendari-isolation-aa/1`, quiet: the check fired beside nobody in 1 of 20
   runs) is what lets one arm's reading be taken as it is. Its worst run, 1.96 times, is context in
   the note, never a wider margin.
+- `answered`: no request in either part went without an answer (status 0, `unanswered`: a reset,
+  the client's 60 s timeout). Such a request also fails `overload` or `orgs` (the job counts it
+  wrong), so this one says it apart: a 12 that left requests unanswered beside a 32 that left none
+  failed a comparison 32 held, whatever else 32 failed.
 
 **Useful throughput**, fixed before any run, as a share of what the `default` arm of the same pair
 accepted (the runner's capacity measured in that pair, under the same load; the bench's capacity
@@ -52,11 +56,12 @@ only sets the offers):
   default may not trade one held check for another).
 - `better`: `cap12` met both floors, held every comparison `default` held, and one more.
 - `alike`: both floors met, the same comparisons held.
-- `ahead` (beside the outcome, read only by the test of `not shown`): the mirror of `worse`, 12 not
-  worse and 32 under a floor of what 12 accepted or failing a comparison 12 held (every `better`
-  pair, and an `alike` one where 32 accepted under a floor of 12's). A floor makes a pair `worse`
-  for 12 alone; were the arms alike, noise in what they accepted would do it as often to 32, so
-  the test against 12 weighs both and stays a fair coin's.
+- `behind`, `ahead` and `both` (beside the outcome, read only by the test of `not shown`): an arm
+  is behind the other where it accepted under a floor of the other's or failed a comparison the
+  other held. `behind`: 12 alone was (a `worse` pair, or a run of `cap12` that ended in an error);
+  `ahead`: 32 alone was (a `better` pair, an `alike` one where 32 accepted under a floor of 12's,
+  or a run of `default` that ended in an error); `both`: each was behind the other (a `worse`
+  pair, which reads the same with its arms swapped, so it weighs neither way).
 - `spoiled`: the harness did not do what it says in either arm (it fell behind or lagged, timed no
   session, a server ran with other slots than its arm's, or the overload refused nothing), or the
   pair ran in the other order or on two processors. It counts against `shown` and for nothing else.
@@ -78,9 +83,10 @@ the pairs ends it sooner or later. A count shows
 something when a fair coin would give as many or more at most 2.5% of the time
 (`late_refusal_pairs.shown`: 6 of 6, 9 of 10, 12 of 15, 21 of 30). Then:
 
-- `not shown`: `cap12` broke something in a pair where `default` did not, or `worse` (with the runs
-  of `cap12` that ended in an error) is shown among the pairs that go either way (those and the
-  `ahead` ones). The pairs go against 12.
+- `not shown`: `cap12` broke something in a pair where `default` did not, or `behind` is shown
+  among the pairs that go one way alone (`behind` and `ahead`). The pairs go against 12. Were the
+  arms alike, each such pair would go either way with even chance, so this coin is a fair one's,
+  whatever the noise in the checks and the floors, but for breaks: those decide with no coin.
 - `shown`: not that, and `better` is shown among every pair that is not `alike` (spoiled and lost
   ones counted as not better). A pair under a floor is `worse`, so this needs useful throughput in
   most of the pairs that differ, and every `alike` pair had it.
@@ -115,7 +121,9 @@ TITLE = f"load: matched cap pairs ({RULE})"
 REPEAT = "MENDARI_MATCHED_CAP_REPEAT"
 PART = "matched_cap"
 PARTS = ("overload", "orgs")
-ARMS = job.MATCHED_CAP_ARMS
+# Written here, not taken from `load_job` (whose bytes no run hashes): which arm is 12 decides
+# every reading. `test_matched_cap` holds it equal to `load_job.MATCHED_CAP_ARMS`.
+ARMS = ("default", "cap12")
 # What each arm gives its servers beside the bench's settings, and what each server must then say
 # it runs at once (`load_server._limits`): the shipped 40 threads, the slots, one share.
 SETTINGS: dict[str, dict[str, str]] = {"default": {}, "cap12": {"MENDARI_MAX_DECISIONS": "12"}}
@@ -123,7 +131,8 @@ LIMITS: dict[str, dict[str, int]] = {
     "default": {"threads": 40, "total": 32, "per_org": 16},
     "cap12": {"threads": 40, "total": 12, "per_org": 6},
 }
-COMPARISONS = ("overload", "orgs", "isolation")
+COMPARISONS = ("overload", "orgs", "isolation", "answered")
+MISANSWERED = ("misanswered", "strangers_misanswered")
 USEFUL_OVERLOAD = Fraction("0.95")
 USEFUL_BESIDE = Fraction("0.80")
 PAIRS_A_DISPATCH = 10
@@ -162,10 +171,21 @@ def _broken(found: Found) -> list[str]:
     """What a part did that no load excuses: a decision lost, a chain broken, a wrong answer. A
     request no answer came to is none: it may be the runner's, and it fails the comparison."""
     said = job.judge_kept(found)
-    for key in ("misanswered", "strangers_misanswered"):
+    for key in MISANSWERED:
         if neither := found.get(key, {}).get("neither"):
             said.append(f"{neither} answer(s) neither expected nor a refusal with Retry-After")
     return said
+
+
+def _unanswered(parts: Mapping[str, Found]) -> list[str]:
+    """The requests no answer came to, by part: none is a wrong answer, and a run with any failed
+    the comparison `answered`, read in both arms alike."""
+    return [
+        f"{name}: {count} request(s) no answer came to ({key})"
+        for name in PARTS
+        for key in MISANSWERED
+        if key in parts[name] and (count := parts[name][key]["unanswered"])
+    ]
 
 
 def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
@@ -197,6 +217,7 @@ def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
         "overload": [each for each in job.judge_overload(overload) if each not in of_overload],
         "orgs": [each for each in job.judge_orgs(orgs) if each not in (*of_orgs, *isolation)],
         "isolation": isolation,
+        "answered": _unanswered(parts),
     }
     alone, beside = (orgs["b_p99_s"][phase] for phase in ("alone", "beside"))
     return {
@@ -215,6 +236,12 @@ def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
         "a_beside": orgs["a_statuses"]["beside"].get("200", 0),
         "phase_s": orgs["phase_s"],
         "late": overload["misanswered"]["late"],
+        "unanswered": sum(
+            parts[name][key]["unanswered"]
+            for name in PARTS
+            for key in MISANSWERED
+            if key in parts[name]
+        ),
         "refused": overload["latency_shed"]["count"],
         "queue_p99_s": overload["probes"]["queue"]["p99_s"],
         "b_alone_p99_s": alone,
@@ -256,7 +283,15 @@ def _spoiled(repeat: int, pair: Pair) -> str | None:
 
 def reading(repeat: int, pair: Pair) -> Found:
     """What one pair shows, by the rule above."""
-    read: Found = {"outcome": None, "ended": False, "ahead": False, "broke": False, "useful": None}
+    read: Found = {
+        "outcome": None,
+        "ended": False,
+        "behind": False,
+        "ahead": False,
+        "both": False,
+        "broke": False,
+        "useful": None,
+    }
     if "cap12" in pair:
         # Where 32 left no report, what it would have shown is unknown: 12's break counts.
         read["broke"] = bool(pair["cap12"]["broken"]) and not pair.get("default", {}).get("broken")
@@ -267,18 +302,24 @@ def reading(repeat: int, pair: Pair) -> Found:
             lost += ", whose run ended in an error: counted as worse"
         if ahead:
             lost += ", whose run ended in an error: weighs for 12 against `not shown`"
-        return {**read, "outcome": "lost", "ended": ended, "ahead": ahead, "why": lost}
+        return {
+            **read,
+            "outcome": "lost",
+            "ended": ended,
+            "behind": ended,
+            "ahead": ahead,
+            "why": lost,
+        }
     if spoiled := _spoiled(repeat, pair):
         return {**read, "outcome": "spoiled", "why": f"spoiled: {spoiled}"}
     default, cap = (_held(pair[arm]) for arm in ARMS)
     read["useful"] = _useful(pair)
-    # The mirror of `worse`, for the test of `not shown` alone: 32 under a floor of what 12
-    # accepted, or failing a comparison 12 held, and 12 not worse.
-    read["ahead"] = (
-        read["useful"]
-        and not default - cap
-        and (_short(pair["default"], pair["cap12"]) or bool(cap - default))
-    )
+    # For the test of `not shown` alone, each way alike: an arm is behind the other where it
+    # accepted under a floor of the other's or failed a comparison the other held. A pair where
+    # each is behind the other reads the same with its arms swapped, so it weighs neither way.
+    behind = not read["useful"] or bool(default - cap)
+    ahead = _short(pair["default"], pair["cap12"]) or bool(cap - default)
+    read.update(behind=behind and not ahead, ahead=ahead and not behind, both=behind and ahead)
     if not read["useful"]:
         outcome, why = "worse", "12 accepted under a floor"
     elif default - cap:
@@ -289,6 +330,8 @@ def reading(repeat: int, pair: Pair) -> Found:
         outcome, why = "alike", f"both held {', '.join(sorted(cap)) or 'none'}"
         if read["ahead"]:
             why += "; 32 accepted under a floor of 12's"
+    if read["both"]:
+        why += "; 32 behind 12 too: weighs neither way against `not shown`"
     if read["broke"]:
         why += "; 12 broke what 32 did not"
     return {**read, "outcome": outcome, "why": why}
@@ -309,7 +352,7 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
     counted = Counter(each["outcome"] for each in read)
     better, worse, alike = (counted[name] for name in ("better", "worse", "alike"))
     ended = sum(each["ended"] for each in read)
-    ahead = sum(each["ahead"] for each in read)
+    behind, ahead, both = (sum(each[key] for each in read) for key in ("behind", "ahead", "both"))
     broke = sum(each["broke"] for each in read)
     useful = sum(each["useful"] is True for each in read)
     more = len(read) < PAIRS
@@ -317,13 +360,14 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
     if more:
         why = f"{len(read)} of the {PAIRS} pairs made: dispatch again"
     else:
-        if broke or shown(worse + ended, worse + ended + ahead):
+        if broke or shown(behind, behind + ahead):
             said = "not shown"
         elif shown(better, len(read) - alike):
             said = "shown"
         why = (
             f"of {len(read)} pairs, 12 did better in {better}, worse in {worse} (and {ended} of "
-            f"its runs ended in an error), alike in {alike}; 32 behind 12 in {ahead}; "
+            f"its runs ended in an error), alike in {alike}; 12 alone behind in {behind}, 32 "
+            f"alone behind in {ahead}, each behind the other in {both}; "
             f"{counted['spoiled']} spoiled and "
             f"{counted['lost']} lost; both floors met in {useful}; 12 broke what 32 did not in "
             f"{broke}"
@@ -336,7 +380,9 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
         "dispatches_read": used,
         "counted": dict(counted),
         "ended": ended,
+        "behind": behind,
         "ahead": ahead,
+        "both": both,
         "broke": broke,
         "useful": useful,
         "pairs": read,
@@ -401,6 +447,7 @@ SHOWN = {
     "accepted": lambda found: str(found["accepted_per_s"]),
     "beside": lambda found: str(found["a_beside"]),
     "late": lambda found: f"{found['late']} of {found['refused']}",
+    "unanswered": lambda found: str(found["unanswered"]),
     "ratio": _ratio,
     "held": lambda found: ", ".join(sorted(_held(found))) or "none",
 }
@@ -441,9 +488,9 @@ def lines(
         out += [f"Not read, dispatches of it at other commits: {', '.join(map(str, others))}.", ""]
     out += [
         "| Dispatch, repeat | Processor | Accepted a second, 32 / 12 | A accepted beside B, "
-        "32 / 12 | Late refusals, 32 / 12 | B beside over alone, 32 / 12 | Held, 32 / 12 "
-        "| Outcome | Why |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "32 / 12 | Late refusals, 32 / 12 | Unanswered, 32 / 12 | B beside over alone, 32 / 12 "
+        "| Held, 32 / 12 | Outcome | Why |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for run_id, attempt in sorted(
         {(each.run_id, each.attempt) for each in given}, key=lambda of: (made.index(of[0]), of[1])

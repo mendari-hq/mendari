@@ -52,7 +52,14 @@ def overload_part(arm: str = "default", **changed: Any) -> Found:
     probe = {"count": 240, "p99_s": 0.2, "failed": 0, "why": []}
     found: Found = {
         "capacity": 134.1,
-        "misanswered": {"count": 0, "examples": [], "late": 0, "latest_ms": 0.0, "neither": 0},
+        "misanswered": {
+            "count": 0,
+            "examples": [],
+            "late": 0,
+            "latest_ms": 0.0,
+            "neither": 0,
+            "unanswered": 0,
+        },
         "probes": {name: dict(probe) for name in ("live", "queue", "hold", "lift")},
         "unrecorded": 0,
         "verified": True,
@@ -73,14 +80,20 @@ def orgs_part(arm: str = "default", **changed: Any) -> Found:
     found: Found = {
         "b_p99_s": {"alone": 0.040, "strangers": 0.045, "beside": 0.047, "stopped": 0.050},
         "b_statuses": {phase: {"200": 200} for phase in job.PHASES},
-        "strangers_misanswered": {"count": 0, "examples": [], "late": 0, "neither": 0},
+        "strangers_misanswered": {
+            "count": 0,
+            "examples": [],
+            "late": 0,
+            "neither": 0,
+            "unanswered": 0,
+        },
         "longest_hold_stopped_s": 0.03,
         "a_recorded_stopped": 500,
         "a_offered": {"offered_per_s": 153.3, "sent_per_s": 153.0, "client_lag_p99_ms": 3.0},
         "a_statuses": {"beside": {"200": 1500, "503": 800}, "stopped": {"200": 1400}},
         "phase_s": 15.0,
         "b_offered": {phase: dict(OFFERED) for phase in job.PHASES},
-        "misanswered": {"count": 0, "examples": [], "late": 0, "neither": 0},
+        "misanswered": {"count": 0, "examples": [], "late": 0, "neither": 0, "unanswered": 0},
         "unrecorded": 0,
         "verified": True,
         "connections": CONNECTIONS,
@@ -123,7 +136,14 @@ ISOLATED = orgs_part(b_p99_s={"alone": 0.040, "strangers": 0.04, "beside": 0.047
 NOT_ISOLATED = orgs_part(
     b_p99_s={"alone": 0.040, "strangers": 0.04, "beside": 0.090, "stopped": 0.1}
 )
-LATE = {"count": 40, "examples": ["503 in 130 ms"], "late": 40, "latest_ms": 130.0, "neither": 0}
+LATE = {
+    "count": 40,
+    "examples": ["503 in 130 ms"],
+    "late": 40,
+    "latest_ms": 130.0,
+    "neither": 0,
+    "unanswered": 0,
+}
 
 
 # -- the rule's constants: the job's own checks, an arm's settings, never a looser margin ------
@@ -134,7 +154,7 @@ def test_the_rule_reads_the_jobs_own_checks_and_margin() -> None:
     assert not any("MARGIN" in name or name.endswith("_S") for name in vars(cap))
     assert cap.RULE == "mendari-matched-cap/1" and cap.RULE in cap.TITLE
     assert cap.ARMS == job.MATCHED_CAP_ARMS == ("default", "cap12")
-    assert cap.COMPARISONS == ("overload", "orgs", "isolation")
+    assert cap.COMPARISONS == ("overload", "orgs", "isolation", "answered")
     assert (cap.PAIRS, cap.PAIRS_A_DISPATCH) == (30, 10)
     assert [str(cap.USEFUL_OVERLOAD), str(cap.USEFUL_BESIDE)] == ["19/20", "4/5"]
     assert pairs.CHANCE == 0.025
@@ -186,7 +206,7 @@ def test_an_arm_that_held_everything_records_each_comparison_held() -> None:
     found = record("cap12", 1.0)
     assert found["rule"] == cap.RULE and found["arm"] == "cap12"
     assert found["harness"] == [] and found["broken"] == []
-    assert found["failed"] == {"overload": [], "orgs": [], "isolation": []}
+    assert found["failed"] == {"overload": [], "orgs": [], "isolation": [], "answered": []}
     assert (found["accepted"], found["a_beside"], found["late"]) == (6000, 1500, 0)
 
 
@@ -224,7 +244,7 @@ def test_what_the_harness_failed_is_no_arms_failure() -> None:
         ),
     )
     assert len(behind["harness"]) == 2
-    assert behind["failed"] == {"overload": [], "orgs": [], "isolation": []}
+    assert behind["failed"] == {"overload": [], "orgs": [], "isolation": [], "answered": []}
     b_lagged = orgs_part(
         "cap12",
         b_offered={**orgs_part()["b_offered"], "alone": {**OFFERED, "client_lag_p99_ms": 80.0}},
@@ -258,7 +278,7 @@ def test_what_was_broken_is_named_apart() -> None:
         "orgs: the chain does not verify",
         "orgs: 1 answer(s) neither expected nor a refusal with Retry-After",
     ]
-    stranger = {"count": 1, "examples": [], "late": 0, "neither": 1}
+    stranger = {"count": 1, "examples": [], "late": 0, "neither": 1, "unanswered": 0}
     assert record("cap12", 1.0, orgs=orgs_part("cap12", strangers_misanswered=stranger))["broken"]
     assert record("cap12", 1.0, overload_part("cap12", misanswered=LATE))["broken"] == []
 
@@ -896,3 +916,104 @@ def test_phases_of_two_lengths_spoil_a_pair() -> None:
     longer = {**cap_with(), "phase_s": 30.0}
     read = cap.reading(1, a_pair(cap12=longer))
     assert read["outcome"] == "spoiled" and "one length" in read["why"]
+
+
+# -- the second recheck: the coin each way alike, a request unanswered, the arms in the hash -----
+
+
+TRADED = {
+    # 12 failed the overload's 100 ms, which 32 held, and 32 failed isolation, which 12 held.
+    "comparisons": (
+        {"orgs": NOT_ISOLATED},
+        {"overload": overload_part("cap12", misanswered=LATE)},
+    ),
+    # 12 under the overload's floor of 32's, 32 under the floor of A beside B of 12's.
+    "floors": (
+        {"orgs": orgs_part(a_statuses={"beside": {"200": 1000}, "stopped": {"200": 1400}})},
+        {"overload": overload_part("cap12", successes=5000)},
+    ),
+    # 12 failed a comparison 32 held, and 32 accepted under a floor of 12's.
+    "a_floor_and_a_comparison": (
+        {"overload": overload_part(successes=5000)},
+        {"orgs": orgs_part("cap12", b_p99_s=NOT_ISOLATED["b_p99_s"])},
+    ),
+}
+
+
+def _arms_as(repeat: int, of_32: Found, of_12: Found) -> cap.Pair:
+    """A pair in its repeat's order, each arm's parts as given (the arms' own limits kept)."""
+
+    def parts(arm: str, given: Found) -> Found:
+        made = {"overload": overload_part(arm), "orgs": orgs_part(arm), **given}
+        for each in made.values():
+            each["limits"] = [cap.LIMITS[arm]]
+        return made
+
+    return {
+        arm: record(arm, arm_at(repeat, arm), **parts(arm, given))
+        for arm, given in (("default", of_32), ("cap12", of_12))
+    }
+
+
+@pytest.mark.parametrize("kind", sorted(TRADED))
+def test_a_pair_that_goes_both_ways_weighs_neither_way_in_the_coin(kind: str) -> None:
+    """A pair where each arm is behind the other is `worse` (12 never trades a held check), but
+    its arms swapped read the same way, so in the test of `not shown` it is neither: were the arms
+    alike, the coin over the pairs that go one way alone is a fair one's (second recheck)."""
+    of_32, of_12 = TRADED[kind]
+    read = cap.reading(1, _arms_as(1, of_32, of_12))
+    mirrored = cap.reading(1, _arms_as(1, of_12, of_32))
+    assert read["outcome"] == "worse"
+    for each in (read, mirrored):
+        assert (each["behind"], each["ahead"], each["both"]) == (False, False, True)
+
+
+def test_pairs_that_go_both_ways_do_not_tip_the_coin_against_12() -> None:
+    """Eight pairs each way at once, two where 12 alone was behind, two where 32 alone was: the
+    arms behave alike, and that is no `not shown` (it was, 10 of 12, before the second recheck)."""
+    made = of()
+    of_32, of_12 = TRADED["comparisons"]
+    for n in range(8):
+        dispatch_of, repeat = divmod(n, 10)
+        made[dispatch_of][repeat + 1] = _arms_as(repeat + 1, of_32, of_12)
+    made[1][1], made[1][2] = made_as("worse", 1), made_as("worse", 2)
+    made[1][3], made[1][4] = made_as("better", 3), made_as("better", 4)
+    said = cap.verdict(made)
+    assert (said["behind"], said["ahead"], said["both"]) == (2, 2, 8)
+    assert said["counted"]["worse"] == 10 and said["verdict"] == "undecided"
+
+
+def test_a_12_that_left_requests_unanswered_is_behind_a_32_that_did_not() -> None:
+    """A request no answer came to breaks nothing, but where 12 left some and 32 none, 12 failed
+    a comparison 32 held, whatever else 32 failed (second recheck): `answered`, each way alike."""
+    unanswered = {**LATE, "count": 1, "late": 0, "unanswered": 1}
+    dropped = cap_with(overload=overload_part("cap12", misanswered=unanswered))
+    assert dropped["unanswered"] == 1 and dropped["failed"]["answered"]
+    late = default_with(overload=overload_part(misanswered=LATE))
+    read = cap.reading(1, a_pair(default=late, cap12=dropped))
+    assert read["outcome"] == "worse" and "answered" in read["why"]
+    mirrored = cap.reading(
+        1,
+        a_pair(
+            default=default_with(overload=overload_part(misanswered=unanswered)),
+            cap12=cap_with(overload=overload_part("cap12", misanswered=LATE)),
+        ),
+    )
+    assert mirrored["outcome"] == "better" and mirrored["ahead"]
+    assert "unanswered" in cap.SHOWN
+
+
+def test_which_arm_is_which_is_in_the_hashed_code() -> None:
+    """`ARMS` decides which arm is 12: it is written in this module, whose bytes each run hashes,
+    not taken from `load_job`, whose are not (second recheck)."""
+    import ast
+
+    tree = ast.parse(cap.READER[0].read_text())
+    (given,) = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "ARMS" for t in node.targets)
+    ]
+    assert ast.literal_eval(given) == ("default", "cap12")
+    assert all(Path(module.__file__ or "") not in cap.READER for module in (job, load_server))
