@@ -91,7 +91,8 @@ one, and `--queue-indexes` counts the entries of the two queue indexes, which ev
 `mendari-engine/6` holds (its layout revision 0) and which hold the decisions that wait and no
 other. With `--waiting` or `--queue-indexes` each row says how many decisions wait and how many
 entries each index holds (`queue`), read in the database after it, and the measurement fails
-when as many more do not wait as were answered, or an index does not hold every one. Reported only: a baseline is of automated decisions on a new database.
+when as many more do not wait as were answered, or an index does not hold every one. Reported
+only: a baseline is of automated decisions on a new database.
 
 `--sqlite` measures a SQLite file too, at 0 ms: there is no distance to add, and no round trip or
 lock the counter can read, so its rows hold rates, latencies, the ledger and the keys' cost. Give

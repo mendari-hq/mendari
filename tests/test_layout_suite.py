@@ -257,7 +257,7 @@ def test_only_a_real_template_open_proves_backend_coverage(
 ) -> None:
     """The SQLite suite deliberately tries an unreachable registry in test_outstanding."""
     expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
-    stores = {
+    stores: dict[str, dict[str, str | None]] = {
         f"{store}-{kind}": {"layout": None} for kind in expected for store in ("engine", "registry")
     }
     declared = {"example": ("no-database", "A test without a database.")}

@@ -28,6 +28,7 @@ HOT = "queue-a"
 def written(store: AuditStore, sql: str, params: Sequence[Any] = ()) -> None:
     """A statement committed beside the store, on a connection of its own: a store `five` is open
     to read only, and this release writes nothing to it."""
+    assert isinstance(store._db, db.SqliteBackend)
     with closing(sqlite3.connect(store._db.path)) as other, other:
         other.execute(sql, tuple(params))
 
@@ -65,7 +66,9 @@ def sample(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[AuditStor
     if getattr(request, "param", "six") == "five":
         five(str(path), 0)
     with closing(AuditStore(path)) as store:
-        assert store._db.holds(*_decisions._PENDING_INDEXES) == (store._db.manifest.writer != FIVE)
+        manifest = store._db.manifest
+        assert manifest is not None
+        assert store._db.holds(*_decisions._PENDING_INDEXES) == (manifest.writer != FIVE)
         yield store
 
 
@@ -273,11 +276,9 @@ def test_a_missing_agent_does_not_walk_any_priority_group(
     with tenancy.acting_for(HOT):
         assert not sample.pending_reviews(agent_id="trial/absent", limit=50)
     # The plain read seeks the agent; the organization's, the owner and the agent together.
-    seek = (
-        "decisions_agent "
-        if sample._db.manifest.writer == FIVE
-        else f"{AGENT} (org=? AND agent_id=?)"
-    )
+    manifest = sample._db.manifest
+    assert manifest is not None
+    seek = "decisions_agent " if manifest.writer == FIVE else f"{AGENT} (org=? AND agent_id=?)"
     assert any(seek in line for line in plans), plans
     assert not any("decisions_queue" in line for line in plans)
 

@@ -130,7 +130,8 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
     the marker, or the marker without both, are refused as they always were."""
     AuditStore(db_target).close()
     execute(db_target, f"DROP INDEX {AGENT}")
-    for told in ({}, {"migrate": True}, {"read_only": True}):
+    opens: list[dict[str, Any]] = [{}, {"migrate": True}, {"read_only": True}]
+    for told in opens:
         with pytest.raises(MendariError, match=f"missing.*{AGENT}"):
             AuditStore(db_target, **told).close()
     execute(db_target, indexes(db_target)[1], MARKER)
