@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
-from scripts import check_contracts, contract_snapshot  # noqa: E402
+from scripts import check_contracts, contract_snapshot, previous_suite_execs  # noqa: E402
 from scripts.check_coverage import git_environment  # noqa: E402
 from scripts.check_release import version_problems  # noqa: E402
 from tests.support import layout_hook, older, previous_suite, previous_suite_child  # noqa: E402
@@ -798,13 +798,15 @@ def _parents(
 def check_children(run: Document, wanted: Document) -> Document:
     """Every launch the tag's hook counted is accepted by what its processes reported reading,
     never by a reason given for it. A launch with no report fails, unless the ledger shows it
-    started a Python that reads no site-packages (`site_less`), and names the program it ran;
-    so does one that read a catalog that is neither the template nor, at the release's own
-    layout, a store a child of the same test made or one a parent of the reader was seen to make
-    for it (`_parents`: `parent`), except in a cohort the tag names for making its own
-    catalogs. An in-memory database is the reading process's own. A launch
-    that read no catalog but connected to a database outside a store's backend is `connected`,
-    never `nothing`. The declared reasons stay beside what was observed, as a cross-check."""
+    started a Python that reads no site-packages (`site_less`), or the run's record of every
+    program executed shows that nothing under it ran a Python (`previous_suite_execs.account`:
+    `no-python`), and names the program it ran and why; so does one that read a catalog that
+    is neither the template nor, at the release's own layout, a store a child of the same test
+    made or one a parent of the reader was seen to make for it (`_parents`: `parent`), except
+    in a cohort the tag names for making its own catalogs. An in-memory database is the reading
+    process's own. A launch that read no catalog but connected to a database outside a store's
+    backend is `connected`, never `nothing`. The declared reasons stay beside what was observed,
+    as a cross-check."""
     evidence, report = run.get("children"), run["layout"]
     if not isinstance(evidence, dict) or evidence.get("format") != CHILDREN:
         raise ValueError("missing child process reports")
@@ -882,13 +884,17 @@ def check_children(run: Document, wanted: Document) -> Document:
         if not launch["processes"] and site_less(launch):
             kind = "site-less"
         elif not launch["processes"]:
-            kind = "missing"
+            # Accepted only by the record of every program executed under it.
+            why = previous_suite_execs.account(run.get("execs"), launch)
+            kind = previous_suite_execs.NO_PYTHON if why is None else "missing"
             ran = (
                 os.path.basename(launch.get("program") or "") or "a program the ledger did not name"
             )
-            problems.append(
-                f"no report from a launch of {owner} ({ran} ran, and nothing of it reported)"
-            )
+            if why is not None:
+                problems.append(
+                    f"no report from a launch of {owner} ({ran} ran, and nothing of it reported: "
+                    f"{why})"
+                )
         elif own_catalog:
             kind = "own-catalog" if reads else quiet
         elif OTHER in states:
@@ -1428,6 +1434,7 @@ def _run(
     layout: str = "",
     rerun: bool = False,
     alone: str = "",
+    execs: str = "",
 ) -> Document:
     return observe_session(
         root,
@@ -1439,6 +1446,7 @@ def _run(
         rerun=rerun,
         alone=alone,
         children=bool(layout),
+        execs=execs,
     )
 
 
@@ -1454,12 +1462,15 @@ def observe_session(
     rerun: bool = False,
     alone: str = "",
     children: bool = False,
+    execs: str = "",
 ) -> Document:
     """Run the same observer for a tagged suite and for candidate CI, with separate settings.
     With `rerun`, a failure a rerun rule names is left for capture to run again; with `alone`,
     only that test runs, serially. With `children` (a tagged suite on a template), every Python
     the tag's environment starts in the session reports what it opened (`install_child_hook`),
-    and the run's report keeps those reports beside the pytest processes' ledgers."""
+    and the run's report keeps those reports beside the pytest processes' ledgers. With `execs`
+    too (a bpftrace, run with `sudo -n`), the report keeps what every process this one made
+    during the session executed (`previous_suite_execs`)."""
     print(f"Observing {out.name}", flush=True)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch).resolve()
@@ -1473,7 +1484,10 @@ def observe_session(
             env[layout_hook.ENV] = layout
             env[layout_hook.REPORT] = str(folder / "layout.json")
         hook = install_child_hook(root, folder) if children else None
+        watcher = None
         try:
+            if hook is not None and execs:
+                watcher = previous_suite_execs.start(execs, folder)
             done = subprocess.run(
                 [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
                 cwd=root,
@@ -1483,6 +1497,8 @@ def observe_session(
                 timeout=4 * 60 * 60,
             )
         finally:
+            if watcher is not None:
+                recorded = previous_suite_execs.stop(watcher, previous_suite_execs.own_process())
             if hook is not None:
                 hook.unlink()
         path = folder / "report.json"
@@ -1497,6 +1513,8 @@ def observe_session(
             data["layout"] = json.loads(opened.read_bytes())
         if hook is not None:
             data["children"] = gather_children(folder / "children")
+        if watcher is not None:
+            data["execs"] = recorded
         data["final_sessions"] = _codes(folder, "session")
         returns = _codes(folder, "return")
         data["controller_command"] = returns.pop("controller", None)
@@ -1538,9 +1556,11 @@ def capture(
     ordinary: Path | None = None,
     repetition: int | None = None,
     inventory: Path | None = None,
+    execs: str = "",
 ) -> Document:
     """A compared pair, or with `repetition` the evidence of one half of a pair. Half a pair
-    has no summary: previous_suite_evidence.py compares it with the other half."""
+    has no summary: previous_suite_evidence.py compares it with the other half. With `execs`
+    (a bpftrace) a session on a template keeps what every process it made executed."""
     if out.is_relative_to(root) or workers < 0:
         raise ValueError("use a new output directory outside the checkout and nonnegative workers")
     if repetition is not None:
@@ -1568,7 +1588,12 @@ def capture(
     for number in (1, 2) if repetition is None else (repetition,):
         checkout(root)
         path = out / f"run-{number}.json"
-        settings: Document = {"postgres": postgres, "pooler": pooler, "layout": layout}
+        settings: Document = {
+            "postgres": postgres,
+            "pooler": pooler,
+            "layout": layout,
+            "execs": execs,
+        }
         run = _run(root, path, workers, rerun=True, **settings)
         rule = rerun_rule(run)
         if rule is not None:
@@ -1634,6 +1659,15 @@ def main() -> None:
         metavar="REPORT",
         help="refuse another interpreter, dependency, test, skip or outcome than this report's",
     )
+    parser.add_argument(
+        "--execs",
+        default="",
+        metavar="BPFTRACE",
+        help=(
+            "with --layout: a bpftrace, run with `sudo -n`, that records every program each "
+            "session executes, by which a launch with no report is accepted (no-python)"
+        ),
+    )
     args = parser.parse_args()
     try:
         summary = capture(
@@ -1646,6 +1680,7 @@ def main() -> None:
             ordinary=args.ordinary,
             repetition=args.repetition,
             inventory=args.inventory,
+            execs=args.execs,
         )
     except ValueError as error:
         parser.error(str(error))

@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 import yaml
 from scripts.previous_suite_evidence import CELLS, COMPARED
+from scripts.previous_suite_execs import VERSION as BPFTRACE
 
 from tests.support import previous_suite
 from tests.support.older import LATEST
@@ -845,6 +846,35 @@ def test_each_machine_the_released_suite_compares_takes_its_programs_from_pinned
         assert nested.get(final) == 0, name
         lines = list(nested)
         assert lines.index(final) > lines.index("sudo " + install), name
+
+
+def test_each_expanded_session_is_observed_by_the_pinned_bpftrace_checked_by_its_digest() -> None:
+    """The exec record by which a launch with no report is accepted (`no-python`,
+    scripts/previous_suite_execs.py) comes from bpftrace's own build, by version and digest,
+    checked every run before it runs as root, and only the expanded sessions take it."""
+    workflow = _workflow(PREVIOUS_SUITE)
+    env = workflow["env"]
+    assert env["BPFTRACE_VERSION"] == BPFTRACE
+    assert re.fullmatch(r"[0-9a-f]{64}", env["BPFTRACE_SHA256"])
+    jobs = workflow["jobs"]
+    steps = jobs["expanded"]["steps"]
+    fetch = _named(jobs["expanded"], "bpftrace/releases/download/")
+    script = fetch["run"]
+    assert "if" not in fetch and "||" not in script
+    lines = [line.strip() for line in script.splitlines()]
+    order = [
+        'test "$(uname -m)" = x86_64',
+        'echo "${BPFTRACE_SHA256}  $file" | sha256sum -c -',
+        'test "$(sudo -n "$file" --version)" = "bpftrace $BPFTRACE_VERSION"',
+        'echo "BPFTRACE=$file" >> "$GITHUB_ENV"',
+    ]
+    assert [lines.index(line) for line in order] == sorted(lines.index(line) for line in order)
+    assert '"https://github.com/bpftrace/bpftrace/releases/download/$BPFTRACE_VERSION/' in script
+    run = _named(jobs["expanded"], "scripts/previous_suite.py ")
+    assert steps.index(fetch) < steps.index(run)
+    assert '--execs "$BPFTRACE"' in run["run"]
+    for name in ("prepare", "ordinary", "verify"):
+        assert "bpftrace" not in json.dumps(jobs[name]).lower(), name
 
 
 def _shell_depths(script: str) -> dict[str, int]:

@@ -619,8 +619,10 @@ gh workflow run previous-suite.yml --ref main
 and `verify` must pass. In `verified.json`, `cases.paired.observations` and
 `cases.sqlite.observations` each hold `children` for the two expanded repetitions:
 `launches` 478 and 396 as before (the hook's own count), every launch in `classes` as
-`template`, `own`, `parent`, `nothing`, `connected`, `site-less` or `own-catalog`, no `missing`
-or `other`, and `spare` only processes that opened nothing. `verify` prints the same to the run's summary. A refusal names
+`template`, `own`, `parent`, `nothing`, `connected`, `site-less`, `own-catalog` or `no-python`,
+no `missing` or `other`, and `spare` only processes that opened nothing. `no-python` is the six
+shells on each backend below, and nothing else; a seventh means a launch that reported nothing
+and ran no Python, and is read before the row closes. `verify` prints the same to the run's summary. A refusal names
 the owner and what was not shown. Record the run here, as for the passing run, before
 closing the first half of statement 8's open column.
 
@@ -656,10 +658,56 @@ by its report. Two kinds were refused:
   would give each one's executable path, with a count of records lost; this is not built, and
   the launches stay refused, each named with the program it ran.
 
-So the next dispatch, after this change, must show every launch of the first kind as `parent`
-(or `own` or `template`) and refuse no launch but those six on each backend, each named as a
-launch of `bash` or `sh` that ran and reported nothing. It cannot pass until they are accounted
-for by an observation of what the shell executed.
+So the next dispatch must show every launch of the first kind as `parent` (or `own` or
+`template`), and the six of the second as `no-python` by the exec record below, with no launch
+refused. Statement 8's first part stays open until one does.
+
+### What a launch with no report executed
+
+A launch of which no process reported is accepted only by what the kernel saw every process
+under it execute (`scripts/previous_suite_execs.py`). The expanded jobs fetch bpftrace's own
+static x86_64 build, `v0.27.1` by its SHA-256 (`BPFTRACE_VERSION`, `BPFTRACE_SHA256`; never a
+package of the runner image), check it and its version, and give it to the collector
+(`--execs`). For each session on a template, `previous_suite.py` starts it with `sudo -n` before
+the session and stops it after (SIGINT, which sudo hands on; its `END` then prints its counts),
+and the run's report keeps the record as `execs`. bpftrace prints a line for each new process
+(`wake_up_new_task`, a thread is none) with the process that made it, for each execution
+(`sched_process_exec`) with the executable the kernel mapped and the path asked for, and for
+each process's end, each process by its pid and its start time in nanoseconds of boot time,
+which is `/proc`'s start time in clock ticks (100 a second) times ten million; and at its end how
+many of each it counted in the kernel. The record keeps the processes the collector's own process
+made and those they made, at any depth, by who made each (a process handed to another parent
+when its own ended stays its maker's).
+
+The rule, which errs to refusal: a launch with no report is `no-python` only when the record
+is whole (it begins, it ends, it holds as many lines of each kind as the kernel counted, and
+every line reads), began before the launch, and holds the launch's process once, by the
+ledger's pid and start tick, having executed something; and when no process under it, at any
+depth, executed a Python, and each ended before the record did. An execution is a Python when
+the kernel's executable or the path asked for is named `python*` or `pypy*` (the executable of
+a `#!` script is its interpreter, and a link is resolved: `.venv/bin/pytest` maps
+`python3.12`), when the path is in a `.venv`, or when either name is empty or cut at the
+record's length. Anything else refuses the launch, saying why. Two limits are stated, not
+closed: what a program that is no Python reads (a `sqlite3` or `psql`) is not observed, and a
+Python under another name (a hard link or a copy) or a program that embeds one is not
+recognised by its name.
+
+Stand-in records (`tests/test_previous_suite_children.py`): a shell whose children ran no
+Python is accepted; one whose grandchild ran `python3`, a `#!` script, a `.venv` entry point,
+`pypy3`, an unnamed or a cut executable is refused; so are a run with no record, a record cut
+short, one that lost events, a torn or unreadable line, a launch not in the record or that
+executed nothing, a record that began after it, a process under it that outlived the record, and
+a ledger with no start time; a pid used again is told apart by its start time, and two processes
+of one pid in one tick refuse. The observer was run for real in a disposable privileged
+container (Docker Desktop's linuxkit 6.12.76 kernel, arm64, bpftrace 0.27.1's aarch64 build):
+`bash -c 'sh -c /bin/true'` then `bash -c "sh -c 'python3 -c pass'"`, and the same shell again
+with the observer killed. Its output, and the script that made it, are kept in
+[e6-trials/exec-observer](e6-trials/exec-observer/),
+and the reader decides it as it must: the first launch `no-python`, the second refused (`python3.12
+ran under it (/usr/local/bin/python3)`: `sh` was `dash`, the kernel's names), the killed record
+refused as cut short. The same container ran it as a user through `sudo -n` with `use_pty`, as
+the runner does, and the SIGINT reached bpftrace through sudo. The runner's own kernel and the
+x86_64 build are first exercised by the next dispatch.
 
 ### Every skip is reviewed
 

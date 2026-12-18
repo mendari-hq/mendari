@@ -52,6 +52,12 @@ env:
   NODE_VERSION: "24.24.0"
   # apt.postgresql.org's package; its archive keeps every build after the pool drops it.
   PG_CLIENT_16: "16.16-1.pgdg26.04+1"
+  # What every process of an expanded session executes, from the kernel, by which a launch with
+  # no report of its own is accepted only when nothing under it ran a Python
+  # (scripts/previous_suite_execs.py). bpftrace's own static x86_64 build, by its digest, never
+  # a package of the image.
+  BPFTRACE_VERSION: "v0.27.1"
+  BPFTRACE_SHA256: "c8d570302725bd1a3ed2f23bfa8d83dd78bde95daa98856279343052db5799c9"
 
 jobs:
   prepare:
@@ -317,6 +323,17 @@ jobs:
         run: *postgres
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: *client-tools
+      - name: The pinned exec observer, which runs as root for the session
+        run: |
+          test "$(uname -m)" = x86_64
+          mkdir "$RUNNER_TEMP/bpftrace"
+          file="$RUNNER_TEMP/bpftrace/bpftrace"
+          curl -sSfL --retry 3 -o "$file" \
+            "https://github.com/bpftrace/bpftrace/releases/download/$BPFTRACE_VERSION/bpftrace-x86_64"
+          echo "${BPFTRACE_SHA256}  $file" | sha256sum -c -
+          chmod 0755 "$file"
+          test "$(sudo -n "$file" --version)" = "bpftrace $BPFTRACE_VERSION"
+          echo "BPFTRACE=$file" >> "$GITHUB_ENV"
       - name: Run the released suite once on the proposed layout
         env:
           MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
@@ -329,7 +346,8 @@ jobs:
           timeout --signal=ABRT --kill-after=1m 140m uv run --frozen python scripts/previous_suite.py \
             --checkout "$PREVIOUS" --workers "$WORKERS" --repetition "$REPETITION" \
             --inventory "$inventory" --out "$RUNNER_TEMP/evidence" \
-            --layout "$RUNNER_TEMP/prepared/$BACKEND-queue.json#$TEMPLATE_SHA256" "$@"
+            --layout "$RUNNER_TEMP/prepared/$BACKEND-queue.json#$TEMPLATE_SHA256" \
+            --execs "$BPFTRACE" "$@"
       - name: Keep the server's settings, its own log without statements, and the pooler's
         if: always() && matrix.backend == 'paired'
         run: *server-log

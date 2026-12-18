@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from scripts import previous_suite as suite
+from scripts import previous_suite_execs as execs
 
 from mendari import AuditStore
 from tests.conftest import POSTGRES_URL
@@ -1196,3 +1197,220 @@ def test_the_ledger_records_a_database_its_process_makes_after_a_launch(
     host = urlsplit(POSTGRES_URL).hostname
     assert suite._place(made["location"]) == ("postgres", host, names[1])
     assert (made["owner"], made["how"], made["source"]) == (NODE, "database", names[0])
+
+
+# -- a launch with no report, by what the kernel saw it execute ------------------------------------
+
+T = execs.TICK
+ROOT_PROCESS = (10, 0)  # the collector's own process: pid 10, started in tick 0 (at 5 ns)
+EXEC_PROOF = ROOT / "notes/plans/e6-trials/exec-observer"
+
+
+def shell(below: tuple[str, str] = ("true", "/usr/bin/true"), *extra: str) -> list[str]:
+    """bpftrace's lines for a launch of `bash` (pid 100, its start in tick 1) that starts `sh`,
+    which executes `below`."""
+    return [
+        f"fork\t6\t10\t5\t100\t{T + 5}",
+        f"exec\t7\t100\t{T + 5}\tbash\t/usr/bin/bash",
+        f"fork\t8\t100\t{T + 5}\t101\t{T + 8}",
+        f"exec\t9\t101\t{T + 8}\tdash\t/usr/bin/sh",
+        f"fork\t10\t101\t{T + 8}\t102\t{T + 10}",
+        f"exec\t11\t102\t{T + 10}\t{below[0]}\t{below[1]}",
+        *extra,
+        f"exit\t12\t102\t{T + 10}",
+        f"exit\t13\t101\t{T + 8}",
+        f"exit\t14\t100\t{T + 5}",
+    ]
+
+
+def printed(events: list[str], *, end: bool = True, lost: str = "") -> str:
+    """The record as bpftrace prints it: its begin, the events, its end and its counts."""
+    kinds = Counter(line.split("\t")[0] for line in events)
+    lines = ["begin\t1", *events]
+    if end:
+        lines.append("end\t99")
+        lines += [f"@{k}: {kinds[k] + (k == lost)}" for k in execs.EVENTS] + [""]
+    return "\n".join(lines) + "\n"
+
+
+def unreported(events: list[str], *, process: int = 100, **options: Any) -> Document:
+    """A run in which the hook counted one launch of `process` (its start in tick 1) and nothing
+    of it reported, with the record of what was executed."""
+    found = synthetic([(NODE, 5, process)], [])
+    return {
+        "layout": layout({NODE: 1}),
+        "children": found,
+        "execs": execs.read(printed(events, **options), ROOT_PROCESS),
+    }
+
+
+@pytest.mark.usefixtures("no_manifests")
+def test_a_shell_that_ran_no_python_is_accepted_by_what_it_executed() -> None:
+    """bash runs sh, which runs true: no Python ran under the launch, and the record is whole."""
+    run = unreported(shell())
+    seen = suite.check_children(run, WANTED)
+    assert (seen["launches"], seen["classes"]) == (1, {execs.NO_PYTHON: 1})
+    assert [p["process"][0] for p in run["execs"]["processes"]] == [100, 101, 102]
+
+
+@pytest.mark.usefixtures("no_manifests")
+@pytest.mark.parametrize(
+    "below",
+    [
+        ("python3.12", "/usr/bin/python3"),  # the interpreter, by the kernel's executable
+        ("python3.12", "/tmp/x/run-it"),  # a `#!` script: the kernel maps its interpreter
+        ("pytest", "/w/.venv/bin/pytest"),  # an entry point of an environment
+        ("pypy3", "/opt/pypy3"),
+        ("", "/usr/bin/odd"),  # an executable the record does not name
+        ("x" * (execs.STRLEN - 1), "/usr/bin/long"),  # a name cut at bpftrace's length
+    ],
+)
+def test_a_shell_whose_grandchild_ran_a_python_and_reported_nothing_is_refused(
+    below: tuple[str, str],
+) -> None:
+    run = unreported(shell(below))
+    with pytest.raises(ValueError, match=rf"no report from a launch of {NODE} \(.* ran under it"):
+        suite.check_children(run, WANTED)
+
+
+@pytest.mark.usefixtures("no_manifests")
+def test_a_launch_with_no_report_and_no_record_of_what_it_executed_is_refused() -> None:
+    run = unreported(shell())
+    del run["execs"]
+    with pytest.raises(ValueError, match="nothing of it reported: no record of what it executed"):
+        suite.check_children(run, WANTED)
+
+
+@pytest.mark.usefixtures("no_manifests")
+def test_a_reused_pid_is_told_apart_by_its_start_time() -> None:
+    """Pid 100 was a Python earlier, in tick 0, and ended; the launch is pid 100 again, in tick
+    1, and ran none. The ledger's start time picks the launch's process; with the earlier one's,
+    the launch is refused; with one tick holding two processes of that pid, it is refused too."""
+    earlier = [
+        "fork\t2\t10\t5\t100\t3",
+        "exec\t3\t100\t3\tpython3.12\t/usr/bin/python3",
+        "exit\t4\t100\t3",
+    ]
+    run = unreported(earlier + shell())
+    assert suite.check_children(run, WANTED)["classes"] == {execs.NO_PYTHON: 1}
+    run["children"]["ledgers"][0]["launches"][0]["process"] = [100, 0]
+    with pytest.raises(ValueError, match=r"python3\.12 ran under it"):
+        suite.check_children(run, WANTED)
+    twin = [f"fork\t6\t10\t5\t100\t{T + 6}", f"exec\t7\t100\t{T + 6}\tbash\t/usr/bin/bash"]
+    with pytest.raises(ValueError, match="two processes match it"):
+        suite.check_children(unreported(shell() + twin), WANTED)
+
+
+@pytest.mark.usefixtures("no_manifests")
+@pytest.mark.parametrize(
+    ("damage", "why"),
+    [
+        ("cut short", "cut short: the observer stopped before its end"),
+        ("lost", "lost exec events"),
+        ("torn", "ends part way through a line"),
+        ("unreadable", "an unreadable line"),
+        ("not its", "its process is not in the record"),
+        ("no exec", "its process execute nothing"),
+        ("began after", "the record began after it"),
+        ("did not end", "did not end before the record did"),
+        ("no start time", "no process with a start time"),
+    ],
+)
+def test_a_record_that_cannot_show_the_whole_launch_refuses_it(damage: str, why: str) -> None:
+    events, options = shell(), dict[str, Any]()
+    if damage == "cut short":  # the observer died: no end, no counts
+        options = {"end": False}
+    elif damage == "lost":
+        options = {"lost": "exec"}
+    elif damage == "unreadable":
+        events.append("exec\t15\tnot a number")
+    elif damage == "not its":
+        events = [line.replace("\t100\t", "\t200\t") for line in events]
+    elif damage == "no exec":
+        events = [line for line in events if not line.startswith("exec\t7\t")]
+    elif damage == "did not end":
+        events = [line for line in events if not line.startswith("exit\t12\t")]
+    run = unreported(events, **options)
+    if damage == "torn":
+        run["execs"] = execs.read(printed(events, end=False)[:-1], ROOT_PROCESS)
+    elif damage == "began after":
+        run["execs"]["begin"] = 5
+    elif damage == "no start time":
+        run["children"]["ledgers"][0]["launches"][0]["process"] = [100, None]
+    with pytest.raises(ValueError, match=why):
+        suite.check_children(run, WANTED)
+
+
+def test_the_record_keeps_what_the_collector_made_by_who_made_it() -> None:
+    """A process handed to another parent when its own ended is still its maker's; a process the
+    collector did not make is not kept."""
+    elsewhere = [f"fork\t6\t30\t5\t300\t{T}", f"exec\t7\t300\t{T}\tpython3.12\t/usr/bin/python3"]
+    record = execs.read(printed(shell() + elsewhere), ROOT_PROCESS)
+    assert record["faults"] == []
+    assert {p["process"][0]: p["maker"][0] for p in record["processes"]} == {
+        100: 10,
+        101: 100,
+        102: 101,
+    }
+
+
+def test_the_observer_s_own_record_of_a_shell_and_a_python_decides_each() -> None:
+    """bpftrace 0.27.1 in a privileged Linux container (notes/plans/e6-previous-suite.md): bash
+    ran sh, which ran /bin/true, then bash ran sh, which ran python3; then the same shell with
+    the observer killed before its end."""
+    whole = json.loads((EXEC_PROOF / "whole.json").read_text())
+    record = execs.read((EXEC_PROOF / "whole.txt").read_text(), tuple(whole["root"]))
+    assert record["faults"] == []
+    decided = {name: execs.account(record, at) for name, at in whole["launches"].items()}
+    assert decided == {
+        "bash -c 'sh -c /bin/true'": None,
+        "bash -c 'sh -c python3'": "python3.12 ran under it (/usr/local/bin/python3)",
+    }
+    killed = json.loads((EXEC_PROOF / "killed.json").read_text())
+    record = execs.read((EXEC_PROOF / "killed.txt").read_text(), tuple(killed["root"]))
+    (at,) = killed["launches"].values()
+    assert "cut short" in (execs.account(record, at) or "")
+
+
+def test_the_observer_s_program_prints_what_the_reader_reads() -> None:
+    """Each probe prints one kind of line and counts it, and the end prints every count."""
+    for kind in execs.EVENTS:
+        assert execs.PROGRAM.count(f'printf("{kind}\\t') == 1
+        assert f"@{kind} = count();" in execs.PROGRAM and f"print(@{kind});" in execs.PROGRAM
+    assert f"max_strlen = {execs.STRLEN}" in execs.PROGRAM
+
+
+def test_the_exec_observer_runs_around_a_session_on_a_template_and_stops_whatever_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started with the recorder, before the session, and stopped after it, a session cut short
+    too; never for a session without the recorder."""
+    root = tmp_path / "tag"
+    (root / ".venv/lib/python3.12/site-packages").mkdir(parents=True)
+    seen: list[str] = []
+
+    def begun(binary: str, folder: Path) -> str:
+        seen.append(f"start {binary}")
+        return "watching"
+
+    def ended(watcher: str, process: Any) -> Document:
+        seen.append(f"stop {watcher}")
+        return {"format": execs.FORMAT}
+
+    def cut(*args: Any, **kwargs: Any) -> Any:
+        seen.append("session")
+        raise subprocess.TimeoutExpired("python", 1)
+
+    monkeypatch.setattr(execs, "start", begun)
+    monkeypatch.setattr(execs, "stop", ended)
+    monkeypatch.setattr(execs, "own_process", lambda: (1, 1))
+    monkeypatch.setattr(subprocess, "run", cut)
+    with pytest.raises(subprocess.TimeoutExpired):
+        suite.observe_session(
+            root, tmp_path / "a.json", 0, lambda folder: {}, children=True, execs="/bpftrace"
+        )
+    assert seen == ["start /bpftrace", "session", "stop watching"]
+    seen.clear()
+    with pytest.raises(subprocess.TimeoutExpired):
+        suite.observe_session(root, tmp_path / "b.json", 0, lambda folder: {}, execs="/bpftrace")
+    assert seen == ["session"]
