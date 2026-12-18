@@ -23,6 +23,7 @@ killed part way leaves every line before its death:
 - `connect`: a connection to a database, by any code: SQLite's own (its `sqlite3.connect` audit
   event) and psycopg's (`psycopg.connect`, `psycopg.Connection.connect`), where, and the open it
   was made in, if any; a connection made outside a store's backend reads what no `read` shows;
+  coverage.py's own connection to its data file, when it measures the process, is not one;
 - `wrote`: a session of that open committed a write (`mendari.core.db._wrote`);
 - `lost`: a record could not be made; the collector refuses the run's evidence.
 
@@ -170,10 +171,28 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
     if event == "sqlite3.connect" and ACTIVE:
         try:
             where = _sqlite_file(args[0])
-            if where is not None:
+            if where is not None and not _measuring(sys._getframe(1)):
                 _connected("sqlite", where)
         except Exception:
             _lost()
+
+
+def _measuring(frame: "Any") -> bool:
+    """Whether coverage.py, measuring this process, asks for the connection: its data file is
+    SQLite, and it is the measurement's, never the suite's. Known by the code's file being in the
+    coverage package this process imported, not by a module's name, which any code could take."""
+    package = sys.modules.get("coverage")
+    folder = os.path.dirname(getattr(package, "__file__", None) or "")
+    if not folder:
+        return False
+    folder = os.path.join(folder, "")
+    depth = 0
+    while frame is not None and depth < DEPTH:
+        if frame.f_code.co_filename.startswith(folder):
+            return True
+        frame = frame.f_back
+        depth += 1
+    return False
 
 
 def session() -> None:

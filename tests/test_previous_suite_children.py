@@ -340,6 +340,32 @@ def test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing(
     ]
 
 
+def test_coverage_measuring_a_child_is_no_connection_of_the_child(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """coverage.py's data file is SQLite: when it measures a child (as CI's coverage jobs do,
+    through COVERAGE_PROCESS_START), its own connection is not the child's. Known by where the
+    calling code lives, so code that merely names itself coverage is still recorded."""
+    measured = tmp_path / ".coverage.child"
+    named = tmp_path / "named.db"
+    code = (
+        "import sqlite3, coverage\n"
+        f"data = coverage.CoverageData({str(measured)!r})\n"
+        "data.add_lines({'x.py': [1]})\n"
+        "data.write()\n"
+        f"exec({f'sqlite3.connect({str(named)!r}).close()'!r}, "
+        "{'__name__': 'coverage.taken', 'sqlite3': sqlite3})\n"
+    )
+    at = launch(reports, code)
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    suite.check_children(run, templates["queue"].summary())
+    assert measured.exists()
+    (process,) = [p for p in run["children"]["processes"] if not p["session"]]
+    assert process["connects"] == [
+        {"backend": "sqlite", "location": os.path.realpath(named), "in_open": False}
+    ]
+
+
 def test_a_launch_without_a_report_fails_whatever_its_reason(
     reports: Path, templates: dict[str, hook.Template]
 ) -> None:
