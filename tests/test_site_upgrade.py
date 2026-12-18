@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from mendari import install
 from tests.test_deploy import KEPT, LONG_RUNNING, SITE, STARTS, Jobs, Site, posix, site_state
 
 pytestmark = posix
@@ -93,10 +94,35 @@ def test_a_probe_failure_is_never_permission_to_switch(
     no_switch(site)
 
 
-def interrupted(folder: Path, *, after: str = "5.4") -> Site:
-    site = site_at(
+# Each raise of a mark, by stand-in images: the marks before and after, then each image's writer
+# marks and release. The registry's (0.5.0 to 0.5.1), and the engine's (0.5.2 to 0.6.0) alone
+# and beside a registry.
+NEXT_RELEASES = {PREVIOUS: "0.5.2", CURRENT: "0.6.0"}
+RAISES = {
+    "5.3-5.4": ("5.3", "5.4", WRITERS, {}),
+    "5.0-6.0": ("5.0", "6.0", {**WRITERS, PREVIOUS: "5.4", CURRENT: "6.4"}, NEXT_RELEASES),
+    "5.4-6.4": ("5.4", "6.4", {**WRITERS, PREVIOUS: "5.4", CURRENT: "6.4"}, NEXT_RELEASES),
+}
+
+
+def interrupted(folder: Path, *, committed: bool = True, raised: str = "5.3-5.4") -> Site:
+    """The migration's reply lost, with the store at the marks after it or still before."""
+    before, after, writers, versions = RAISES[raised]
+    site = Site(
         folder,
-        rules=[{"when": "-T migrate", "status": 1, "marks": after, "err": "reply lost\n"}],
+        image=PREVIOUS,
+        migrate_says="mendari-registry: migrated from /3 to /4\n",
+        marks=before,
+        writers=writers,
+        versions=versions,
+        rules=[
+            {
+                "when": "-T migrate",
+                "status": 1,
+                "marks": after if committed else before,
+                "err": "reply lost\n",
+            }
+        ],
     )
     # This is newer by name than anything the jobs will make. It must never become the note.
     (site.backups / "mendari-20990101T000000Z.dump").write_text("unrelated")
@@ -107,7 +133,7 @@ def interrupted(folder: Path, *, after: str = "5.4") -> Site:
     assert not [line for line in site.lines() if re.search(STARTS, line)]
     note = site.note()
     assert note["from"] == PREVIOUS and note["to"] == CURRENT
-    assert (note["before"], note["after"]) == ("5.3", "5.4")
+    assert (note["before"], note["after"]) == (before, after)
     assert note["backup"] == "mendari-20261128T000001Z.dump"
     assert (
         note["sha256"] == hashlib.sha256((site.backups / note["backup"]).read_bytes()).hexdigest()
@@ -121,24 +147,38 @@ def interrupted(folder: Path, *, after: str = "5.4") -> Site:
     return site
 
 
-@pytest.mark.parametrize("after", ["5.4", "5.3"])
+@pytest.mark.parametrize("raised", RAISES)
+@pytest.mark.parametrize("committed", [True, False])
 def test_lost_reply_reconciles_the_actual_marks_and_preserves_the_first_backup(
-    tmp_path: Path, after: str
+    tmp_path: Path, committed: bool, raised: str
 ) -> None:
-    site = interrupted(tmp_path, after=after)
+    """Committed, the first backup stays the upgrade's: on a store that moved, the version before
+    can chain nothing. Not committed, anything may have written since, so the resume takes a new
+    stopped backup in its place and renews the record (notes/plans/e6-engine-6.md, section 6).
+    The first backup is kept either way."""
+    site = interrupted(tmp_path, committed=committed, raised=raised)
     note = site.note()
+    first_backup = (site.backups / note["backup"]).read_bytes()
     for args in (("start",), ("rollback",), ("install", "--no-start")):
         assert site.run(*args).returncode == 1
     no_switch(site)
     recovered = site.run("upgrade", "--resume")
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert site.settings()["MENDARI_IMAGE"] == CURRENT and site.running() == sorted(LONG_RUNNING)
-    assert site.note() == note
-    assert len([line for line in site.lines() if line.endswith("-T migrate")]) == int(
-        after == "5.3"
-    )
-    assert not [line for line in site.lines() if "jobs upgrade-backup" in line]
-    assert "rollback --restore backups/" + note["backup"] in site.run("rollback").stderr
+    assert len([line for line in site.lines() if line.endswith("-T migrate")]) == int(not committed)
+    dumps = [line for line in site.lines() if "jobs upgrade-backup" in line]
+    assert (site.backups / note["backup"]).read_bytes() == first_backup
+    if committed:
+        assert site.note() == note and not dumps
+    else:
+        renewed = site.note()
+        assert len(dumps) == 1 and renewed["backup"] not in (note["backup"], KEPT)
+        assert renewed["sha256"] == (
+            hashlib.sha256((site.backups / renewed["backup"]).read_bytes()).hexdigest()
+        )
+        assert {**renewed, "backup": "", "sha256": ""} == {**note, "backup": "", "sha256": ""}
+    noted = site.note()["backup"]
+    assert "rollback --restore backups/" + noted in site.run("rollback").stderr
 
 
 @pytest.mark.parametrize(
@@ -300,7 +340,7 @@ def test_a_lost_file_command_reply_never_restarts_an_unverified_image(
 
 
 def test_resume_refuses_to_race_the_first_migration(tmp_path: Path) -> None:
-    site = interrupted(tmp_path, after="5.3")
+    site = interrupted(tmp_path, committed=False)
     site_state(site, running=["migrate", "postgres"])
     ran = site.run("upgrade", "--resume")
     assert ran.returncode == 1 and "still running" in ran.stderr
@@ -710,9 +750,13 @@ def test_resume_repairs_interrupted_note_publication_and_retains_the_prior_note(
     no_switch(site)
     resumed = site.run("upgrade", "--resume")
     assert resumed.returncode == 0, resumed.stderr
-    assert note.read_bytes() == original and not pending.exists()
-    assert json.loads(site.state.read_text())["note_at_migration"] == original.decode()
-    assert len(site.made()) == 1
+    # Repaired, then renewed by a new stopped backup: the store was still at the old marks.
+    assert not pending.exists()
+    assert json.loads(site.state.read_text())["note_at_migration"] == note.read_text()
+    renewed, first_record = install.parse(note.read_text()), install.parse(original.decode())
+    assert renewed["prior"] == first_record["prior"]
+    assert {**renewed, "backup": "", "sha256": ""} == {**first_record, "backup": "", "sha256": ""}
+    assert len(site.made()) == 2 and first_record["backup"] in site.made()
     if prior:
         assert any(path.read_bytes() == prior for path in site.backups.glob(".upgrade-prior-*"))
 
