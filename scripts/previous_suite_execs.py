@@ -84,8 +84,10 @@ DELEGATES = frozenset(
 MARKER = "/bin/true"  # what `start` runs until every probe has printed a line
 RAW_LIMIT = 1 << 30  # the most bytes of bpftrace's output a run's record is read again from
 
-# Each CPU's buffer at 16 MiB: a session starts thousands of processes, and one lost line refuses
-# every launch the record would have accepted.
+# One ring buffer for the machine, at its most (4,096 pages, 16 MiB): a session starts thousands of
+# processes, and one lost line refuses every launch the record would have accepted. A process's
+# exit is its group's last thread's (`signal->live` falls to 0 before the tracepoint fires), so a
+# process whose main thread ended while another ran on, and could still exec, is not yet ended.
 PROGRAM = f"""config = {{ max_strlen = {STRLEN}; perf_rb_pages = 4096 }}
 
 BEGIN {{ printf("begin\\t%llu\\n", nsecs); }}
@@ -108,10 +110,10 @@ tracepoint:sched:sched_process_exec
 }}
 
 tracepoint:sched:sched_process_exit
-/ curtask->pid == curtask->tgid /
+/ curtask->signal->live.counter == 0 /
 {{
   @exit = count();
-  printf("exit\\t%llu\\t%d\\t%llu\\n", nsecs, curtask->tgid, curtask->start_boottime);
+  printf("exit\\t%llu\\t%d\\t%llu\\n", nsecs, curtask->tgid, curtask->group_leader->start_boottime);
 }}
 
 END {{

@@ -865,8 +865,10 @@ def test_each_expanded_session_is_observed_by_the_pinned_bpftrace_checked_by_its
     order = [
         'test "$(uname -m)" = x86_64',
         'echo "${BPFTRACE_SHA256}  $file" | sha256sum -c -',
-        'test "$(sudo -n "$file" --version)" = "bpftrace $BPFTRACE_VERSION"',
-        'echo "BPFTRACE=$file" >> "$GITHUB_ENV"',
+        'sudo -n install -o root -g root -m 0755 "$file" /usr/local/sbin/mendari-bpftrace',
+        'echo "${BPFTRACE_SHA256}  /usr/local/sbin/mendari-bpftrace" | sha256sum -c -',
+        'test "$(sudo -n /usr/local/sbin/mendari-bpftrace --version)" = "bpftrace $BPFTRACE_VERSION"',
+        'echo "BPFTRACE=/usr/local/sbin/mendari-bpftrace" >> "$GITHUB_ENV"',
     ]
     assert [lines.index(line) for line in order] == sorted(lines.index(line) for line in order)
     assert '"https://github.com/bpftrace/bpftrace/releases/download/$BPFTRACE_VERSION/' in script
