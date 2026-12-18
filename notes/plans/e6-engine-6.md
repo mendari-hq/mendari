@@ -805,6 +805,30 @@ One change: splitting it would give one mark two meanings.
     proof is bound to 0.5.2 and the marks `/5` and `/4`; batch 7's signed rehearsal is the one
     that can replace it (`e6-previous-suite.md`).
 
+- **The site's part, section 6** (`deploy/site/mendari-site`, `deploy/site/upgrade.py`, tests
+  first in `tests/test_site_cutover.py`, 2026-12-17). Stand-in images of 0.5.2 (writer 5.4) and
+  the next release (writer 6.4), 5.0 to 6.0 and 5.4 to 6.4. Before the fix the new tests gave
+  31 failed, 96 passed; after it the file and `test_site_upgrade.py` give 190 passed, 1 skipped.
+  - **The guards of a change of mark** are the retry cutover's, at section 6's places: a resume
+    with a recorded backup refuses a running writer or a client before any stop and stops nothing
+    again; the stopped trail is verified; nothing may be connected after the dump or after the
+    image is recorded.
+  - **The stale backup.** A resume that finds the old marks of a change of mark takes a new
+    stopped backup. `upgrade.py renew` verifies the pending record against the old backup, keeps
+    its `prior`, writes the note and then the pending record, and leaves the old dump in place.
+    A cut between the two is accepted by the next resume, which restores the old note and renews
+    again. A same-mark retry cut and a store that already moved keep their backup.
+  - **Each row of the table** has a case. Two choices made there: a check for forks that fails
+    once writers are stopped counts as a trail that does not verify (the jobs' `forks` exits 1
+    both for a fork and for a database it could not read, and staying stopped is the safer
+    reading); and when the probe of the old image itself fails, the message is the probe's own,
+    which says nothing was switched.
+  - `test_site_upgrade.py`: the lost reply at the old marks and the repaired note publication now
+    resume on a renewed record; the lost reply runs for 5.3 to 5.4, 5.0 to 6.0 and 5.4 to 6.4.
+    The install guide and `docs/operations/upgrades.md` no longer say a resume keeps its dump.
+  - The real-Docker site E2E and the rehearsal did not run: batch 7 rehearses section 6 with
+    published images by digest.
+
 ### Batch 6. The corpus, still a candidate
 - **Tests first:** `tests/test_replay_corpus.py` refuses an edited, missing or extra file, a
   change to a set in the previous tag, and any same-profile policy change.
