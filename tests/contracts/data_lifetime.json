@@ -15,7 +15,7 @@
     "sqlite": {
       "custodian": "SQLite file custodian",
       "expiry": "Journal, WAL and temporary index lifetime depends on transactions and file reuse",
-      "unknowns": "File writers require secure_delete=ON. Each erasure tries a truncating checkpoint without waiting; a reader's snapshot can keep WAL frames until the next phi purge or the last close, and nothing schedules a purge on SQLite. A file written before secure_delete needs phi purge --compact once. Earlier copies, storage snapshots and physical media are unmeasured"
+      "unknowns": "File writers require secure_delete=ON. Each erasure tries a truncating checkpoint without waiting; a reader's snapshot keeps WAL frames until the server's retry, the next phi purge or the last close, whichever comes first once the reader is gone. A file written before secure_delete needs phi purge --compact once. Earlier copies, storage snapshots and physical media are unmeasured"
     },
     "postgres": {
       "custodian": "Database and replica operators",
@@ -410,7 +410,7 @@
     "sqlite_pages": {
       "status": "retained",
       "fields": ["notes.sealed", "decision_inputs.ciphertext"],
-      "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained once the erasure's own truncating checkpoint completed, and after the last close. A reader's snapshot can keep earlier WAL frames until the next purge; backups can retain copies"
+      "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained once the erasure's own truncating checkpoint completed, and after the last close. A reader's snapshot can keep earlier WAL frames until the server's retry or the next purge once it is gone; backups can retain copies"
     },
     "restore": {
       "status": "retained",

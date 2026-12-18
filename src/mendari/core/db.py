@@ -3057,7 +3057,19 @@ class Backend(ABC):
         which waits for them as long as the lock's bound and raises what it meets. A waiting
         checkpoint holds SQLite's write lock while it waits, so every other writer waits with
         it, up to that bound. Counted (`mendari.store.wal_truncations`), never with what was
-        erased."""
+        erased. One that did not complete is held for `retry_wal`."""
+        return None
+
+    def retry_wal(self) -> bool | None:
+        """The truncation an attempt of this store's left incomplete (`truncate_wal`), tried
+        again as an erasure tries it: without waiting for another connection (a busy timeout
+        of 0) and without failing (an error is logged by its type and counted as incomplete).
+        True when it completed, False when a reader's snapshot or a writer still kept it, and
+        None, with nothing tried or counted, where no attempt is held: none was incomplete
+        since the last that completed, or the store has no such log (as `truncate_wal`). A store
+        that opens on a log with frames in it (another connection kept it past the last close
+        of a store, whose note of what it held ended with it) holds it from the start. What
+        runs it is the server's (`server/wal_retry.py`). Counted as a `retry`."""
         return None
 
     def compact(self) -> bool:
@@ -3396,6 +3408,14 @@ class _SqlitePool:
         _close_kept(self.path, idle)
 
 
+def _wal_found(path: str) -> bool:
+    """Whether a write-ahead log with frames in it is beside the SQLite file at `path`."""
+    try:
+        return os.stat(f"{path}-wal").st_size > 0
+    except FileNotFoundError:
+        return False
+
+
 class SqliteBackend(Backend):
     kind = "sqlite"
 
@@ -3416,6 +3436,12 @@ class SqliteBackend(Backend):
         self.baseline = baseline
         self.bounds = bounds or _bounds()
         self._lock = threading.RLock()  # serialises access to the shared in-memory connection
+        # Whether an attempt to truncate the log left it incomplete since the last that
+        # completed (`retry_wal`), and how many have: a completed attempt clears it only when
+        # none was found incomplete after it began.
+        self._wal_lock = threading.Lock()
+        self._wal_held = False
+        self._wal_incomplete = 0
         # A file store's kept connections (`_SqlitePool`); a read-only open keeps none.
         self._pool: _SqlitePool | None = None
         if read_only:
@@ -3434,6 +3460,10 @@ class SqliteBackend(Backend):
         )
         if self._memory is None:
             self._pool = _SqlitePool(path)
+            # A log beside the file before this store wrote to it outlived the last close of a
+            # store whose note died with it (another connection, a reader of another process,
+            # kept it): it may hold what that store erased, so it is held for `retry_wal`.
+            self._wal_held = _wal_found(path)
         try:
             self._open(schema, migration, baseline, migrate, first_rows)
         except BaseException:
@@ -3734,22 +3764,58 @@ class SqliteBackend(Backend):
     def truncate_wal(self, *, wait: bool) -> bool | None:
         if self._memory is not None or self.read_only or self.refusal is not None:
             return None
+        began = self._wal_incomplete
         if wait:
-            truncated = self._checkpoint(wait=True)
-        else:
-            # The request path's attempt runs after its erasure committed: an error here (a
-            # disk that fails) must not turn that answer into a 500, so it is incomplete.
             try:
-                truncated = self._checkpoint(wait=False)
-            except Exception as error:
-                _logger.warning(
-                    "mendari.store.wal_truncations: the write-ahead log was not truncated after "
-                    "an erasure (%s); the next purge or the store's last close folds it in",
-                    type(error).__name__,
-                )
-                truncated = False
-        count_wal_truncation(truncated)
+                truncated = self._checkpoint(wait=True)
+            except Exception:
+                self._wal_settled(began, truncated=False)
+                raise
+            attempt = "purge"
+        else:
+            truncated = self._unwaited("after an erasure")
+            attempt = "erasure"
+        self._wal_settled(began, truncated=truncated)
+        count_wal_truncation(truncated, attempt)
         return truncated
+
+    def retry_wal(self) -> bool | None:
+        if self._memory is not None or self.read_only or self.refusal is not None:
+            return None
+        with self._wal_lock:
+            if not self._wal_held:
+                return None
+            began = self._wal_incomplete
+        truncated = self._unwaited("on its retry")
+        self._wal_settled(began, truncated=truncated)
+        count_wal_truncation(truncated, "retry")
+        return truncated
+
+    def _unwaited(self, when: str) -> bool:
+        """One truncating checkpoint that waits for no other connection: whether it completed.
+        It runs after the erasure it follows committed: an error here (a disk that fails) must
+        not turn that answer into a 500, so it is incomplete, logged by its type."""
+        try:
+            return self._checkpoint(wait=False)
+        except Exception as error:
+            _logger.warning(
+                "mendari.store.wal_truncations: the write-ahead log was not truncated %s (%s); "
+                "the server's retry, the next purge or the store's last close folds it in",
+                when,
+                type(error).__name__,
+            )
+            return False
+
+    def _wal_settled(self, began: int, *, truncated: bool) -> None:
+        """What an attempt that began when `began` attempts had been incomplete leaves held: an
+        incomplete one holds the log for `retry_wal`; a completed one releases it unless another
+        was found incomplete meanwhile (whose frames this one may have come before)."""
+        with self._wal_lock:
+            if not truncated:
+                self._wal_incomplete += 1
+                self._wal_held = True
+            elif self._wal_incomplete == began:
+                self._wal_held = False
 
     def _checkpoint(self, *, wait: bool) -> bool:
         """One `PRAGMA wal_checkpoint(TRUNCATE)`: whether it completed."""

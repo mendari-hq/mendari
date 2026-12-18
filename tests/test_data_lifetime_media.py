@@ -22,8 +22,10 @@ from mendari.cli import main
 from mendari.core import telemetry
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError
+from mendari.server import wal_retry
 from mendari.server.app import create_app
-from tests.conftest import POSTGRES_URL, encrypt_mode, encrypted_store, message
+from mendari.server.wal_retry import WalRetry
+from tests.conftest import POSTGRES_URL, encrypt_mode, encrypted_store, message, signed_in
 from tests.support.data_lifetime_scan import inspect_store
 from tests.support.otel_capture import Capture
 from tests.support.timing import time_bound
@@ -36,6 +38,7 @@ NOTE = f"{HEAD} {'synthetic filler ' * 40}{TAIL}"
 INPUT = "synthetic-entrée-63"
 # What an erasure's attempt to truncate the log is counted as (`core/telemetry.py`).
 WAL, OUTCOME = "mendari.store.wal_truncations", "mendari.wal.outcome"
+ATTEMPT = "mendari.wal.attempt"
 
 
 def _escaped(text: str) -> bytes:
@@ -278,19 +281,213 @@ def test_the_scheduled_purge_truncates_a_sqlite_log(
         assert done.json()["wal"] == "truncated"
 
 
-def test_a_postgres_store_has_no_log_of_its_own_to_truncate(db_target: str) -> None:
+def test_a_retry_finishes_what_an_erasure_left_and_never_waits(
+    tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an erasure's own attempt could not truncate (a reader's snapshot held the log) is
+    held for the server's retry: with the reader still there the retry gives up at once and
+    says so, counted `incomplete`; once the reader is gone it truncates, counted `truncated`;
+    and then it has nothing to do, tries nothing and counts nothing, however often it runs, nor
+    for a log that only writes since (no erasure's) fill."""
+    path = tmp_path / "retried.sqlite"
+    heard = Capture()
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    with (
+        AuditStore(path) as store,
+        telemetry.override(meter_provider=heard.meter_provider),
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+    ):
+        retry = WalRetry(store)
+        assert retry.step() is None  # nothing held yet: nothing tried
+        case = Decision(triage_agent, store=store)(message(INPUT))
+        store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+        cells = _cells(store, "SELECT sealed FROM notes")
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM notes").fetchone()  # its snapshot holds the log
+        store.erase_input(case.id, erased_by="operator", reason="request")
+        assert heard.total(WAL, **{OUTCOME: "incomplete", ATTEMPT: "erasure"}) == 1
+        assert _held(path, cells)["wal"] == set(cells)  # the control: the erasure left them
+        for _ in range(2):  # the reader still there: said, at once, and tried again next time
+            started = time.perf_counter()
+            assert retry.step() is False
+            assert time.perf_counter() - started < time_bound(2.0)
+            assert _held(path, cells)["wal"] == set(cells)
+        assert heard.total(WAL, **{OUTCOME: "incomplete", ATTEMPT: "retry"}) == 2
+        reader.execute("ROLLBACK")
+        assert retry.step() is True
+        assert _held(path, cells) == {"main": set(), "wal": set()}
+        assert _wal_size(path) == 0
+        assert heard.total(WAL, **{OUTCOME: "truncated", ATTEMPT: "retry"}) == 1
+        attempts = heard.total(WAL)
+        assert retry.step() is None and retry.step() is None  # done: idempotent
+        Decision(triage_agent, store=store)(message(INPUT))
+        assert _wal_size(path) > 0
+        assert retry.step() is None  # a log no erasure left is the checkpoints' own business
+        assert heard.total(WAL) == attempts == 4
+        assert store.verify(notes=True)["ok"]
+
+
+def test_a_store_that_opens_on_a_log_it_did_not_write_holds_it(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    """What an erasure left held is a note of the store that made it, gone when its process
+    stops: a store that opens while another connection keeps a log of the file's (another
+    process's reader, so the log outlived that close) cannot know whose frames it holds, and
+    holds it for the retry, which truncates it once that reader is gone. A store that opens with
+    no log (a file nothing else has open) holds nothing."""
+    path = tmp_path / "restarted.sqlite"
+    with closing(sqlite3.connect(path, isolation_level=None)) as reader:
+        with AuditStore(path) as first:
+            case = Decision(triage_agent, store=first)(message(INPUT))
+            first.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+            cells = _cells(first, "SELECT sealed FROM notes")
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM notes").fetchone()  # its snapshot holds the log
+            first.erase_input(case.id, erased_by="operator", reason="request")
+            assert first.retry_wal() is False  # held by the store that made it
+        assert _held(path, cells)["wal"] == set(cells)  # the control: its close was not the last
+        with AuditStore(path) as restarted:
+            retry = WalRetry(restarted)
+            assert retry.step() is False  # the reader still there
+            assert _held(path, cells)["wal"] == set(cells)
+            reader.execute("ROLLBACK")
+            assert retry.step() is True
+            assert _held(path, cells) == {"main": set(), "wal": set()}
+            assert retry.step() is None
+    assert _wal_size(path) == 0
+    with AuditStore(path) as quiet:  # nothing else has the file open: no log, nothing held
+        assert quiet.retry_wal() is None
+
+
+def test_a_completed_attempt_releases_the_log_and_a_failed_retry_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Any attempt that completes (a purge's, another erasure's) releases what was held, so the
+    retry has nothing left to do; one that raises (a disk that fails) is incomplete, logged by
+    its type alone, and holds the log for the next retry, whose thread goes on."""
+    from mendari.core.db import SqliteBackend
+
+    def broken(self: SqliteBackend, *, wait: bool) -> bool:
+        raise OSError("synthetic-disk-gone")
+
+    path = tmp_path / "released.sqlite"
+    with (
+        AuditStore(path) as store,
+        closing(sqlite3.connect(path, isolation_level=None)) as writer,
+    ):
+        writer.execute("BEGIN IMMEDIATE")
+        assert store.truncate_wal(wait=False) is False  # held
+        writer.execute("ROLLBACK")
+        assert store.truncate_wal(wait=True) is True  # a purge: released
+        assert store.retry_wal() is None
+        with monkeypatch.context() as patched:
+            patched.setattr(SqliteBackend, "_checkpoint", broken)
+            assert store.truncate_wal(wait=False) is False
+            assert WalRetry(store).step() is False
+        assert "OSError" in caplog.text and "synthetic-disk-gone" not in caplog.text
+        assert store.retry_wal() is True
+        assert store.retry_wal() is None
+
+
+def test_nothing_the_retry_meets_ends_its_thread(caplog: pytest.LogCaptureFixture) -> None:
+    """An attempt that raises is read as incomplete and logged by its type alone; the thread,
+    started once however often it is asked, tries again at its next turn, and ends at the
+    stop."""
+
+    class Failing:
+        calls = 0
+
+        def retry_wal(self) -> bool | None:
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("synthetic-disk-gone")
+            return None
+
+    failing = Failing()
+    retry = WalRetry(failing, every_s=0.01)
+    retry.start()
+    retry.start()
+    until = time.monotonic() + time_bound(5.0)
+    while failing.calls < 3:
+        assert time.monotonic() < until and retry.running
+        time.sleep(0.01)
+    retry.stop()
+    assert not retry.running
+    assert "OSError" in caplog.text and "synthetic-disk-gone" not in caplog.text
+
+
+def test_the_server_retries_on_a_schedule_of_its_own(
+    tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SQLite server runs the retry on a thread of its own: an erasure through the API that a
+    reader's snapshot kept from truncating the log answers at once, the retry never stalls the
+    server's requests while the reader stays, and once the reader is gone the erased text is in
+    neither file, without a purge or anything else asked for."""
+    from tests.test_hosted_data import sign_in_env
+
+    path = tmp_path / "server.sqlite"
+    encrypt_mode(monkeypatch)
+    sign_in_env(monkeypatch)
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setattr(wal_retry, "RETRY_S", 0.05)
+    with (
+        TestClient(create_app(db_path=str(path)), base_url="https://mendari.test") as client,
+        encrypted_store(path) as people,
+        closing(sqlite3.connect(path, isolation_level=None)) as reader,
+    ):
+        assert client.app.state.wal_retry.running  # type: ignore[attr-defined]
+        admin = signed_in(people, role="admin")
+        decided = client.post(
+            f"/api/agents/{triage_agent.id}/decide", json=message(INPUT), headers=admin
+        )
+        assert decided.status_code == 200, decided.text
+        cells = _cells(people, "SELECT ciphertext FROM decision_inputs")
+        assert cells and _held(path, cells)["wal"] == set(cells)  # the control
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM decisions").fetchone()
+        started = time.perf_counter()
+        erased = client.post(
+            f"/api/audit/{decided.json()['id']}/erase", json={"reason": "request"}, headers=admin
+        )
+        assert erased.status_code == 200, erased.text
+        time.sleep(0.3)  # several retries, each kept by the reader
+        assert _held(path, cells)["wal"] == set(cells)
+        again = client.post(
+            f"/api/agents/{triage_agent.id}/decide", json=message(INPUT), headers=admin
+        )
+        assert again.status_code == 200, again.text
+        assert time.perf_counter() - started < time_bound(5.0)
+        reader.execute("ROLLBACK")
+        until = time.monotonic() + time_bound(10.0)
+        while _held(path, cells) != {"main": set(), "wal": set()}:
+            assert time.monotonic() < until, "the server's retry never truncated the log"
+            time.sleep(0.05)
+        assert people.verify()["ok"]
+    assert _held(path, cells) == {"main": set(), "wal": set()}
+
+
+def test_a_postgres_store_has_no_log_of_its_own_to_truncate(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Postgres keeps its write-ahead log itself, recycled as the installation sets it: the
-    engine truncates nothing there, and says so by answering None; nor does it compact."""
+    engine truncates nothing there, and says so by answering None; nor does it compact, retry
+    or run the server's retry at all."""
     postgres = db_target.startswith("postgresql://")
-    with AuditStore(db_target) as store:
+    heard = Capture()
+    with AuditStore(db_target) as store, telemetry.override(meter_provider=heard.meter_provider):
+        assert store.retry_wal() is None  # nothing held, on either
         truncated = store.truncate_wal(wait=False)
         assert truncated is (None if postgres else True)
         assert store.truncate_wal(wait=True) is truncated
+        assert store.retry_wal() is None
+        assert heard.total(WAL) == (0 if postgres else 2)
         if postgres:
             with pytest.raises(MendariError, match="Postgres frees its own pages"):
                 store.compact()
         else:
             assert store.compact() is True
+    with TestClient(create_app(db_path=db_target)) as client:
+        assert (client.app.state.wal_retry is None) is postgres  # type: ignore[attr-defined]
 
 
 def test_a_store_with_no_file_of_its_own_to_write_has_no_log_to_truncate(tmp_path: Path) -> None:
@@ -298,6 +495,7 @@ def test_a_store_with_no_file_of_its_own_to_write_has_no_log_to_truncate(tmp_pat
     compact."""
     with AuditStore(":memory:") as memory:
         assert memory.truncate_wal(wait=False) is None
+        assert memory.retry_wal() is None
         with pytest.raises(MendariError, match="only a SQLite file"):
             memory.compact()
     path = tmp_path / "read.sqlite"
@@ -305,6 +503,7 @@ def test_a_store_with_no_file_of_its_own_to_write_has_no_log_to_truncate(tmp_pat
         pass
     with AuditStore(path, read_only=True) as read:
         assert read.truncate_wal(wait=True) is None
+        assert read.retry_wal() is None
         with pytest.raises(MendariError, match="only a SQLite file"):
             read.compact()
 

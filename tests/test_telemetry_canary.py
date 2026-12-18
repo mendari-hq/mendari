@@ -162,6 +162,7 @@ METRIC_ATTRIBUTES = {
     "mendari.provider.event",
     "mendari.replay.cause",
     "mendari.wal.outcome",
+    "mendari.wal.attempt",
 }
 # Each instrument the record names, with its kind.
 INSTRUMENTS = {
@@ -201,6 +202,7 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
         "mendari.provider.event",
         "mendari.replay.cause",
         "mendari.wal.outcome",
+        "mendari.wal.attempt",
     }
     assert only_metrics == METRIC_ATTRIBUTES - SPAN_ATTRIBUTES
     # No organization on a metric: one a deployment would keep a series for each of.
@@ -327,7 +329,7 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
         telemetry.count_replay("size")
         telemetry.count_provider_draw("a/b", "slot", "remote", "ok", 1)
         telemetry.count_breaker("close")
-        telemetry.count_wal_truncation(False)
+        telemetry.count_wal_truncation(False, "erasure")
 
     spans_only, measurements_only = Capture(), Capture()
     with telemetry.override(tracer_provider=spans_only.tracer_provider):
