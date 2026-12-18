@@ -669,8 +669,8 @@ at the install's shape straight to Postgres, reported and never judged:
 | `isolation_calibration` | `load: isolation calibration (mendari-isolation-aa/1)` | the orgs part with nobody beside B ([the noise floor](#the-isolation-checks-noise-floor)) | `mendari-isolation-aa/1` |
 | `matched_cap` | `load: matched cap pairs (mendari-matched-cap/1)` | ten pairs: both parts with 32 slots and with 12 on one runner ([below](#the-matched-cap-trial-mendari-matched-cap1)) | `mendari-matched-cap/1` |
 
-**Neither new mode has run end to end yet.** Their tests replace the servers, the stream, py-spy
-and time with stand-ins. Before the counted runs, each runs once for real, and only so:
+**Each new mode ran end to end once before its runs were read.** Their tests replace the servers,
+the stream, py-spy and time with stand-ins, so each first ran for real, and only so:
 
 - The A/A run, on this machine, against Mendari's own local Postgres when nothing else is running
   on it, never as a dispatch: a dispatch at any commit makes that commit the calibration's, and a
@@ -690,8 +690,15 @@ recorded. The criterion above caught it only by reading the windows. Now a torn 
 as its thread's sample (`torn` says how many), output that cannot be read is said under `harness`
 as `unread`, and a sampler that stops says why and each window it left
 (`tests/test_gil_samples.py`). Read again from their kept raw files, all twenty windows have samples
-(run 3's `steady` 3,004 with one torn line, run 4's 2,760 with one). The criterion is met again only
-by a dispatch at the fixed commit; until then these ten runs are read for nothing.
+(run 3's `steady` 3,004 with one torn line, run 4's 2,760 with one). These ten runs are still read
+for nothing: the criterion is met by the dispatch below, at the fixed commit.
+
+**GIL sampling at `db44c30f`** (load run 50218615786, after #537): 10 of 10 runs, every window
+read, no `harness` in any. `start` (2 s at 500 a second): 320 to 392 samples of 1,000, a held share
+of 0.32 to 0.39. `steady` (10 s): 2,658 to 3,057 of 5,000, a held share of 0.53 to 0.61. Worker
+threads held 0.66 to 0.76 of the held samples. One torn line (run 8, `steady`) was counted and
+skipped; nothing `unread`; py-spy exited 0 everywhere. These agree with the windows re-read by
+hand from the first dispatch's runs 3 and 4. The criterion is met.
 
 ### Who holds the lock
 
