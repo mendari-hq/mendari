@@ -682,7 +682,11 @@ def _rerun_in(proof: Document, cell: str, attempts: list[Document]) -> None:
                 "whole": False,
                 "problems": [],
                 "assignments": {sample.FIRST: run["layout"]["assignments"][sample.FIRST]},
+                "nodes": {sample.FIRST: run["layout"]["nodes"][sample.FIRST]},
+                "fixtures": {},
+                "declared": {},
             }
+            found["children"] = sample.no_children()
         _write(folder / f"run-{number}.rerun-{index}.json", found)
     (folder / evidence.SEAL).unlink()
     proof["seals"][cell] = evidence.seal(folder, cell, folder)

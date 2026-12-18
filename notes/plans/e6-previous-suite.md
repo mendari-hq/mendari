@@ -6,7 +6,10 @@ The collector runs the predecessor's own default tests twice. **0.5.2's suite ha
 the `/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
 one attempt that `verify` accepted** ([the passing run](#the-passing-run)). Engineering
 statement 8 stays open for what that run cannot show: what the child processes without a report
-of their own opened, and the rehearsal with signed images when a writer mark changes. The results before it are under
+of their own opened, and the rehearsal with signed images when a writer mark changes. **Each
+child now reports what it opened from inside itself, and `verify` accepts a launch only by that
+report** ([Child processes, observed from inside](#child-processes-observed-from-inside)); no
+dispatch has run it yet, so the first part stays open until one passes. The results before it are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
@@ -71,7 +74,8 @@ cat "$evidence/paired-ordinary/summary.json"
 Use `--workers 0` for serial execution. One invocation runs a serial
 `--collect-only` inventory and two fresh full sessions with the requested worker
 count. Each gets a temporary home, temp directory and pytest cache, and a four-hour
-timeout. Only the observer is copied to scratch. The tag supplies pytest, its
+timeout. Only the observer is copied to scratch, and on a template the child recorder,
+which a `.pth` file in the tag's environment loads for that session alone. The tag supplies pytest, its
 plugins and configuration, the application, conftest, tests and fixtures. The
 environment disables dependency downloads and strips inherited selectors,
 credentials and pin-writing controls. The operator provides network isolation.
@@ -114,7 +118,9 @@ the tagged tests. The count for a shared fixture belongs to one group
 even if several tests depend on it through different paths. A test may
 use several fixtures. Sum the launch counts and use the separate unique
 node list to count affected tests. A declared reason alone cannot establish
-what the child opened. These checks do not authenticate the origin of copied files.
+what the child opened, so on a template each child also reports what it read, and `children`
+beside these groups is what decides ([below](#child-processes-observed-from-inside)). These
+checks do not authenticate the origin of copied files.
 
 The independent wheel tests in [test_layout_releases.py](../../tests/test_layout_releases.py)
 verify an interrupted and a complete return from layout 1 using a populated
@@ -489,11 +495,78 @@ What it does not show:
   the child opens the store the test opened first, the template (a worker that exits during a
   request, another process holding a lock, a command or a crashing writer, another Python
   process writing to the same file). A declared reason cannot establish what the child read.
+  The observation that closes this is built and has not run on GitHub
+  ([Child processes, observed from inside](#child-processes-observed-from-inside)).
 - **Any `/6` store.** `/6` raises the engine's mark, so 0.5.2 is fenced from it, and its suite
   cannot pass there: once the mark rises, the fence scenarios hold it
   (`tests/test_older_releases.py`), not this proof. A further `/5` revision would need the hook
   and this workflow extended first (both know revisions 0 and 1 alone).
 - The 668 browser, slow and older tests, and the 158 skips listed below.
+
+### Child processes, observed from inside
+
+Built after the passing run, in `tests/support/previous_suite_child.py`, the observer's
+`Ledger` (`tests/support/previous_suite.py`) and `check_children` in
+[previous_suite.py](../../scripts/previous_suite.py). It runs only on a template (the expanded
+cells and their reruns), and **has not run on GitHub**.
+
+- **From inside each child.** For one session the collector adds a `.pth` file to the tag's own
+  `.venv` site-packages, and removes it after (a second one in the same environment is refused).
+  Its one line loads the recorder from the session's scratch folder. Every Python of that
+  environment loads it before running anything of its own, whatever environment the test gave
+  it (`env={}` and `-I` included), and a fork of an observed process, or of a pytest worker, is
+  observed too. The recorder writes one file of JSON lines per process, a line at a time as it
+  happens, so a process killed part way keeps what it recorded: the process and its ancestors
+  (pid and start time from `/proc` on Linux), each store it opened (backend, store, a file's path
+  or a Postgres URL without user, password or any key that names a secret), each catalog its
+  store code checked (`_checked_layout`: the stores present, object count, catalog digest,
+  triggers and marks, in the form the tag's hook reports), whether an open raised or migrated,
+  and each committed write (`mendari.core.db._wrote`). At startup it imports only `time`, so a
+  fresh interpreter's modules are otherwise unchanged; it wraps the store modules only when the
+  child imports them.
+- **The launches.** The tag's hook counts each launch on a test or a shared fixture. On a
+  template, each pytest process of the collector keeps a ledger beside it: its audit hook, added
+  after the hook's, reads the hook's own count on the same event, and around a multiprocessing
+  start, and records the owner and the instant. A count it did not see rise as it happened is
+  refused.
+- **The matching.** A process belongs to the nearest observed process above it. The processes
+  directly below a pytest process are matched to its ledger in the order of launches, each to
+  the first launch before it began. Everything below one, a grandchild behind a shell or `uv
+  run`, a fork, is that launch's.
+- **What `verify` accepts.** A launch is accepted by what its processes read: the template (the
+  parent's prepared store, or a peer on it), or the release's own layout in a store a child of
+  the same test made itself, or nothing at all (a child that opens no store, shown by its
+  report). It fails a launch with no report, whatever its reason; a read of any other catalog,
+  unless the test is in a cohort the tag names for making its own catalogs; a store at the
+  release's own layout that no child of the test made; a process that opened a store and is no
+  launch's; a lost record; and ledgers that count other launches than the hook. The declared
+  reasons stay as a cross-check: each reason's launches are listed by what they were observed
+  to read (`by_reason`).
+
+The tests use stand-in children: real interpreters loading the recorder by the collector's own
+line, opening this tree's stores. One builds a real environment with the line in its `.pth`
+file and runs the observer's own ledger over a stand-in of the tag's hook
+(`tests/test_previous_suite_children.py`). A Python behind a shell is matched through `/proc`,
+so that case runs on Linux only.
+
+**What one dispatch must show.** Once this is on `main`, start the workflow from the Actions
+page or with
+
+```sh
+gh workflow run previous-suite.yml --ref main
+```
+
+and `verify` must pass. In `verified.json`, `cases.paired.observations` and
+`cases.sqlite.observations` each hold `children` for the two expanded repetitions:
+`launches` 478 and 396 as before (the hook's own count), every launch in `classes` as
+`template`, `own`, `nothing` or `own-catalog`, no `missing` or `other`, and `spare` only
+processes that opened nothing. `verify` prints the same to the run's summary. A refusal names
+the owner and what was not shown. The likely ones, which the first dispatch would show: a
+launch the hook counted that started no Python of the tag's environment (another interpreter,
+`-S`, a process killed before its interpreter started), a process re-parented before its
+recorder read its parent, or a tag test that looks at what the recorder adds (its `.pth` file,
+`sys.meta_path`, one more open file). Record the run here, as for the passing run, before
+closing the first half of statement 8's open column.
 
 ### Every skip is reviewed
 
@@ -619,8 +692,10 @@ are below. No real predecessor interpreter, xdist worker, Postgres, container or
 full suite was run for these checks.
 
 ```sh
-set -- scripts/previous_suite.py tests/support/previous_suite.py tests/test_previous_suite.py
+set -- scripts/previous_suite.py tests/support/previous_suite.py tests/test_previous_suite.py \
+  tests/support/previous_suite_child.py tests/test_previous_suite_children.py
 uv run --offline --frozen pytest -n0 -p no:cacheprovider tests/test_previous_suite.py
+uv run --offline --frozen pytest -n0 -p no:cacheprovider tests/test_previous_suite_children.py
 uv run --offline --frozen ruff check "$@"
 uv run --offline --frozen ruff format --check "$@"
 uv run --offline --frozen mypy --explicit-package-bases "$@"

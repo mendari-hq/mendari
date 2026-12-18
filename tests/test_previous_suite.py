@@ -963,9 +963,33 @@ LAYOUT = {"sha256": "e" * 64, "stores": {"engine-sqlite": ENGINE}}
 CATALOG = "sqlite engine template"
 
 
+def no_children() -> Document:
+    """The child reports of a session that launched no child: its own pytest process alone,
+    and that process's empty ledger."""
+    process = [4242, 7]
+    return {
+        "format": suite.CHILDREN,
+        "processes": [
+            {
+                "process": process,
+                "ancestry": [],
+                "at": 1,
+                "how": ["exec"],
+                "session": True,
+                "lost": 0,
+                "opens": [],
+                "outside": [],
+                "wrote_outside": 0,
+            }
+        ],
+        "ledgers": [{"process": process, "launches": [], "unledgered": {}}],
+    }
+
+
 def on_the_template() -> Document:
     """What a release that ships the hook would report of the same small session."""
     run = session()
+    run["children"] = no_children()
     empty: Document = {
         "opens": {},
         "reads": [],
@@ -1627,7 +1651,11 @@ def test_a_rerun_on_the_template_keeps_the_same_template_and_cohort(rule: suite.
             "whole": False,
             "problems": [],
             "assignments": {FIRST: "ordinary-store"},
+            "nodes": {FIRST: on_the_template()["layout"]["nodes"][FIRST]},
+            "fixtures": {},
+            "declared": {},
         }
+        found["children"] = no_children()
         return found
 
     run = failing(on_the_template())
@@ -1646,10 +1674,11 @@ def test_a_rerun_on_the_template_keeps_the_same_template_and_cohort(rule: suite.
         broken["reruns"][1]["layout"].update(change)
         with pytest.raises(ValueError):
             suite.compare(reference, [broken, on_the_template()], workers=0, layout=LAYOUT)
-    broken = copy.deepcopy(run)
-    del broken["reruns"][1]["layout"]
-    with pytest.raises(ValueError):
-        suite.compare(reference, [broken, on_the_template()], workers=0, layout=LAYOUT)
+    for key in ("layout", "children"):
+        broken = copy.deepcopy(run)
+        del broken["reruns"][1][key]
+        with pytest.raises(ValueError):
+            suite.compare(reference, [broken, on_the_template()], workers=0, layout=LAYOUT)
     # The run on the stores it makes itself has no layout to keep.
     plain = failing(session())
     plain["reruns"] = [on_layout(True)]

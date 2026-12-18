@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read-only pytest observer. Only this file crosses into a tagged suite's interpreter.
+"""Read-only pytest observer. Only this file and, on a template, previous_suite_child.py cross
+into a tagged suite's interpreter.
 
 The driver copies it into a fresh directory outside both checkouts. Load by name
 so local xdist workers receive the same plugin. No fixture, selector or application
-import path is supplied by the candidate.
+import path is supplied by the candidate. On a template each pytest process also keeps a ledger
+of the child launches the tag's own hook counted (`Ledger`), for the collector to match with
+the reports the children write of themselves.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import warnings
@@ -27,6 +31,10 @@ import pytest
 
 Document = dict[str, Any]
 EXCLUDED = {"browser", "slow", "older"}
+# The module previous_suite_child.py is loaded as, by the line the collector adds to the tag's
+# environment for a run on a template; and the events on which the tag's hook counts a launch.
+CHILD = "_previous_suite_child"
+LAUNCHES = frozenset({"subprocess.Popen", "os.posix_spawn", "os.system", "os.fork"})
 # xdist hands execnet ten seconds to terminate a worker after pytest finishes.
 # A full-suite interpreter can still be releasing its objects then. Bound this
 # phase separately from the test run and continue to require a clean OS exit.
@@ -179,6 +187,82 @@ def witness(
     }
 
 
+class Ledger:
+    """Each child launch the tag's hook counted in this process, for whom and when.
+
+    The hook counts a launch on an audit event or after a multiprocessing start, on its current
+    owner (a test, or a fixture wider than one). This ledger reads that count right after the
+    hook does, on the same event (its audit hook is added after the hook's) or around the same
+    start, and keeps one entry per launch: the owner and the instant before the process began
+    (`time.monotonic_ns`, one clock for every process of the machine). A count it did not see
+    rise as it happened is `unledgered`, which the collector refuses. Nothing here changes
+    what the hook counts or what a test sees."""
+
+    def __init__(self, child: Any, hook: Any) -> None:
+        self.child = child
+        self.hook = hook
+        self.seen: dict[str, int] = {}
+        self.launches: list[list[Any]] = []
+        self.guard = threading.Lock()
+
+    def sync(self, at: int, how: str) -> None:
+        owner = self.hook.owner
+        record = self.hook.nodes.get(owner)
+        count = record["children"] if record else 0
+        with self.guard:
+            new = count - self.seen.get(owner, 0)
+            if new > 0:
+                self.seen[owner] = count
+                self.launches.extend([owner, at, how] for _ in range(new))
+
+    def audit(self, event: str, args: tuple[Any, ...]) -> None:
+        if event in LAUNCHES:
+            self.sync(time.monotonic_ns(), event)
+
+    def install(self) -> None:
+        from multiprocessing.process import BaseProcess
+
+        start = BaseProcess.start
+        ledger = self
+
+        def started(process: BaseProcess) -> None:
+            at = time.monotonic_ns()
+            try:
+                start(process)
+            finally:
+                ledger.sync(at, "multiprocessing")
+
+        # Over the hook's own patch, which restores the original at its session's end.
+        BaseProcess.start = started  # type: ignore[method-assign,assignment]
+        sys.addaudithook(self.audit)
+
+    def report(self) -> Document:
+        with self.guard:
+            unledgered = {
+                owner: record["children"] - self.seen.get(owner, 0)
+                for owner, record in self.hook.nodes.items()
+                if record["children"] != self.seen.get(owner, 0)
+            }
+            return {
+                "process": list(self.child.PROCESS),
+                "launches": [list(entry) for entry in self.launches],
+                "unledgered": unledgered,
+            }
+
+
+def ledger(config: pytest.Config) -> Ledger | None:
+    """On a template with child reports, a ledger over the tag's hook; else none."""
+    child = sys.modules.get(CHILD)
+    if child is None or getattr(child, "FOLDER", None) is None:
+        return None
+    hook = config.pluginmanager.get_plugin("layout-hook")
+    if hook is None:
+        return None
+    found = Ledger(child, hook)
+    found.install()
+    return found
+
+
 class Observer:
     def __init__(self) -> None:
         self.modules: list[str] = []
@@ -195,10 +279,13 @@ class Observer:
         self.failures_omitted = 0
         self.local = "local"
         self.exitstatus: int | None = None
+        self.ledger: Ledger | None = None
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         self.source = source(session.config)
         self.local = getattr(session.config, "workerinput", {}).get("workerid", "local")
+        # After every pytest_configure: the tag's hook has added its audit hook by now.
+        self.ledger = ledger(session.config)
 
     def pytest_collectreport(self, report: Any) -> None:
         if not report.passed:
@@ -309,6 +396,10 @@ class Observer:
         if source(session.config) != self.source:
             raise ValueError("predecessor imports changed during the run")
         self.exitstatus = int(session.exitstatus)
+        if self.ledger is not None:
+            child = self.ledger.child
+            with Path(child.FOLDER, f"ledger-{child.STEM}.json").open("x") as stream:
+                json.dump(self.ledger.report(), stream, sort_keys=True)
         if self.local != "local":
             output: Document = session.config.workeroutput  # type: ignore[attr-defined]
             if not self.collection or set(self.reports) != {self.local}:
@@ -382,6 +473,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    child = sys.modules.get(CHILD)
+    if child is not None:
+        child.session()  # this pytest process is the collector's, not a test's child
     config.pluginmanager.register(OBSERVER)
 
 

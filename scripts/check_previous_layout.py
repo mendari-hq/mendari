@@ -2,7 +2,9 @@
 """Recheck the four released-suite captures against the tag and the reviewed queue catalogs.
 
 Use the same isolated host as previous_suite.py. No database is opened here. The tagged
-interpreter reports its own exception list. A child launch alone cannot prove a child read.
+interpreter reports its own exception list. A child launch alone cannot prove a child read: each
+launch is accepted by the report its own processes wrote of what they opened
+(`previous_suite.check_children`), and the declared reasons stay beside it as a cross-check.
 """
 
 from __future__ import annotations
@@ -63,7 +65,8 @@ def template(path: Path, postgres: bool) -> Document:
 
 
 def _unreported(report: Document, records: Document, users: dict[str, set[str]]) -> list[Document]:
-    """Group by the published explanations. No explanation is proof of a child's reads.
+    """Group by the published explanations: the launches the tag's hook has no report of. No
+    explanation is proof of a child's reads; `children` beside it is what the children read.
 
     Charge a single launch to its owner. A shared setup can serve two tests with
     different declarations, or be reached by two paths from the same test.
@@ -184,7 +187,14 @@ def _cell(
                 run["layout"], wanted, "1", postgres=postgres, declarations_sha256=declarations
             )
             report = run["layout"]
-            readings.append({**observations(report), "witnesses": witnesses(report, postgres)})
+            readings.append(
+                {
+                    **observations(report),
+                    "witnesses": witnesses(report, postgres),
+                    # What each launch's processes reported reading, from inside them.
+                    "children": collector.check_children(run, wanted),
+                }
+            )
     return reference["source"], rebuilt, readings
 
 
