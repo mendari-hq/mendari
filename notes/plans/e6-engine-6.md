@@ -764,6 +764,46 @@ One change: splitting it would give one mark two meanings.
   (`core/log/identity.py`).
 - **Proof:** `pytest -m older -rs` on Postgres 16 and 18, direct and pooled, every skip
   explained.
+- **What batch 5 did, but the site** (the site's rows are another branch's):
+  - **The layout run** (`scripts/check_layout_suite.py`, `layout_hook.py`, the cohorts, CI
+    `layout-run`): modes `ordinary` and `0`. The hook's revision 1 is now the `/5` catalog at its
+    revision 1 (this release's statements, the fence at 5), which only 0.5.2's own suite and
+    `scripts/check_previous_layout.py` use; `check_coverage` keeps mode `1` for that run alone.
+  - **Frozen rows** (`test_audit_store_rows.py`, `test_store_rows.py`, `test_e7_row_trial.py`)
+    are compared with the references `/5` wrote, which stay as they are, but for what `/6`
+    changes: `writer`, the record's two keys, and the digests and hashes that follow from them
+    (`tests/support/rows_at_six.py`, which checks each key's value before it takes it out).
+  - **Queue and later-mark tests** start from a store this release made and took back to `/5`
+    (`queue_layout.five`), and the later mark is a fictional `/7` against `/6`.
+  - **The E6 fixture tools are retired:** the observer, its runner, the prepared templates, the
+    inventory script and their three test files. The 0.5.2 tag keeps them for its two layouts.
+    The reviewed list (`tests/support/e6_fixture_inventory.py`) stays: the layout hook reads it
+    and `test_previous_layout.py` names its nodes.
+  - **The engine-six bench measures at `/6`:** a `/6` record is written by this release's
+    writer, the decision's member passed as its own `replay`, and a `/5` one as `/5` wrote it, as
+    a migrated store keeps its earlier rows. Its `indexes` and `rates` stages are retired: they
+    compared stores without the queue indexes, which `/6` has no layout for its writer to write.
+    Their figures, the run's evidence (sha256 `85abcc14...`) and the owner's decision of
+    2026-12-17 are batch 0's, above; the plan's table keeps their rows and the tool holds the
+    others. `bench_chain.py --queue-indexes` now only counts the entries of indexes every
+    database holds.
+  - **Three opening rows of `tests/baselines/lock_rows.json` rose,** each a catalog read of the
+    two indexes, or of the `/5` catalog a migration to `/6` finds: measured test by test on main
+    and here, written in `tests/baselines/README.md`.
+  - **`test_bench_mounted.py` was not `git`'s** (the table above): on main it passes on this
+    Mac, and its three failures and five errors here were `tests/support/data_inventory.py`'s
+    `MARKS`, which held the engine at `/5`. It now names `/6`, whose pin holds the same columns.
+  - **Proof, 2026-12-17:** `pytest -m older -rs`, direct and through PgBouncer, 76 passed and 6
+    skipped on Mendari's Postgres 16.16 test server and on a disposable Postgres 18.7 (its own
+    PgBouncer; `pg_dump` and `pg_restore` 18 run inside its container, the Mac's client being
+    16). The skips, two of each: the registry's fence (0.5.2 writes this tree's registry mark),
+    and the two sharing cases of `test_older_releases.py` (0.5.2 writes `/5`). The whole suite on
+    Postgres 16, direct and pooled, under `MENDARI_LOCK_RATCHET=check`: every lock figure holds.
+  - **Left failing on purpose:**
+    `test_previous_layout.py::test_the_signed_return_is_bound_to_the_release_and_current_writer_marks`
+    ("New writer marks require the signed migration, refusal and restore rehearsal"). Its saved
+    proof is bound to 0.5.2 and the marks `/5` and `/4`; batch 7's signed rehearsal is the one
+    that can replace it (`e6-previous-suite.md`).
 
 ### Batch 6. The corpus, still a candidate
 - **Tests first:** `tests/test_replay_corpus.py` refuses an edited, missing or extra file, a
@@ -777,6 +817,8 @@ One change: splitting it would give one mark two meanings.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
 
 ### Batch 7. Site rehearsal, gates and release
+- **The signed return's proof** (`tests/test_previous_layout.py`, failing since batch 5): bound
+  again to this release's writer marks by the signed migration, refusal and restore below.
 - **Rehearse** 0.5.2 by digest to the local image in `tests/test_upgrade_rehearsal.py`: each
   row of section 6, the stale backup, plain rollback refused with nothing changed, restore,
   restore refused on a signed registry, forward repair. Its "Nothing needed migrating" case
