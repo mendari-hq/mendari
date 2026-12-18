@@ -413,7 +413,7 @@ same_logs() {
 }
 
 outstanding_advice() {
-    say "Add --cutover if the reader supports it. The 0.5.2 command samples recent events and can miss old, fresh or uncertain actions."
+    say "Add --cutover unless the reader is 0.5.2, which has the command but not --cutover: its report samples recent events."
     say "An empty report cannot prove that writers stopped. Check the audit trail and external receipts before resuming."
 }
 

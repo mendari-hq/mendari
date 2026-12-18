@@ -161,6 +161,7 @@ METRIC_ATTRIBUTES = {
     "mendari.idempotency.state",
     "mendari.provider.event",
     "mendari.replay.cause",
+    "mendari.wal.outcome",
 }
 # Each instrument the record names, with its kind.
 INSTRUMENTS = {
@@ -180,6 +181,7 @@ INSTRUMENTS = {
     "mendari.lock.bytes_over": "counter",
     "mendari.idempotency.requests": "counter",
     "mendari.replay.unavailable": "counter",
+    "mendari.store.wal_truncations": "counter",
 }
 
 
@@ -198,6 +200,7 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
         "mendari.idempotency.state",
         "mendari.provider.event",
         "mendari.replay.cause",
+        "mendari.wal.outcome",
     }
     assert only_metrics == METRIC_ATTRIBUTES - SPAN_ATTRIBUTES
     # No organization on a metric: one a deployment would keep a series for each of.
@@ -324,6 +327,7 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
         telemetry.count_replay("size")
         telemetry.count_provider_draw("a/b", "slot", "remote", "ok", 1)
         telemetry.count_breaker("close")
+        telemetry.count_wal_truncation(False)
 
     spans_only, measurements_only = Capture(), Capture()
     with telemetry.override(tracer_provider=spans_only.tracer_provider):
@@ -1587,6 +1591,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         "mendari.decision.rebuilt",  # only when a stop moves while a decision is made
         "mendari.lock.bytes_over",  # only when an invariant is broken
         "mendari.replay.unavailable",  # only when a scan could not replay a record
+        "mendari.store.wal_truncations",  # only after an erasure, on a SQLite file
     }
     upstream_trace = json.dumps([trace_headers(sent) for sent in [*asked, *ehr.requests]])
     logs = logged(capsys, caplog)

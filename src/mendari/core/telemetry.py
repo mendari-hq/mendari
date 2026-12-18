@@ -44,12 +44,13 @@ the kind); `mendari.decide.shed`, work that calls a model refused for want of a 
 `mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
 (the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
-by its site); and `mendari.idempotency.requests`, each request sent with an idempotency key, by
+by its site); `mendari.idempotency.requests`, each request sent with an idempotency key, by
 what became of the key (ADR-0037, never the key); `mendari.replay.unavailable`, each decision
 whose record a replay scan will report `unavailable`, by one closed cause (`count_replay`, which
 the operator's checks' `replay_members` tallies in this process too: the share of decisions
 recorded with no member, and apart from it those whose member is kept in a record a reader
-cannot hold whole).
+cannot hold whole); and `mendari.store.wal_truncations`, each attempt to truncate a SQLite
+store's write-ahead log after an erasure or a purge (`truncated` or `incomplete`).
 No metric names an organization. A metric names an agent by its id for the first
 `MAX_METRIC_AGENTS` agents a listener hears of; any after is `other`, its slot and variant with
 it, so the series a deployment keeps are bounded whatever it is asked to decide with.
@@ -164,6 +165,7 @@ STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
 REPLAY_CAUSE: Final = "mendari.replay.cause"
+WAL_OUTCOME: Final = "mendari.wal.outcome"
 ERROR_TYPE: Final = "mendari.error.type"
 
 # Every name a span's attribute may have.
@@ -210,6 +212,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         SHED_REASON,
         IDEMPOTENCY_STATE,
         REPLAY_CAUSE,
+        WAL_OUTCOME,
     }
 )
 
@@ -269,6 +272,7 @@ REPLAY_UNAVAILABLE: Final = "mendari.replay.unavailable"
 # 3): the first four keep the omission `bounds` in place of a member (`replay_capture.CAUSES`),
 # `envelope` keeps its member in a record a reader cannot hold whole. Closed: nothing else is said.
 REPLAY_CAUSES: Final = ("size", "arithmetic_profile", "inconsistent", "internal", "envelope")
+WAL_TRUNCATIONS: Final = "mendari.store.wal_truncations"
 _OF_A_REQUEST: Final = frozenset({HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS_CLASS})
 METRICS: Final = (
     Metric(HTTP_REQUESTS, "counter", "{request}", "Requests answered.", _OF_A_REQUEST),
@@ -378,6 +382,14 @@ METRICS: Final = (
         "`bounds` in place of its member; `envelope`, it keeps its member, in a record a reader "
         "cannot hold whole.",
         frozenset({REPLAY_CAUSE}),
+    ),
+    Metric(
+        WAL_TRUNCATIONS,
+        "counter",
+        "{attempt}",
+        "Attempts to fold a SQLite store's write-ahead log into its file and truncate it, after "
+        "an erasure or a purge: `truncated`, or `incomplete` where a reader or a writer kept it.",
+        frozenset({WAL_OUTCOME}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
@@ -1061,6 +1073,14 @@ def count_bytes_over(kind: str) -> None:
     meters = _heard()[1]
     if meters is not None:
         meters.count(LOCK_BYTES_OVER, {DB_KIND: kind})
+
+
+def count_wal_truncation(truncated: bool) -> None:
+    """An attempt to fold a SQLite store's write-ahead log into its file and truncate it
+    (`core/db.py` `truncate_wal`): whether it did, or a reader or a writer kept it."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(WAL_TRUNCATIONS, {WAL_OUTCOME: "truncated" if truncated else "incomplete"})
 
 
 def count_idempotency(state: str) -> None:

@@ -325,20 +325,442 @@ lighter observer, a shorter switch interval, a warmed thread pool or another HTT
 hold the 100 ms on a slow runner. The local quota runs do not reproduce CI's case: 86 of their
 105 late refusals came after the first second, all on connections already open.
 
-### The one next experiment
+### The trial
 
-Separate the two in one run. At 30 s into the same overload, move the whole schedule, at the
-same rate, to a second set of callers that have never connected, and report the refusals by
-connection (new or open) for 0 to 0.7 s, 30 to 30.7 s and the steady seconds between. The slots
-are full, the pools are grown and the rate does not change at 30 s: only the connections are
-new. The loop's lateness in both windows is in the report already, so the comparison is within
-one run, on one machine.
+It separates the two in one run. At 30 s into the same overload the whole schedule, at the same
+rate, passes to a second set of callers that have never connected. The slots are full, the pools
+are grown and the rate does not change: only the connections are new. It is an opt-in mode of
+the load driver (`--move-callers`, `tests/support/late_refusal.py`), reported and never judged.
+The ordinary job's traffic, limits and judgments are the same. The rule below was committed
+(`423dbc99`) before any CI run, and names itself `mendari-late-refusal/2` in each report. A change
+to it takes a new name and leaves the earlier runs out. `/1` (`903b56c2`) was replaced after a
+review of its code and no CI run: its stopping rule was written and not enforced, and a vote could
+rest on a quicker or slower moment.
 
-- Late refusals again at 30 s, on a loop as late as at 0 s: opening connections is enough. The
-  accept path is then worth a product decision (what uvicorn parses with and how it accepts).
-- None at 30 s: the start of the overload is needed, and work on the accept path would miss it.
+**It has been run to its end: forty runs, undecided** ([below](#what-the-forty-runs-said)). Before
+them, one run on a busy Mac showed only that the mode does what it says: 186 of the 188 requests of the first window and all 188 at 30 s
+opened their connection. That is the most there can be: the warm-up has used 34 of each process's
+96 callers, so 62 are left for the first window's 62 or 63 offers. It was not slow, so the rule
+does not read it.
 
-Run it by hand (`workflow_dispatch`) on CI's runners, reported and not judged, beside the
-unchanged job. Fix the rule first: up to ten runs, counting those whose median second has at
-least 480 ms of loop lateness (the three failures' level), and no conclusion from fewer than
-three such runs. It needs a change to the driver only.
+#### What is compared
+
+| Window | From the start of the overload | What it is |
+|---|---|---|
+| `start` | 0 to 0.7 s | New connections, the slots filling and the pools growing |
+| `steady` | 0.7 to 30 s | Open connections, the load steady |
+| `moved` | 30 to 30.7 s | New connections, the load steady |
+| `after` | 30.7 to 60 s | Shown, never read |
+
+A request belongs to the window it was sent in. Only refusals (503 with `Retry-After`) on a
+connection they opened are compared, as a share of such refusals in the window: some of the
+start's offers find a free slot, so it has fewer. Late is over 100 ms, as in the job.
+
+A late refusal **counts** if the server's event loop was late for at least half of its time and
+its client was not stalled for half of it too. One a client or a garbage collection held up is
+neither explanation. It is shown, and it never makes its window look less late: each window's
+share is compared with the most the other's could be, all its late refusals counted. A window is
+**late** when more count in it than the job lets a whole run have (one in 1,000 of the run's
+refusals, about 12). The three failed runs above had 36, 38 and 103.
+
+#### What one run shows
+
+Only a **slow** run is read: one whose median second has 480 ms or more of loop lateness, the
+level of those three. The others are listed and vote for nothing.
+
+| A slow run with | Votes |
+|---|---|
+| `moved` late, its share at least half of `start`'s, the loop in `start` at least 0.8 as late as in `moved` | **connections** |
+| Both late, `moved`'s share under half of `start`'s, the loop in `moved` at least 0.8 as late as in `start` | **both** |
+| `start` late, `moved` with no late refusal at all, its loop at least 0.8 as late as in `start` and late for 336 ms or more of its 700 | **start** |
+| Anything else: a few late at 30 s, neither late, loops that differ, `steady` late as well (over one in 1,000), the harness not doing what it says | nothing |
+
+**The loop's lateness can explain a difference by itself.** It varies from second to second in one
+run: from 249 to 784 ms in `pr511-repeat-6cc19525`. So a vote that the difference favours is
+*withheld*. One it works against stands: late at 30 s on a quicker loop is still late. In the
+three failed runs 57, 21 and 32 of the 59 later seconds had a loop at least 0.8 as late as second
+0's, and second 30 did in each. So some slow runs will lose a vote for *start* or *both*.
+
+A withheld vote supports nothing and still counts against the explanations it would have opposed.
+Otherwise dropping the votes for the start would leave those for connections to win. And if the
+start is itself what makes the loop later, the trial cannot tell that from a slower moment: its
+votes are withheld and it ends undecided, with both figures in the report.
+
+- **Connections explain it**: opening one in a full, steady server is enough. The accept path is
+  then worth a product decision (what uvicorn parses with and how it accepts).
+- **The start explains it**: new connections alone are not enough, and work on the accept path
+  could miss it. It does not say an open connection would be late at the start. Almost no offer
+  there is sent on one, and this trial does not change that.
+- **Both**: connections are enough to be late, and the start makes it worse.
+
+#### How many runs, and the slow ones
+
+Each run is one pair of windows. Ten runs make a dispatch, all of one commit and one baseline.
+Dispatch again until **five** runs were slow, or **forty** were made. When to stop rests on how
+slow the runners were, which is read without the windows, and never on a vote. Then an
+explanation holds with at least **three** votes and **four fifths** of all that count, and the verdict
+is otherwise **undecided**. For *both*, the votes for connections count too, when neither
+explanation holds alone.
+
+No run is chosen after it is seen, and the command holds to that. It reads the dispatches in the
+order they were made and stops where the rule does: one made after that is listed and not read. Each
+report names its dispatch, attempt and repeat, and GitHub's own listing says how many dispatches
+there were. One whose reports are not given is ten lost runs, and those at other commits are
+named. Every report is listed with its vote and why. A slow run whose harness did not do what it
+says, and a run that left no report, count against every conclusion. A repeat run again does not
+replace its first. The command trusts the listing it is given: one edited, or cut short by
+`--limit`, can still hide a dispatch.
+
+This note first said up to ten runs. Too few of them would be slow: 3 of the 8 reports above
+were, but only 4 of the last 32 CI runs had the failure. At one in eight, ten runs give three
+slow ones 12% of the time and forty give them 89%. Three votes for one side come up one time in
+eight if each were a coin's toss, so a verdict of three is weak evidence, and one of five (at least
+four agreeing) comes up 19% of the time. Say the count of votes with the verdict.
+
+#### What else could differ at 30 s
+
+| Confound | Answer |
+|---|---|
+| The first callers' open sockets | They stay open and idle, up to 288 more than at 0 s. uvicorn closes them after 5 s idle, from about 34 s: after the window. A cost of holding them would add to `moved` and not to `start`. |
+| Who takes an offer | In this mode each caller's first offer is its own, in turn. In the ordinary job one that has answered sometimes takes an offer before a caller still to connect wakes: 184, 185 and 180 of the 188 were on new connections in three earlier runs. Both windows are offered alike. |
+| Ephemeral ports | At most 576 connections in all, none closed before its window ends, so no port waits to be used again. |
+| The client's cost of connecting | The same processes, with as many callers a process, connect in both windows. Each late refusal says what its client was stalled for, and one stalled for half of it does not count. A stall under 20 ms is not recorded. |
+| The second callers' threads | Started with the first, before the load, and idle until 30 s. None is started at 30 s. |
+| Garbage collection | Each window has the server's and the clients' pauses. A refusal a collection held up does not count. |
+| Keyed and unkeyed | The order of the offers is one sequence through both sets, so every other one is keyed throughout. Late ones are counted by it. |
+| The admission queue at 30 s | Full, where it is empty at 0 s. That is the start, the thing compared, with the growing pools. `statuses` gives what each window admitted. |
+| A slower or quicker moment | The loop's lateness in each window is reported, and a vote it could explain is withheld (above). |
+| Something due every 30 s | None found in the served code. The time is fixed, so one in the runner would not show. |
+| The order | The moved window is always second, in a process that has served for 30 s. That warmth is part of what "the start" means here. |
+
+#### To read it again
+
+Its forty reports can be read again by the command that gave the verdict, from GitHub's artifacts
+while they last. Nothing makes more of them. On `main` the workflow's `late_refusal` input runs
+the same experiment on the shipped server for the record ([below](#on-main)), under another
+title, its windows under another key: neither trial's command takes those reports, nor the
+other trial's.
+
+```sh
+gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
+  --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
+gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID   # for each of them
+uv run python -m tests.support.late_refusal reports --dispatches dispatches.json
+```
+
+### What the forty runs said
+
+**Undecided, and final.** Four dispatches of ten, all at `61669b84` under `mendari-late-refusal/2`
+(16 December 2026), made the forty runs the rule allows. No report was lost and no slow run's
+harness failed. Four runs were slow, where the rule stops early at five. They gave **one** vote,
+for connections, of the three it takes. Nothing here says that opening a connection is the cause
+or that the start of the overload is.
+
+The trial is closed. No run is to be added to these forty, they are not to be read again by
+another rule, and one vote is not a result. The
+[compact record](results/late-refusal-2026-12-16.json) has all forty, each with the hash of its
+report, its windows, its vote and why. These are the runs that were slow or had a late refusal:
+
+| Dispatch, repeat | Processor | Decisions/s | Loop late, median second (ms) | Late at start | Late at 30 s | Late in the run | Vote | Why |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| 49956034362, 1 | AMD EPYC 7763 | 65.2 | 91.3 | 4 of 118 | 0 of 141 | 6 | none | not slow |
+| 49956034362, 2 | Xeon Platinum 8573C | 74.1 | 519.0 | 0 of 114 | 6 of 132 | 6 | none | late in neither window |
+| 49956034362, 3 | Xeon Platinum 8573C | 66.7 | 756.5 | 41 of 116 | 52 of 135 | 101 | connections | late in both windows |
+| 49956034362, 5 | AMD EPYC 7763 | 64.6 | 99.6 | 0 of 121 | 10 of 137 | 26 | none | not slow |
+| 49956034362, 10 | AMD EPYC 7763 | 58.3 | 390.9 | 24 of 125 | 42 of 145 | 101 | none | not slow |
+| 49956593721, 5 | Xeon Platinum 8573C | 71.2 | 631.1 | 18 of 117 | 11 of 133 | 54 | none | late at the start, and a few at 30 s (11) |
+| 49956593721, 6 | AMD EPYC 7763 | 60.3 | 275.2 | 35 of 124 | 0 of 140 | 62 | none | not slow |
+| 49957117667, 8 | AMD EPYC 7763 | 63.1 | 140.5 | 0 of 121 | 76 of 142 | 93 | none | not slow |
+| 49957996070, 3 | AMD EPYC 7763 | 59.9 | 295.0 | 27 of 121 | 38 of 142 | 111 | none | not slow |
+| 49957996070, 4 | AMD EPYC 9V74 | 74.0 | 426.4 | 0 of 111 | 14 of 130 | 16 | none | not slow |
+| 49957996070, 5 | Xeon Platinum 8573C | 72.0 | 548.2 | 7 of 115 | 1 of 135 | 18 | none | late in neither window |
+| 49957996070, 9 | AMD EPYC 9V74 | 77.8 | 87.8 | 0 of 107 | 0 of 131 | 74 | none | not slow |
+
+The other 28 were not slow and had no late refusal.
+
+#### Exploratory: what else is in the reports
+
+**Nothing in this part is the trial's.** It was looked for after the reports were seen, with no
+rule written before, so it can choose what to measure next and settle nothing.
+
+- **Who missed.** 12 of the 40 runs had late refusals, 668 in all. Ten of them, a quarter of the
+  runs, would have failed the ordinary job. Eight of the 12 were not slow by the rule, whose
+  480 ms came from three earlier failures: it was set too high to read most of the misses.
+- **Where.** 594 of 12,027 refusals on new connections were late, all in seconds 0, 30 and 31. On
+  open connections it was 74 of 423,779, all in second 18 of one run, where the loop stopped once
+  for 336 ms. That is another failure, and its cause is not known.
+- **On which processors.** All 6 runs on an EPYC 7763 and 4 of 5 on a Xeon 8573C had late
+  refusals, 2 of 15 on an EPYC 9V74 (one of them the stop in second 18), none of 14 on the others.
+- **Not one long stop.** The reports keep the five latest of each window and kind. All 122 of those
+  on new connections spent 90% or more of their time before the application, and every one took
+  longer than the latest single tick of its whole run. They waited through several turns of the
+  loop. No client was stalled during them and no collection covered half of one.
+- **A late loop was not enough.** In eight of the 11 runs with late refusals on new connections, 117
+  seconds other than 0, 30 and 31 had a loop at least 0.8 as late as second 30's. None of them
+  had a late refusal. Nearly every refusal there was on an open connection.
+
+#### What stays open
+
+1. What makes these refusals late. The reports fit a loop made late by many waits for the
+   interpreter's lock and a processor, with a new connection waiting through more turns of it. They
+   do not record who held the lock, so this is a reading and not a finding.
+2. The single 336 ms stop.
+3. Requirement 5 itself. On a quarter of these runners the ordinary job would have failed. The
+   100 ms limit and the job's checks stand as they are.
+
+### The log written once a turn
+
+The reports above record no call of the loop's, so they cannot say what it waits for. A separate
+count on the real server, under the job's own load on a busy Mac, can say what a refusal does.
+These are counts, not times, and from one kind of machine. They are exploratory.
+
+- A refusal on an open connection made five calls that let another thread take the interpreter's
+  lock: one read, two sends, and **two writes of the security log** (`decide.shed` and the access
+  line). Of the calls that did lose it under load, the log's flush was behind only `select`:
+  24% of flushes lost it.
+- A turn of the loop runs everything that was ready, so each of those waits is every request's in
+  that turn. A late refusal had about three to six times as many requests run during its wait as a
+  quick one.
+
+That supported one change that stands by itself, made on the branch `eng/late-refusal-trial` and
+**not on `main`** (below): `mendari serve` writing the lines of one turn together
+(`server/security_log.py`, `one_write_a_turn` there). Ten decisions shed in one turn are one
+write, where they were twenty (`tests/test_log_turns.py`). In one pair of runs on the same Mac the
+server made 12,840 writes for 30,137 lines, against 30,324 for 30,324. Its answers, the lines
+and their order are the same. The cost: a process killed outright can lose its last turn's lines.
+
+**The same count shows no benefit on new connections**, where 594 of the 668 late refusals of
+the forty runs were. What was counted is how often another thread held the interpreter's lock
+before a refusal was answered, each run's mean:
+
+| Refusals on | Each line written at once | One write a turn |
+|---|---|---|
+| open connections | 12.0, 11.0, 12.8, 10.2, 7.4, 9.3 | 9.7, 7.7, 7.1 |
+| new connections | 26, 57, 37, 71, 8.5, 6 | 35, 26, 13 |
+
+On new connections the ranges overlap. On open ones they do too, by less. Nor were the arms
+balanced: the runs with one write a turn were made beside the first three of the six others,
+while the machine's speed drifted. Of the two changes counted, this was the weaker: the other
+also sent a refusal's head and body together.
+
+**It is not shown to be the cause, or a cure.** The log's two writes are part of what a refusal
+waits for. The wait for a processor, the sends and a new connection's five turns stay. In the
+count above the loop lost the lock less in the log and more in `select`, so some of the wait moves.
+
+Not done, each for its own decision: one send for a refusal's head and body (it needs a change
+inside uvicorn's protocol class), and a cheaper accept.
+
+### The paired trial
+
+Does writing the log once a turn make late refusals fewer, with no fewer decisions accepted? Two
+runs of the same experiment (`--move-callers`), one after the other on **one** runner: `turn`, the
+server as it ships, and `line`, the same server with each line written at once. The harness makes
+`line` by undoing the change inside the server's process: the product has no setting for it, and
+each server reports how it wrote. Odd repeats run `line` first, even ones `turn`.
+
+The rule is `mendari-late-refusal-pairs/2` (`tests/support/late_refusal_pairs.py`). It and its
+stopping rule were written and tested before any run on CI, and the command enforces both. (`/1`,
+never run on CI, spoiled a pair for what a server failed, so it could hide harm by `turn`.)
+
+| A pair | When | Counts |
+|---|---|---|
+| **telling** | The ordinary job would have failed either run for its late refusals | A vote: `fewer` if `turn`'s share of late refusals is at most half of `line`'s, `more` the other way round, else `alike` |
+| quiet | It would have passed both | For accepted decisions only |
+| spoiled | The harness did not do what it says (it fell behind, did not count, or a server wrote its log the wrong way), the order or the processor was not one pair's, or a run refused nothing | Against every conclusion from late refusals or accepted decisions |
+| lost | Either report is missing, or the repeat was run again | The same |
+
+What a server **failed** of the job's other checks is an outcome of its arm. It spoils nothing, and
+it is counted in every pair read, a spoiled one too. The graver is **broken**: a decision answered
+and not recorded, a chain that does not verify, or an answer that is neither a success nor a refusal
+with `Retry-After`. The other is any other check (a probe, the connections, no decision accepted),
+or no report where the other arm left one, for that run ended in an error. `turn` did **worse** in a
+pair where what it failed is graver than what `line` did.
+
+All late refusals count, on new connections or open, in any second. Nothing is asked of how slow the
+runner was: the first trial's 480 ms left out most of the runs that missed.
+
+**When it stops.** Ten pairs make a dispatch. Dispatch again, at the same commit, until **fifteen**
+pairs were telling or **sixty** were made. That counts the pairs with a late run and never says
+which run it was. A dispatch made after that is listed and not read. At the first trial's rate, a
+quarter of runs failing, about a quarter to four tenths of pairs would be telling.
+
+**What it says.** A count of pairs shows something when a fair coin would give as many or more at
+most 2.5% of the time: 12 of 15, 15 of 20, 39 of 60.
+
+| Verdict | Needs |
+|---|---|
+| **helps** | `fewer` shown among the telling pairs, and `turn` accepting over 98% of `line`'s decisions shown among all pairs and true of over half of the telling ones, and `turn` broke nothing in any pair and failed in no more pairs than `line`, and nothing of the next row |
+| **hurts** | `more` shown, or `turn` accepting less than `line`, by however little, shown among all pairs, or `turn` doing worse shown among the pairs where the two arms differ (6 of 6, 12 of 15) |
+| **undecided** | Anything else |
+
+So a fall in accepted decisions a second stops it from ever helping: one seen in most pairs is
+`hurts`, and one that could be over 2% leaves it undecided. The 2% is there because no number of
+pairs can show that two rates are equal.
+
+`hurts` can be reached in three ways. Each would come by chance at most 2.5% of the time if the
+arms were alike, so it is the easier of the two to reach, on purpose. The verdict's line says how
+many pairs each arm failed in, and each pair's row what it failed.
+
+`helps` would say late refusals were at least halved in most telling pairs. It would not say
+requirement 5 holds. The command also says how many runs of each arm the job would have failed, and
+only none, over enough runs, would be that.
+
+**Undecided, and final** (2026-12-17). Six dispatches at `2856df5b`, under
+`mendari-late-refusal-pairs/2`: 49985774077, whose ten pairs were lost (every pair job but one
+failed pulling Postgres, Docker Hub's pull limit), then 50106588517, 50107590205, 50108568644,
+50109552475 and 50126388275. Sixty pairs were made and fifteen were telling, so it stopped there.
+
+- Late refusals, in the fifteen telling pairs: `turn` had **fewer in 11**, more in 1, alike in 3.
+  Shown needs 12 of 15, so it is one short.
+- Accepted decisions: `turn` accepted over 98% of `line`'s in 36 of the 60 pairs (39 are needed),
+  and in 11 of the 15 telling ones. The median pair: 0.9975.
+- What else the job holds: each arm failed in 2 pairs, none of them broken; `turn` was worse in none.
+- The ordinary job would have failed 14 runs of `line` and 8 of `turn` for late refusals.
+
+So the rule says neither `helps` nor `hurts`. Writing the log once a turn leans towards fewer late
+refusals, and it is not shown; it does not land on `main` on this evidence, and requirement 5 stays
+open. The reports, GitHub's listing and the command's summary are kept with the qualification's
+records (`late-refusal/pairs/`).
+
+**It cannot be run from `main`.** Its `turn` arm is a server that writes its log once a turn,
+which `main` does not have, and its `line` arm undid that change inside the server's process. So
+on `main` the driver has no `--log-writes`, the server no `serve-log-` command, and the workflow
+no job for the pairs; `late_refusal_pairs.py` stays to read the reports kept, for the record, and
+reads no other. As it was run, from `eng/late-refusal-trial` (about 5 minutes; the ordinary job
+ran beside it, unchanged):
+
+```sh
+gh workflow run load.yml --ref BRANCH -f late_refusal=true
+```
+
+Each repeat keeps its pair as `late-refusal-1-1` to `late-refusal-1-10` (the attempt, then the
+repeat), and a last job reads that dispatch alone. All of them together give the verdict:
+
+```sh
+gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
+  --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
+gh run download RUN_ID --pattern 'late-refusal-*' --dir reports/RUN_ID   # for each of them
+uv run python -m tests.support.late_refusal_pairs reports --dispatches dispatches.json
+```
+
+One run of an arm on a Mac, from that branch, against the disposable Postgres above, said only
+that the code worked:
+
+```sh
+uv run python -m tests.support.load_job --part overload --move-callers --log-writes turn \
+  --baseline tests/baselines/bench_chain_ci.json --json var/late-refusal-turn.json
+```
+
+### On main
+
+Both trials' harness is on `main` (tests/support only; no product change). Both rules are
+closed: `mendari-late-refusal/2` stopped at its forty runs and `mendari-late-refusal-pairs/2` at
+its sixty pairs, and each reader takes only reports under its own key and rule, read in the order
+dispatched up to where it stopped. A run of `main`'s `--move-callers` keeps its windows under
+`late_refusal_runs` with no rule, so neither reads it.
+
+Three dispatch inputs of `load.yml`, each ten runs on runners of their own beside the ordinary job,
+at the install's shape straight to Postgres, reported and never judged:
+
+| Input | Title | What it runs | Read by |
+|---|---|---|---|
+| `late_refusal` | `load: late refusal runs` | `--move-callers` on the shipped server | no rule: for the record |
+| `gil_sampling` | `load: GIL sampling` | the same with py-spy ([who holds the lock](#who-holds-the-lock)) | no rule: a diagnostic |
+| `isolation_calibration` | `load: isolation calibration (mendari-isolation-aa/1)` | the orgs part with nobody beside B ([the noise floor](#the-isolation-checks-noise-floor)) | `mendari-isolation-aa/1` |
+
+**Neither new mode has run end to end yet.** Their tests replace the servers, the stream, py-spy
+and time with stand-ins. Before the counted runs, each runs once for real, and only so:
+
+- The A/A run, on this machine, against Mendari's own local Postgres when nothing else is running
+  on it, never as a dispatch: a dispatch at any commit makes that commit the calibration's, and a
+  harness failure there would be ten runs lost for good (`quiet` needs at most one).
+  `MENDARI_TEST_DATABASE_URL=... uv run python -m tests.support.load_job --part orgs
+  --calibrate-isolation --json /tmp/aa.json`: the report's `isolation_calibration` has a finite
+  p99 in both phases, no `harness`, and A and the strangers sent nothing.
+- The GIL sampling, as one dispatch of `gil_sampling` (no rule reads it, so a broken first dispatch
+  costs only its minutes; py-spy needs Linux's ptrace, which the job sets, and root on a Mac):
+  every window has samples and no `harness`, before its runs are read for anything.
+
+### Who holds the lock
+
+The forty runs fit a loop made late by many waits for the interpreter's lock with a new
+connection waiting through more turns of it, and they do not record who held the lock
+([what stays open](#what-stays-open), 1). `--gil-samples` records it (`tests/support/gil_samples.py`):
+on the late refusal experiment's run, py-spy 0.4.1, pinned by hash in `tests/support/py_spy.txt`
+and installed into an environment of its own (not in `pyproject.toml` or `uv.lock`, nothing
+shipped; MIT; it reads Python 3.12 and 3.13, and the runners run 3.12), samples each server for
+the thread that holds the lock (`--gil --threads --nonblocking`, 500 a second) in two windows:
+
+| Window | From the start of the overload |
+|---|---|
+| `start` | launched at -1 s, for 2 s: takes in the first 0.7 s, where the late refusals were |
+| `steady` | launched at 10 s, for 10 s: steady seconds, where almost none were |
+
+py-spy samples only once it has attached to a server, on a runner whose processors the overload's
+callers are just then taking, and its raw output has no times. So `start` is launched a second
+early and lasts two: the first 0.7 s fall inside it as long as sampling begins within a second of
+the launch. Its figures are of the whole two seconds, about a second of the warm-up (a quarter of
+the rate) before the late refusals and some steady time after them. Each window records when py-spy
+was launched and when it ended; sampling began between the two less the window's seconds, and a
+window that may have missed its stretch (or, for `steady`, reached outside the steady seconds) says
+so under `harness`.
+
+Each window says, for each server, how many samples found a thread holding the lock against what
+500 a second would take (the rest is nobody's or missed, not told apart), each thread's count, its
+role (the event loop, a worker thread, a database pool's, an executor's, another), and the frames
+it most often held the lock in. The raw output and the report are kept as the artifact
+`gil-samples-ATTEMPT-REPEAT`, which no job and no reader takes, so these runs are never pooled with
+judged ones or with any trial's. A diagnostic: nothing is concluded from it by rule. What to look
+at first: whether worker threads hold the lock for a larger share of `start` than of `steady`, and
+whether the loop's share falls there.
+
+```sh
+gh workflow run load.yml --ref BRANCH -f gil_sampling=true
+```
+
+### The isolation check's noise floor
+
+The orgs part reads B's p99 beside A over B's alone, and calls it over beyond 20%
+(`load_job.isolation`, under `NOT_YET_HELD`). That reading assumes two phases of B with nothing
+else would come out within 20% of each other on a GitHub runner. Nothing has tested that. The A/A
+run does (`--calibrate-isolation`, `tests/support/isolation_calibration.py`): the orgs part as the
+job runs it, B's schedule unchanged, A and the strangers offering nothing, so both phases the check
+compares are B beside nobody (one difference: the job runs orgs after overload on a warmed runner,
+a calibration run runs orgs alone on a fresh one; each part starts its own world and servers, so
+the difference is likely small). It judges nothing. The rule, `mendari-isolation-aa/1`, was written
+and tested before any run:
+
+- **The margin is the job's**, applied by the job's own function; the rule has none of its own,
+  and no result of it widens the job's 20%.
+- **A run** is `over` (the check fires beside nobody), `under`, or `spoiled`: A or the strangers
+  sent anything, B's stream fell behind or lagged, a p99 is not finite, or the server failed B
+  (refused it, answered neither a success nor a refusal, lost a decision, a chain that does not
+  verify).
+- **Twenty runs**, two dispatches of ten at one commit, read in the order made; a dispatch after
+  that is not read. A lost run (no report, or its repeat run again) and a spoiled one count
+  against `quiet` and for nothing else.
+- **The calibration is the commit it was first dispatched at.** Dispatches at any other commit are
+  never read (the reader refuses their reports), so no verdict, `undecided` included, is tried
+  again by pushing a commit and dispatching twenty more. It stands unless the rule is raised to
+  `/2` with a written reason; the title names the rule, so a raised rule's dispatches start
+  afresh.
+- **`noisy`**: the check fired in two or more. Then one run beside A failing it is not by itself
+  evidence of A, and the check needs more of B's answers in each phase (longer B phases) before it
+  is read. Never a wider margin.
+- **`quiet`**: it fired in at most one, the lost and spoiled counted as fired. Its false alarm
+  rate on these runners is then under about 22% at 95% confidence (one-sided, Clopper and Pearson;
+  under 14% with none). Whether B's p99 beside A at several times B's alone is A's doing rests
+  more on the ratios beside nobody (reported; the most of them above all) than on that rate.
+- **`undecided`**: anything else.
+
+Each run's ratio, beside over alone, is reported and never read. The rule is asymmetric on
+purpose: `quiet`, the reading that would let a failure beside A stand as evidence, is the harder to
+reach. Its verdict feeds the owner's isolation decision; it changes no check.
+
+```sh
+gh workflow run load.yml --ref BRANCH -f isolation_calibration=true   # twice, at one commit: the first's
+gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
+  --json databaseId,displayTitle,event,headSha,number,status > dispatches.json
+gh run download RUN_ID --pattern 'isolation-aa-*' --dir reports/RUN_ID   # for each of them
+uv run python -m tests.support.isolation_calibration reports --dispatches dispatches.json
+```

@@ -878,6 +878,8 @@ class WrittenStore:
                 )
             )
             db.commit_with(writes, "")
+        if erased:
+            self.store.truncate_wal(wait=False)  # never waits: see `AuditStore.truncate_wal`
         return {
             "round": round_id,
             "state": CLOSED,

@@ -166,7 +166,10 @@ its **mark**, and once a database is migrated to a mark, a release before it can
   request there fails. Going back is a restore of the database to a point before the migration
   (Neon's history: a branch made from a point in time before it, given to Production as its
   database), then a deployment of the older release on it. What was decided since the migration
-  is not on that branch. Within one mark, Instant Rollback works as it always has.
+  is not on that branch.
+  Instant Rollback works only within one mark and the same retry protocol (0.5.1 and later).
+  A deployment of 0.5.0 or earlier must never serve this database again: delete or protect it, and
+  see [listing what is outstanding](../../docs/operations/upgrades.md#listing-what-is-outstanding).
 - **Seeing the state.** Nothing on Vercel asks readiness by itself: point a status page or a
   probe at `/api/health/ready` (`checks.database`: `ok`, `not_migrated`, `fenced` or
   `unreachable`), and read the security log (`store.not_migrated`, `writer.fenced`).

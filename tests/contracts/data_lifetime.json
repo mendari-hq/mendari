@@ -15,7 +15,7 @@
     "sqlite": {
       "custodian": "SQLite file custodian",
       "expiry": "Journal, WAL and temporary index lifetime depends on transactions and file reuse",
-      "unknowns": "File writers require secure_delete=ON. Old main-file pages and WAL frames can still retain values until a checkpoint and log truncation. The delay, earlier copies, storage snapshots and physical media are unmeasured"
+      "unknowns": "File writers require secure_delete=ON. Each erasure tries a truncating checkpoint without waiting; a reader's snapshot can keep WAL frames until the next phi purge or the last close, and nothing schedules a purge on SQLite. A file written before secure_delete needs phi purge --compact once. Earlier copies, storage snapshots and physical media are unmeasured"
     },
     "postgres": {
       "custodian": "Database and replica operators",
@@ -121,7 +121,7 @@
       "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
     },
     "job": {
-      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job. Nothing ends a job that nobody advances",
+      "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job, and fails a job still running more than 30 days after it was made",
       "erasure": "Completion and failure each empty the case lines and the claim. Source checks can prevent further work",
       "residual": "Job definitions, partial results and earlier reports need independent review"
     },
@@ -410,7 +410,7 @@
     "sqlite_pages": {
       "status": "retained",
       "fields": ["notes.sealed", "decision_inputs.ciphertext"],
-      "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained after a truncating checkpoint and the last close. Earlier WAL frames and backups can retain copies"
+      "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained once the erasure's own truncating checkpoint completed, and after the last close. A reader's snapshot can keep earlier WAL frames until the next purge; backups can retain copies"
     },
     "restore": {
       "status": "retained",
@@ -440,7 +440,7 @@
     "job_lines": {
       "status": "covered",
       "fields": ["store_jobs.lines"],
-      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines"
+      "scope": "Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn, and so did the upload sweep once the job was more than 30 days old"
     },
     "client": {
       "status": "retained",
@@ -647,13 +647,13 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "54ca6cf806e9", "through": [
+          "notes.erased_at": {"code": "b923eda715d7", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "store_jobs.claimed_until": {"code": "c287622074f8"},
+          "store_jobs.claimed_until": {"code": "faae679f4f2d"},
           "store_jobs.created_at": {"code": "44acabd3ffe9"},
-          "store_jobs.finished_at": {"code": "9c4575470cf0"},
+          "store_jobs.finished_at": {"code": "d741b64e62b5"},
           "store_pins.pinned_at": {"code": "85abb6fcef0d"},
           "store_versions.created_at": {"code": "31756537bdba", "through": [
             "mendari.core.agent_store.AgentStore.admit",
@@ -957,7 +957,7 @@
           ]},
           "idempotency_keys.state": {"code": "11a18f9d6ddc"},
           "idempotency_parts.state": {"code": "288a02ceaff0"},
-          "store_jobs.state": {"code": "3fbefa696ae1"},
+          "store_jobs.state": {"code": "6b3a8c25342d"},
           "store_versions.source": {"code": "636799a2dae7", "through": [
             "mendari.core.agent_store.AgentStore.admit",
             "mendari.core.agent_store.AgentStore.put",

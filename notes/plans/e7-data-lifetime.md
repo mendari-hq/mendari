@@ -346,10 +346,29 @@ now reproduce the right column. An ignored setting stops the writer. A read-only
 store can still verify the file. See also
 [`test_sqlite_connections.py`](../../tests/test_sqlite_connections.py).
 
-The witness remains **retained**. An erasure does not force a checkpoint. Earlier
-main-file pages and WAL frames can survive until the checkpoint and truncation.
-The tests inspect two fixtures and impose no bound on the delay. They do not
-cover media, snapshots, older backups or pages written by an earlier release.
+The witness remains **retained**. Since 2026-12-17 every erasure (an input, a note, a
+grading round's close) tries `PRAGMA wal_checkpoint(TRUNCATE)` with a busy timeout of 0,
+so it never waits for another connection, and counts the attempt
+(`mendari.store.wal_truncations`: `truncated` or `incomplete`). With no reader in the
+way, the erased text is in neither file when the erasure answers. A reader holding a
+snapshot keeps the frames: the erasure still answers at once and counts `incomplete`,
+and `mendari phi purge` (and the scheduled purge, where a SQLite server is asked for it)
+waits for readers up to the lock's bound, exits 1 (`wal: incomplete`, a partial run)
+when they still hold it, and truncates once they are gone
+(`test_an_erasure_truncates_the_log`, `test_a_reader_s_snapshot_never_stalls_an_erasure`,
+`test_the_scheduled_purge_truncates_a_sqlite_log`). Nothing schedules a purge on SQLite,
+so the bound there is the next `mendari phi purge` or the store's last close. A file
+written before writers required `secure_delete` is compacted once with
+`mendari phi purge --compact` (`VACUUM`, then the truncation;
+`test_compact_clears_free_pages_written_before_secure_delete`). Postgres keeps its own
+log: nothing changes there. Another writer holding the lock gives the same `incomplete`
+at once (`test_another_writer_never_stalls_the_request_path_s_truncation`), and an error
+from the attempt, after the erasure committed, is counted `incomplete` and logged by its
+type, never failing the answer (`test_a_truncation_that_fails_never_fails_an_erasure`).
+The erase commands make that one attempt themselves, without waiting, and say when it
+did not complete; only the purge waits, and its waiting checkpoint holds the write lock,
+so other writers wait with it (`docs/deploying-with-phi.md`). The tests do not cover
+media, snapshots or older backups.
 
 ### Observations added on 2026-12-16
 
@@ -368,7 +387,7 @@ and its claim, each when the report is written and when the job fails, and the o
 | retry_keys | covered | The retention job's purge removed a retry key past its day with both its parts, and left another organization's live key with its own. |
 | monitor_days | covered | Listing a day removed the finished day eight days before it, with its organization and the run that claimed it. A day exactly a week old stayed. |
 | run_detail | covered | A maintenance job's next run replaced the detail code its last run left. |
-| job_lines | covered | Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn. A job nobody advances again keeps its lines. |
+| job_lines | covered | Between two slices the job's row held the finished case's ledger line, its subgroup in clear. Writing the report emptied it, and so did failing once the version was withdrawn, and so did retention's idle job sweep once the job was more than 30 days old. |
 | job_error | retained | A job whose version was withdrawn first ended as failed and kept the reason, which named the version's digest alone. |
 | client | retained | A revoked client's token was refused. Its name, organization, scope, public keys, and who made and revoked it stayed after a zero-day purge and reopening. |
 | person | retained | After the only membership a person had was removed, their row kept the name, issuer and subject, and the organization, membership and handled request kept the links and who acted. |
@@ -424,14 +443,20 @@ Two findings came out of this. Neither is asserted as right by a test.
   earlier release left on failed jobs. It needs no migration. An advance under way then, or sent
   again after a crash, still answers the job's end: the lines of a failed job are left out of
   what a retry key is held to, and every other change is still refused.
-- **A job nobody advances again keeps its lines, and nothing ends it.** Only an advance ends a job:
-  it finishes it, or fails it when its version is withdrawn or its agent or dataset has changed or
-  gone. A claim's expiry frees the slice alone, a retry key's expiry leaves the job as it is, and
-  no purge reads a job that can go on. `mendari system outstanding` lists only those with a claim.
-  So a job left between two slices, or paused on a paid case, holds its lines and the pause's words
-  for good. No existing period fits: 24 hours is an upload's, the retention days are an input's
-  and a note's, and 30 days after withdrawal is a file's. A withdrawn version's job is the narrow
-  case, since it can only fail. How long an unfinished evaluation may wait is the owner's decision.
+- **A job nobody finishes ends 30 days after it was made** (decided 2026-12-17). A sweep of its
+  own, which retention runs after the upload sweep, fails a job still running `IDLE_JOB_DAYS`
+  (30) after its `created_at`, with the write `JobStore._fail` makes: state, error and end, its
+  lines emptied and its claim given back, and no event, counted in the answer as `idle_jobs` (`core/agent_store.py`, `end_idle_jobs`; [tests](../../tests/test_job_expiry.py)).
+  The age counts from creation, since nothing records when a job last moved: a job whose cases
+  were all decided and whose report was never written is lost with the rest, which the owner
+  accepted. A queued job holds no line and is left alone. A time that cannot be read ends
+  nothing and stops nothing; a row another transaction holds waits for the next sweep. A retry
+  key left reserved on such a job is refused as changed (`409`), as for any job failed meanwhile.
+  The end comes at a retention run, not at an advance: until one reaches the job it can still be
+  advanced, which `docs/deploying-with-phi.md` says. Refusing at an advance was weighed and left
+  out: `JobStore.advance` would need a terminal write of its own on every keyed step's path
+  (the settled key, the pause, the report's step), the most intricate code of the store, for a
+  window that a scheduled retention bounds at a day.
 - **Nothing ages out of 37 of the 49 fields that hold text.** They have retained observations
   alone. Among them are a person's name and address, a promotion's note, a registry's reasons and
   signed reports, and an evaluation's ledger. Each is history by design or has no retention rule
