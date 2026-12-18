@@ -8,64 +8,104 @@ record changes no running service, release, retention setting or stored format, 
 no new store, credential or spending. It is a profile of
 [ADR-0040](ADR-0040-replay-upgrades-and-recovery.md) section 3, which is Proposed: it takes that
 section's independent journal for one kind of restriction, erasure, and orders its build ahead
-of the keeper. The design, the options compared and the tests are in
-`notes/plans/e7-erasure-after-restore.md`. The baseline is `23cf6552`, engine
-`mendari-engine/5`, registry `mendari-registry/4`.
+of the keeper. Where it does less than ADR-0040 it says so below. The design, the options
+compared and the tests are in `notes/plans/e7-erasure-after-restore.md`. The baseline is
+`23cf6552`, engine `mendari-engine/5`, registry `mendari-registry/4`.
 
 ## Context
 
 Every erasure (an input, a note, a retention run, a grading round's close) is chained in the same
-write as the rows it changes. A backup made before it, once restored, holds the item again, and
-`mendari audit verify` passes, because a restored chain is a prefix of the original and a prefix
-verifies. The erasure's evidence was in the part of the chain the restore removed
-(`tests/test_data_lifetime_media.py`, `test_retained_restore`).
+write as the rows it changes, and chooses those rows under the chain's lock. A backup made before
+it, once restored, holds the item again, and `mendari audit verify` passes, because a restored
+chain is a prefix of the original and a prefix verifies. The erasure's evidence was in the part of
+the chain the restore removed (`tests/test_data_lifetime_media.py`, `test_retained_restore`).
 
 Today the one-machine site's restore keeps the incident database and asks a person to erase
 again from its export; nothing checks that it was done, and the restored store serves meanwhile.
-A recovery from the continuous archive, a hand restore and a hosted provider restore keep no such
-source. The log's export holds each erasure's kind and subject outside the database, but no
-payload: it names the decision of an erased note, never the note.
+A recovery from the continuous archive, a hand restore, a hosted provider restore and a snapshot
+of the host keep no such source. The log's export holds each erasure's kind and subject outside
+the database, but no payload: it names the decision of an erased note, never the note.
 
 ## Decision
 
-1. **A restored store does not serve what was erased after its backup.** Mendari checks, before a
-   store serves, whether it is behind its erasures, and re-applies them first.
-2. **Re-application erases every target a trusted record names that is live in the store.** The
-   erased things are written once under their ids, so this is exact and idempotent by state: a
-   second run finds nothing live and chains nothing.
+The points marked *proposed default* are the owner's to settle (see the last section); the rest
+is the design.
+
+1. **A restored store discloses nothing erased after its backup.** Mendari checks whether a store
+   is behind its erasures before it serves, and keeps checking while it runs: each process
+   compares the chain position it last saw with the store at most every `READY_SECONDS`, so a
+   store restored in place under a running instance is caught. A store found behind is refused
+   **at the request gate**, not only at readiness (*proposed default*: every request but health,
+   readiness, sign-in and the System view's status). Readiness says `erasures_pending`,
+   `erasures_unknown` or `erasures_incomplete`; unlike `not_migrated` and `fenced`, these lift
+   once the cause is settled.
+2. **Re-application erases every target a trusted record names that is still live in the store**,
+   read again inside the exclusive session that erases it. The erased things are written once
+   under random ids, so this is exact and idempotent by state: a second run finds nothing live
+   and chains nothing. One controller re-applies, under the restore's hold at a site; on the
+   hosted deployment, the jobs function, in bounded pages, while instances stay refused.
 3. **The re-application chains the existing kinds** (`input.erased`, `note.erased`,
    `input.purged`, `written.erased`, `written.round_closed`) with their existing keys and values,
-   the original closed `reason`, and the reserved identity `mendari:restore`, which no person may
-   give. Retention is re-applied with the recorded cutoff instant, not the current setting. No
-   writer mark changes, and the change neither waits for nor rides `/6`.
+   the original closed reason, and the identity `mendari:restore`, which this release refuses as
+   a person's. No writer mark changes, and the change neither waits for nor rides `/6`.
 4. **Three sources, in this order of trust and reach:**
-   - the incident database a restore kept (the site's `mendari_before_<stamp>`, a hand restore's
-     original, a Neon restore to a new branch's old branch), read after the restored chain's head
-     once that head is shown to be one of its events. The site's restore runs it as a step of its
-     own, after `configure` and before `hold`;
-   - the log's export, as a detector and as a check that the other sources are complete: every
-     erasure leaf past the restored log's size must be accounted for;
-   - **the erasure lane of ADR-0040's journal**: an `intent` appended and made durable before the
-     chain's lock, a `committed` with the event's hash after the commit, a seal at each restore,
-     and the next generation carrying the facts forward. Targets are tags (the journal draft's
-     section 8), never ids in clear or text. The draft gains a closed `reason`, a retention
-     intent with `cutoff` and `kinds`, and the subject kinds `input`, `note` and `round`.
-5. **Detection is cheap when nothing happened**: the journal's newest confirmed erasure names an
-   event; if that event is in the chain, every earlier one is. A store found behind, or whose
-   record cannot be established, answers readiness `503` with a database state of its own
-   (`erasures_pending`, `erasures_unknown`, `erasures_incomplete`), as `not_migrated` and `fenced`
-   do now.
+   - **the incident database a restore kept** (the site's `mendari_before_<stamp>`, a hand
+     restore's original, a Neon restore's old branch). From the restore's anchor, or the two
+     chains' longest common prefix, every item live in the restored store and erased in the kept
+     one is re-applied, read from the kept rows' state, so there is no window. The site's
+     `restore` runs it as a step of its own, `erasures`, after `sessions` and before
+     `checkpoint`, and its verifier (`deploy/site/restore.py` `next_step`) accepts exactly the
+     re-application suffix the kept database implies. `rollback --restore` cannot: it runs the
+     older release, which has no such command, on a store the newer release is fenced from. It
+     stays the operator's until the predecessor release carries the command;
+   - **the log's export**, as a detector and as a check that the other sources are complete:
+     every erasure leaf past the restored log's size must be accounted for;
+   - **the erasure lane of ADR-0040's journal**: a read outside the lock scopes and validates the
+     request; an `intent` names exactly its targets as tags (an input intent: the input and the
+     decision's notes created at or before the request; a retention purge: one intent a batch,
+     with the batch's rows) and is made durable before the chain's lock; the commit is held to
+     those targets; a `committed` entry with the event's hash and chain position follows, and the
+     erase answer waits for it; an `aborted` entry follows a refusal proven in the same process.
+     A seal at each restore, and the next generation carries forward every erasure a backup could
+     still bring back. The journal holds tags and keyed values, never an id, a reason or text in
+     clear. The store records its enrolment, and an S3 custodian must be write-once, so a deleted
+     journal is refused, not read as a fresh one.
+5. **Detection is cheap when nothing happened**: among the current generation's witnesses and its
+   start anchor, the one with the greatest chain position is looked up; if it is in the chain,
+   every earlier one is. An unresolved intent past its deadline whose target is live, a log
+   behind its export, or a head that went backwards, each also finds a store behind.
+6. **Every refusal that cannot lift by itself has a person's exit**: erasing by hand with the
+   existing commands, then an `acknowledged` journal entry naming who decided (*proposed
+   default*; a chained acknowledgement needs a mark).
+
+## Departures from ADR-0040
+
+- **No `recovery_ops` witness row** (a table, so a mark): committed is found from the event,
+  aborted is proven only in-process, and a crash between prepare and commit is read
+  restrictively.
+- **The generation is recorded in the store as a settings row, unfenced**: an older release
+  ignores it. ADR-0040's fenced record comes with the mark that carries its recovery tables.
+- **Hold, then reconcile** is kept at a site. On the hosted deployment the request gate's refusal
+  stands in for the hold until ADR-0040's controller exists.
+- **Erasures only**: revocations, holds, denials and spent operations stay on the operator's list.
 
 ## Consequences
 
-- The site's own `restore` and `rollback --restore` stop depending on a person for erasures as
-  soon as the first step is built, with no new store.
+- The site's own `restore` stops depending on a person for erasures as soon as its step is built,
+  with no new store. `rollback --restore` does not, until the release after the one that ships the
+  command is the predecessor.
 - Once enrolled, an erasure depends on the journal's custodian: one more durable write before
   the lock and one after, and an erasure refused while the custodian is unreachable.
+- An input erasure no longer reaches a note created between the request and the lock.
+- A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from
-  the one lost with the suffix.
-- An older release that opens a restored store ignores the journal. Only a later mark, with
-  ADR-0040's witness rows and the generation recorded in the store, makes the database refuse it.
+  the one lost with the suffix, and so can whether the judge's figure is shown. A refused re-close
+  refuses that round alone.
+- After a re-applied retention batch, `last_purge` shows the last purge the restored history ran.
+- An older release that opens a restored store ignores the journal and the enrolment row. Only a
+  later mark, with ADR-0040's witness rows and the fenced generation, makes the database refuse
+  it.
+- A custodian on the same host as the database does not survive a snapshot of the host.
 - Backups, the archive and the provider's history still hold the erased bytes at rest. This
   record bounds what a restored store serves, not what a backup holds.
 
@@ -77,15 +117,20 @@ payload: it names the decision of an erased note, never the note.
   guarantees (a cut tail is not detectable without a custodian's mark) beside one already drafted
   and tested, to be migrated into it later.
 - **The operator re-supplying the erasures.** Today's path. Kept as the fallback the journal's
-  absence leaves, not as the design.
+  absence leaves, and for `rollback --restore`, not as the design.
+- **Readiness alone as the refusal.** Rejected: an instance answering `503` on readiness still
+  serves reads, and a site has no balancer in front of it.
+- **One retention intent by cutoff.** Rejected: a purge cut between batches would erase more on a
+  restored copy than it had.
 - **An event that names the erasure it re-applies** (a `restores` key or a kind of its own). Clearer
   to an auditor, but a mark change after `/6`. Left to the owner.
 
 ## Open, and the owner's
 
-Whether a store whose erasures cannot be established is refused or served held; whether an
-erasure is refused while the custodian is unreachable; whether a site's custodian may be on the
-same host; the hosted journal's bucket; re-applying an intent with no confirmation; automatic
-re-application within `restore`, `rollback --restore`, `recover` and on the hosted deployment;
-how a re-application is named; and enrolling production. Each is set out in the plan's
-"Decisions that are the owner's".
+What "refused" covers; whether an erasure is refused while the custodian is unreachable; whether
+a site's custodian may be on the same host; the hosted journal's bucket; re-applying an intent
+with no resolution; how a note erasure only the export shows is handled; automatic re-application
+within `restore`, `recover` and the hosted jobs; how a re-application is named; enrolling
+production; re-closing a round after a restore; what the journal holds beyond targets; an input
+erasure's scope; and how a refusal is acknowledged. Each is set out in the plan's "Decisions that
+are the owner's".
