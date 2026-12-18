@@ -789,8 +789,9 @@ no check: `MENDARI_MAX_DECISIONS` is the owner's, and this feeds that decision.
 One job of the dispatch's matrix runs the ordinary job's two parts (`overload`, then `orgs`, as
 `load` runs them: the install's shape, two CPUs for the site, straight to Postgres, 60 s, the CI
 baseline) twice on its one runner: `default`, the server as it ships (32 slots, a share of 16), and
-`cap12`, the same with `MENDARI_MAX_DECISIONS=12` alone (its share follows the setting's default,
-6 of 9 shared slots). Odd repeats run `default` first and even ones `cap12`. The runner, its
+`cap12`, the same with `MENDARI_MAX_DECISIONS=12` alone. What follows from that one setting is
+part of the arm: an organization's share takes the setting's default (6 of 9 shared slots), and
+the provider HTTP pools are sized from the slots (`app.py`, `provider_http.size_pools`). Odd repeats run `default` first and even ones `cap12`. The runner, its
 processor and its moment are common to both runs and cancel in the pair; that is what matched
 means here. About eight minutes a pair.
 
@@ -830,7 +831,7 @@ reported against it.
 (dispatches 50188779289 and 50189561916; the check fired beside nobody in 1 of 20 runs, the
 ratios' median 1.021, the worst 1.96 times; recorded on `eng/gil-window-loss`, `5f343027`). That is
 what lets one arm's failure of the check be read as A's doing, with a false alarm rate under about
-22%. The 20% margin stays as the job has it. The 1.96 is context only: a single pair's ratio is
+22% (the one-sided 95% bound for 1 of 20; at the trial's own 2.5% level the bound is 25%). The 20% margin stays as the job has it. The 1.96 is context only: a single pair's ratio is
 shown beside it in the table, and no reading widens the margin to it. About one or two of thirty
 `cap12` runs could fail isolation with no effect of A at all, so the trial does not ask that every
 pair hold it.
@@ -842,19 +843,29 @@ pair hold it.
 | **worse** | `cap12` missed either floor, or failed a comparison `default` held, whatever it gained: a default may not trade one held check for another |
 | **better** | both floors met, every comparison `default` held held, and one more |
 | **alike** | both floors met, the same comparisons held |
+| *ahead* (beside the outcome) | the mirror of **worse**, read only by the test of `not shown`: 12 not worse, and 32 under a floor of what 12 accepted or failing a comparison 12 held (every **better** pair, and an **alike** one where 32 fell under a floor of 12's) |
 | **spoiled** | the harness did not do what it says in either arm (a stream fell behind or lagged, in the overload, A, or B in any of its four phases; a server timed no session; a server ran with other slots than its arm's; the overload refused nothing), or the pair ran in the other order, on two processors, or with phases of two lengths |
-| **lost** | a report missing, or the repeat run again (never read). A `cap12` run with no report beside a `default` report ended in an error, and also counts as **worse**; a `default` run that ended so never counts for `cap12` |
+| **lost** | a report missing, or the repeat run again (never read). A `cap12` run with no report beside a `default` report ended in an error, and also counts as **worse**; a `default` run that ended so is *ahead* for 12 in the test of `not shown`, and never counts for 12 in `shown` |
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
 answer neither a success nor a refusal with `Retry-After`, or not a stranger's 401) is counted in
-every pair with both reports, spoiled ones too.
+every pair with a report of `cap12`, spoiled ones too; where `default` left none, 12's break counts
+as it is. A request no answer came to (a reset, the client's 60 s timeout: status 0, counted as
+`unanswered`) is no wrong answer, since the runner may have made it. It fails the comparison, which
+is read in both arms, and breaks nothing.
 
 ### The verdict and when it stops
 
 **Thirty pairs**: three dispatches of ten, at the commit the trial was first dispatched at, read in
 the order made. Nothing seen in a pair ends it sooner or later. A fourth dispatch is listed and not
 read, and one at another commit never is (the reader refuses its reports): no verdict, `undecided`
-included, is tried again by pushing a commit. The rule changes only by raising it to `/2` with a
+included, is tried again by pushing a commit. Nor is the reader changed after the pairs are seen:
+each run records the hash of the code that reads it (`READER`: `matched_cap.py`,
+`late_refusal_pairs.py`, `isolation_calibration.py`, `late_refusal.py`), and the reader refuses a
+report made with other code, so the verdict is read at the trial's commit. What the reader cannot
+see is GitHub's listing changed under it: a dispatch deleted, or more than the listing's 1,000 runs.
+Neither is done, and a trial dropped after a bad start, or raised to `/2` without a reason written
+before its first dispatch, is reported as such, not replaced. The rule changes only by raising it to `/2` with a
 written reason; the title names the rule, so a raised rule's dispatches start afresh.
 
 A count **shows** something when a fair coin gives as many or more at most 2.5% of the time (the
@@ -862,12 +873,19 @@ exact binomial of `late_refusal_pairs.shown`): 6 of 6, 9 of 10, 12 of 15, 21 of 
 
 | Verdict | Needs |
 |---|---|
-| **not shown** | `cap12` broke something in a pair where `default` did not, or `worse` (with `cap12`'s runs that ended in an error) shown among the pairs that differ, `better` and `worse`: the pairs go against 12 |
+| **not shown** | `cap12` broke something in a pair where `default` did not, or `worse` (with `cap12`'s runs that ended in an error) shown among the pairs that go either way, `worse` and *ahead*: the pairs go against 12 |
 | **shown** | not that, and `better` shown among every pair that is not `alike`, a spoiled or lost pair counted as not better. Every `alike` pair met both floors, and a pair under one is `worse`, so this is 12 doing better with useful throughput |
 | **undecided** | anything else |
 
 The rule is asymmetric on purpose: harm is reached on fewer pairs (spoiled and lost ones do not
-dilute it) and with any one break. For orientation, by the exact sums: with no difference between
+dilute it) and with any one break. Its coin is fair, though: a floor makes a pair `worse` for 12
+alone, and were the arms alike, noise in what they accepted (A's count beside B has moved by about
+a tenth between runs, near the 80% floor) would make pairs `worse` far more often than a sign test
+at 2.5% allows. So the test of `not shown` weighs `worse` against its mirror, *ahead*, and keeps
+its 2.5%; `shown` reads as before, and a floor of 32's never makes 12 better. A hang that runs into
+the job's 30 minutes is weighed alike too: in an odd repeat a hung `cap12` leaves `default`'s report
+(`worse`), in an even one a hung `default` leaves `cap12`'s (*ahead*), and the other two cases lose
+both reports. For orientation, by the exact sums: with no difference between
 the arms and a tenth of pairs going each way by chance, each verdict comes about 0.6% of the time;
 if 12 does better in three pairs of ten and worse in one of twenty, `shown` comes 57% of the time,
 and at half and one of twenty, 95%.
@@ -893,8 +911,8 @@ MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/men
   --json var/matched-cap-cap12.json
 ```
 
-Each report's `matched_cap` must have no `harness` and no `broken`, its `limits` 32 and 16 or 12
-and 6 in both parts, finite B p99s, a nonzero `accepted` and `a_beside`, and both parts `unjudged`
+Each report's `matched_cap` must have no `harness` and no `broken` and a `reader` hash, each part's
+`limits` (`parts.overload.limits`, `parts.orgs.limits`) 32 and 16 or 12 and 6, finite B p99s, a nonzero `accepted` and `a_beside`, and both parts `unjudged`
 with an exit status of 0. Not yet done: this machine was running a whole-suite run elsewhere.
 
 Then, at one commit, three times (the ordinary job runs beside it, unchanged):
