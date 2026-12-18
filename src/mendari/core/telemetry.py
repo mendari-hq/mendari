@@ -46,8 +46,8 @@ the kind); `mendari.decide.shed`, work that calls a model refused for want of a 
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
 by its site); `mendari.idempotency.requests`, each request sent with an idempotency key, by
 what became of the key (ADR-0037, never the key); and `mendari.store.wal_truncations`, each
-attempt to truncate a SQLite store's write-ahead log after an erasure or a purge (`truncated`
-or `incomplete`).
+attempt to truncate a SQLite store's write-ahead log (`truncated` or `incomplete`), by what made
+it (`WAL_ATTEMPTS`: an erasure, a purge, or the server's retry of one an erasure left).
 No metric names an organization. A metric names an agent by its id for the first
 `MAX_METRIC_AGENTS` agents a listener hears of; any after is `other`, its slot and variant with
 it, so the series a deployment keeps are bounded whatever it is asked to decide with.
@@ -162,6 +162,7 @@ STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
 WAL_OUTCOME: Final = "mendari.wal.outcome"
+WAL_ATTEMPT: Final = "mendari.wal.attempt"
 ERROR_TYPE: Final = "mendari.error.type"
 
 # Every name a span's attribute may have.
@@ -208,6 +209,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         SHED_REASON,
         IDEMPOTENCY_STATE,
         WAL_OUTCOME,
+        WAL_ATTEMPT,
     }
 )
 
@@ -367,15 +369,20 @@ METRICS: Final = (
         WAL_TRUNCATIONS,
         "counter",
         "{attempt}",
-        "Attempts to fold a SQLite store's write-ahead log into its file and truncate it, after "
-        "an erasure or a purge: `truncated`, or `incomplete` where a reader or a writer kept it.",
-        frozenset({WAL_OUTCOME}),
+        "Attempts to fold a SQLite store's write-ahead log into its file and truncate it: "
+        "`truncated`, or `incomplete` where a reader or a writer kept it; after an `erasure`, in "
+        "a `purge`, or the server's `retry` of what an erasure left.",
+        frozenset({WAL_OUTCOME, WAL_ATTEMPT}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
 # while it waited; refused because this process writes nothing to the store; or rolled back,
 # because the work in it raised.
 DB_OUTCOMES: Final = ("ok", "busy", "out_of_time", "refused", "rolled_back")
+# What made an attempt to truncate a SQLite store's write-ahead log: an erasure's own, which
+# never waits; a purge's, which waits for the readers; and the server's retry of one an erasure
+# left incomplete, which never waits (`server/wal_retry.py`).
+WAL_ATTEMPTS: Final = ("erasure", "purge", "retry")
 # What a decision that raised is counted under, where one that was made has its outcome; and
 # what a slot that raised anything but a provider's failure came to.
 ERROR: Final = "error"
@@ -998,12 +1005,14 @@ def count_bytes_over(kind: str) -> None:
         meters.count(LOCK_BYTES_OVER, {DB_KIND: kind})
 
 
-def count_wal_truncation(truncated: bool) -> None:
+def count_wal_truncation(truncated: bool, attempt: str) -> None:
     """An attempt to fold a SQLite store's write-ahead log into its file and truncate it
-    (`core/db.py` `truncate_wal`): whether it did, or a reader or a writer kept it."""
+    (`core/db.py` `truncate_wal`, `retry_wal`): whether it did, or a reader or a writer kept it,
+    and what made it (one of `WAL_ATTEMPTS`)."""
     meters = _heard()[1]
     if meters is not None:
-        meters.count(WAL_TRUNCATIONS, {WAL_OUTCOME: "truncated" if truncated else "incomplete"})
+        outcome = "truncated" if truncated else "incomplete"
+        meters.count(WAL_TRUNCATIONS, {WAL_OUTCOME: outcome, WAL_ATTEMPT: attempt})
 
 
 def count_idempotency(state: str) -> None:

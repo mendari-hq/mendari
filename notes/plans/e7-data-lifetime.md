@@ -357,7 +357,12 @@ waits for readers up to the lock's bound, exits 1 (`wal: incomplete`, a partial 
 when they still hold it, and truncates once they are gone
 (`test_an_erasure_truncates_the_log`, `test_a_reader_s_snapshot_never_stalls_an_erasure`,
 `test_the_scheduled_purge_truncates_a_sqlite_log`). Nothing schedules a purge on SQLite,
-so the bound there is the next `mendari phi purge` or the store's last close. A file
+so a SQLite server retries what an erasure of its own left incomplete every minute, without
+waiting, until it completes (`server/wal_retry.py`, counted `retry`;
+`test_a_retry_finishes_what_an_erasure_left_and_never_waits`,
+`test_the_server_retries_on_a_schedule_of_its_own`). An erasure on the command line beside a
+running server is not retried: its bound is the next `mendari phi purge` or the store's last
+close. A file
 written before writers required `secure_delete` is compacted once with
 `mendari phi purge --compact` (`VACUUM`, then the truncation;
 `test_compact_clears_free_pages_written_before_secure_delete`). Postgres keeps its own

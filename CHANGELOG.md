@@ -8,6 +8,17 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **A SQLite server finishes what an erasure's log truncation could not.**
+  Every erasure tries to truncate the write-ahead log at once, without waiting,
+  and a reader's snapshot can keep that from completing. A SQLite server now
+  tries again every minute on a thread of its own, the same way (it never waits
+  for a reader or a writer), only while an attempt of its own is incomplete, and
+  stops once one completes: with the reader gone, the erased text's frames last
+  a minute at most, with no purge needed. `mendari.store.wal_truncations` now
+  says what made each attempt (`mendari.wal.attempt`: `erasure`, `purge` or
+  `retry`). An erasure on the command line beside a running server is not
+  retried: it says so, as before. Postgres is unchanged.
+
 - **An evaluation job nobody finishes ends.** At each retention run, the
   retention command and the scheduled route fail an evaluation job still
   running 30 days after it was made (counted as `idle_jobs`, and named apart

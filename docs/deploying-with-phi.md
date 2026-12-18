@@ -568,9 +568,13 @@ checkpoint holds SQLite's write lock: every other write to the store waits too, 
 own wait (the same bound) runs out is refused as busy (`503`). Run the purge when the store is
 quiet. Nothing
 schedules a purge on SQLite (the scheduled routes run on Vercel and the one-machine install,
-both Postgres), so on SQLite an erased text's frames last until the erasure's own attempt
-completes, or else until the next `mendari phi purge` or the store's last close (which folds the
-log in and deletes it). Postgres keeps and recycles its own write-ahead log as the installation
+both Postgres), so a SQLite server tries again itself: every minute, while an attempt of its own
+was left incomplete, it makes the same truncating checkpoint, as the erasure did, without
+waiting for anyone, until one completes (counted with the attempt `retry`; the other attempts
+are `erasure` and `purge`). With the reader gone, the erased text's frames last a minute at
+most. An erasure on the command line is not the server's to retry: the command says when its
+attempt was incomplete, and then the frames last until the next `mendari phi purge` or the
+store's last close (which folds the log in and deletes it). Postgres keeps and recycles its own write-ahead log as the installation
 sets it: the engine truncates nothing there.
 
 A SQLite file written before writers required `secure_delete` (or by another tool) can still
@@ -1544,7 +1548,8 @@ the process's before the server starts, as your SDK's documentation says
   list of writes sent under the audit chain's lock past its bound in bytes, by the database's
   kind: an invariant broken, which the engine's log names by its site and should never count);
   and `mendari.store.wal_truncations` (each attempt to truncate a SQLite store's write-ahead
-  log after an erasure or a purge, `truncated` or `incomplete`).
+  log, `truncated` or `incomplete`, by what made it: an `erasure`, a `purge`, or the server's
+  `retry` of one an erasure left incomplete).
   Each access line
   of the security log also says what its request waited for that lock and held it
   (`lock_wait_ms`, `lock_held_ms`), which needs no SDK.
