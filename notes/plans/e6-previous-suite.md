@@ -3,10 +3,10 @@
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
 The collector runs the predecessor's own default tests twice. **0.5.2's suite has passed on
-the proposed queue layout, on SQLite and on the paired databases, in one attempt that `verify`
-accepted** ([the passing run](#the-passing-run)). Engineering statement 8 stays open for what
-that run cannot show: a layout proposed after it, and the rehearsal with signed images when a
-writer mark changes. The results before it are under
+the `/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
+one attempt that `verify` accepted** ([the passing run](#the-passing-run)). Engineering
+statement 8 stays open for what that run cannot show: what the child processes without a report
+of their own opened, and the rehearsal with signed images when a writer mark changes. The results before it are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
@@ -454,7 +454,8 @@ settings and its log lines without statements.
 ### The passing run
 
 [Run 50170957509](https://github.com/mendari-hq/mendari/actions/runs/50170957509), the
-workflow's fifth dispatch, on `main` 08d28243 (the commit that pinned every compared program),
+workflow's fifth dispatch, on `main` 08d28243 (the first commit after #533, 3dc3adb7, which
+pinned every compared program),
 attempt 1, from 22:16 to 00:13 UTC on 17 and 18 December: `prepare`, all eight cells and
 `verify` passed. Its jobs again landed on two runner images, 20261129.15.1 and 20261214.36.1,
 and this time every compared program agreed, the pins doing what they were added for: Python
@@ -470,14 +471,29 @@ The figures are each repetition's: both repetitions of each backend, ordinary an
 agreed, as `verify` requires. The one run again was the stall watch's test, by its rule below,
 and it passed at its first attempt; the read back past the drain did not fail. `verify` bound the
 proof to the tag (`v0.5.2`, commit 78deca90, writers `mendari-engine/5` and `mendari-registry/4`)
-and to the proposed layout's template. The sealed reports are kept for 90 days as the run's
+and to the template's digest. The sealed reports are kept for 90 days as the run's
 artifacts; a copy is outside the repository (`var/qualification/foundation-20261216/previous-052/`).
 
-What it shows: the published release's whole default suite, with its own fixtures and an
-inventory checked independently of them, passes on the queue layout `/6` batch 0 proposed, as on
-its own. What it does not: any layout proposed after it (each later batch of `/6` that changes
-the catalog is proved again by a new dispatch), the 668 browser, slow and older tests, and the
-158 skips listed below.
+What it shows: the published release's whole default suite passes on the `/5` revision 1
+template, the `/5` catalog at writer `mendari-engine/5` with the two partial queue indexes
+(`decisions_pending_org`, `decisions_pending_org_agent`) that `/6` batch 0 kept for its revision
+0, as on its own stores. `check_previous_layout.py` rebuilt every in-process open and catalog
+independently of the tag's hook and accepted them. The registry stores stayed at their own
+layout.
+
+What it does not show:
+
+- **What each child process without a report of its own opened.** Each paired repetition
+  launched 478 child processes, of which 57 reported; each SQLite one 396, of which 57. The
+  other 421 and 339 are accepted by their declared reasons alone, and some of those reasons say
+  the child opens the store the test opened first, the template (a worker that exits during a
+  request, another process holding a lock, a command or a crashing writer, another Python
+  process writing to the same file). A declared reason cannot establish what the child read.
+- **Any `/6` store.** `/6` raises the engine's mark, so 0.5.2 is fenced from it, and its suite
+  cannot pass there: once the mark rises, the fence scenarios hold it
+  (`tests/test_older_releases.py`), not this proof. A further `/5` revision would need the hook
+  and this workflow extended first (both know revisions 0 and 1 alone).
+- The 668 browser, slow and older tests, and the 158 skips listed below.
 
 ### Every skip is reviewed
 
