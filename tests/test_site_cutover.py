@@ -7,6 +7,8 @@ import hashlib
 import json
 import re
 import runpy
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -682,3 +684,398 @@ def test_rechecking_the_stopped_database_is_read_only_and_needs_a_positive_resul
             and "pg_stat_activity" in query
             and "pg_prepared_xacts" in query
         )
+
+
+# A raise of the engine's mark (notes/plans/e6-engine-6.md, section 6), with stand-in images of
+# the release that writes /5, 0.5.2, and the next, whose engine writes /6. Engine-only (5.0 to
+# 6.0) and beside a registry (5.4 to 6.4). Both releases share a retry protocol: no retry cut.
+FIVE = "registry.example/mendari:v0.5.2@sha256:" + "5" * 64
+SIX = "registry.example/mendari:v0.6.0@sha256:" + "6" * 64
+RAISE = ("upgrade", "--image", SIX)
+MIGRATE = r"-T migrate$"
+TRAIL = "audit verify --db"
+FORKS = r"jobs forks$"
+IDLE = "jobs check-stopped 123-42"
+RENEW = "upgrade.py renew"
+# What `mendari audit verify` prints, and exits 1 on, for a trail that does not verify.
+BROKEN = '{\n  "ok": false,\n  "events": 7\n}\n'
+SHAPES = pytest.mark.parametrize(("before", "after"), [("5.0", "6.0"), ("5.4", "6.4")])
+
+
+def raising(tmp_path: Path, before: str, **state: Any) -> Site:
+    return Site(
+        tmp_path,
+        image=FIVE,
+        marks=before,
+        writers={FIVE: "5.4", SIX: "6.4"},
+        versions={FIVE: "0.5.2", SIX: "0.6.0"},
+        **state,
+    )
+
+
+def record_of(content: bytes) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in content.decode().splitlines())
+
+
+def after_index(lines: list[str], start: str, pattern: str) -> int:
+    """Where the first call matching `pattern` after the first matching `start` is."""
+    begin = first(lines, start)
+    return begin + 1 + first(lines[begin + 1 :], pattern)
+
+
+def starts(site: Site) -> list[str]:
+    return [line for line in site.lines() if re.search(STARTS, line)]
+
+
+@SHAPES
+def test_a_raise_checks_the_stopped_trail_and_the_clients_after_the_dump_and_the_switch(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    site = raising(tmp_path, before)
+    ran = site.run(*RAISE)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    lines = site.lines()
+    order = [
+        first(lines, STOP),
+        after_index(lines, STOP, TRAIL),
+        after_index(lines, STOP, FORKS),
+        first(lines, DUMP),
+        first(lines, "upgrade.py prepare"),
+        after_index(lines, DUMP, IDLE),
+        first(lines, MIGRATE),
+        first(lines, SWITCH),
+        after_index(lines, SWITCH, IDLE),
+        first(lines, "upgrade.py finish"),
+        first(lines, STARTS),
+    ]
+    assert order == sorted(order) and len(set(order)) == len(order)
+    assert len([line for line in lines if line.startswith("stop ")]) == 1
+    note = site.note()
+    assert (note["before"], note["after"]) == (before, after)
+    assert (note["from_version"], note["to_version"]) == ("0.5.2", "0.6.0")
+    assert f"{FIVE} cannot open it" in ran.stdout
+    assert site.settings()["MENDARI_IMAGE"] == SIX and site.running() == sorted(LONG_RUNNING)
+
+
+@SHAPES
+@pytest.mark.parametrize("since", ["writer", "client", "exited"])
+def test_a_resume_that_finds_the_old_marks_never_reuses_its_backup(
+    tmp_path: Path, before: str, after: str, since: str
+) -> None:
+    """Section 6's order: the upgrade takes backup B, its migration fails and the store is still
+    /5. 0.5.2 is started with `docker compose up`, which reads no pending record, and records
+    decisions B lacks. Still running (or any other client), it is refused before anything is
+    stopped. Once it has exited no idle check can see it, so the resume takes a new stopped
+    backup and renews the record, which keeps its prior note. B stays where it was."""
+    site = raising(tmp_path, before, rules=[{"when": "-T migrate", "status": 1}])
+    (site.backups / ".upgrade").write_text("an earlier upgrade's note\n")
+    assert site.run(*RAISE).returncode == 1
+    pending = site.backups / ".upgrade-pending"
+    stale_record = pending.read_bytes()
+    stale = record_of(stale_record)["backup"]
+    stale_bytes = (site.backups / stale).read_bytes()
+    assert record_of(stale_record)["prior"] != "-"
+    site_state(site, rules=[], calls=[], running=sorted(LONG_RUNNING))  # docker compose up
+    if since != "exited":
+        if since == "client":
+            site_state(site, running=["postgres"], rules=[{"when": IDLE, "status": 1}])
+        for args in ((*RESUME, "--check"), RESUME):
+            refused = site.run(*args)
+            assert refused.returncode == 1, refused.stdout
+            assert "new backup" in refused.stderr and "upgrade --resume" in refused.stderr
+            assert pending.read_bytes() == stale_record
+            assert site.running() == (["postgres"] if since == "client" else sorted(LONG_RUNNING))
+            no_switch(site)
+            assert not [line for line in site.lines() if DUMP in line or RENEW in line]
+    # It stopped, or exited after writing what no check can see now.
+    site_state(site, rules=[], calls=[], running=["postgres"])
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    lines = site.lines()
+    assert not [line for line in lines if line.startswith("stop ")]
+    order = [
+        first(lines, IDLE),
+        first(lines, DUMP),
+        first(lines, RENEW),
+        after_index(lines, DUMP, IDLE),
+        first(lines, MIGRATE),
+        first(lines, SWITCH),
+        first(lines, STARTS),
+    ]
+    assert order == sorted(order)
+    assert json.loads(site.state.read_text())["running_at_backup"] == ["postgres"]
+    renewed = site.note()
+    assert renewed["backup"] != stale and (site.backups / stale).read_bytes() == stale_bytes
+    assert (
+        renewed["sha256"]
+        == hashlib.sha256((site.backups / renewed["backup"]).read_bytes()).hexdigest()
+    )
+    unchanged = {k: v for k, v in record_of(stale_record).items() if k not in ("backup", "sha256")}
+    assert {k: v for k, v in renewed.items() if k not in ("backup", "sha256")} == unchanged
+    assert (
+        json.loads(site.state.read_text())["note_at_migration"]
+        == (site.backups / ".upgrade").read_text()
+    )
+    assert site.settings()["MENDARI_IMAGE"] == SIX and not pending.exists()
+    assert "made with writers stopped" not in resumed.stdout
+
+
+@SHAPES
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_stop_not_confirmed_leaves_nothing_pending_and_the_upgrade_runs_again(
+    tmp_path: Path, before: str, after: str, committed: bool
+) -> None:
+    site = raising(tmp_path, before, rules=[{"when": STOP, "status": 1, "committed": committed}])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1
+    assert "Check each writer, then run the upgrade again" in cut.stderr
+    assert "--resume" not in cut.stderr
+    assert not (site.backups / ".upgrade-pending").exists()
+    assert not [line for line in site.lines() if DUMP in line or re.search(MIGRATE, line)]
+    site_state(site, rules=[], calls=[])
+    again = site.run(*RAISE)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert site.note()["after"] == after
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"when": TRAIL, "after": STOP, "status": 1, "out": BROKEN},
+        {"when": "jobs forks", "after": STOP, "status": 1},
+    ],
+    ids=["trail", "fork"],
+)
+def test_a_trail_that_does_not_verify_once_stopped_stays_stopped_with_nothing_pending(
+    tmp_path: Path, before: str, after: str, rule: dict[str, Any]
+) -> None:
+    site = raising(tmp_path, before, rules=[rule])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1
+    assert "docs/operations/incident-runbook.md" in cut.stderr
+    assert "./mendari-site start" in cut.stderr and "--resume" not in cut.stderr
+    assert site.running() == ["postgres"] and not starts(site)
+    assert not (site.backups / ".upgrade-pending").exists()
+    assert not [line for line in site.lines() if DUMP in line or re.search(MIGRATE, line)]
+    assert site.settings()["MENDARI_IMAGE"] == FIVE
+
+
+@SHAPES
+@pytest.mark.parametrize("fault", ["check", "backup"])
+def test_a_failed_check_or_backup_starts_the_old_version_once_its_marks_are_confirmed(
+    tmp_path: Path, before: str, after: str, fault: str
+) -> None:
+    rule: dict[str, Any] = {"when": DUMP, "status": 1}
+    if fault == "check":
+        rule = {"when": TRAIL, "after": STOP, "status": 1, "err": "error: cannot read\n"}
+    site = raising(tmp_path, before, rules=[rule])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1
+    assert f"{FIVE} serves again" in cut.stderr
+    lines = site.lines()
+    confirmed = [
+        i
+        for i, call in enumerate(site.called())
+        if "upgrade.py probe" in call["line"] and call["image"] == FIVE
+    ]
+    assert first(lines, STOP) < confirmed[-1] < first(lines, STARTS)
+    assert len(starts(site)) == 1 and site.running() == sorted(LONG_RUNNING)
+    assert not (site.backups / ".upgrade-pending").exists()
+    assert not [line for line in lines if re.search(MIGRATE, line)]
+    assert site.settings()["MENDARI_IMAGE"] == FIVE
+
+
+@SHAPES
+@pytest.mark.parametrize("answer", ["other", "none"])
+def test_a_failed_check_whose_marks_cannot_be_confirmed_starts_nothing(
+    tmp_path: Path, before: str, after: str, answer: str
+) -> None:
+    probe: dict[str, Any] = {"when": "upgrade.py probe", "image": FIVE, "after": STOP}
+    if answer == "other":
+        probe["out"] = f"site/3 123-43 {before.replace('.', ' ')} 5 4 keep -.- - unsigned 0.5.2 -\n"
+    else:
+        probe["status"] = 1
+    failed = {"when": TRAIL, "after": STOP, "status": 1, "err": "error: cannot read\n"}
+    site = raising(tmp_path, before, rules=[failed, probe])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1
+    assert "Nothing was started" in cut.stderr or "Nothing was switched" in cut.stderr
+    if answer == "other":
+        assert "could not be confirmed" in cut.stderr
+    assert not starts(site) and site.running() == ["postgres"]
+    assert not (site.backups / ".upgrade-pending").exists()
+    assert site.settings()["MENDARI_IMAGE"] == FIVE
+
+
+@SHAPES
+def test_a_backup_whose_intent_was_not_confirmed_is_inspected_then_taken_again(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    site = raising(tmp_path, before, rules=[{"when": "upgrade.py prepare", "status": 1}])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1 and "If pending, run ./mendari-site upgrade --resume" in cut.stderr
+    assert site.running() == ["postgres"] and not starts(site)
+    assert not [line for line in site.lines() if re.search(MIGRATE, line)]
+    assert not (site.backups / ".upgrade-pending").exists()
+    site_state(site, rules=[], calls=[])
+    assert site.run(*RESUME).returncode == 1
+    again = site.run(*RAISE)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert len(site.made()) == 2 and site.note()["backup"] == site.made()[-1]
+
+
+@SHAPES
+def test_a_client_that_connects_after_the_dump_is_stopped_then_resumed_on_a_new_backup(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    site = raising(tmp_path, before, rules=[{"when": IDLE, "after": DUMP, "status": 1}])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1
+    assert "new backup" in cut.stderr and "upgrade --resume" in cut.stderr
+    assert (site.backups / ".upgrade-pending").exists() and site.running() == ["postgres"]
+    assert not [line for line in site.lines() if re.search(MIGRATE, line)]
+    stale = site.note()["backup"]
+    site_state(site, rules=[], calls=[])
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert site.note()["backup"] != stale and stale in site.made() and len(site.made()) == 2
+    assert site.note()["after"] == after
+
+
+@SHAPES
+@pytest.mark.parametrize("committed", ["old", "new"])
+def test_a_migration_without_a_confirmed_reply_resumes_on_the_marks_it_left(
+    tmp_path: Path, before: str, after: str, committed: str
+) -> None:
+    """At /6, 0.5.2 can write no chained event after the commit: the backup stays. At /5 the
+    resume takes a new one."""
+    marks = after if committed == "new" else before
+    site = raising(tmp_path, before, rules=[{"when": "-T migrate", "status": 1, "marks": marks}])
+    assert site.run(*RAISE).returncode == 1
+    noted = site.note()
+    site_state(site, rules=[], calls=[])
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    lines = site.lines()
+    assert len([line for line in lines if re.search(MIGRATE, line)]) == int(committed == "old")
+    if committed == "new":
+        assert site.note() == noted and not [line for line in lines if DUMP in line]
+        assert f"Keeping backups/{noted['backup']}, made with writers stopped." in resumed.stdout
+    else:
+        assert site.note()["backup"] != noted["backup"] and len(site.made()) == 2
+    assert site.settings()["MENDARI_IMAGE"] == SIX
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"when": SWITCH, "status": 1},
+        {"when": IDLE, "after": SWITCH, "status": 1},
+        {"when": "upgrade.py finish", "status": 1},
+    ],
+    ids=["switch", "client-after-switch", "finish"],
+)
+def test_a_cut_after_the_migration_resumes_on_the_same_backup(
+    tmp_path: Path, before: str, after: str, rule: dict[str, Any]
+) -> None:
+    site = raising(tmp_path, before, rules=[rule])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1 and "upgrade --resume" in cut.stderr
+    assert site.running() == ["postgres"] and not starts(site)
+    assert (site.backups / ".upgrade-pending").exists()
+    assert site.run("start").returncode == 1
+    noted = site.note()
+    site_state(site, rules=[], calls=[])
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    lines = site.lines()
+    assert not [line for line in lines if DUMP in line or re.search(MIGRATE, line)]
+    assert site.note() == noted and (noted["before"], noted["after"]) == (before, after)
+    assert site.settings()["MENDARI_IMAGE"] == SIX and site.running() == sorted(LONG_RUNNING)
+
+
+@SHAPES
+def test_a_new_version_that_does_not_start_is_repaired_then_started(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    site = raising(tmp_path, before, rules=[{"when": "up -d --remove-orphans", "status": 1}])
+    cut = site.run(*RAISE)
+    assert cut.returncode == 1 and "'./mendari-site start' starts it" in cut.stderr
+    assert site.settings()["MENDARI_IMAGE"] == SIX
+    assert not (site.backups / ".upgrade-pending").exists()
+    site_state(site, rules=[], calls=[])
+    assert site.run("start").returncode == 0
+    assert site.running() == sorted(LONG_RUNNING)
+
+
+@SHAPES
+def test_a_renewal_cut_before_its_record_is_replaced_is_renewed_again(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    site = raising(tmp_path, before, rules=[{"when": "-T migrate", "status": 1}])
+    assert site.run(*RAISE).returncode == 1
+    pending = site.backups / ".upgrade-pending"
+    stale_record = pending.read_bytes()
+    site_state(site, rules=[], calls=[], cut_renewal=True)
+    cut = site.run(*RESUME)
+    assert cut.returncode == 1 and pending.read_bytes() == stale_record
+    assert not [line for line in site.lines() if re.search(MIGRATE, line)]
+    site_state(site, calls=[], cut_renewal=False)
+    checked = site.run(*RESUME, "--check")
+    assert checked.returncode == 0, checked.stderr
+    assert pending.read_bytes() == stale_record
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert len(site.made()) == 3 and site.note()["backup"] == site.made()[-1]
+    assert record_of(stale_record)["backup"] in site.made()
+
+
+def renewing(site: Site) -> list[str]:
+    """The arguments of the upgrade's own record, as a renewal by a later backup gives them."""
+    line = next(line for line in site.lines() if "upgrade.py prepare" in line)
+    return line.split("/site/upgrade.py ", 1)[1].split()
+
+
+@pytest.mark.parametrize("fault", ["", "old-dump", "note", "marks", "same", "empty", "source"])
+def test_a_renewal_verifies_the_pending_record_against_its_old_backup(
+    tmp_path: Path, fault: str
+) -> None:
+    site = raising(tmp_path, "5.4", rules=[{"when": "-T migrate", "status": 1}])
+    assert site.run(*RAISE).returncode == 1
+    args = renewing(site)
+    args[0] = "renew"
+    stale = site.note()["backup"]
+    fresh = "mendari-20261128T000009Z.dump"
+    (site.backups / fresh).write_text("a later stopped dump")
+    args[8] = fresh
+    if fault == "old-dump":
+        (site.backups / stale).write_text("changed")
+    elif fault == "note":
+        (site.backups / ".upgrade").write_text("another record")
+    elif fault == "marks":
+        args[11] = "6.4"
+    elif fault == "same":
+        args[8] = stale
+    elif fault == "empty":
+        (site.backups / fresh).write_text("")
+    elif fault == "source":
+        args[1] = SIX
+    pending, note = site.backups / ".upgrade-pending", site.backups / ".upgrade"
+    held = pending.read_bytes(), note.read_bytes()
+    ran = subprocess.run(
+        [sys.executable, "-B", str(site.site / "upgrade.py"), *args],
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        check=False,
+    )
+    if not fault:
+        assert ran.returncode == 0 and ran.stdout == "site-record/1 renew\n", ran.stderr
+        renewed = record_of(pending.read_bytes())
+        assert note.read_bytes() == pending.read_bytes() and renewed["backup"] == fresh
+        assert renewed["prior"] == record_of(held[0])["prior"]
+        return
+    assert ran.returncode != 0 and "site upgrade:" in ran.stderr
+    assert (pending.read_bytes(), note.read_bytes()) == held
