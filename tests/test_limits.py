@@ -272,12 +272,16 @@ def _within_the_rate(admitted: list[tuple[int, int]], rate: Rate) -> bool:
 def test_a_pool_opening_a_connection_leaves_the_random_state_the_properties_watch() -> None:
     """`tests/conftest.py` gives the pool a generator of its own: the pool's thread opened a
     connection while a property here drew its inputs, and Hypothesis failed the property."""
+    import psycopg_pool.base
     from psycopg_pool import ConnectionPool
 
-    before = random.getstate()
+    # Which generator the pool draws from, not whether the process's state moved meanwhile:
+    # any other thread of this worker may draw from `random` while this test runs.
+    drawing = vars(psycopg_pool.base)["random"]
+    assert getattr(drawing, "__self__", None) is not random._inst
+    assert isinstance(getattr(drawing, "__self__", None), random.Random)
     drawn = {ConnectionPool._jitter(3600.0, -0.05, 0.0) for _ in range(20)}
     assert len(drawn) > 1 and all(3420.0 <= age <= 3600.0 for age in drawn)
-    assert random.getstate() == before
 
 
 _bucket_names = iter(range(10**9))
