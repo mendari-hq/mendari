@@ -87,11 +87,11 @@ baseline's own row has it, and neither kept baseline does.
 `--waiting` has every decision wait for a person instead: the demo agent's example message of
 chest pressure, which its rule for symptoms sends to review. `--template NAME` starts each
 setting on a copy of that database of the same server, vacuumed and analyzed, instead of an empty
-one, and `--queue-indexes` gives each the two queue indexes of the next layout, which hold the
-decisions that wait and no other. With `--waiting` or `--queue-indexes` each row says how many
-decisions wait and how many entries each index holds (`queue`), read in the database after it,
-and the measurement fails when as many more do not wait as were answered, or an index does not
-hold every one. Reported only: a baseline is of automated decisions on a new database.
+one, and `--queue-indexes` counts the entries of the two queue indexes, which every database of
+`mendari-engine/6` holds (its layout revision 0) and which hold the decisions that wait and no
+other. With `--waiting` or `--queue-indexes` each row says how many decisions wait and how many
+entries each index holds (`queue`), read in the database after it, and the measurement fails
+when as many more do not wait as were answered, or an index does not hold every one. Reported only: a baseline is of automated decisions on a new database.
 
 `--sqlite` measures a SQLite file too, at 0 ms: there is no distance to add, and no round trip or
 lock the counter can read, so its rows hold rates, latencies, the ledger and the keys' cost. Give
@@ -142,7 +142,7 @@ from tests.support.delay_proxy import Proxy, proxy  # noqa: E402
 from tests.support.metered import USAGE, ledger_counts  # noqa: E402
 from tests.support.queue_layout import AGENT as AGENT_INDEX  # noqa: E402
 from tests.support.queue_layout import OWNER as OWNER_INDEX  # noqa: E402
-from tests.support.queue_layout import prepare, settle  # noqa: E402
+from tests.support.queue_layout import settle  # noqa: E402
 from tests.support.round_trips import SessionTrips  # noqa: E402
 
 from mendari.server.capacity import cds_slots  # noqa: E402
@@ -754,9 +754,9 @@ def _setting(
     waiting: bool = False,
     template: str | None = None,
 ) -> Iterator[Setting]:
-    """A database for one setting, dropped after, with a service key made in it; with the two
-    queue indexes of the next layout when `indexed`, the message of a decision that waits when
-    `waiting`, and what `template` holds when one is named."""
+    """A database for one setting, dropped after, with a service key made in it; its two queue
+    indexes counted when `indexed` (every database of `mendari-engine/6` holds them), the message
+    of a decision that waits when `waiting`, and what `template` holds when one is named."""
     from mendari.core.phi import PhiPolicy
 
     policy = PhiPolicy(
@@ -784,8 +784,6 @@ def _setting(
             made.key = store.create_api_key(
                 name="bench", role="service", org="default", created_by="bench_chain"
             )["key"]
-        if indexed:
-            prepare(straight)
         if template:
             settle(straight)
             made.pending = made.waits()
@@ -1489,7 +1487,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--queue-indexes",
         action="store_true",
-        help="every database with the two queue indexes of the next layout (reported only)",
+        help="count the entries of each database's two queue indexes (reported only)",
     )
     parser.add_argument(
         "--waiting",
