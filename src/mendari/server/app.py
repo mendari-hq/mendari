@@ -142,6 +142,7 @@ from mendari.server.shared import (
 )
 from mendari.server.smart_routes import add_smart_routes
 from mendari.server.system_routes import add_system_routes, system_deployment_for
+from mendari.server.wal_retry import WalRetry
 from mendari.server.written_routes import (
     CriterionGuidance,
     LabelRecorded,
@@ -569,11 +570,17 @@ def create_app(
         stopping=lambda: stop.stopping,
     )
     runs_log = log_settings.key is not None and not os.environ.get("VERCEL")
+    # On SQLite, the truncation of the write-ahead log an erasure could not complete (a reader's
+    # snapshot held it), tried again on a thread of the server's, never waiting for anyone
+    # (`server/wal_retry.py`); Postgres keeps its own log.
+    wal_retry = WalRetry(store) if store._db.kind == "sqlite" else None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if runs_log:
             log_runner.start()
+        if wal_retry is not None:
+            wal_retry.start()
         try:
             # A mounted FastAPI app has no lifespan of its own.
             if registry_app is not None:
@@ -585,6 +592,8 @@ def create_app(
             if registry_app is not None:
                 registry_app.state.registry_log.stop()
             log_runner.stop()
+            if wal_retry is not None:
+                wal_retry.stop()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -619,6 +628,7 @@ def create_app(
     receipts.prime()  # the log's name, read once: no answer's pending receipt reads it again
     app.state.log_signal = log_signal
     app.state.log_runner = log_runner
+    app.state.wal_retry = wal_retry  # None on Postgres
     # A wait ends in a full receipt only where this process's runner signs heads and is not
     # stopping: elsewhere the pending receipt is answered at once, as RFC 7240 allows.
     log_answers = LogAnswers(

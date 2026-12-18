@@ -226,9 +226,17 @@ class _Retention(_Replays):
         without failing (`erase_input`, `erase_note`, a grading round's close, the erase
         commands); `mendari phi purge` and the scheduled purge wait for it, holding off every
         other writer meanwhile, and say when it still could not complete. Nothing schedules
-        a purge on SQLite: there, what bounds the frames' life is the next purge, or the store's
-        last close, which folds the log and deletes it."""
+        a purge on SQLite: there a server retries what an attempt of its own left incomplete
+        (`retry_wal`) until it completes, and otherwise the frames last until the next purge,
+        or the store's last close, which folds the log and deletes it."""
         return self._db.truncate_wal(wait=wait)
+
+    def retry_wal(self) -> bool | None:
+        """The truncation an attempt on this store left incomplete, tried again without waiting
+        and without failing (`core/db.py` `retry_wal`): True when it completed, False when a
+        reader or a writer still kept it, None when nothing is held (or on Postgres). The
+        server runs it on a schedule of its own (`server/wal_retry.py`)."""
+        return self._db.retry_wal()
 
     def compact(self) -> bool:
         """Rebuild a SQLite store's file (`VACUUM`), then truncate its log, waiting: whether that
