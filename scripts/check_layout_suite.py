@@ -126,7 +126,9 @@ def check_coverage(
         for store in layout_hook.HELD:
             if not evidence["opens"].get(f"{kind} {store} template"):
                 raise ValueError(f"missing template open for {kind} {store}")
-            if template["stores"][f"{store}-{kind}"]["layout"] is not None:
+            # Mode "1" is now only 0.5.2's own run on its revision 1 (check_previous_layout.py).
+            wanted = "1" if mode == "1" and store == "engine" else None
+            if template["stores"][f"{store}-{kind}"]["layout"] != wanted:
                 raise ValueError(f"wrong layout for {kind} {store}")
 
 
