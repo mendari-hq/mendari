@@ -191,10 +191,21 @@ def _observe(path: str) -> dict[str, int | None]:
     sys.path, where its platform.py would shadow the standard library."""
     import runpy
 
-    from mendari import settings
-
     hook = Path(__file__).with_name("load_observer.py")
     runpy.run_path(str(hook), run_name="load_observer")["install"](path)
+    limits = _limits()
+    if limits is None:
+        raise RuntimeError("the observed trial needs a tree with an organization's share")
+    return limits
+
+
+def _limits() -> dict[str, int | None] | None:
+    """The work this server runs at once, as its own settings read its environment: its threads,
+    its slots and one organization's share. None from an older `--tree` that has no share."""
+    from mendari import settings
+
+    if not hasattr(settings, "max_decisions_per_org"):
+        return None
     threads = settings.threads()
     total = settings.max_decisions(threads)
     return {
@@ -240,7 +251,7 @@ def serve(
     cursor_analysis = not getattr(counter, "lightweight", False)
     lock_waits_apart = time_openings(counter)
     sessions = Sessions(counter)
-    trial = {"limits": _observe(observe)} if observe else {}
+    trial = {"limits": _observe(observe) if observe else _limits()}
     watch = None if observe else _watch()  # a trial times its own requests
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 
