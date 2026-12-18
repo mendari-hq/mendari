@@ -761,11 +761,19 @@ def test_the_pairs_run_by_hand_beside_the_ordinary_job_on_its_site() -> None:
     triggers = workflow["on"] if "on" in workflow else workflow[True]
     assert "matched_cap" not in triggers["workflow_call"]["inputs"]
     assert triggers["workflow_dispatch"]["inputs"]["matched_cap"]["default"] is False
-    assert f"(inputs.matched_cap && '{cap.TITLE}' ||" in workflow["run-name"]
+    # The calibration's title first, as it was: a dispatch of both is the calibration's, titled
+    # and run as it, and no pair of this trial's (it runs none, and is listed under no title of it).
+    assert (
+        f"(inputs.isolation_calibration && '{aa.TITLE}' || inputs.matched_cap && '{cap.TITLE}' ||"
+        in workflow["run-name"]
+    )
     jobs = workflow["jobs"]
     assert "matched" not in str(jobs["load"])  # the ordinary job is untouched
     runs, verdict = jobs["matched-cap"], jobs["matched-cap-verdict"]
-    asked = "github.event_name == 'workflow_dispatch' && inputs.matched_cap"
+    asked = (
+        "github.event_name == 'workflow_dispatch' && inputs.matched_cap"
+        " && !inputs.isolation_calibration"
+    )
     assert runs["if"] == asked and verdict["if"] == f"always() && {asked}"
     assert verdict["needs"] == "matched-cap" and "permissions" not in runs
     assert runs["env"][cap.REPEAT] == "${{ matrix.repeat }}"
