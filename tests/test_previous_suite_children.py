@@ -1223,8 +1223,14 @@ def shell(below: tuple[str, str] = ("true", "/usr/bin/true"), *extra: str) -> li
     ]
 
 
-def printed(events: list[str], *, end: bool = True, lost: str = "") -> str:
+# The marker `start` runs once the observer began, by a process the collector did not make here:
+# its fork, exec and exit show every probe attached by instant 4, before the launch (at 5).
+MARKER = ["fork\t2\t9\t1\t50\t2", "exec\t3\t50\t2\ttrue\t/usr/bin/true", "exit\t4\t50\t2"]
+
+
+def printed(events: list[str], *, end: bool = True, lost: str = "", marker: bool = True) -> str:
     """The record as bpftrace prints it: its begin, the events, its end and its counts."""
+    events = (MARKER if marker else []) + events
     kinds = Counter(line.split("\t")[0] for line in events)
     lines = ["begin\t1", *events]
     if end:
@@ -1263,6 +1269,18 @@ def test_a_shell_that_ran_no_python_is_accepted_by_what_it_executed() -> None:
         ("pypy3", "/opt/pypy3"),
         ("", "/usr/bin/odd"),  # an executable the record does not name
         ("x" * (execs.STRLEN - 1), "/usr/bin/long"),  # a name cut at bpftrace's length
+        # The dynamic loader runs any program it is given, which is then never executed.
+        ("ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2"),
+        ("ld-musl-x86_64.so.1", "/lib/ld-musl-x86_64.so.1"),
+        ("ld.so", "/usr/bin/ld.so"),
+        # A program from no named file: a memfd, or a descriptor executed (fexecve).
+        ("memfd:x", "/dev/fd/3"),
+        ("true", "/proc/self/fd/3"),
+        # A program that has another process start one, outside what the launch made.
+        ("docker", "/usr/bin/docker"),
+        ("podman", "/usr/bin/podman"),
+        ("systemd-run", "/usr/bin/systemd-run"),
+        ("ssh", "/usr/bin/ssh"),
     ],
 )
 def test_a_shell_whose_grandchild_ran_a_python_and_reported_nothing_is_refused(
@@ -1312,6 +1330,8 @@ def test_a_reused_pid_is_told_apart_by_its_start_time() -> None:
         ("not its", "its process is not in the record"),
         ("no exec", "its process execute nothing"),
         ("began after", "the record began after it"),
+        ("probes late", "the record shows its observer watching only after it"),
+        ("no exit seen", "never shows every probe attached"),
         ("did not end", "did not end before the record did"),
         ("no start time", "no process with a start time"),
     ],
@@ -1330,6 +1350,11 @@ def test_a_record_that_cannot_show_the_whole_launch_refuses_it(damage: str, why:
         events = [line for line in events if not line.startswith("exec\t7\t")]
     elif damage == "did not end":
         events = [line for line in events if not line.startswith("exit\t12\t")]
+    elif damage == "probes late":  # bpftrace's BEGIN runs before its probes are attached
+        options = {"marker": False}
+    elif damage == "no exit seen":
+        options = {"marker": False}
+        events = [line for line in events if not line.startswith("exit\t")]
     run = unreported(events, **options)
     if damage == "torn":
         run["execs"] = execs.read(printed(events, end=False)[:-1], ROOT_PROCESS)
@@ -1347,6 +1372,7 @@ def test_the_record_keeps_what_the_collector_made_by_who_made_it() -> None:
     elsewhere = [f"fork\t6\t30\t5\t300\t{T}", f"exec\t7\t300\t{T}\tpython3.12\t/usr/bin/python3"]
     record = execs.read(printed(shell() + elsewhere), ROOT_PROCESS)
     assert record["faults"] == []
+    assert (record["begin"], record["watching"]) == (1, 4)  # each kind first seen: 2, 3 and 4
     assert {p["process"][0]: p["maker"][0] for p in record["processes"]} == {
         100: 10,
         101: 100,
@@ -1355,12 +1381,15 @@ def test_the_record_keeps_what_the_collector_made_by_who_made_it() -> None:
 
 
 def test_the_observer_s_own_record_of_a_shell_and_a_python_decides_each() -> None:
-    """bpftrace 0.27.1 in a privileged Linux container (notes/plans/e6-previous-suite.md): bash
-    ran sh, which ran /bin/true, then bash ran sh, which ran python3; then the same shell with
-    the observer killed before its end."""
+    """bpftrace 0.27.1 in a privileged Linux container (notes/plans/e6-previous-suite.md),
+    started and stopped by `start` and `stop`: the marker, then bash ran sh, which ran /bin/true,
+    then bash ran sh, which ran python3; then the same shell with the observer killed before its
+    end. What `stop` kept gives the record again."""
     whole = json.loads((EXEC_PROOF / "whole.json").read_text())
     record = execs.read((EXEC_PROOF / "whole.txt").read_text(), tuple(whole["root"]))
     assert record["faults"] == []
+    execs.kept(EXEC_PROOF / "whole", record)
+    assert record["begin"] < record["watching"] < min(a["at"] for a in whole["launches"].values())
     decided = {name: execs.account(record, at) for name, at in whole["launches"].items()}
     assert decided == {
         "bash -c 'sh -c /bin/true'": None,
@@ -1393,8 +1422,8 @@ def test_the_exec_observer_runs_around_a_session_on_a_template_and_stops_whateve
         seen.append(f"start {binary}")
         return "watching"
 
-    def ended(watcher: str, process: Any) -> Document:
-        seen.append(f"stop {watcher}")
+    def ended(watcher: str, process: Any, kept: Path) -> Document:
+        seen.append(f"stop {watcher} into {kept.name}")
         return {"format": execs.FORMAT}
 
     def cut(*args: Any, **kwargs: Any) -> Any:
@@ -1409,8 +1438,79 @@ def test_the_exec_observer_runs_around_a_session_on_a_template_and_stops_whateve
         suite.observe_session(
             root, tmp_path / "a.json", 0, lambda folder: {}, children=True, execs="/bpftrace"
         )
-    assert seen == ["start /bpftrace", "session", "stop watching"]
+    assert seen == ["start /bpftrace", "session", "stop watching into a"]
     seen.clear()
     with pytest.raises(subprocess.TimeoutExpired):
         suite.observe_session(root, tmp_path / "b.json", 0, lambda folder: {}, execs="/bpftrace")
     assert seen == ["session"]
+
+
+def test_the_observer_waits_until_its_marker_shows_every_probe_attached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`begin` is printed before bpftrace attaches its probes: `start` returns only once a fork,
+    an exec and an exit were printed, running its marker until they are."""
+    out = tmp_path / "execs.txt"
+    marked: list[list[str]] = []
+
+    class Printing:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            assert command[:2] == ["sudo", "-n"]
+            kwargs["stdout"].write(b"begin\t1\n")
+            kwargs["stdout"].flush()
+            self.stdout = kwargs["stdout"]
+
+        def poll(self) -> None:
+            return None
+
+    def marker(command: list[str], **kwargs: Any) -> Any:
+        marked.append(command)
+        lines = {1: "fork\t2\t1\t1\t50\t2\n", 2: "exec\t3\t50\t2\ttrue\t/usr/bin/true\n"}
+        with out.open("a") as handle:
+            handle.write(lines.get(len(marked), "exit\t4\t50\t2\n"))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "Popen", Printing)
+    monkeypatch.setattr(subprocess, "run", marker)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    observer = execs.start("/bpftrace", tmp_path)
+    for stream in observer.streams:
+        stream.close()
+    assert marked == [[execs.MARKER]] * 3
+    assert execs.read(out.read_text() + "end\t5\n", (1, 0))["watching"] == 4
+
+
+def test_the_observers_own_output_is_kept_and_the_record_is_read_again_from_it(
+    tmp_path: Path,
+) -> None:
+    """What bpftrace printed and said is kept beside the run's report, and reading the run
+    derives its record again from it: a record changed after, or a missing or changed output, is
+    refused."""
+    text = printed(shell())
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "execs.txt").write_text(text)
+    (work / "execs.err").write_text("WARNING: something bpftrace said\n")
+    observer = execs.Observer(
+        subprocess.Popen(["true"]),
+        work / "execs.txt",
+        ((work / "a").open("xb"), (work / "b").open("xb")),
+    )
+    record = execs.stop(observer, ROOT_PROCESS, folder / "run-1")
+    assert record == execs.read(text, ROOT_PROCESS)
+    assert sorted(p.name for p in folder.iterdir()) == ["run-1.execs.err", "run-1.execs.txt.gz"]
+    assert (folder / "run-1.execs.err").read_text() == "WARNING: something bpftrace said\n"
+    run = {"execs": record, "layout": {}}
+    (folder / "run-1.json").write_bytes(json.dumps(run).encode())
+    assert suite.read_run(folder, 1, 1 << 20)["execs"] == record
+    changed = copy.deepcopy(run)
+    changed["execs"]["processes"][-1]["execs"][0]["exe"] = "dash"
+    (folder / "run-1.json").write_bytes(json.dumps(changed).encode())
+    with pytest.raises(ValueError, match="not the one its observer's output gives"):
+        suite.read_run(folder, 1, 1 << 20)
+    (folder / "run-1.json").write_bytes(json.dumps(run).encode())
+    (folder / "run-1.execs.txt.gz").unlink()
+    with pytest.raises(ValueError, match="its observer's output is not kept"):
+        suite.read_run(folder, 1, 1 << 20)

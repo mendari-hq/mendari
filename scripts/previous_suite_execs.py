@@ -14,24 +14,36 @@ prints, from before the session starts until after it ends:
   for a `#!` script its interpreter, a symbolic link resolved) and the path it was asked to run;
 - `exit`: each process's end;
 
-and at its end how many of each it counted in the kernel. Fewer lines than counted (an event
-lost), no end (the observer died or was killed) or an unreadable line is a fault of the whole
-record. `read` keeps the processes the collector's own process made, and those they made, by
-who made each, not by a parent a process is handed to when its own ends.
+and at its end how many of each it counted in the kernel. bpftrace prints `begin` before it
+attaches those probes, so `start` returns only once a fork, an exec and an exit were printed,
+running its marker until they are; the record is watched from the latest of the first instants
+of each kind (`watching`). Fewer lines than counted (an event lost), no end (the observer died
+or was killed), no instant from which every probe is seen attached, or an unreadable line is a
+fault of the whole record. `read` keeps the processes the collector's own process made, and
+those they made, by who made each, not by a parent a process is handed to when its own ends.
+`stop` keeps what bpftrace printed (compressed) and said beside the run's report, and `kept`
+derives the record from it again when the run is read.
 
 The rule (`account`): a launch with no report is `no-python` only when the record is whole and
-began before the launch; the launch's process is in it, by its pid and start time (the ledger's
-clock ticks), once; it executed something; no process it made, at any depth, executed a Python
-(`is_python`: an executable or path named `python*` or `pypy*`, any path in a `.venv`, or a name
-the record cannot show whole); and each of them ended before the record did. Anything else
-refuses the launch and says why. What a program that is no Python read (a `sqlite3` or a
-`psql`) is not observed. A Python under another name (a hard link or a copy named otherwise)
-or a program that embeds one is not recognised by its name."""
+was watched from before the launch; the launch's process is in it, by its pid and start time
+(the ledger's clock ticks), once; it executed something; no process it made, at any depth,
+executed what `refused` names; and each of them ended before the record did. `refused`: a Python
+(an executable or path named `python*` or `pypy*`, or any path in a `.venv`), a name the record
+cannot show whole, the dynamic loader (`ld-*`, `ld.so`: it runs the program it is given, which
+the kernel never executes), a program from no named file (a memfd, or a descriptor executed),
+and a program that has another process, outside what the launch made, start one (`DELEGATES`:
+a container's, systemd's, a remote shell's or a queue's client). Anything else refuses the
+launch and says why. Not observed: what a program that is no Python read (a `sqlite3` or a
+`psql`); a Python under another name (a hard link or a copy named otherwise) or a program that
+embeds one; and a process outside what the launch made that acts for it by another way than a
+program `DELEGATES` names (a daemon it writes to, a helper the kernel starts)."""
 
 from __future__ import annotations
 
+import gzip
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -48,6 +60,29 @@ NO_PYTHON = "no-python"
 EVENTS = ("fork", "exec", "exit")
 # A program the kernel ran as a Python, by its name or the path it was asked for.
 PYTHON = re.compile(r"(?:python|pypy)", re.IGNORECASE)
+# The dynamic loader (glibc's ld-linux*, musl's ld-musl*, ld.so): it runs the program it is given.
+LOADER = re.compile(r"ld(?:-|\.so)")
+# A program from no named file: a memfd's, or one executed by its descriptor (fexecve).
+UNNAMED = re.compile(r"memfd:|/dev/fd/|/proc/[^/]+/fd/")
+# Clients that have a process the launch did not make start a program for it.
+DELEGATES = frozenset(
+    {
+        "at",
+        "batch",
+        "crictl",
+        "ctr",
+        "docker",
+        "kubectl",
+        "machinectl",
+        "nerdctl",
+        "podman",
+        "ssh",
+        "systemctl",
+        "systemd-run",
+    }
+)
+MARKER = "/bin/true"  # what `start` runs until every probe has printed a line
+RAW_LIMIT = 1 << 30  # the most bytes of bpftrace's output a run's record is read again from
 
 # Each CPU's buffer at 16 MiB: a session starts thousands of processes, and one lost line refuses
 # every launch the record would have accepted.
@@ -96,8 +131,15 @@ class Observer:
     streams: tuple[IO[bytes], IO[bytes]]
 
 
+def _attached(text: str) -> bool:
+    """Whether the output shows each probe fire: a whole line of each kind of event."""
+    lines = text.split("\n")[:-1]
+    return all(any(line.startswith(f"{kind}\t") for line in lines) for kind in EVENTS)
+
+
 def start(binary: str, folder: Path, wait: float = 120.0) -> Observer:
-    """bpftrace as root (`sudo -n`), printing to `folder/execs.txt`, once it has begun."""
+    """bpftrace as root (`sudo -n`), printing to `folder/execs.txt`, once every probe has printed
+    a line: `begin` comes before they are attached, so the marker runs until they have."""
     script = folder / "execs.bt"
     script.write_text(PROGRAM, encoding="utf-8")
     out = folder / "execs.txt"
@@ -111,15 +153,18 @@ def start(binary: str, folder: Path, wait: float = 120.0) -> Observer:
     observer = Observer(process, out, streams)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline and process.poll() is None:
-        if out.read_bytes().startswith(b"begin\t"):
-            return observer
+        text = out.read_text(encoding="utf-8", errors="replace")
+        if text.startswith("begin\t"):
+            if _attached(text):
+                return observer
+            subprocess.run([MARKER], stdin=subprocess.DEVNULL, check=False)
         time.sleep(0.2)
-    stop(observer, (0, 0))
+    _end(observer)
     raise ValueError("the exec observer did not begin")
 
 
-def stop(observer: Observer, root: tuple[int, int]) -> Document:
-    """Ends bpftrace (its END prints the counts) and reads what it printed."""
+def _end(observer: Observer) -> None:
+    """Ends bpftrace: SIGINT, so that its END prints the counts; killed if it does not end."""
     try:
         if observer.process.poll() is None:
             observer.process.send_signal(signal.SIGINT)  # sudo hands it on
@@ -130,7 +175,43 @@ def stop(observer: Observer, root: tuple[int, int]) -> Document:
     finally:
         for stream in observer.streams:
             stream.close()
+
+
+def _raw(stem: Path) -> tuple[Path, Path]:
+    return stem.with_name(f"{stem.name}.execs.txt.gz"), stem.with_name(f"{stem.name}.execs.err")
+
+
+def stop(observer: Observer, root: tuple[int, int], stem: Path) -> Document:
+    """Ends bpftrace (its END prints the counts), keeps what it printed and said beside the
+    run's report (`stem`, the report's path without `.json`) and reads what it printed."""
+    _end(observer)
+    printed, said = _raw(stem)
+    with (
+        observer.out.open("rb") as source,
+        printed.open("xb") as target,
+        gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
+    ):
+        shutil.copyfileobj(source, compressed)
+    shutil.copyfile(observer.out.with_suffix(".err"), said)
     return read(observer.out.read_text(encoding="utf-8", errors="replace"), root)
+
+
+def kept(stem: Path, record: Any) -> None:
+    """The run's record, derived again from the observer's output kept beside it, or why not."""
+    printed, said = _raw(stem)
+    if not isinstance(record, dict) or not isinstance(record.get("root"), list):
+        raise ValueError("a run's record of what was executed is not one")
+    if any(path.is_symlink() or not path.is_file() for path in (printed, said)):
+        raise ValueError("a run's record of what was executed: its observer's output is not kept")
+    with gzip.open(printed, "rb") as source:
+        raw = source.read(RAW_LIMIT + 1)
+    if len(raw) > RAW_LIMIT:
+        raise ValueError("a run's record of what was executed: its observer's output is too long")
+    root = tuple(record["root"])
+    if len(root) != 2 or read(raw.decode("utf-8", errors="replace"), root) != record:
+        raise ValueError(
+            "a run's record of what was executed is not the one its observer's output gives"
+        )
 
 
 def own_process() -> tuple[int, int]:
@@ -151,6 +232,7 @@ def read(text: str, root: tuple[int, int]) -> Document:
     faults: list[str] = []
     begin = end = None
     seen: dict[str, int] = dict.fromkeys(EVENTS, 0)
+    first: dict[str, int] = {}  # the earliest instant of each kind of event
     counted: dict[str, int] = {}
     forks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
     execs: dict[tuple[int, int], list[Document]] = {}
@@ -190,6 +272,11 @@ def read(text: str, root: tuple[int, int]) -> Document:
             continue
         if kind in seen:
             seen[kind] += 1
+            first[kind] = min(first.get(kind, at), at)
+    # Each probe is attached once it fired: the record is watched from the last of them to fire.
+    watching = max(first.values()) if len(first) == len(EVENTS) else None
+    if watching is None:
+        faults.append("the record never shows every probe attached")
     if begin is None:
         faults.append("the record does not begin")
     if end is None:
@@ -230,18 +317,28 @@ def read(text: str, root: tuple[int, int]) -> Document:
         "format": FORMAT,
         "root": list(root),
         "begin": begin,
+        "watching": watching,
         "end": end,
         "faults": faults,
         "processes": sorted(processes, key=lambda p: (p["at"], p["process"])),
     }
 
 
-def is_python(exe: str, path: str) -> bool:
-    """Whether an execution ran a Python, by the executable the kernel mapped and the path it was
-    asked to run; a name the record cannot show whole counts as one."""
+def refused(exe: str, path: str) -> str | None:
+    """Why an execution, by the executable the kernel mapped and the path it was asked to run,
+    may have run a Python the record does not show as one; None when it cannot have."""
+    names = (exe, os.path.basename(path))
     if not exe or not path or max(len(exe.encode()), len(path.encode())) >= STRLEN - 1:
-        return True
-    return any(PYTHON.match(name) for name in (exe, os.path.basename(path))) or ("/.venv/" in path)
+        return "a name the record cannot show whole"
+    if any(PYTHON.match(name) for name in names) or "/.venv/" in path:
+        return "a Python"
+    if any(LOADER.match(name) for name in names):
+        return "the dynamic loader, which runs the program it is given"
+    if UNNAMED.match(exe) or UNNAMED.match(path):
+        return "a program from no named file"
+    if any(name in DELEGATES for name in names):
+        return "a program that has a process the launch did not make start one"
+    return None
 
 
 def account(record: Any, launch: Document) -> str | None:
@@ -260,6 +357,8 @@ def account(record: Any, launch: Document) -> str | None:
         return "the ledger has no process with a start time for it"
     if record["begin"] is None or record["begin"] >= launch["at"]:
         return "the record began after it"
+    if record["watching"] is None or record["watching"] >= launch["at"]:
+        return "the record shows its observer watching only after it"
     pid, ticks = started
     tops = [
         p
@@ -277,8 +376,10 @@ def account(record: Any, launch: Document) -> str | None:
     while pending:
         found = pending.pop()
         for ran in found["execs"]:
-            if is_python(ran["exe"], ran["path"]):
-                return f"{ran['exe'] or 'an unnamed program'} ran under it ({ran['path']})"
+            why = refused(ran["exe"], ran["path"])
+            if why is not None:
+                named = f"{ran['exe'] or 'an unnamed program'} ran under it ({ran['path']})"
+                return named if why == "a Python" else f"{named}: {why}"
         last = max([found["at"], *(ran["at"] for ran in found["execs"])])
         if not any(at >= last for at in found["exits"]):
             return "a process under it did not end before the record did"

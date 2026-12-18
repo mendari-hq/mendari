@@ -1245,6 +1245,12 @@ def read_run(folder: Path, number: int, limit: int) -> Document:
         raise ValueError("a rerun attempt is missing or misnamed")
     if names:
         run["reruns"] = [check_contracts.read(folder / name, limit=limit) for name in expected]
+    # A record of what was executed is the one the observer's output kept beside it gives.
+    for name, found in zip(
+        [f"run-{number}.json", *expected], [run, *run.get("reruns", [])], strict=True
+    ):
+        if "execs" in found:
+            previous_suite_execs.kept(folder / name.removesuffix(".json"), found["execs"])
     return run
 
 
@@ -1498,7 +1504,9 @@ def observe_session(
             )
         finally:
             if watcher is not None:
-                recorded = previous_suite_execs.stop(watcher, previous_suite_execs.own_process())
+                recorded = previous_suite_execs.stop(
+                    watcher, previous_suite_execs.own_process(), out.with_suffix("")
+                )
             if hook is not None:
                 hook.unlink()
         path = folder / "report.json"
