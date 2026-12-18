@@ -35,13 +35,16 @@ def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 def test_an_agent_that_fit_the_published_queue_can_still_be_written(schema_url: str) -> None:
     """Avoid enlarging a valid existing B-tree entry past Postgres's per-item bound: a row `/5`
-    took is indexed by the step to `/6`, and one more is written there."""
+    took, with the longest organization and an agent id past 2,000 characters, is indexed by the
+    step to `/6`, and one more is written there."""
     rng = random.Random(41)
     chars = string.ascii_lowercase + string.digits
     prefix = "a/" + "".join(rng.choices(chars, k=2540))
-    owner = "b" + "".join(rng.choices(chars, k=250))
+    owner = "b" + "".join(rng.choices(chars, k=tenancy.MAX_ORG_BYTES - 1))
     labels = [prefix + suffix for suffix in ("-a", "-b")]
-    assert all(is_agent_id(agent) for agent in labels)
+    # The longest organization a row may name, and an agent id past 2,000 characters.
+    assert len(owner.encode()) == tenancy.MAX_ORG_BYTES and tenancy.fits(owner)
+    assert all(is_agent_id(agent) and len(agent) > 2_000 for agent in labels)
 
     def add(store: AuditStore, n: int) -> None:
         with store._db.session(exclusive=False) as session:
