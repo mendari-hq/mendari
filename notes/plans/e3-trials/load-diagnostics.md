@@ -775,3 +775,19 @@ gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
 gh run download RUN_ID --pattern 'isolation-aa-*' --dir reports/RUN_ID   # for each of them
 uv run python -m tests.support.isolation_calibration reports --dispatches dispatches.json
 ```
+
+**The verdict: `quiet`** (`mendari-isolation-aa/1`, read 2026-12-18 with `--dispatches`). The
+calibration is commit `1bdee3fe`, its two dispatches 50188779289 and 50189561916, ten runs each,
+read in that order. The local try before them (on this machine, never a dispatch) met every
+condition above. Of the twenty, the check fired beside nobody in one (the first dispatch's fourth,
+an AMD EPYC 9V45: B's p99 15.7 ms alone, 30.9 ms beside nobody, 1.96 times), with none spoiled and
+none lost. The ratios' median was 1.021; the other nineteen lay between 0.94 and 1.19. Processors
+varied run to run (Intel Xeon 6975P-C and 6973P-C, AMD EPYC 7763, 9V45, 9V74).
+
+What it says, and only that: on these runners the check's false alarm rate beside nobody is under
+about 22% at 95% confidence. It is not a measure of A's effect, and one run in twenty did reach
+nearly twice B's p99 with nothing beside it: a single failure beside A at that size is within
+what nobody produced here, and none of the twenty went past it. Twenty runs, so this is a
+floor of the right order, not a fine estimate. It feeds the owner's isolation decision and changes
+no check; the 20% margin stays. The reports and the reader's table are kept outside the repository
+(`var/qualification/isolation-aa/`).
