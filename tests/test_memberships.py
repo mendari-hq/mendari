@@ -1440,7 +1440,9 @@ def test_the_member_list_names_people_and_pending_addresses(
     store.bootstrap(email="Owner@Example.org", created_by="cli")  # pending until they sign in
     listed = members.get("/api/auth/members", headers=lead)
     assert listed.status_code == 200
-    bound, pending = listed.json()
+    # Listed by creation time, then id: two made in the same millisecond come in their ids'
+    # order, which is random. Told apart by what each is.
+    pending, bound = sorted(listed.json(), key=lambda member: not member["pending"])
     assert bound | {"created_at": None, "id": None} == {
         "id": None,
         "user_id": person_id(IDP, "lead"),
