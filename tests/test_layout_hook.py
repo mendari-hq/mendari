@@ -777,7 +777,7 @@ def test_ordinary_tests_pass_on_a_template(tmp_path: Path, workers: str) -> None
 # Cases of tests whose other cases make a catalog of their own. These open the queue's as it is.
 QUEUE = [
     "tests/test_queue_pages.py::"
-    "test_pending_pages_keep_the_original_order_feedback_and_filters[None-queue-a-0]",
+    "test_pending_pages_keep_the_original_order_feedback_and_filters[None-queue-a-six]",
     "tests/test_workflow_run_decisions.py::"
     "test_a_read_only_store_refuses_before_workflow_run_rows_or_providers[sqlite-3]",
 ]

@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The SQLite queue should seek the requested prefix before reading records and feedback."""
+"""The SQLite queue should seek the requested prefix before reading records and feedback.
+
+`six` is a store this release makes, whose revision 0 holds the queue's two indexes (`/6`). `five`
+is the same rows in a store taken back to `/5` at its revision 0, without them, as this release
+still reads one that waits for the named step: an organization's page then takes the plain read."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+import sqlite3
 from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
@@ -13,36 +18,41 @@ import pytest
 from mendari import AuditStore
 from mendari.core import db, tenancy
 from mendari.core.audit import _decisions
-from tests.support.queue_layout import AGENT, OWNER, prepare
+from tests.support.queue_layout import AGENT, OWNER, five
 
 PRIMARY = "trial/routing"
+FIVE = "mendari-engine/5"
 HOT = "queue-a"
+
+
+def written(store: AuditStore, sql: str, params: Sequence[Any] = ()) -> None:
+    """A statement committed beside the store, on a connection of its own: a store `five` is open
+    to read only, and this release writes nothing to it."""
+    with closing(sqlite3.connect(store._db.path)) as other, other:
+        other.execute(sql, tuple(params))
 
 
 def add(store: AuditStore, start: int, count: int) -> None:
     """Projection rows for planning, with tied times and reverse identifier order."""
-    with store._db.session(exclusive=False) as session:
-        session.all(
-            "WITH RECURSIVE numbers(i) AS (SELECT ? UNION ALL SELECT i+1 FROM numbers WHERE i+1<?) "
-            "INSERT INTO decisions(id,created_at,agent_id,agent_version,outcome,priority,"
-            "latency_ms,record,review_status,org) SELECT "
-            "printf('%08d',999999-i),printf('%08d',i/16),"
-            "CASE WHEN i%7=0 THEN 'trial/few' ELSE ? END,'1.0.0',"
-            "CASE WHEN i%13=0 THEN 'ABSTAIN' ELSE 'HUMAN_REVIEW' END,"
-            "CASE i%8 WHEN 0 THEN 'stat' WHEN 1 THEN 'asap' WHEN 2 THEN 'urgent' "
-            "WHEN 3 THEN 'legacy' ELSE 'routine' END,2,printf('{\"number\":%d}',i),"
-            "CASE WHEN i%17=0 THEN 'resolved' ELSE 'pending' END,"
-            "CASE WHEN i%5=0 THEN 'queue-b' ELSE ? END FROM numbers",
-            (start, start + count, PRIMARY, HOT),
-        )
+    written(
+        store,
+        "WITH RECURSIVE numbers(i) AS (SELECT ? UNION ALL SELECT i+1 FROM numbers WHERE i+1<?) "
+        "INSERT INTO decisions(id,created_at,agent_id,agent_version,outcome,priority,"
+        "latency_ms,record,review_status,org) SELECT "
+        "printf('%08d',999999-i),printf('%08d',i/16),"
+        "CASE WHEN i%7=0 THEN 'trial/few' ELSE ? END,'1.0.0',"
+        "CASE WHEN i%13=0 THEN 'ABSTAIN' ELSE 'HUMAN_REVIEW' END,"
+        "CASE i%8 WHEN 0 THEN 'stat' WHEN 1 THEN 'asap' WHEN 2 THEN 'urgent' "
+        "WHEN 3 THEN 'legacy' ELSE 'routine' END,2,printf('{\"number\":%d}',i),"
+        "CASE WHEN i%17=0 THEN 'resolved' ELSE 'pending' END,"
+        "CASE WHEN i%5=0 THEN 'queue-b' ELSE ? END FROM numbers",
+        (start, start + count, PRIMARY, HOT),
+    )
 
 
 @pytest.fixture
 def sample(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[AuditStore]:
     path = tmp_path / "projection.db"
-    if getattr(request, "param", 0):
-        AuditStore(path).close()
-        prepare(str(path))
     with closing(AuditStore(path)) as store:
         add(store, 0, 1024)
         with store._db.session(exclusive=False) as session:
@@ -52,10 +62,14 @@ def sample(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[AuditStor
                     "VALUES (?,'00999991','1',?,?,?)",
                     (f"f{i}", PRIMARY, rating, newer),
                 )
+    if getattr(request, "param", "six") == "five":
+        five(str(path), 0)
+    with closing(AuditStore(path)) as store:
+        assert store._db.holds(*_decisions._PENDING_INDEXES) == (store._db.manifest.writer != FIVE)
         yield store
 
 
-@pytest.mark.parametrize("sample", [0, 1], indirect=True)
+@pytest.mark.parametrize("sample", ["five", "six"], indirect=True)
 @pytest.mark.parametrize("org", [HOT, "queue-b", "empty", None])
 @pytest.mark.parametrize("agent", [None, PRIMARY, "trial/few", "absent"])
 def test_pending_pages_keep_the_original_order_feedback_and_filters(
@@ -102,7 +116,6 @@ def test_pending_pages_keep_the_original_order_feedback_and_filters(
                 assert actual == wanted[offset : offset + limit if limit >= 0 else None]
 
 
-@pytest.mark.parametrize("sample", [1], indirect=True)
 @pytest.mark.parametrize("agent", [None, PRIMARY, "trial/few", "absent"])
 @pytest.mark.parametrize("analyzed", [False, True])
 def test_expanded_queue_seeks_only_the_owner_with_one_ordered_read(
@@ -150,6 +163,7 @@ def test_expanded_queue_seeks_only_the_owner_with_one_ordered_read(
     assert 0 < empty() <= 2 * before < 250
 
 
+@pytest.mark.parametrize("sample", ["five", "six"], indirect=True)
 @pytest.mark.parametrize("agent", [None, PRIMARY])
 @pytest.mark.parametrize("analyzed", [False, True])
 def test_reading_a_full_first_page_does_not_walk_the_remaining_queue(
@@ -175,8 +189,7 @@ def test_reading_a_full_first_page_does_not_walk_the_remaining_queue(
     def first() -> int:
         nonlocal steps
         if analyzed:
-            with sample._db.session(exclusive=False) as session:
-                session.all("ANALYZE")
+            written(sample, "ANALYZE")
         steps = 0
         with tenancy.acting_for(HOT), monkeypatch.context() as patch:
             patch.setattr(db.SqliteSession, "all", measured)
@@ -214,6 +227,7 @@ def test_queue_event_reads_use_the_existing_decision_index(
     assert not any("audit_events_event_seq" in line or "SCAN e" in line for line in plans), plans
 
 
+@pytest.mark.parametrize("sample", ["five", "six"], indirect=True)
 def test_deep_offset_does_not_count_feedback_for_skipped_records(
     sample: AuditStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,6 +252,7 @@ def test_deep_offset_does_not_count_feedback_for_skipped_records(
     assert seen == {row["id"] for row in rows}
 
 
+@pytest.mark.parametrize("sample", ["five", "six"], indirect=True)
 def test_a_missing_agent_does_not_walk_any_priority_group(
     sample: AuditStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -257,10 +272,17 @@ def test_a_missing_agent_does_not_walk_any_priority_group(
     monkeypatch.setattr(db.SqliteSession, "all", traced)
     with tenancy.acting_for(HOT):
         assert not sample.pending_reviews(agent_id="trial/absent", limit=50)
-    assert any("decisions_agent" in line for line in plans)
+    # The plain read seeks the agent; the organization's, the owner and the agent together.
+    seek = (
+        "decisions_agent "
+        if sample._db.manifest.writer == FIVE
+        else f"{AGENT} (org=? AND agent_id=?)"
+    )
+    assert any(seek in line for line in plans), plans
     assert not any("decisions_queue" in line for line in plans)
 
 
+@pytest.mark.parametrize("sample", ["five", "six"], indirect=True)
 def test_a_concurrent_resolution_cannot_change_the_rest_of_one_page(
     sample: AuditStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -274,8 +296,9 @@ def test_a_concurrent_resolution_cannot_change_the_rest_of_one_page(
         batch = original(self, sql, params)
         if not changed and "FROM decisions d" in sql:
             changed = True
-            with sample._db.session(exclusive=False) as writer:
-                writer.all("UPDATE decisions SET review_status='resolved' WHERE priority <> 'stat'")
+            written(
+                sample, "UPDATE decisions SET review_status='resolved' WHERE priority <> 'stat'"
+            )
         return batch
 
     with tenancy.acting_for(HOT):
