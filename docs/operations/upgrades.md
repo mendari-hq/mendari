@@ -230,7 +230,9 @@ original command and migration container have exited, run
 The script checks the pending record, image identities, database, marks, original
 backup and public log identities. An interrupted note publication can be completed
 from the pending record before migration. It accepts only the original pair, the engine advanced first, or the final
-pair. It migrates only what is left and keeps the first backup. It will refuse to start
+pair. It migrates only what is left. Once a store has moved it keeps the first backup.
+While neither has, it takes a new stopped backup and records it in place of the first,
+which stays in `backups/`. It will refuse to start
 or switch releases while the upgrade is pending. See
 [Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
 

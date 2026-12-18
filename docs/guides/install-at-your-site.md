@@ -500,10 +500,15 @@ drain without a confirmed dump. A stop request may have failed before any
 writer exited. Check for surviving services and keep admission closed.
 Resume repeats the stop and takes a fresh offline backup. Keep any unconfirmed
 file separate. Never guess from the
-newest filename. Once a dump is recorded, resume checks and keeps that exact
-copy. Resume checks the database for other clients and prepared transactions.
-A writer still running after the recorded backup requires investigation.
-Check for intervening writes before proceeding, even if neither mark changed.
+newest filename. Once a dump is recorded, resume checks that exact copy. Before
+it stops anything, resume checks that every writer has exited and that the
+database has no other clients or prepared transactions. A writer still running
+is refused: stop it, then resume. Check for intervening writes before
+proceeding, even if neither mark changed. Once a store has been migrated, resume
+keeps the recorded copy. While both stores still hold the marks they had before
+the upgrade, resume never reuses it: a writer that ran and exited since may have
+written what it lacks. Resume takes a new stopped backup and records it in place
+of the first, which stays in `backups/`.
 
 Resume checks the images, stores, input key and configured log origins, current
 and next public keys and registry acceptance key. If writing
