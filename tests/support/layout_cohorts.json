@@ -1523,5 +1523,32 @@
    "tests/test_log_isolation.py::test_what_an_organization_does_learn_of_the_others_is_their_count_together[postgres]",
    "tests/test_log_isolation.py::test_what_an_organization_does_learn_of_the_others_is_their_count_together[sqlite]"
   ]
+ },
+ {
+  "cohort": "exact-schema",
+  "reason": "Makes layout templates of its own, and child processes that open stores made from them, or refused by them.",
+  "nodes": [
+   "tests/test_previous_suite_children.py::test_a_child_on_another_layout_fails_the_run",
+   "tests/test_previous_suite_children.py::test_a_child_on_the_prepared_store_reads_the_template",
+   "tests/test_previous_suite_children.py::test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing",
+   "tests/test_previous_suite_children.py::test_a_child_that_opens_nothing_is_accepted_by_its_report",
+   "tests/test_previous_suite_children.py::test_a_grandchild_and_a_fork_are_their_launchs",
+   "tests/test_previous_suite_children.py::test_a_launch_without_a_report_fails_whatever_its_reason",
+   "tests/test_previous_suite_children.py::test_a_python_behind_a_shell_is_the_shells_launch",
+   "tests/test_previous_suite_children.py::test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not",
+   "tests/test_previous_suite_children.py::test_coverage_measuring_a_child_is_no_connection_of_the_child",
+   "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags0]",
+   "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags1]",
+   "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags2]",
+   "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags3]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A fresh interpreter loads the child recorder through its line, and opens no store.",
+  "nodes": [
+   "tests/test_previous_suite_children.py::test_a_report_is_its_lines_and_a_torn_or_unknown_line_is_refused",
+   "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
+  ]
  }
 ]

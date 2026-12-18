@@ -383,6 +383,9 @@ def test_a_refusal_on_one_runner_image_says_so(
 def test_the_machine_record_names_the_runner_image(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # What the image is named comes from the environment alone: no program is asked here, so
+    # this test starts no process (a layout run fails a test that starts one unnamed).
+    monkeypatch.setattr(evidence, "_said", lambda command: "missing")
     monkeypatch.setenv("ImageOS", "ubuntu26")
     monkeypatch.setenv("ImageVersion", "20261214.36.1")
     found = evidence.machine(tmp_path)
@@ -682,7 +685,11 @@ def _rerun_in(proof: Document, cell: str, attempts: list[Document]) -> None:
                 "whole": False,
                 "problems": [],
                 "assignments": {sample.FIRST: run["layout"]["assignments"][sample.FIRST]},
+                "nodes": {sample.FIRST: run["layout"]["nodes"][sample.FIRST]},
+                "fixtures": {},
+                "declared": {},
             }
+            found["children"] = sample.no_children()
         _write(folder / f"run-{number}.rerun-{index}.json", found)
     (folder / evidence.SEAL).unlink()
     proof["seals"][cell] = evidence.seal(folder, cell, folder)
