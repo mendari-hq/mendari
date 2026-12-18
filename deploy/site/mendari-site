@@ -1109,7 +1109,7 @@ upgrade_across() {
                 ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
                 die "the new backup could not replace backups/$renewing in the upgrade record. Nothing was migrated. Keep the services stopped, both backups and backups/.upgrade-pending, and run ./mendari-site upgrade --resume."
             fi
-            say "backup: $backup_made, in place of backups/$renewing (kept)"
+            say "backup: $backup_made, in place of backups/$renewing, which the daily jobs prune after BACKUP_KEEP_DAYS"
         else
             if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
                 ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then

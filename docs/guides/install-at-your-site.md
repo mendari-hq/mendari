@@ -503,12 +503,14 @@ file separate. Never guess from the
 newest filename. Once a dump is recorded, resume checks that exact copy. Before
 it stops anything, resume checks that every writer has exited and that the
 database has no other clients or prepared transactions. A writer still running
-is refused: stop it, then resume. Check for intervening writes before
-proceeding, even if neither mark changed. Once a store has been migrated, resume
-keeps the recorded copy. While both stores still hold the marks they had before
-the upgrade, resume never reuses it: a writer that ran and exited since may have
-written what it lacks. Resume takes a new stopped backup and records it in place
-of the first, which stays in `backups/`.
+is refused: stop it, then resume. A retry cutover, where neither mark changes,
+keeps the recorded copy: check for intervening writes before proceeding. So does
+an upgrade that changes a mark once a store has been migrated. While both stores
+of such an upgrade still hold the marks they had before it, resume never reuses
+the copy: a writer that ran and exited since may have written what it lacks.
+Resume takes a new stopped backup and records it in place of the first. The
+first stays in `backups/` until the daily jobs prune it after
+`BACKUP_KEEP_DAYS`: copy it elsewhere to keep it longer.
 
 Resume checks the images, stores, input key and configured log origins, current
 and next public keys and registry acceptance key. If writing
