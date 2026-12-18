@@ -968,6 +968,43 @@ def test_a_migration_without_a_confirmed_reply_resumes_on_the_marks_it_left(
 
 
 @SHAPES
+@pytest.mark.parametrize("committed", ["old", "new"])
+@pytest.mark.parametrize("since", ["writer", "client", "client-later"])
+def test_a_resume_refused_for_a_writer_or_a_client_says_what_its_marks_mean(
+    tmp_path: Path, before: str, after: str, committed: str, since: str
+) -> None:
+    """A lost reply leaves the old marks or the new. A writer or another client then refuses the
+    resume, before anything is stopped or, once all is stopped, before the migration. At the old
+    marks nothing was migrated and the resume takes a new backup; at the new, a store was
+    migrated and its backup stays the upgrade's."""
+    marks = after if committed == "new" else before
+    site = raising(tmp_path, before, rules=[{"when": "-T migrate", "status": 1, "marks": marks}])
+    assert site.run(*RAISE).returncode == 1
+    noted = site.note()
+    if since == "writer":
+        site_state(site, rules=[], calls=[], running=sorted(LONG_RUNNING))
+    else:
+        rule: dict[str, Any] = {"when": IDLE, "status": 1}
+        if since == "client-later":
+            rule["after"] = IDLE  # the first check passes, the one before the migration fails
+        site_state(site, rules=[rule], calls=[], running=["postgres"])
+    for args in ((*RESUME, "--check"), RESUME) if since != "client-later" else (RESUME,):
+        refused = site.run(*args)
+        assert refused.returncode == 1, refused.stdout
+        assert "upgrade --resume" in refused.stderr
+        if committed == "new":
+            assert "Nothing was migrated" not in refused.stderr
+            assert "new backup" not in refused.stderr
+            assert "already migrated" in refused.stderr
+            assert f"backups/{noted['backup']}" in refused.stderr
+        else:
+            assert "Nothing was migrated" in refused.stderr and "new backup" in refused.stderr
+        assert not [line for line in site.lines() if re.search(MIGRATE, line)]
+        no_switch(site)
+    assert site.note() == noted or committed == "old"
+
+
+@SHAPES
 @pytest.mark.parametrize(
     "rule",
     [
