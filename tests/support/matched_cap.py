@@ -64,7 +64,8 @@ only sets the offers):
   pair, which reads the same with its arms swapped, so it weighs neither way).
 - `spoiled`: the harness did not do what it says in either arm (it fell behind or lagged, timed no
   session, a server ran with other slots than its arm's, or the overload refused nothing), or the
-  pair ran in the other order or on two processors. It counts against `shown` and for nothing else.
+  pair ran in the other order (or at one instant) or on two processors. It counts against `shown`
+  and for nothing else.
 - `lost`: a report missing, or its repeat run again (not read). It counts against `shown`. A run of
   `cap12` that left no report where `default` left one ended in an error: that counts as `worse`
   too. One of `default`'s weighs for 12 in the test of `not shown` (its mirror), never in `shown`.
@@ -272,7 +273,10 @@ def _spoiled(repeat: int, pair: Pair) -> str | None:
         f"{arm}: {'; '.join(pair[arm]['harness'])}" for arm in ARMS if pair[arm]["harness"]
     ]:
         return "; ".join(wrong)
-    if sorted(ARMS, key=lambda arm: pair[arm]["started"]) != list(order(repeat)):
+    # Strictly: two runs that started at one instant ran in no order, and a tie read as the
+    # order of `ARMS` would spoil a pair at one parity and not its arms swapped at the other.
+    first_arm, second = order(repeat)
+    if not pair[first_arm]["started"] < pair[second]["started"]:
         return "its runs were not in their order"
     if pair["default"]["processor"] != pair["cap12"]["processor"]:
         return "its runs were on two processors"

@@ -845,7 +845,7 @@ pair hold it.
 | **better** | both floors met, every comparison `default` held held, and one more |
 | **alike** | both floors met, the same comparisons held |
 | *behind*, *ahead*, *both* (beside the outcome) | read only by the test of `not shown`, each way alike. An arm is behind the other where it accepted under a floor of the other's or failed a comparison the other held. *behind*: 12 alone was (a **worse** pair, or a `cap12` run that ended in an error). *ahead*: 32 alone was (every **better** pair, an **alike** one where 32 fell under a floor of 12's, or a `default` run that ended in an error). *both*: each was behind the other (12 failed one comparison and 32 another, or each fell under a different floor of the other's, or one of each): a **worse** pair, which reads the same with its arms swapped, so it weighs neither way |
-| **spoiled** | the harness did not do what it says in either arm (a stream fell behind or lagged, in the overload, A, or B in any of its four phases; a server timed no session; a server ran with other slots than its arm's; the overload refused nothing), or the pair ran in the other order, on two processors, or with phases of two lengths |
+| **spoiled** | the harness did not do what it says in either arm (a stream fell behind or lagged, in the overload, A, or B in any of its four phases; a server timed no session; a server ran with other slots than its arm's; the overload refused nothing), or the pair ran in the other order (or its two runs started at one instant), on two processors, or with phases of two lengths |
 | **lost** | a report missing, or the repeat run again (never read). A `cap12` run with no report beside a `default` report ended in an error, and is *behind* for 12 in the test of `not shown`; a `default` run that ended so is *ahead* for 12 there, and never counts for 12 in `shown` |
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
@@ -894,7 +894,21 @@ swapped. Were the arms alike, and running first or second the same, each pair th
 alone would go either way with even chance, so the count is a fair coin's over those pairs and
 `not shown` comes at most 2.5% of the time, whatever the noise, but for breaks. A break by 12
 alone decides with no coin: where each run breaks with chance b, that adds about 30·b(1−b) (none
-of the late refusal trials' runs broke). (Before the second recheck, a pair that went both ways
+of the late refusal trials' runs broke). A test holds this pair by pair
+(`test_swapping_the_arms_swaps_behind_and_ahead_in_every_pair`): over every pair of two runs made
+from the job's report shapes (each comparison held or failed, a request unanswered or not, what
+each accepted at, above or under each floor of the other's, broken or not, the harness failed, no
+report), in both orders, the same two runs with the arms swapped read *behind* for *ahead*, *both*
+for *both*, spoiled and lost alike; **better** always mirrors to **worse**, and **worse** back to
+**better** only where 12 failed a comparison 32 held, a floor alone mirroring to an **alike** pair
+where 32 was under 12's (the one-sidedness of `shown`, which so is no likelier than a coin with
+the arms alike); and a break counts in exactly one of a pair and its mirror where exactly one run
+broke, in neither where none did. It found one thing read apart: two runs that started at one
+instant were read in the order of `ARMS`, so a pair was spoiled at one parity and not at the
+other. Such a tie is spoiled now at both (it weighed neither way, so no rate moves). With fifteen
+pairs of each order, a run made second being behind more often than one made first does not move
+`not shown` either (first 5% and second 20%: 0.65%; first 0% and second 40%: 0.22%; alike at 10%:
+0.64%). (Before the second recheck, a pair that went both ways
 counted against 12 alone, and at those noise levels `not shown` came 5% to 16% of the time with
 no difference between the arms.) `shown` reads as before, and a floor of 32's never makes 12
 better. A hang that runs into the job's 30 minutes is weighed alike too: in an odd repeat a hung

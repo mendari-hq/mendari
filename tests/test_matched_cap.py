@@ -7,7 +7,9 @@ Every figure here is written, none timed; the rule is held before any run."""
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -1017,3 +1019,246 @@ def test_which_arm_is_which_is_in_the_hashed_code() -> None:
     ]
     assert ast.literal_eval(given) == ("default", "cap12")
     assert all(Path(module.__file__ or "") not in cap.READER for module in (job, load_server))
+
+
+# -- the arms swapped: what the reading owes each arm, and where it is one-sided on purpose ------
+#
+# A run is one arm's report (or none), made from the job's own report shapes: each comparison held
+# or failed (the overload's late refusals, the orgs part's chain lock, isolation, a request no
+# answer came to), what it accepted in either part at levels that put it above, at or under each
+# floor of the other run's, a break or none, the harness's failure, or no report at all. A pair is
+# two runs, one after the other at a repeat. Its mirror is the same two runs in the same order at
+# a repeat of the other parity, so that the run that was `default` is now `cap12` and the other
+# way round: the arms swapped and nothing else. Were the arms alike, a pair and its mirror would be
+# made with equal chance (each order runs in half the repeats), so whatever the reading gives a
+# pair it must give its mirror with the arms' roles swapped, or say why not.
+
+
+def _run_parts(arm: str, run: tuple[Any, ...]) -> dict[str, Found]:
+    fails, accepted, beside, broken, harness = run
+    overload: Found = {"successes": accepted}
+    orgs: Found = {"a_statuses": {"beside": {"200": beside, "503": 800}, "stopped": {"200": 1400}}}
+    if "overload" in fails:
+        overload["misanswered"] = LATE
+    if "orgs" in fails:
+        orgs["longest_hold_stopped_s"] = 10.0
+    if "isolation" in fails:
+        orgs["b_p99_s"] = NOT_ISOLATED["b_p99_s"]
+    if "unanswered" in fails:
+        one = {"count": 1, "examples": [], "late": 0, "neither": 0, "unanswered": 1}
+        orgs["strangers_misanswered"] = one
+    if broken:
+        overload["unrecorded"] = 1
+    if not harness:
+        overload["sent_per_s"] = 100.0
+    return {"overload": overload_part(arm, **overload), "orgs": orgs_part(arm, **orgs)}
+
+
+def _all_runs() -> list[tuple[Any, ...] | None]:
+    """Every run: 16 sets of comparisons failed, 3 by 3 accepted figures (6,000, 5,700 and 5,000
+    decisions against the overload's 95%; 1,500, 1,200 and 1,000 of A's beside B against 80%: at,
+    above and under each floor of each other), broken or not; one the harness failed; none."""
+    fails = [
+        frozenset(
+            name
+            for name, on in zip(("overload", "orgs", "isolation", "unanswered"), bits, strict=True)
+            if on
+        )
+        for bits in itertools.product((False, True), repeat=4)
+    ]
+    runs: list[tuple[Any, ...] | None] = [
+        (each, accepted, beside, broken, True)
+        for each in fails
+        for accepted in (6000, 5700, 5000)
+        for beside in (1500, 1200, 1000)
+        for broken in (False, True)
+    ]
+    return [*runs, (frozenset(), 6000, 1500, False, False), None]
+
+
+RUNS = _all_runs()
+
+
+@pytest.fixture(scope="module")
+def made_runs() -> dict[tuple[int, str], Found]:
+    """Each run as each arm's report, made once: `run_found` over the job's own report shapes."""
+    return {
+        (index, arm): cap.run_found(_run_parts(arm, run), arm, 0.0) | {"processor": "unit"}
+        for index, run in enumerate(RUNS)
+        if run is not None
+        for arm in cap.ARMS
+    }
+
+
+def _pair_of(made: dict[tuple[int, str], Found], repeat: int, runs: tuple[int, ...]) -> cap.Pair:
+    """The two runs in this repeat's order, the first at 1 s and the second at 2 s."""
+    pair: cap.Pair = {}
+    for index, arm, started in zip(runs, cap.order(repeat), (1.0, 2.0), strict=True):
+        if RUNS[index] is not None:
+            pair[arm] = made[index, arm] | {"started": started}
+    return pair
+
+
+def _mirror(repeat: int) -> int:
+    """A repeat of the other parity: the other order, so the other arm runs first."""
+    return repeat + 1 if repeat % 2 else repeat - 1
+
+
+def _broke(run: tuple[Any, ...] | None) -> bool:
+    return run is not None and run[3]
+
+
+def _check_mirrored(read: Found, mirrored: Found, pair: cap.Pair, runs: tuple[Any, ...]) -> None:
+    """What the reading owes a pair and its mirror (`runs`: the two runs in time order)."""
+    # The coin of `not shown` is exchangeable: behind and ahead change places, both stays both.
+    assert (mirrored["behind"], mirrored["ahead"], mirrored["both"]) == (
+        read["ahead"],
+        read["behind"],
+        read["both"],
+    )
+    outcome, other = read["outcome"], mirrored["outcome"]
+    # Spoiled and lost read the same each way: spoiled weighs neither way; a run that ended in an
+    # error is behind for its arm, whichever arm it was (`ended` names 12's alone, for the table).
+    if outcome in ("spoiled", "lost") or other in ("spoiled", "lost"):
+        assert other == outcome
+        assert not (read["both"] or mirrored["both"])
+        if outcome == "lost":
+            assert read["ended"] == read["behind"] and mirrored["ended"] == mirrored["behind"]
+        else:
+            assert not (read["behind"] or read["ahead"])
+    # `better` mirrors to `worse` always, `worse` back to `better` only where 12 failed something
+    # 32 held and nothing else: a floor is measured against 32 alone. 32 under a floor of 12's,
+    # holding the same, is `alike` (and `ahead`), never `better`, and its mirror is `worse`.
+    elif outcome == "better":
+        assert (other, mirrored["behind"], mirrored["both"]) == ("worse", True, False)
+    elif outcome == "worse" and read["both"]:
+        assert other == "worse"
+    elif outcome == "worse":
+        # 12 alone behind: by a comparison 32 held (and maybe a floor too), whose mirror is
+        # `better`, or by a floor alone, whose mirror is 32 under a floor of 12's: `alike`.
+        held_32, held_12 = (cap._held(pair[arm]) for arm in cap.ARMS)
+        assert read["behind"] and held_12 <= held_32
+        assert other == ("better" if held_12 < held_32 else "alike") and mirrored["ahead"]
+    elif read["ahead"]:
+        # 32 under a floor of 12's, holding the same: `alike`, and its mirror `worse` by a floor.
+        assert (outcome, read["useful"]) == ("alike", True)
+        assert (other, mirrored["useful"]) == ("worse", False)
+    else:
+        assert (outcome, other) == ("alike", "alike")
+        assert read["useful"] and mirrored["useful"]
+    # Never `better` both ways: were the arms alike, `better` would come no more often than
+    # `worse`, so `shown` (better among the pairs not alike) is no likelier than a coin allows.
+    assert not (outcome == "better" and other == "better")
+    # A break is one-sided on purpose: 12's counts, 32's never does, and it decides with no coin.
+    # Of a pair and its mirror exactly one counts it where exactly one report shows a break, and
+    # neither where none does: under arms that break nothing it is never set, and under arms
+    # that do, the job fails either arm for it (the note: about 30 b(1 - b) more `not shown`).
+    present = [run for run in runs if run is not None]
+    assert read["broke"] + mirrored["broke"] == (sum(map(_broke, present)) == 1)
+    if not any(map(_broke, present)):
+        assert not (read["broke"] or mirrored["broke"])
+
+
+def test_swapping_the_arms_swaps_behind_and_ahead_in_every_pair(
+    made_runs: dict[tuple[int, str], Found],
+) -> None:
+    """Every pair of two runs (290 by 290, in both orders): its mirror reads behind for ahead,
+    ahead for behind, both for both, spoiled for spoiled, lost for lost; `better` for `worse`, and
+    back where the rule is not one-sided; and a break by 12 alone for one by 32 alone, which is
+    not counted. So were the arms alike, behind and ahead come with equal chance pair by pair,
+    and the test of `not shown` is a fair coin's over the pairs that go one way alone."""
+    seen: Counter[tuple[str, str]] = Counter()
+    for repeat in (1, 2):
+        for runs in itertools.product(range(len(RUNS)), repeat=2):
+            pair = _pair_of(made_runs, repeat, runs)
+            read = cap.reading(repeat, pair)
+            mirrored = cap.reading(_mirror(repeat), _pair_of(made_runs, _mirror(repeat), runs))
+            _check_mirrored(read, mirrored, pair, tuple(RUNS[index] for index in runs))
+            sides = [side for side in ("behind", "ahead", "both") if read[side]]
+            seen[read["outcome"], *sides or ["neither"]] += 1
+    # Every class the rule names was reached, the one-sided ones included.
+    assert set(seen) == {
+        ("alike", "neither"),
+        ("alike", "ahead"),
+        ("better", "ahead"),
+        ("worse", "behind"),
+        ("worse", "both"),
+        ("spoiled", "neither"),
+        ("lost", "behind"),
+        ("lost", "ahead"),
+        ("lost", "neither"),
+    }
+    # And the counts of each side mirror exactly: the reading is exchangeable as a whole.
+    behind = sum(n for (_, side), n in seen.items() if side == "behind")
+    ahead = sum(n for (_, side), n in seen.items() if side == "ahead")
+    assert behind == ahead
+
+
+def _ran_otherwise(pair: cap.Pair, how: str, arm: str) -> cap.Pair:
+    """The pair with one thing of how it ran changed, in `arm`'s run or in the times of both."""
+    first_arm, second = sorted(pair, key=lambda each: pair[each]["started"])
+    options: dict[str, dict[str, Found]] = {
+        "processor": {arm: {"processor": "another"}},
+        "phase": {arm: {"phase_s": 30.0}},
+        "reversed": {first_arm: {"started": 2.0}, second: {"started": 1.0}},
+        "tie": {first_arm: {"started": 1.5}, second: {"started": 1.5}},
+    }
+    changed = options[how]
+    return {each: found | changed.get(each, {}) for each, found in pair.items()}
+
+
+@pytest.mark.parametrize("how", ["processor", "phase", "reversed", "tie"])
+@pytest.mark.parametrize("arm", cap.ARMS)
+def test_a_pair_spoiled_by_how_it_ran_is_spoiled_with_its_arms_swapped(
+    made_runs: dict[tuple[int, str], Found], how: str, arm: str
+) -> None:
+    """Two processors, phases of two lengths, the other order, or two runs that started at one
+    instant: each spoils the pair and its mirror alike, whichever arm's run it was, and keeps 12's
+    break. (A tie was read as the order of `ARMS`: unspoiled in odd repeats and spoiled in even
+    ones, so that a pair and its mirror read apart. It is spoiled in both now.)"""
+    clean = RUNS.index((frozenset(), 6000, 1500, False, True))
+    broken = RUNS.index((frozenset(), 6000, 1500, True, True))
+    other_arm = cap.ARMS[1 - cap.ARMS.index(arm)]
+    for repeat in (1, 2):
+        for runs in ((clean, clean), (clean, broken), (broken, clean)):
+            pair = _ran_otherwise(_pair_of(made_runs, repeat, runs), how, arm)
+            mirror = _ran_otherwise(_pair_of(made_runs, _mirror(repeat), runs), how, other_arm)
+            read, mirrored = cap.reading(repeat, pair), cap.reading(_mirror(repeat), mirror)
+            assert (read["outcome"], mirrored["outcome"]) == ("spoiled", "spoiled")
+            _check_mirrored(read, mirrored, pair, tuple(RUNS[index] for index in runs))
+
+
+def test_the_verdict_over_mirrored_pairs_swaps_its_counts(
+    made_runs: dict[tuple[int, str], Found],
+) -> None:
+    """Thirty pairs and their thirty mirrors: behind and ahead change places, both, spoiled and
+    lost keep their counts, and where 12 is behind in enough of them to be `not shown`, 32 is in
+    the mirror, which never reads `shown` for it (a floor of 32's never makes 12 better)."""
+    clean = RUNS.index((frozenset(), 6000, 1500, False, True))
+    short = RUNS.index((frozenset(), 5000, 1500, False, True))
+    late = RUNS.index((frozenset({"overload"}), 6000, 1500, False, True))
+    traded = RUNS.index((frozenset({"isolation"}), 6000, 1500, False, True))
+    gone, spoiled = len(RUNS) - 1, len(RUNS) - 2
+    kinds = [(clean, short)] * 9 + [(clean, late)] * 3 + [(late, traded)] * 3
+    kinds += [(gone, clean), (clean, gone), (spoiled, clean)] + [(clean, clean)] * 12
+    made, mirrored = [], []
+    for start in range(0, cap.PAIRS, cap.PAIRS_A_DISPATCH):
+        dispatch_of: dict[int, cap.Pair] = {}
+        mirror_of: dict[int, cap.Pair] = {}
+        for repeat in range(1, cap.PAIRS_A_DISPATCH + 1):
+            runs = kinds[start + repeat - 1]
+            # The mirror of repeat r is at the repeat of the other parity next to it.
+            dispatch_of[repeat] = _pair_of(made_runs, repeat, runs)
+            mirror_of[_mirror(repeat)] = _pair_of(made_runs, _mirror(repeat), runs)
+        made.append(dispatch_of)
+        mirrored.append(mirror_of)
+    said, other = cap.verdict(made), cap.verdict(mirrored)
+    assert (other["behind"], other["ahead"], other["both"]) == (
+        said["ahead"],
+        said["behind"],
+        said["both"],
+    )
+    for name in ("spoiled", "lost"):
+        assert other["counted"][name] == said["counted"][name]
+    assert other["counted"]["better"] <= said["counted"]["worse"]
+    assert said["counted"]["better"] <= other["counted"]["worse"]
