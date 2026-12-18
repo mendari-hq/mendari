@@ -2,8 +2,11 @@
 
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
-The collector runs the predecessor's own default tests twice. **Expanded-layout
-compatibility and engineering statement 8 remain open.** The results so far are under
+The collector runs the predecessor's own default tests twice. **0.5.2's suite has passed on
+the proposed queue layout, on SQLite and on the paired databases, in one attempt that `verify`
+accepted** ([the passing run](#the-passing-run)). Engineering statement 8 stays open for what
+that run cannot show: a layout proposed after it, and the rehearsal with signed images when a
+writer mark changes. The results before it are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
@@ -382,8 +385,8 @@ recovery time, loss limits or permission to restore a live registry.
 [previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the release's
 default suite, without its 668 browser, slow and older tests, on GitHub's Ubuntu
 runners. The paired sessions have the direct server, PgBouncer and the lock check,
-as the CI jobs that recorded the same tree did. **It has not been run yet.** Only a person
-starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
+as the CI jobs that recorded the same tree did. It has passed once
+([the passing run](#the-passing-run)). Only a person starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
 once the file is on `main`. It takes no input and changes nothing.
 
 | Job | What it does | Cut at |
@@ -447,6 +450,34 @@ jobs" or a new run, and record what failed here. The artifacts are kept for 90
 days and anyone signed in to GitHub can download them from a public repository.
 They hold synthetic test data only, the redacted failure texts, the server's
 settings and its log lines without statements.
+
+### The passing run
+
+[Run 50170957509](https://github.com/mendari-hq/mendari/actions/runs/50170957509), the
+workflow's fifth dispatch, on `main` 08d28243 (the commit that pinned every compared program),
+attempt 1, from 22:16 to 00:13 UTC on 17 and 18 December: `prepare`, all eight cells and
+`verify` passed. Its jobs again landed on two runner images, 20261129.15.1 and 20261214.36.1,
+and this time every compared program agreed, the pins doing what they were added for: Python
+3.12.16 (uv's build), SQLite 3.53.1, uv 0.13.6, Node v24.24.0, `pg_dump` 16.16
+(`16.16-1.pgdg26.04+1`), git 2.56.1, x86_64, Ubuntu 26.04.
+
+| Backend | Selected | Passed | Skipped | Deselected | Runs again |
+| --- | ---: | ---: | ---: | ---: | --- |
+| SQLite | 26,798 | 21,644 | 5,154 | 668 | none |
+| Paired (direct and pooled Postgres) | 26,798 | 26,640 | 158 | 668 | one, in `paired-expanded-1` |
+
+The figures are each repetition's: both repetitions of each backend, ordinary and expanded,
+agreed, as `verify` requires. The one run again was the stall watch's test, by its rule below,
+and it passed at its first attempt; the read back past the drain did not fail. `verify` bound the
+proof to the tag (`v0.5.2`, commit 78deca90, writers `mendari-engine/5` and `mendari-registry/4`)
+and to the proposed layout's template. The sealed reports are kept for 90 days as the run's
+artifacts; a copy is outside the repository (`var/qualification/foundation-20261216/previous-052/`).
+
+What it shows: the published release's whole default suite, with its own fixtures and an
+inventory checked independently of them, passes on the queue layout `/6` batch 0 proposed, as on
+its own. What it does not: any layout proposed after it (each later batch of `/6` that changes
+the catalog is proved again by a new dispatch), the 668 browser, slow and older tests, and the
+158 skips listed below.
 
 ### Every skip is reviewed
 
