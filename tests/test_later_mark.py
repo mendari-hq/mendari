@@ -201,7 +201,6 @@ def test_a_failure_at_any_statement_leaves_the_older_store_whole(
         assert layout_rows(db_target) == []
 
 
-
 def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
     db_target: str,
     triage_agent: Any,

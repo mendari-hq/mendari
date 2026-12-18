@@ -7,8 +7,8 @@ still reads one that waits for the named step: an organization's page then takes
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
 import sqlite3
+from collections.abc import Iterator, Sequence
 from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any

@@ -27,8 +27,8 @@ from tests.support import layout_hook, writer_pin  # noqa: E402
 from tests.support.previous_suite import digest  # noqa: E402
 
 BACKENDS = ("sqlite", "postgres")
-# `mendari-engine/6` has only layout revision 0, the queue's two indexes in it (ADR-0040). The hook's
-# revision 1 is the `/5` catalog this release migrates from, which its own suite does not run on.
+# `mendari-engine/6` has only layout revision 0, the queue's two indexes in it (ADR-0040). The
+# hook's revision 1 is the `/5` catalog this release migrates from, which its suite does not run on.
 MODES = ("ordinary", "0")
 POOLER_CASE = (
     "tests/test_migration_preflight.py::"

@@ -20,8 +20,8 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore
-from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core import db, preflight
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests import conftest

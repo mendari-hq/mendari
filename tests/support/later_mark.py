@@ -68,7 +68,8 @@ def describe(empty: Mapping[str, str], *, queue: bool = True) -> Described:
         if kind == "engine":
             added += list(indexes(target)) if queue and not held else []
             added.append(f"CREATE INDEX {LATER} ON decisions (outcome, created_at, id)")
-            dropped += [f"DROP INDEX {name}" for name in (OWNER, AGENT)] if held and not queue else []
+            if held and not queue:
+                dropped += [f"DROP INDEX {name}" for name in (OWNER, AGENT)]
         execute(target, *dropped, *added)
         raise_rule(target, kind, later(kind).version)
         with db.schema_snapshot(target) as session:

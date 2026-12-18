@@ -436,7 +436,7 @@
  },
  {
   "cohort": "exact-schema",
-  "reason": "Adds the queue layout itself, to the catalog this release makes, and tests how a reader takes it.",
+  "reason": "Takes this release's store back to `/5` at the layout revision each case names, or changes the queue's indexes itself, and tests how a reader takes it.",
   "nodes": [
    "tests/test_layout_manifests.py::test_a_separate_serving_schema_cannot_inherit_the_direct_targets_indexes",
    "tests/test_layout_manifests.py::test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog[postgres]",
@@ -445,13 +445,12 @@
    "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[postgres-registry]",
    "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[sqlite-engine]",
    "tests/test_layout_manifests.py::test_recognition_keeps_an_explicit_queue_layout_without_creating_it[sqlite-registry]",
-   "tests/test_queue_layout_postgres.py::test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn[0]",
-   "tests/test_queue_layout_postgres.py::test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn[1]"
+   "tests/test_queue_layout_postgres.py::test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn"
   ]
  },
  {
   "cohort": "exact-schema",
-  "reason": "Adds the queue layout itself, to the catalog this release makes, and compares the pages read from each.",
+  "reason": "Takes this release's store back to `/5`, or builds the queue's indexes on a store of its own, and compares the pages read with and without them.",
   "nodes": [
    "tests/test_engine_six_bench.py::test_a_page_that_changed_is_not_the_same_page",
    "tests/test_engine_six_bench.py::test_each_page_and_insert_is_timed_on_the_layout_it_names",
@@ -468,7 +467,7 @@
  },
  {
   "cohort": "exact-schema",
-  "reason": "Makes this release's stores, at the layout each case names, for a fictional release that writes the next marks to find.",
+  "reason": "Makes this release's stores, or takes them back to `/5` at the layout each case names, for a fictional release that writes the next marks to find.",
   "nodes": [
    "tests/test_later_mark.py::test_a_failure_at_any_statement_leaves_the_older_store_whole[postgres]",
    "tests/test_later_mark.py::test_a_failure_at_any_statement_leaves_the_older_store_whole[sqlite]",
@@ -500,13 +499,6 @@
  },
  {
   "cohort": "exact-schema",
-  "reason": "Holds the plan or the reads of the published queue, which the queue layout changes.",
-  "nodes": [
-   "tests/test_queue_read_evidence.py::test_only_gets_count_even_when_evidence_and_setup_cost_more_than_requests"
-  ]
- },
- {
-  "cohort": "exact-schema",
   "reason": "Makes and checks its own layout template.",
   "nodes": [
    "tests/test_e6_fixture_observer.py::test_an_ordinary_private_copy_must_already_contain_the_expected_catalog",
@@ -525,7 +517,7 @@
    "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[ALTER TABLE decisions ADD COLUMN opaque TEXT DEFAULT 'changed']",
    "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[DROP TRIGGER audit_events_writer]",
    "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[INSERT INTO settings(name, value) VALUES('layout','unknown')]",
-   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[UPDATE settings SET value='mendari-engine/6' WHERE name='schema']",
+   "tests/test_next_layout.py::test_a_changed_template_is_refused_before_the_first_open[UPDATE settings SET value='mendari-engine/7' WHERE name='schema']",
    "tests/test_next_layout.py::test_the_template_reaches_a_private_database_with_its_actual_catalog[engine]",
    "tests/test_next_layout.py::test_the_template_reaches_a_private_database_with_its_actual_catalog[registry]"
   ]

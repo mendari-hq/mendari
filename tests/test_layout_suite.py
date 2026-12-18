@@ -258,9 +258,7 @@ def test_only_a_real_template_open_proves_backend_coverage(
     """The SQLite suite deliberately tries an unreachable registry in test_outstanding."""
     expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
     stores = {
-        f"{store}-{kind}": {"layout": None}
-        for kind in expected
-        for store in ("engine", "registry")
+        f"{store}-{kind}": {"layout": None} for kind in expected for store in ("engine", "registry")
     }
     declared = {"example": ("no-database", "A test without a database.")}
     monkeypatch.setattr(matrix.layout_hook, "declared", lambda: declared)
