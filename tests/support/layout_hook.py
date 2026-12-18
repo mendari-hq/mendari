@@ -37,7 +37,8 @@ or script, or a program whose first line names Python. It does not see what a pr
 turn runs (a script's script, a stub that stands for `docker`), or a command a shell takes from a
 variable. The hook also observes Python's process API directly for multiprocessing spawns.
 
-Write a template with `uv run python -m tests.support.layout_hook --revision 1 --out FILE`.
+Write a template with `uv run python -m tests.support.layout_hook --out FILE` (`--revision 1`:
+the `/5` catalog at its layout revision 1, the one this release migrates from).
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ import uuid
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -1164,11 +1166,14 @@ def _scratch(url: str, folder: Path) -> Iterator[str]:
 
 
 def build(folder: Path, *, revision: int = 0, column: str = "", postgres: str = "") -> Document:
-    """This tree's stores as a template: revision 0 is what it makes, 1 adds the queue layout.
+    """This tree's stores as a template. Revision 0 is what it makes: at `mendari-engine/6` the
+    queue's two indexes are part of it, and `/6` has no other revision. Revision 1 is the `/5`
+    catalog at its layout revision 1, which this release migrates from and its predecessor
+    recognises: the same objects with the writer's fence at 5, and the marks `/5` and `1`.
     `column`: with a column (`COLUMNS`) that this release neither knows nor fills."""
     from mendari import AuditStore
+    from mendari.core import db
     from mendari.hub.registry import RegistryStore
-    from tests.support import queue_layout
 
     if revision not in (0, 1):
         raise ValueError("unknown layout revision")
@@ -1178,9 +1183,17 @@ def build(folder: Path, *, revision: int = 0, column: str = "", postgres: str = 
             with _scratch(url, folder) as target:
                 baseline, statements = _recorded(target, open_store)
                 added = []
-                if name == "engine":
-                    added += list(queue_layout.indexes(target)) if revision else []
-                    added += [COLUMNS[column]] if column else []
+                if name == "engine" and revision:
+                    # The `/5` writer's fence in place of this release's (`_open_schema` runs the
+                    # fence last); every other object is `/6`'s, which is `/5` revision 1's.
+                    fence = [line.strip() for line in db._fence_statements(backend, baseline)]
+                    if statements[-len(fence) :] != fence:
+                        raise ValueError("this release's fence is not where the template wants it")
+                    del statements[-len(fence) :]
+                    baseline = replace(baseline, version=5)
+                    added += [line.strip() for line in db._fence_statements(backend, baseline)]
+                if name == "engine" and column:
+                    added.append(COLUMNS[column])
                 stores.setdefault(
                     name,
                     {

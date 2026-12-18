@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core import db, preflight
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
@@ -36,9 +37,10 @@ def template(folder: Path, **options: Any) -> hook.Template:
     return hook.Template.read(hook.write(folder / "template.json", hook.build(folder, **options)))
 
 
-@pytest.fixture(params=[0, 1], ids=["zero", "queue"])
+@pytest.fixture(params=[0], ids=["zero"])
 def on(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[hook.Hook]:
-    """The hook, on for this test alone, with this tree's layout and then the queue's."""
+    """The hook, on for this test alone, with this tree's layout: `/6` has only revision 0, which
+    holds the queue's two indexes (revision 1 is the `/5` catalog this release migrates from)."""
     made = hook.Hook(template(tmp_path, revision=request.param, postgres=conftest.POSTGRES_URL), {})
     made.owner = NODE
     with made.installed():
@@ -100,13 +102,28 @@ def test_a_template_is_the_one_its_digest_names_and_whole(tmp_path: Path, damage
 
 
 def test_the_same_tree_writes_the_same_template(tmp_path: Path) -> None:
+    """Revision 0 is what this release makes, the queue's two indexes included (`/6`). Revision 1
+    is the `/5` catalog at its layout revision 1, which this release migrates from: the same
+    objects, the writer's fence at 5, and the store's own marks for it."""
+    from mendari.core.layout import manifests
+
     for revision in (0, 1):
         assert hook.build(tmp_path, revision=revision) == hook.build(tmp_path, revision=revision)
     zero, queue = (hook.build(tmp_path, revision=n)["stores"] for n in (0, 1))
     assert zero["registry"] == queue["registry"]
+    assert zero["engine"]["mark"] == ENGINE_SCHEMA.mark == "mendari-engine/6"
     assert (zero["engine"]["layout"], queue["engine"]["layout"]) == (None, "1")
-    added = queue["engine"]["sqlite"]["objects"].keys() - zero["engine"]["sqlite"]["objects"]
-    assert {key.rsplit(".")[1] for key in added} == {queue_layout.OWNER, queue_layout.AGENT}
+    assert queue["engine"]["mark"] == "mendari-engine/5"
+    own = zero["engine"]["sqlite"]["objects"]
+    assert {queue_layout.OWNER, queue_layout.AGENT} <= {key.rsplit(".")[-1] for key in own}
+    for backend in ("sqlite",):
+        before = queue["engine"][backend]["objects"]
+        assert before == dict(manifests()[backend, "mendari-engine/5", 1].objects)
+        assert before.keys() == own.keys()
+        changed = {key for key in own if own[key] != before[key]}
+        assert changed == {"trigger audit_events.audit_events_writer"}
+    with pytest.raises(ValueError, match="revision"):
+        hook.build(tmp_path, revision=2)
 
 
 # -- on -------------------------------------------------------------------------------------------
@@ -158,7 +175,7 @@ def test_a_store_in_memory_is_seeded_on_its_own_connection(on: hook.Hook) -> Non
 
 
 def test_mounted_child_evidence_belongs_to_both_stores_and_one_launch(tmp_path: Path) -> None:
-    parent = hook.Hook(template(tmp_path, revision=1), {})
+    parent = hook.Hook(template(tmp_path), {})
     parent.owner = NODE
     request = parent.child_request()
     target = tmp_path / "child.db"
@@ -312,7 +329,7 @@ def test_the_product_open_is_still_measured_apart_from_fixture_preparation(tmp_p
     from tests.test_record_write import at_the_lock
 
     with conftest.postgres_target() as target:
-        layout = template(tmp_path, revision=1, postgres=conftest.POSTGRES_URL)
+        layout = template(tmp_path, postgres=conftest.POSTGRES_URL)
         observer = hook.Hook(layout, {})
         counter = round_trips.install()
         try:
@@ -352,23 +369,37 @@ def test_every_module_that_holds_the_stores_check_by_name_is_wrapped() -> None:
     assert holders == set(hook.READERS)
 
 
+@pytest.fixture(params=["", "nullable"], ids=["zero", "column"])
+def own(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[hook.Hook]:
+    """The hook on this tree's layout, and on a template of this mark with one column more: there
+    what this release makes itself is not the template."""
+    layout = template(tmp_path, column=request.param, postgres=conftest.POSTGRES_URL)
+    made = hook.Hook(layout, {})
+    made.owner = NODE
+    with made.installed():
+        yield made
+
+
 def test_a_catalog_this_release_makes_itself_is_told_from_any_other(
-    on: hook.Hook, db_target: str
+    own: hook.Hook, db_target: str
 ) -> None:
     """What a Python child leaves: this release's own layout, not the template and not damage."""
+    on = own
     on.names = {NODE: ("absent-database", "Makes the store itself, as a child would.")}
     AuditStore(db_target).close()
     on.owner = reader = "tests/test_example.py::test_two"
     AuditStore(db_target).close()
     backend = "postgres" if postgres(db_target) else "sqlite"
-    own = "own" if on.template.stores["engine"]["layout"] else "template"
-    assert on.nodes[reader]["opens"] == {f"{backend} engine {own}": 1}
+    mine = dict(on.template.own[backend, "engine"])
+    made = "template" if mine == on.template.stores["engine"][backend]["objects"] else "own"
+    assert made == ("own" if "e6_nullable" in json.dumps(on.template.stores) else "template")
+    assert on.nodes[reader]["opens"] == {f"{backend} engine {made}": 1}
     # With its peer there too, whose marks an open does not read.
     on.owner = NODE
     RegistryStore(db_target).close()
     on.owner = reader
     AuditStore(db_target).close()
-    assert on.nodes[reader]["opens"] == {f"{backend} engine {own}": 2}
+    assert on.nodes[reader]["opens"] == {f"{backend} engine {made}": 2}
     execute(db_target, "CREATE INDEX e6_more ON decisions (id)")
     with pytest.raises(MendariError):
         AuditStore(db_target)
@@ -735,7 +766,7 @@ def _run(
 
 @pytest.mark.parametrize("workers", ["-n0", "-n1"])
 def test_ordinary_tests_pass_on_a_template(tmp_path: Path, workers: str) -> None:
-    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, revision=1))
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path))
     done, found = _run(tmp_path, named, workers, AUDIT, REGISTRY)
     assert done.returncode == 0, done.stdout
     assert found["nodes"].keys() == {AUDIT, REGISTRY}
@@ -760,7 +791,7 @@ def test_a_case_that_makes_no_catalog_of_its_own_runs_on_the_template(tmp_path: 
     """Their exemption covered every case of the test, and hid these from the queue's layout."""
     url = conftest.POSTGRES_URL
     nodes = [*QUEUE, *([COLD] if url else [])]
-    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, revision=1, postgres=url))
+    named = hook.write(tmp_path / "template.json", hook.build(tmp_path, postgres=url))
     done, found = _run(tmp_path, named, "-n0", *nodes, database=url)
     assert done.returncode == 0, done.stdout
     assert found["assignments"] == dict.fromkeys(nodes, "ordinary-store")

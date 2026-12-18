@@ -265,7 +265,8 @@ jobs:
       fail-fast: false
       matrix:
         backend: [sqlite, postgres]
-        mode: [ordinary, "0", "1"]
+        # mendari-engine/6 has only layout revision 0 (the queue's indexes are in it, ADR-0040).
+        mode: [ordinary, "0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

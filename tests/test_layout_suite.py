@@ -100,13 +100,13 @@ def test_the_summary_reconciles_real_phases_and_rejects_failed_exits() -> None:
 def summaries() -> dict[str, dict[str, Any]]:
     entries = {}
     for backend in ("sqlite", "postgres"):
-        for mode in ("ordinary", "0", "1"):
+        for mode in ("ordinary", "0"):
             run = sample.session() if mode == "ordinary" else sample.on_the_template()
             run["warnings"] = []
             layout = None if mode == "ordinary" else sample.LAYOUT
             row = matrix.summarize(sample.session(collect=True), run, 0, layout)
             if layout:
-                row["layout"]["template_sha256"] = ("a" if mode == "0" else "b") * 64
+                row["layout"]["template_sha256"] = "a" * 64
             entries[f"{backend}-{mode}"] = {
                 **row,
                 "commit": SHA,
@@ -144,10 +144,10 @@ def test_each_backend_compares_every_outcome_including_why_a_test_skipped(tmp_pa
         path.write_text(json.dumps(reports[key]))
     with pytest.raises(ValueError):
         matrix.compare(tmp_path, "2" * 40)
-    path = tmp_path / "postgres-1.json"
+    path = tmp_path / "postgres-0.json"
     for field, value in [
         ("backend", "sqlite"),
-        ("mode", "0"),
+        ("mode", "ordinary"),
         ("selected", 0),
         ("skipped", False),
         ("results_sha256", "d" * 64),
@@ -155,17 +155,19 @@ def test_each_backend_compares_every_outcome_including_why_a_test_skipped(tmp_pa
         ("source_sha256", "f" * 64),
         ("layout", None),
     ]:
-        path.write_text(json.dumps({**reports["postgres-1"], field: value}))
+        path.write_text(json.dumps({**reports["postgres-0"], field: value}))
         with pytest.raises(ValueError):
             matrix.compare(tmp_path, SHA)
+    # One layout run per backend (`/6` has only revision 0): nothing of two runs on two layouts of
+    # one database is left to compare, and each digest must still be one.
     for field, value in [
-        ("template_sha256", "a" * 64),
-        ("assignments_sha256", "a" * 64),
-        ("declarations_sha256", "a" * 64),
+        ("template_sha256", "z" * 64),
+        ("assignments_sha256", None),
+        ("declarations_sha256", "a" * 63),
         ("prepared", 0),
         ("opens", True),
     ]:
-        bad = deepcopy(reports["postgres-1"])
+        bad = deepcopy(reports["postgres-0"])
         bad["layout"][field] = value
         path.write_text(json.dumps(bad))
         with pytest.raises(ValueError):
@@ -200,10 +202,12 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
     jobs = yaml.safe_load((matrix.ROOT / ".github/workflows/ci.yml").read_bytes())["jobs"]
     job = jobs["layout-run"]
     assert job["strategy"]["fail-fast"] is False
+    # `/6` has only layout revision 0: the queue's two indexes are in it (ADR-0040).
     assert job["strategy"]["matrix"] == {
         "backend": ["sqlite", "postgres"],
-        "mode": ["ordinary", "0", "1"],
+        "mode": ["ordinary", "0"],
     }
+    assert matrix.MODES == ("ordinary", "0")
     assert job["needs"] == "layout-scope"
     assert "layout-scope.outputs" in job["if"]
     (upload,) = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
@@ -246,7 +250,7 @@ def test_layout_ci_requires_every_cell_and_uploads_only_the_summary() -> None:
         assert path in script
 
 
-@pytest.mark.parametrize("mode", ["0", "1"])
+@pytest.mark.parametrize("mode", ["0"])
 @pytest.mark.parametrize("postgres", [False, True])
 def test_only_a_real_template_open_proves_backend_coverage(
     mode: str, postgres: bool, monkeypatch: pytest.MonkeyPatch
@@ -254,7 +258,7 @@ def test_only_a_real_template_open_proves_backend_coverage(
     """The SQLite suite deliberately tries an unreachable registry in test_outstanding."""
     expected = {"sqlite", "postgres"} if postgres else {"sqlite"}
     stores = {
-        f"{store}-{kind}": {"layout": "1" if store == "engine" and mode == "1" else None}
+        f"{store}-{kind}": {"layout": None}
         for kind in expected
         for store in ("engine", "registry")
     }
