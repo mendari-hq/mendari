@@ -383,6 +383,9 @@ def test_a_refusal_on_one_runner_image_says_so(
 def test_the_machine_record_names_the_runner_image(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # What the image is named comes from the environment alone: no program is asked here, so
+    # this test starts no process (a layout run fails a test that starts one unnamed).
+    monkeypatch.setattr(evidence, "_said", lambda command: "missing")
     monkeypatch.setenv("ImageOS", "ubuntu26")
     monkeypatch.setenv("ImageVersion", "20261214.36.1")
     found = evidence.machine(tmp_path)
