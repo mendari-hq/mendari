@@ -682,6 +682,17 @@ and time with stand-ins. Before the counted runs, each runs once for real, and o
   costs only its minutes; py-spy needs Linux's ptrace, which the job sets, and root on a Mac):
   every window has samples and no `harness`, before its runs are read for anything.
 
+**The first GIL dispatch** (run 50186513172, at `1bdee3fe`, 2026-12-17): ten runs, every job green,
+no `harness` in any report, and yet runs 3 and 4 had no `steady` window. In each, `--nonblocking`
+had torn one stack of about 2,000 lines into bytes that are no UTF-8; the strict read raised inside
+the sampler's thread, the thread ended, and `join` said nothing, since it listed only what was
+recorded. The criterion above caught it only by reading the windows. Now a torn line is counted
+as its thread's sample (`torn` says how many), output that cannot be read is said under `harness`
+as `unread`, and a sampler that stops says why and each window it left
+(`tests/test_gil_samples.py`). Read again from their kept raw files, all twenty windows have samples
+(run 3's `steady` 3,004 with one torn line, run 4's 2,760 with one). The criterion is met again only
+by a dispatch at the fixed commit; until then these ten runs are read for nothing.
+
 ### Who holds the lock
 
 The forty runs fit a loop made late by many waits for the interpreter's lock with a new
@@ -766,6 +777,22 @@ gh run download RUN_ID --pattern 'isolation-aa-*' --dir reports/RUN_ID   # for e
 uv run python -m tests.support.isolation_calibration reports --dispatches dispatches.json
 ```
 
+**The verdict: `quiet`** (`mendari-isolation-aa/1`, read 2026-12-18 with `--dispatches`). The
+calibration is commit `1bdee3fe`, its two dispatches 50188779289 and 50189561916, ten runs each,
+read in that order. The local try before them (on this machine, never a dispatch) met every
+condition above. Of the twenty, the check fired beside nobody in one (the first dispatch's fourth,
+an AMD EPYC 9V45: B's p99 15.7 ms alone, 30.9 ms beside nobody, 1.96 times), with none spoiled and
+none lost. The ratios' median was 1.021; the other nineteen lay between 0.94 and 1.19. Processors
+varied run to run (Intel Xeon 6975P-C and 6973P-C, AMD EPYC 7763, 9V45, 9V74).
+
+What it says, and only that: on these runners the check's false alarm rate beside nobody is under
+about 22% at 95% confidence. It is not a measure of A's effect, and one run in twenty did reach
+nearly twice B's p99 with nothing beside it: a single failure beside A at that size is within
+what nobody produced here, and none of the twenty went past it. Twenty runs, so this is a
+floor of the right order, not a fine estimate. It feeds the owner's isolation decision and changes
+no check; the 20% margin stays. The reports and the reader's table are kept outside the repository
+(`var/qualification/isolation-aa/`).
+
 ## The matched cap trial (`mendari-matched-cap/1`)
 
 Statement 5 of the engineering standard says: "A cap of 12 passed all four comparisons. Repeat
@@ -830,7 +857,7 @@ reported against it.
 
 **Isolation and the A/A noise floor.** `mendari-isolation-aa/1` read **quiet** at `1bdee3fe`
 (dispatches 50188779289 and 50189561916; the check fired beside nobody in 1 of 20 runs, the
-ratios' median 1.021, the worst 1.96 times; recorded on `eng/gil-window-loss`, `5f343027`). That is
+ratios' median 1.021, the worst 1.96 times; recorded in [its section](#the-isolation-checks-noise-floor), on main since #537). That is
 what lets one arm's failure of the check be read as A's doing, with a false alarm rate under about
 22% (the one-sided 95% bound for 1 of 20; at the trial's own 2.5% level the bound is 25%). The 20% margin stays as the job has it. The 1.96 is context only: a single pair's ratio is
 shown beside it in the table, and no reading widens the margin to it. About one or two of thirty
