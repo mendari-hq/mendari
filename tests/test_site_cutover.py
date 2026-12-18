@@ -854,6 +854,8 @@ def test_a_trail_that_does_not_verify_once_stopped_stays_stopped_with_nothing_pe
     cut = site.run(*RAISE)
     assert cut.returncode == 1
     assert "docs/operations/incident-runbook.md" in cut.stderr
+    if "out" in rule:  # the verifier's report, which says where the trail breaks
+        assert rule["out"] in cut.stderr
     assert "./mendari-site start" in cut.stderr and "--resume" not in cut.stderr
     assert site.running() == ["postgres"] and not starts(site)
     assert not (site.backups / ".upgrade-pending").exists()
