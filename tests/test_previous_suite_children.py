@@ -147,9 +147,11 @@ def launch(
     )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, hook.Template]:
-    """The queue layout, and the same with a column this release does not know."""
+    """The queue layout, and the same with a column this release does not know. Made for each
+    test that uses them: a layout run leaves alone the stores a test named in `exact-schema`
+    makes, and a fixture shared between tests would be made in only one of them."""
     folder = tmp_path_factory.mktemp("templates")
     made = {}
     for name, column in (("queue", ""), ("unknown", "nullable")):
