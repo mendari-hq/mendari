@@ -72,7 +72,9 @@ comparison, read in both arms, and breaks nothing.
 
 **All pairs**: `PAIRS`, three dispatches of `PAIRS_A_DISPATCH` at the commit the trial was first
 dispatched at, in the order made; a dispatch after them is not read, and none at another commit
-ever is. No other stopping: nothing seen in the pairs ends it sooner or later. A count shows
+ever is; and each is read only by the code it was made with (`READER`, whose hash each run
+records), so the rule cannot change after the pairs are seen. No other stopping: nothing seen in
+the pairs ends it sooner or later. A count shows
 something when a fair coin would give as many or more at most 2.5% of the time
 (`late_refusal_pairs.shown`: 6 of 6, 9 of 10, 12 of 15, 21 of 30). Then:
 
@@ -90,6 +92,7 @@ A/A rate (about 1 in 20 beside nobody) is what to read it against."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -101,6 +104,7 @@ from typing import Any
 
 from tests.support import isolation_calibration as aa
 from tests.support import late_refusal as first
+from tests.support import late_refusal_pairs as coin
 from tests.support import load_job as job
 from tests.support.late_refusal_pairs import shown
 
@@ -124,6 +128,10 @@ USEFUL_OVERLOAD = Fraction("0.95")
 USEFUL_BESIDE = Fraction("0.80")
 PAIRS_A_DISPATCH = 10
 PAIRS = 30
+# The code that reads the pairs: this module and those its verdict and reader call. Each run
+# records their hash, and the reader refuses a report made with other code (`reports`): the rule
+# is held in the reader as in the runs, and a reader changed after the runs were seen reads none.
+READER = (Path(__file__), *(Path(each.__file__ or "") for each in (coin, aa, first)))
 
 Found = dict[str, Any]
 Pair = dict[str, Found]  # a repeat's records by arm, either of which may be missing
@@ -140,6 +148,14 @@ def _dispatch() -> dict[str, int] | None:
     if not all(told):
         return None
     return dict(zip(("run_id", "attempt", "repeat"), map(int, told), strict=True))
+
+
+def reader_digest() -> str:
+    """The hash of the code that reads the pairs, each file by its name and its bytes."""
+    digest = hashlib.sha256()
+    for path in READER:
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
 
 
 def _broken(found: Found) -> list[str]:
@@ -187,6 +203,7 @@ def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
         "rule": RULE,
         "arm": arm,
         "dispatch": _dispatch(),
+        "reader": reader_digest(),
         "processor": first._processor(),
         "started": started,
         "harness": harness,
@@ -337,6 +354,11 @@ def reports(folders: Sequence[Path]) -> list[first.Report]:
         parts = report.get("parts", {}) if isinstance(report, dict) else {}
         if not isinstance(found, dict) or found.get("rule") != RULE or set(parts) != set(PARTS):
             raise SystemExit(f"{path} is no report of the rule {RULE}")
+        if found.get("reader") != (made_with := reader_digest()):
+            raise SystemExit(
+                f"{path} was made with other code to read it than this tree's ({made_with[:12]}): "
+                f"read it at its commit {report.get('commit')}, where the rule was written"
+            )
         if not (of := found["dispatch"]):
             raise SystemExit(f"{path} was made outside a dispatch: it is no pair of the trial")
         if not 1 <= of["repeat"] <= PAIRS_A_DISPATCH:

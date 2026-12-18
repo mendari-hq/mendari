@@ -856,3 +856,24 @@ def test_the_test_against_12_weighs_each_way_alike() -> None:
     assert cap.reading(1, short)["outcome"] == "worse"
     assert cap.verdict([made[0]] * 3)["verdict"] == "not shown"
     assert cap.verdict([made[1]] * 3)["verdict"] == "undecided"  # never `shown` by a floor of 32's
+
+
+def test_a_report_is_read_only_by_the_code_it_was_made_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule is pre-registered in the reader too: each run records the hash of the code that
+    reads it, and a reader changed after (a floor lowered, a threshold moved) refuses it (review)."""
+    assert cap.READER == (
+        Path(cap.__file__),
+        Path(pairs.__file__),
+        Path(aa.__file__),
+        Path(first.__file__),
+    )
+    assert record("cap12", 1.0)["reader"] == cap.reader_digest()
+    keep(tmp_path / "reports", 11, dispatch())
+    assert len(cap.reports([tmp_path / "reports"])) == 20
+    edited = tmp_path / "matched_cap.py"
+    edited.write_bytes(cap.READER[0].read_bytes().replace(b'"0.80"', b'"0.75"'))
+    monkeypatch.setattr(cap, "READER", (edited, *cap.READER[1:]))
+    with pytest.raises(SystemExit, match="other code .* at its commit c0ffee"):
+        cap.reports([tmp_path / "reports"])
