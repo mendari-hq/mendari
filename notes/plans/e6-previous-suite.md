@@ -576,13 +576,13 @@ client beside one is another environment.
 
 | | Recorded CI inventory | Local runs of 16 December | This workflow |
 | --- | --- | --- | --- |
-| System | `ubuntu-latest` | Debian, Linux ARM64 | `ubuntu-latest` |
+| System | `ubuntu-latest` | Debian, Linux ARM64 | `ubuntu-26.04` |
 | Workers | 4 | 2 | 4 |
 | Network | Open | Isolated namespace | Open |
 | Docker on the machine | Yes | Not recorded | Yes |
 | PgBouncer and lock check | Yes | No | Yes |
-| SQLite alone, passed and skipped | 21,644 and 5,154 | 21,645 and 5,153 | Not run yet |
-| With Postgres, passed and skipped | 26,640 and 158 | 26,300 and 498 (run 1) | Not run yet |
+| SQLite alone, passed and skipped | 21,644 and 5,154 | 21,645 and 5,153 | 21,644 and 5,154 (run 50170957509) |
+| With Postgres, passed and skipped | 26,640 and 158 | 26,300 and 498 (run 1) | 26,640 and 158 (run 50170957509) |
 
 Postgres is the image the installs ship, by digest, with the settings of CI's
 job `test` (`fsync`, `synchronous_commit`, `full_page_writes` and `autovacuum`
