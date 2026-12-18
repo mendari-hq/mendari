@@ -803,7 +803,7 @@ servers said anything else is the harness's failure.
 
 ### What is compared
 
-Each of three comparisons is read in each arm with the job's own function and margin; the trial
+Each of four comparisons is read in each arm with the job's own function and margin; the trial
 has none of its own:
 
 | Comparison | Read by | Holds |
@@ -811,6 +811,7 @@ has none of its own:
 | `overload` | `judge_overload`, less the harness's lines | every answer a success or a refusal with `Retry-After` within 100 ms (one in 1,000 up to 250 ms), liveness, the review queue and a hold under 500 ms at p99, nothing unrecorded, the chain, the connections |
 | `orgs` | `judge_orgs`, less the harness's lines and isolation | B never refused, the stopped writer's allowance and its 1 s hold, the strangers' answers, the connections |
 | `isolation` | `isolation` (still under `NOT_YET_HELD`) | B's p99 beside A at most 20% over its p99 alone |
+| `answered` | `misanswered_summary`'s `unanswered`, in both parts (the strangers' too) | no request went without an answer (status 0: a reset, the client's 60 s timeout). Such a request also fails `overload` or `orgs`, which count it wrong; this says it apart, so a 12 that left requests unanswered beside a 32 that left none failed a comparison 32 held, whatever else 32 failed |
 
 **Useful throughput**, as numbers fixed now, against what the `default` arm of the same pair
 accepted. That arm is the runner's capacity measured under the same load at the same moment; the
@@ -843,16 +844,16 @@ pair hold it.
 | **worse** | `cap12` missed either floor, or failed a comparison `default` held, whatever it gained: a default may not trade one held check for another |
 | **better** | both floors met, every comparison `default` held held, and one more |
 | **alike** | both floors met, the same comparisons held |
-| *ahead* (beside the outcome) | the mirror of **worse**, read only by the test of `not shown`: 12 not worse, and 32 under a floor of what 12 accepted or failing a comparison 12 held (every **better** pair, and an **alike** one where 32 fell under a floor of 12's) |
+| *behind*, *ahead*, *both* (beside the outcome) | read only by the test of `not shown`, each way alike. An arm is behind the other where it accepted under a floor of the other's or failed a comparison the other held. *behind*: 12 alone was (a **worse** pair, or a `cap12` run that ended in an error). *ahead*: 32 alone was (every **better** pair, an **alike** one where 32 fell under a floor of 12's, or a `default` run that ended in an error). *both*: each was behind the other (12 failed one comparison and 32 another, or each fell under a different floor of the other's, or one of each): a **worse** pair, which reads the same with its arms swapped, so it weighs neither way |
 | **spoiled** | the harness did not do what it says in either arm (a stream fell behind or lagged, in the overload, A, or B in any of its four phases; a server timed no session; a server ran with other slots than its arm's; the overload refused nothing), or the pair ran in the other order, on two processors, or with phases of two lengths |
-| **lost** | a report missing, or the repeat run again (never read). A `cap12` run with no report beside a `default` report ended in an error, and also counts as **worse**; a `default` run that ended so is *ahead* for 12 in the test of `not shown`, and never counts for 12 in `shown` |
+| **lost** | a report missing, or the repeat run again (never read). A `cap12` run with no report beside a `default` report ended in an error, and is *behind* for 12 in the test of `not shown`; a `default` run that ended so is *ahead* for 12 there, and never counts for 12 in `shown` |
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
 answer neither a success nor a refusal with `Retry-After`, or not a stranger's 401) is counted in
 every pair with a report of `cap12`, spoiled ones too; where `default` left none, 12's break counts
 as it is. A request no answer came to (a reset, the client's 60 s timeout: status 0, counted as
-`unanswered`) is no wrong answer, since the runner may have made it. It fails the comparison, which
-is read in both arms, and breaks nothing.
+`unanswered`) is no wrong answer, since the runner may have made it. It breaks nothing; it fails
+`overload` or `orgs` and `answered`, read in both arms alike, and the table shows each arm's count.
 
 ### The verdict and when it stops
 
@@ -862,7 +863,10 @@ read, and one at another commit never is (the reader refuses its reports): no ve
 included, is tried again by pushing a commit. Nor is the reader changed after the pairs are seen:
 each run records the hash of the code that reads it (`READER`: `matched_cap.py`,
 `late_refusal_pairs.py`, `isolation_calibration.py`, `late_refusal.py`), and the reader refuses a
-report made with other code, so the verdict is read at the trial's commit. What the reader cannot
+report made with other code, so the verdict is read at the trial's commit. Nothing the reader takes
+from outside those files decides a reading: which arm is 12 (`ARMS`) is written in `matched_cap.py`,
+not taken from `load_job.py`, which runs the other jobs and is not hashed (a test holds the two
+equal). What the reader cannot
 see is GitHub's listing changed under it: a dispatch deleted, or more than the listing's 1,000 runs.
 Neither is done, and a trial dropped after a bad start, or raised to `/2` without a reason written
 before its first dispatch, is reported as such, not replaced. The rule changes only by raising it to `/2` with a
@@ -873,26 +877,36 @@ exact binomial of `late_refusal_pairs.shown`): 6 of 6, 9 of 10, 12 of 15, 21 of 
 
 | Verdict | Needs |
 |---|---|
-| **not shown** | `cap12` broke something in a pair where `default` did not, or `worse` (with `cap12`'s runs that ended in an error) shown among the pairs that go either way, `worse` and *ahead*: the pairs go against 12 |
+| **not shown** | `cap12` broke something in a pair where `default` did not, or *behind* shown among the pairs that go one way alone, *behind* and *ahead*: the pairs go against 12 |
 | **shown** | not that, and `better` shown among every pair that is not `alike`, a spoiled or lost pair counted as not better. Every `alike` pair met both floors, and a pair under one is `worse`, so this is 12 doing better with useful throughput |
 | **undecided** | anything else |
 
 The rule is asymmetric on purpose: harm is reached on fewer pairs (spoiled and lost ones do not
-dilute it) and with any one break. Its coin is fair, though: a floor makes a pair `worse` for 12
-alone, and were the arms alike, noise in what they accepted (A's count beside B has moved by about
-a tenth between runs, near the 80% floor) would make pairs `worse` far more often than a sign test
-at 2.5% allows. So the test of `not shown` weighs `worse` against its mirror, *ahead*, and keeps
-its 2.5%; `shown` reads as before, and a floor of 32's never makes 12 better. A hang that runs into
-the job's 30 minutes is weighed alike too: in an odd repeat a hung `cap12` leaves `default`'s report
-(`worse`), in an even one a hung `default` leaves `cap12`'s (*ahead*), and the other two cases lose
-both reports. For orientation, by the exact sums: with no difference between
-the arms and a tenth of pairs going each way by chance, each verdict comes about 0.6% of the time;
-if 12 does better in three pairs of ten and worse in one of twenty, `shown` comes 57% of the time,
-and at half and one of twenty, 95%.
+dilute it, nor `alike` ones), with any one break, and a pair that trades one held check for another
+is **worse**, never **better**. Its coin is a fair one's, though. A floor makes a pair **worse** for
+12 alone, and were the arms alike, noise in what they accepted (A's count beside B has moved by
+about a tenth between runs, near the 80% floor) and in the checks (the ordinary job failed 14 of 60
+`line` runs for late refusals; isolation fired in 1 of 20 runs beside nobody) would make pairs
+**worse** far more often than a sign test at 2.5% allows. So the test of `not shown` weighs the
+pairs where 12 alone was behind (*behind*) against those where 32 alone was (*ahead*), and leaves
+out those where each was behind the other (*both*): such a pair reads the same with its arms
+swapped. Were the arms alike, and running first or second the same, each pair that goes one way
+alone would go either way with even chance, so the count is a fair coin's over those pairs and
+`not shown` comes at most 2.5% of the time, whatever the noise, but for breaks. A break by 12
+alone decides with no coin: where each run breaks with chance b, that adds about 30·b(1−b) (none
+of the late refusal trials' runs broke). (Before the second recheck, a pair that went both ways
+counted against 12 alone, and at those noise levels `not shown` came 5% to 16% of the time with
+no difference between the arms.) `shown` reads as before, and a floor of 32's never makes 12
+better. A hang that runs into the job's 30 minutes is weighed alike too: in an odd repeat a hung
+`cap12` leaves `default`'s report (*behind*), in an even one a hung `default` leaves `cap12`'s
+(*ahead*), and the other two cases lose both reports. For orientation, by the exact sums: with no
+difference between the arms, a tenth of pairs going each way by chance, none going both ways and
+nothing broken, each verdict comes about 0.6% of the time; if 12 does better in three pairs of ten
+and worse in one of twenty, `shown` comes 57% of the time, and at half and one of twenty, 95%.
 
 `shown` would say 12 held the job's checks better in most pairs that differ. It would not say
 isolation holds, nor that requirement 5 does: the reader says how many runs of each arm held
-isolation, and how many late refusals each had, and only a 12 that held everything, over enough
+isolation, and how many late refusals and unanswered requests each had, and only a 12 that held everything, over enough
 pairs, would be that. The owner decides the default either way.
 
 ### How it is first tried
