@@ -60,8 +60,8 @@ only sets the offers):
   too. One of `default`'s never counts for `cap12`.
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
-answer neither a success nor a refusal with `Retry-After`) is counted in every pair with both
-reports, a spoiled one too.
+answer neither a success nor a refusal with `Retry-After`) is counted in every pair with a report
+of `cap12`, a spoiled one too: where `default` left none, 12's break counts as it is.
 
 **All pairs**: `PAIRS`, three dispatches of `PAIRS_A_DISPATCH` at the commit the trial was first
 dispatched at, in the order made; a dispatch after them is not read, and none at another commit
@@ -227,8 +227,9 @@ def _spoiled(repeat: int, pair: Pair) -> str | None:
 def reading(repeat: int, pair: Pair) -> Found:
     """What one pair shows, by the rule above."""
     read: Found = {"outcome": None, "ended": False, "broke": False, "useful": None}
-    if all(arm in pair for arm in ARMS):
-        read["broke"] = bool(pair["cap12"]["broken"]) and not pair["default"]["broken"]
+    if "cap12" in pair:
+        # Where 32 left no report, what it would have shown is unknown: 12's break counts.
+        read["broke"] = bool(pair["cap12"]["broken"]) and not pair.get("default", {}).get("broken")
     if missing := [arm for arm in ARMS if arm not in pair]:
         ended = missing == ["cap12"]
         lost = f"lost: no report of {' or '.join(missing)}"

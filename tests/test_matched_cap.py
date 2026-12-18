@@ -804,3 +804,15 @@ def test_no_other_job_keeps_an_artifact_this_pattern_takes() -> None:
     assert [name for name, artifact in kept if artifact.startswith("matched-cap-")] == [
         "matched-cap"
     ]
+
+
+def test_what_12_broke_counts_when_32_left_no_report() -> None:
+    """Whatever 32 would have shown is unknown, so 12's break is read at face value (review)."""
+    broken = cap_with(overload=overload_part("cap12", unrecorded=3))
+    read = cap.reading(1, {"cap12": broken})
+    assert (read["outcome"], read["broke"]) == ("lost", True)
+    assert not cap.reading(1, {"cap12": cap_with()})["broke"]
+    made = of(better=22)
+    made[0][1] = {"cap12": broken}
+    said = cap.verdict(made)
+    assert said["broke"] == 1 and said["verdict"] == "not shown"
