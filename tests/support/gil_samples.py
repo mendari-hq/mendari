@@ -11,7 +11,9 @@ refusal experiment (`--move-callers`, itself unjudged) also runs py-spy, pinned 
 of the overload (`WINDOWS`): its start, where the late refusals were, and its steady seconds,
 where almost none were. py-spy is asked for the lock's holder alone (`--gil`), by thread
 (`--threads`), without stopping the server to read it (`--nonblocking`, so a stack may now and
-then be torn; it changes no count of whose the lock was).
+then be torn; it changes no count of whose the lock was, and a window says how many were, `torn`).
+A window that could not be read, and a sampler that stopped, are said under `harness` with each
+window it left: none is lost unheard.
 
 What a window records, for each server: the samples py-spy took of a thread holding the lock,
 against `RATE` times its seconds; each thread's count and role (`ROLES`: the event loop, a worker
@@ -120,11 +122,12 @@ def _thread(frame: str) -> tuple[str, str]:
 
 def summary(text: str, rate: int, seconds: float) -> Found:
     """py-spy's raw output of one window, read: each line a stack from its thread down, and how
-    many samples had it."""
+    many samples had it. A line ends only where py-spy ends one, at a newline: a torn stack can
+    hold any other character a line could otherwise be split at."""
     counts: Counter[str] = Counter()
     roles: dict[str, str] = {}
     leaves: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         stack, _, count = line.rpartition(" ")
@@ -157,6 +160,25 @@ def summary(text: str, rate: int, seconds: float) -> Found:
             for label, n in counts.most_common()
         ],
     }
+
+
+def read(raw: bytes, seconds: float) -> Found:
+    """One window's file, read: `--nonblocking` may tear a stack as its thread changes it, and
+    a torn stack can hold bytes that are no UTF-8 (two of the first dispatch's ten runs, one
+    line in about 2,000 each). Such a line is still its thread's sample: it is counted, its
+    unreadable bytes replaced, and how many lines were torn so is said (`torn`). Output py-spy's
+    raw format does not make is not read at all, and why is kept (`unread`)."""
+    torn = 0
+    for line in raw.split(b"\n"):
+        try:
+            line.decode("utf-8")
+        except UnicodeDecodeError:
+            torn += 1
+    try:
+        found = summary(raw.decode("utf-8", errors="replace"), RATE, seconds)
+    except ValueError as error:
+        return {"unread": str(error)[:500]}
+    return found | {"torn": torn}
 
 
 def coverage(record: Mapping[str, Any]) -> str | None:
@@ -197,6 +219,7 @@ class Sampler:
         self.py_spy, self.pids, self.began, self.folder = py_spy, list(pids), began, folder
         self.windows = dict(windows)
         self.records: list[Found] = []
+        self.stopped: str | None = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
@@ -204,57 +227,87 @@ class Sampler:
         self.thread.start()
 
     def _run(self) -> None:
-        for window, (offset, seconds) in self.windows.items():
-            if (left := self.began + offset - time.perf_counter()) > 0:
-                time.sleep(left)
-            started = time.perf_counter() - self.began
-            running = []
+        """Each window in turn. Whatever stops it is kept for `join` to say: a thread that died
+        unheard would lose every window after it with nothing said."""
+        try:
+            for window, (offset, seconds) in self.windows.items():
+                self._window(window, offset, seconds)
+        except Exception as error:  # said under `harness` by `join`, with each window it left
+            self.stopped = f"{type(error).__name__}: {error}"
+
+    def _window(self, window: str, offset: float, seconds: int) -> None:
+        if (left := self.began + offset - time.perf_counter()) > 0:
+            time.sleep(left)
+        started = time.perf_counter() - self.began
+        running = []
+        try:
             for server, pid in enumerate(self.pids):
                 out = self.folder / f"{window}-{server}.txt"
                 asked = command(self.py_spy, pid, seconds, out)
                 process = subprocess.Popen(
-                    asked, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                    asked,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
                 )
                 running.append((server, out, process))
-            for server, out, process in running:
-                try:
-                    _, err = process.communicate(timeout=seconds + WAIT_S)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    _, err = process.communicate()
-                record: Found = {
-                    "window": window,
-                    "server": server,
-                    "from_s": round(started, 3),
-                    "ended_s": round(time.perf_counter() - self.began, 3),
-                    "seconds": seconds,
-                    "exit": process.returncode,
-                    "file": out.name,
-                }
-                if process.returncode == 0 and out.exists():
-                    record |= summary(out.read_text(encoding="utf-8"), RATE, seconds)
-                else:
-                    record["error"] = (err or "")[-500:]
-                self.records.append(record)
+        except BaseException:
+            for _, _, started_process in running:  # none is left sampling unwaited
+                started_process.kill()
+                started_process.communicate()
+            raise
+        for server, out, process in running:
+            try:
+                _, err = process.communicate(timeout=seconds + WAIT_S)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                _, err = process.communicate()
+            record: Found = {
+                "window": window,
+                "server": server,
+                "from_s": round(started, 3),
+                "ended_s": round(time.perf_counter() - self.began, 3),
+                "seconds": seconds,
+                "exit": process.returncode,
+                "file": out.name,
+            }
+            if process.returncode == 0 and out.exists():
+                record |= read(out.read_bytes(), seconds)
+            else:
+                record["error"] = (err or "")[-500:]
+            self.records.append(record)
 
     def join(self) -> Found:
         """What every window recorded; what py-spy could not do is said under `harness`."""
         longest = sum(seconds + WAIT_S for _, seconds in self.windows.values())
         self.thread.join(longest + max(0.0, self.began - time.perf_counter()))
         harness = [] if self.pids else ["py-spy was given no server process to sample"]
-        for each in self.records:
+        if self.stopped is not None:
+            harness.append(f"the sampler stopped: {self.stopped}")
+        records = list(self.records)
+        for each in records:
+            where = f"server {each['server']} in the window {each['window']}"
             if "error" in each:
-                harness.append(
-                    f"py-spy did not sample server {each['server']} in the window {each['window']}"
-                )
+                harness.append(f"py-spy did not sample {where}")
+            elif "unread" in each:
+                harness.append(f"py-spy's output of {where} could not be read")
             elif said := coverage(each):
                 harness.append(said)
         if self.thread.is_alive():
             harness.append("py-spy was still sampling when the run ended")
+        else:
+            recorded = {(each["window"], each["server"]) for each in records}
+            harness += [
+                f"server {server} recorded nothing in the window {window}"
+                for window in self.windows
+                for server in range(len(self.pids))
+                if (window, server) not in recorded
+            ]
         return {
             "py_spy": version(),
             "rate": RATE,
             "windows": {name: {"from_s": o, "seconds": s} for name, (o, s) in self.windows.items()},
-            "samples": list(self.records),
+            "samples": records,
             "harness": harness,
         }
