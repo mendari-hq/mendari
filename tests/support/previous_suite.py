@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -190,6 +191,52 @@ def witness(
 # A Python's own name, and the options it may be given before its program that take no value.
 PYTHON = re.compile(r"python[0-9.]*")
 FLAGS = re.compile(r"-[bBdEhiIOPqRsSuvVx]+")
+# A Postgres database a statement makes, and the one it is copied from, if any.
+_IDENTIFIER = r'"(?:[^"]|"")+"|[A-Za-z_][\w$]*'
+MAKES_DATABASE = re.compile(rf"\s*CREATE\s+DATABASE\s+({_IDENTIFIER})(.*)", re.I | re.S)
+COPIES_DATABASE = re.compile(rf"\bTEMPLATE\s*=?\s*({_IDENTIFIER})", re.I)
+
+
+def _identifier(word: str) -> str:
+    return word[1:-1].replace('""', '"') if word.startswith('"') else word.lower()
+
+
+def database_made(statement: Any) -> tuple[str, str | None] | None:
+    """The database a `CREATE DATABASE` statement makes, and the template it copies; None for any
+    other statement, or one given in another form than text."""
+    if isinstance(statement, bytes):
+        statement = statement.decode("utf-8", "replace")
+    if not isinstance(statement, str):
+        return None
+    found = MAKES_DATABASE.fullmatch(statement)
+    if found is None:
+        return None
+    template = COPIES_DATABASE.search(found[2])
+    return _identifier(found[1]), _identifier(template[1]) if template else None
+
+
+def program_of(executable: Any, words: Any, env: Any, cwd: Any) -> str | None:
+    """The program a launch runs, as its own PATH and folder find it (a link not followed: the
+    name it was run by); None where it names none, or where it cannot be read (nothing of this
+    may raise into a test)."""
+    try:
+        return _program(executable, words, env, cwd)
+    except Exception:
+        return None
+
+
+def _program(executable: Any, words: Any, env: Any, cwd: Any) -> str | None:
+    if isinstance(words, (str, bytes, os.PathLike)):
+        words = [words]
+    first = executable if executable is not None else next(iter(words or ()), None)
+    if first is None:
+        return None
+    name = os.fsdecode(first)
+    if "/" in name:
+        return os.path.abspath(os.path.join(os.fsdecode(cwd or os.getcwd()), name))
+    path = (os.environ if env is None else env).get("PATH") or os.defpath
+    found = shutil.which(name, path=os.fsdecode(path))
+    return os.path.abspath(found) if found else name
 
 
 def interpreter_options(words: Any) -> str | None:
@@ -222,6 +269,16 @@ class Ledger:
     a process with threads names its caller, which a wrapper would change; a bare fork's launch
     and an `os.system` shell's have no process, and the collector refuses them unreported.
     A count it did not see rise as it happened is `unledgered`, which the collector refuses.
+    Each launch also names the program it ran (`program_of`), so that one with no report says
+    what ran.
+
+    Once an owner has launched a child, the ledger also keeps what this process made for its
+    children to read (`created`): each file it creates or empties (Python's `open` audit event
+    with `O_CREAT` or `O_TRUNC`, or a SQLite connection to a file not there yet: the recorder's
+    `made_file` and `sqlite_made`) and each Postgres database it makes with `CREATE DATABASE`
+    (psycopg's `Cursor.execute`, wrapped once psycopg is imported), by owner, with the instant.
+    A store at the release's own layout that a later child of the same owner reads is accepted
+    by it (`parent`), and by nothing else of this process.
     Nothing here changes what the hook counts or what a test sees: each wrapper returns or
     raises what it wraps."""
 
@@ -230,10 +287,14 @@ class Ledger:
         self.hook = hook
         self.seen: dict[str, int] = {}
         self.launches: list[Document] = []
+        self.created: dict[tuple[str, str], Document] = {}
         self.guard = threading.Lock()
         self.pending = threading.local()
+        self.postgres = False
 
-    def sync(self, at: int, how: str, options: str | None = None) -> list[Document]:
+    def sync(
+        self, at: int, how: str, options: str | None = None, program: str | None = None
+    ) -> list[Document]:
         owner = self.hook.owner
         record = self.hook.nodes.get(owner)
         count = record["children"] if record else 0
@@ -243,11 +304,59 @@ class Ledger:
             if new > 0:
                 self.seen[owner] = count
                 made = [
-                    {"owner": owner, "at": at, "how": how, "process": None, "options": options}
+                    {
+                        "owner": owner,
+                        "at": at,
+                        "how": how,
+                        "process": None,
+                        "options": options,
+                        "program": program,
+                    }
                     for _ in range(new)
                 ]
                 self.launches.extend(made)
         return made
+
+    def made(self, location: str, how: str, source: str | None = None) -> None:
+        """Something this process made, while its owner has launched a child already."""
+        at = time.monotonic_ns()
+        owner = self.hook.owner
+        with self.guard:
+            if not self.seen.get(owner) or (owner, location) in self.created:
+                return
+            self.created[owner, location] = {
+                "owner": owner,
+                "location": location,
+                "at": at,
+                "how": how,
+                "source": source,
+            }
+
+    def watch_postgres(self) -> None:
+        """Once psycopg is imported: each database a cursor of this process makes."""
+        module = sys.modules.get("psycopg")
+        if self.postgres or module is None:
+            return
+        self.postgres = True
+        cursor = module.Cursor
+        execute = cursor.execute
+        ledger = self
+
+        def recorded(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+            found = database_made(query)
+            result = execute(self, query, *args, **kwargs)
+            if found is not None:  # made: the statement returned
+                try:
+                    info = self.connection.info
+                    place = ledger.child._where(
+                        "postgres", "", {"host": info.host, "port": info.port, "dbname": found[0]}
+                    )
+                except Exception:  # unrecorded: a child's read of it is then refused
+                    return result
+                ledger.made(place, "database", found[1])
+            return result
+
+        cursor.execute = recorded
 
     def started(self, entries: list[Document], pid: Any) -> None:
         """The process those launches started, once the call that started it has returned."""
@@ -264,14 +373,32 @@ class Ledger:
         return waiting
 
     def audit(self, event: str, args: tuple[Any, ...]) -> None:
+        if event in ("open", "sqlite3.connect"):
+            try:
+                if event == "open":
+                    where = self.child.made_file(args[0], args[2])
+                else:
+                    where = self.child.sqlite_made(args[0])
+            except Exception:  # unrecorded: a child's read of it is then refused
+                where = None
+            if where is not None:
+                self.made(where, "file")
+            return
         if event not in LAUNCHES:
             return
-        options = None
-        if event in ("subprocess.Popen", "os.posix_spawn"):
+        at = time.monotonic_ns()
+        options = program = None
+        if event == "subprocess.Popen":
             options = interpreter_options(args[1])
-        made = self.sync(time.monotonic_ns(), event, options)
+            program = program_of(args[0], args[1], args[3], args[2])
+        elif event == "os.posix_spawn":
+            options = interpreter_options(args[1])
+            program = program_of(args[0], args[1], args[2], None)
+        made = self.sync(at, event, options, program)
         if made and event in ("subprocess.Popen", "os.posix_spawn"):
             self.pending.entries = [*(getattr(self.pending, "entries", None) or []), *made]
+        if made:
+            self.watch_postgres()
 
     def install(self) -> None:
         import subprocess
@@ -286,7 +413,10 @@ class Ledger:
             try:
                 start(process)
             finally:
-                ledger.started(ledger.sync(at, "multiprocessing"), process.pid)
+                made = ledger.sync(at, "multiprocessing", program=sys.executable)
+                ledger.started(made, process.pid)
+                if made:
+                    ledger.watch_postgres()
 
         def execute_child(popen: Any, *args: Any, **kwargs: Any) -> Any:
             try:
@@ -305,6 +435,7 @@ class Ledger:
 
             return call
 
+        self.watch_postgres()
         # Over the hook's own patch, which restores the original at its session's end.
         BaseProcess.start = started  # type: ignore[method-assign,assignment]
         subprocess.Popen._execute_child = execute_child  # type: ignore[attr-defined]
@@ -323,6 +454,7 @@ class Ledger:
             return {
                 "process": list(self.child.PROCESS),
                 "launches": [dict(entry) for entry in self.launches],
+                "created": [dict(made) for made in self.created.values()],
                 "unledgered": unledgered,
             }
 

@@ -25,6 +25,11 @@ killed part way leaves every line before its death:
   was made in, if any; a connection made outside a store's backend reads what no `read` shows;
   coverage.py's own connection to its data file, when it measures the process, is not one;
 - `wrote`: a session of that open committed a write (`mendari.core.db._wrote`);
+- `created`: a file this process created or emptied, once a path, with the instant: an `open`
+  with `O_CREAT` or `O_TRUNC` by any code (Python's own `open` audit event), or a SQLite
+  connection to a file that is not there yet (`sqlite3.connect`, which SQLite creates). A store
+  a parent made for a child to read, a copy, is known by it (`scripts/previous_suite.py`,
+  `check_children`);
 - `lost`: a record could not be made; the collector refuses the run's evidence.
 
 At startup it imports nothing but `time` (`os` and `sys` are loaded already) and adds itself to
@@ -62,6 +67,9 @@ _fd: int | None = None
 _opens = 0
 _current: "Any" = None  # threading.local, made when the stores are first wrapped
 _backends: dict[int, int] = {}  # id(backend) -> the open that made it
+_created: set[str] = set()  # the files this process created, each recorded once
+# What makes an `open` a creation: the file is made, or emptied, by it.
+MAKES = os.O_CREAT | os.O_TRUNC
 
 
 def line(module: str, folder: str) -> str:
@@ -120,6 +128,7 @@ def _begin(how: str) -> None:
     STEM = f"{os.getpid()}-{now}"
     _opens = 0
     _backends.clear()
+    _created.clear()
     _fd = os.open(
         os.path.join(FOLDER, f"{STEM}.jsonl"),
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
@@ -167,14 +176,63 @@ def start(folder: str) -> None:
 
 
 def _audit(event: str, args: tuple["Any", ...]) -> None:
-    """A connection SQLite makes, whoever asks for it: SQLite raises the event itself."""
+    """A connection SQLite makes, whoever asks for it: SQLite raises the event itself. And a
+    file this process creates, whoever creates it: Python raises `open` for every open."""
     if event == "sqlite3.connect" and ACTIVE:
         try:
+            _creating(sqlite_made(args[0]))
             where = _sqlite_file(args[0])
             if where is not None and not _measuring(sys._getframe(1)):
                 _connected("sqlite", where)
         except Exception:
             _lost()
+    elif event == "open" and ACTIVE:
+        try:
+            _creating(made_file(args[0], args[2]))
+        except Exception:
+            _lost()
+
+
+def _creating(where: str | None) -> None:
+    if where is None or where in _created or where.startswith(os.path.join(FOLDER or "", "")):
+        return
+    _created.add(where)
+    # By hand, as `start`: the open may be an import's own (its cached bytecode), json's too.
+    _write(f'{{"created":{_quoted(where)},"at":{time.monotonic_ns()}}}\n')
+
+
+def _quoted(text: str) -> str:
+    """`text` as a JSON string, without json: a control character, a quote, a backslash or an
+    undecodable byte of a path (a lone surrogate) escaped."""
+    return (
+        '"'
+        + "".join(
+            f"\\u{ord(c):04x}" if c < " " or c in '"\\' or "\ud800" <= c <= "\udfff" else c
+            for c in text
+        )
+        + '"'
+    )
+
+
+def made_file(path: "Any", flags: "Any") -> str | None:
+    """The real path of the file an `open` audit event creates or empties; None for any other
+    open, or one of a descriptor, which names no file."""
+    if type(flags) is not int or not flags & MAKES or not isinstance(path, (str, bytes)):
+        return None
+    return os.path.realpath(os.fsdecode(path))
+
+
+def sqlite_made(database: "Any") -> str | None:
+    """The file a SQLite connection makes: the one it names, where nothing is there yet and the
+    connection may write (SQLite creates it, below Python's `open`); None otherwise."""
+    name = os.fsdecode(database)
+    if name.startswith("file:"):
+        from urllib.parse import parse_qsl, urlsplit
+
+        if dict(parse_qsl(urlsplit(name).query)).get("mode") in ("ro", "memory"):
+            return None
+    where = _sqlite_file(database)
+    return None if where is None or os.path.lexists(where) else where
 
 
 def _measuring(frame: "Any") -> bool:

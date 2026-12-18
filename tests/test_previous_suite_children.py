@@ -23,11 +23,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from scripts import previous_suite as suite
 
 from mendari import AuditStore
+from tests.conftest import POSTGRES_URL
 from tests.support import layout_hook as hook
 from tests.support import previous_suite as observe
 from tests.support import previous_suite_child as child
@@ -90,11 +92,22 @@ def session_process(process: Sequence[int | None]) -> Document:
 
 
 def entry(
-    owner: str, at: int, process: Sequence[int | None] | None, options: str | None = None
+    owner: str,
+    at: int,
+    process: Sequence[int | None] | None,
+    options: str | None = None,
+    program: str | None = None,
 ) -> Document:
     """A launch as the observer's ledger keeps it."""
     started = None if process is None else list(process)
-    return {"owner": owner, "at": at, "how": "x", "process": started, "options": options}
+    return {
+        "owner": owner,
+        "at": at,
+        "how": "x",
+        "process": started,
+        "options": options,
+        "program": program,
+    }
 
 
 def evidence(
@@ -124,11 +137,12 @@ def started(command: list[str], owner: str = NODE, **options: Any) -> Document:
     """Runs a command to its end, and the launch as the ledger keeps it: the instant before,
     and the process it started."""
     at = time.monotonic_ns()
+    program = observe.program_of(None, command, options.get("env"), options.get("cwd"))
     with subprocess.Popen(command, **options) as process:
         found = child._stat(process.pid)
         _, errors = process.communicate(timeout=120)
     assert process.returncode == 0, errors
-    return entry(owner, at, [process.pid, found[1] if found else None])
+    return entry(owner, at, [process.pid, found[1] if found else None], program=program)
 
 
 def launch(
@@ -375,7 +389,8 @@ def test_a_launch_without_a_report_fails_whatever_its_reason(
     at = started([sys.executable, "-I", "-c", "pass"], env={})  # without the line
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     run["layout"]["declared"][NODE][1] = "A process of its own opens no store."
-    with pytest.raises(ValueError, match=f"no report from a launch of {NODE}"):
+    ran = os.path.basename(sys.executable)
+    with pytest.raises(ValueError, match=rf"no report from a launch of {NODE} \({ran} ran"):
         suite.check_children(run, templates["queue"].summary())
 
 
@@ -740,3 +755,341 @@ def test_the_observer_keeps_no_ledger_without_the_recorder(monkeypatch: pytest.M
     monkeypatch.delitem(sys.modules, observe.CHILD, raising=False)
     config: Any = SimpleNamespace()  # no plugin manager: never asked for
     assert observe.ledger(config) is None
+
+
+# -- a store a parent made for its child to read --------------------------------------------------
+
+THIRD = "tests/test_example.py::test_three"
+COPYING = """
+import json, os, shutil, subprocess, sys
+from types import SimpleNamespace
+sys.path.insert(0, {root!r})
+from tests.support import previous_suite as observe
+recorder = sys.modules[observe.CHILD]
+recorder.session()  # as the observer's pytest_configure does in the collector's pytest
+hook = SimpleNamespace(owner="collection", nodes={{}}, spawning=False)
+def counted(event, args):  # as the tag's hook counts a Python it starts
+    if event == "subprocess.Popen" and args[1][0] == sys.executable:
+        hook.nodes.setdefault(hook.owner, {{"children": 0}})["children"] += 1
+sys.addaudithook(counted)
+ledger = observe.Ledger(recorder, hook)
+ledger.install()
+def child(path):  # a child of the test opens a store, as the tag's benchmarks do
+    code = f"from mendari import AuditStore; AuditStore({{path!r}}).close()"
+    subprocess.run([sys.executable, "-c", code], env={{}}, check=True)
+folder = {folder!r}
+seed, copied = os.path.join(folder, "seed.db"), os.path.join(folder, "verify.db")
+# Before any launch of its owner: what the session makes then is not for a child.
+hook.owner = {third!r}
+shutil.copyfile({stray!r}, os.path.join(folder, "early.db"))
+child(os.path.join(folder, "third.db"))
+child(os.path.join(folder, "early.db"))
+child({stray!r})  # made before this session, by nobody it observed
+hook.owner = {node!r}
+child(seed)  # the child makes the store: the release's own layout
+shutil.copyfile(seed, copied)  # the test's own process copies it, as bench_data's targets do
+child(copied)  # and a later child reads the copy
+hook.owner = {other!r}
+child(os.path.join(folder, "other.db"))
+child(copied)  # the same copy, made during another test
+hook.owner = "collection"
+with open(os.path.join(recorder.FOLDER, f"ledger-{{recorder.STEM}}.json"), "x") as out:
+    json.dump(ledger.report(), out)
+print(json.dumps(hook.nodes))
+"""
+
+
+def alone(run: Document, owner: str) -> Document:
+    """The run as if `owner` were its only test: its launches, and the processes that were
+    theirs."""
+    found = copy.deepcopy(run)
+    launches, _ = suite._attribute(found["children"], [])
+    others = {
+        suite._key(p["process"]) for e in launches if e["owner"] != owner for p in e["processes"]
+    }
+    found["children"]["processes"] = [
+        p for p in found["children"]["processes"] if suite._key(p["process"]) not in others
+    ]
+    for ledger in found["children"]["ledgers"]:
+        ledger["launches"] = [e for e in ledger["launches"] if e["owner"] == owner]
+    counts = {owner: run["layout"]["nodes"][owner]["children"]}
+    found["layout"] = layout(counts)
+    return found
+
+
+def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
+    tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """The tag's benchmarks: a child makes a store, the test's own process copies it, and a
+    later child reads the copy, at the release's own layout. Accepted as `parent` by what the
+    session's ledger saw it create, during the same test and before the launch; a copy made
+    during another test, one made before the test's first launch and one nobody was seen to
+    make are refused, though each is at the release's own layout."""
+    root = tmp_path / "tag"
+    environment(root)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    folder = tmp_path / "stores"
+    folder.mkdir()
+    stray = tmp_path / "stray.db"
+    AuditStore(stray).close()  # this tree's own layout, made outside the session
+    installed = suite.install_child_hook(root, scratch)
+    script = COPYING.format(
+        root=str(ROOT),
+        folder=str(folder),
+        stray=str(stray),
+        node=NODE,
+        other=OTHER,
+        third=THIRD,
+    )
+    try:
+        done = subprocess.run(
+            [str(root / ".venv/bin/python"), "-I", "-c", script],
+            env={},
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    finally:
+        installed.unlink()
+    assert done.returncode == 0, done.stderr
+    counts = {owner: n["children"] for owner, n in json.loads(done.stdout).items()}
+    assert counts == {NODE: 2, OTHER: 2, THIRD: 3}
+    run = {"layout": layout(counts), "children": suite.gather_children(scratch / "children")}
+    wanted = templates["queue"].summary()
+    (ledger,) = run["children"]["ledgers"]
+    made = {(c["owner"], Path(c["location"]).name) for c in ledger["created"]}
+    assert (NODE, "verify.db") in made and (THIRD, "early.db") not in made
+    seen = suite.check_children(alone(run, NODE), wanted)
+    assert seen["classes"] == {"own": 1, "parent": 1}
+    for owner in (OTHER, THIRD):
+        with pytest.raises(ValueError, match=f"a launch of {owner} read the release's own"):
+            suite.check_children(alone(run, owner), wanted)
+    # Without what the ledger saw, the copy is no parent's.
+    ledger["created"] = []
+    with pytest.raises(ValueError, match=f"a launch of {NODE} read the release's own"):
+        suite.check_children(alone(run, NODE), wanted)
+
+
+def test_a_store_a_launched_process_made_for_its_own_child_is_the_parents(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """The tag's bench scripts: the launched Python starts a child that makes a store, copies
+    it and starts another child that reads the copy. The copy is the parent's, by the launched
+    process's own report of creating it before the reader began."""
+    seed, copied = tmp_path / "seed.db", tmp_path / "verify.db"
+    opening = boot(reports) + "from mendari import AuditStore\nimport sys\n"
+    opening += "AuditStore(sys.argv[1]).close()\n"
+    code = (
+        "import shutil, subprocess, sys\n"
+        "def child(path):\n"
+        f"    subprocess.run([sys.executable, '-c', {opening!r}, path], env={{}}, check=True)\n"
+        f"child({str(seed)!r})\n"
+        f"shutil.copyfile({str(seed)!r}, {str(copied)!r})\n"
+        f"child({str(copied)!r})\n"
+    )
+    at = launch(reports, code)
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    wanted = templates["queue"].summary()
+    assert suite.check_children(run, wanted)["classes"] == {"parent": 1}
+    # Without the launched process's report of the copy, nothing shows who made it.
+    for found in run["children"]["processes"]:
+        found["created"] = [c for c in found.get("created", []) if Path(c["location"]) != copied]
+    with pytest.raises(ValueError, match="no child of the test made, nor a parent"):
+        suite.check_children(run, wanted)
+
+
+def test_a_child_records_each_file_it_creates_once_and_a_sqlite_file_it_makes(
+    reports: Path, tmp_path: Path
+) -> None:
+    made, empty, existing = tmp_path / "made.txt", tmp_path / "made.db", tmp_path / "there.db"
+    existing.write_bytes(b"")
+    code = (
+        "import os, sqlite3\n"
+        f"open({str(made)!r}, 'w').close()\nopen({str(made)!r}, 'w').close()\n"
+        f"open({str(made)!r}).close()\n"
+        f"sqlite3.connect({str(empty)!r}).close()\n"
+        f"sqlite3.connect({str(existing)!r}).close()\n"
+    )
+    launch(reports, code, "-I", env={})
+    (process,) = suite.gather_children(reports)["processes"]
+    assert [Path(c["location"]).name for c in process["created"]] == ["made.txt", "made.db"]
+    assert child.sqlite_made("file:/x/ro.db?mode=ro") is None
+    assert child.sqlite_made(":memory:") is None and child.sqlite_made(existing) is None
+    assert child.made_file(3, os.O_CREAT) is None and child.made_file("a", os.O_RDONLY) is None
+
+
+@pytest.mark.parametrize(
+    ("statement", "found"),
+    [
+        ('CREATE DATABASE "e7_ab_bench" TEMPLATE "e7_ab_seed"', ("e7_ab_bench", "e7_ab_seed")),
+        (b"create database x template = Y", ("x", "y")),
+        ('  CREATE DATABASE "a""b"', ('a"b', None)),
+        ("SELECT 'CREATE DATABASE x'", None),
+        ("DROP DATABASE x", None),
+        (None, None),
+    ],
+)
+def test_the_ledger_reads_the_database_a_statement_makes(statement: Any, found: Any) -> None:
+    assert observe.database_made(statement) == found
+
+
+def postgres_run(*, source: str | None, at: int, reader: str) -> Document:
+    """A launch's child that makes the seed database, then the test's own process makes the
+    benchmark database from it (the ledger's record, at `at`), then a later launch's child reads
+    it through `reader`, a pooler or a proxy, at the release's own layout."""
+    found = synthetic([(NODE, 5, 100), (NODE, 20, 101)], [(6, [[10, 1]]), (21, [[10, 1]])])
+    server = "postgresql://127.0.0.1:5432"
+
+    def opened(location: str, state: str) -> Document:
+        return {
+            "backend": "postgres",
+            "store": "mendari-engine",
+            "location": location,
+            "read_only": False,
+            "reads": [{**ELSEWHERE, "backend": "postgres", "state": state}],
+            "raised": False,
+            "migrated": None,
+            "wrote": False,
+            "count": 1,
+        }
+
+    found["processes"][1]["opens"] = [opened(f"{server}/e7_ab_seed", "absent")]
+    found["processes"][2]["opens"] = [opened(f"{reader}/e7_ab_bench", "release")]
+    found["ledgers"][0]["created"] = [
+        {
+            "owner": NODE,
+            "location": f"{server}/e7_ab_bench",
+            "at": at,
+            "how": "database",
+            "source": source,
+        }
+    ]
+    return {"layout": layout({NODE: 2}), "children": found}
+
+
+@pytest.fixture
+def stated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads that say which catalog they are, for the rule alone."""
+    monkeypatch.setattr(suite, "release_catalogs", lambda wanted: {})
+    monkeypatch.setattr(suite, "child_state", lambda read, wanted, release: read["state"])
+
+
+@pytest.mark.usefixtures("stated")
+def test_a_database_the_tests_own_process_copied_for_its_child_is_the_parents() -> None:
+    """test_bench_data_grid: `CREATE DATABASE ... TEMPLATE` the seed a child made, then the
+    child reads the copy through PgBouncer or a proxy of its own, on another port."""
+    good = postgres_run(source="e7_ab_seed", at=10, reader="postgresql://127.0.0.1:6432")
+    assert suite.check_children(good, WANTED)["classes"] == {"own": 1, "parent": 1}
+    for damaged in (
+        postgres_run(source="e7_other", at=10, reader="postgresql://127.0.0.1:6432"),
+        postgres_run(source="e7_ab_seed", at=30, reader="postgresql://127.0.0.1:6432"),
+        postgres_run(source="e7_ab_seed", at=10, reader="postgresql://10.0.0.9:5432"),
+    ):
+        with pytest.raises(ValueError, match="nor a parent of the reader"):
+            suite.check_children(damaged, WANTED)
+
+
+@pytest.mark.usefixtures("stated")
+def test_an_in_memory_database_is_the_reading_processs_own() -> None:
+    found = synthetic([(NODE, 5, 100)], [(6, [[10, 1]])])
+    found["processes"][1]["opens"] = [
+        {
+            "backend": "sqlite",
+            "store": "mendari-engine",
+            "location": ":memory:",
+            "read_only": False,
+            "reads": [{**ELSEWHERE, "state": "release"}],
+            "raised": False,
+            "migrated": None,
+            "wrote": False,
+            "count": 1,
+        }
+    ]
+    run = {"layout": layout({NODE: 1}), "children": found}
+    assert suite.check_children(run, WANTED)["classes"] == {"own": 1}
+    found["processes"][1]["opens"][0]["location"] = "/elsewhere.db"
+    with pytest.raises(ValueError, match="no child of the test made"):
+        suite.check_children(run, WANTED)
+
+
+# -- a launch of another environment's Python -----------------------------------------------------
+
+
+def test_another_environments_python_reports_only_with_the_line_in_its_site_packages(
+    tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """A test that starts a Python of an environment other than the tag's: with the collector's
+    line installed in that environment too, it reports and is accepted; without it nothing
+    reports, and the refusal names the program the launch ran."""
+    root = tmp_path / "second"
+    environment(root)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    reports = scratch / "children"
+    python = str(root / ".venv/bin/python")
+    wanted = templates["queue"].summary()
+    installed = suite.install_child_hook(root, scratch)
+    try:
+        at = started([python, "-I", "-c", "pass"], env={})
+    finally:
+        installed.unlink()
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    assert suite.check_children(run, wanted)["classes"] == {"nothing": 1}
+    assert at["program"] == python
+    for found in reports.iterdir():
+        found.unlink()
+    at = started([python, "-I", "-c", "pass"], env={})
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    name = Path(at["program"]).name
+    with pytest.raises(ValueError, match=rf"no report from a launch of {NODE} \({name} ran"):
+        suite.check_children(run, wanted)
+
+
+def test_the_ledger_names_the_program_a_launch_runs(tmp_path: Path) -> None:
+    tool = tmp_path / "bin" / "tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    path = {"PATH": str(tool.parent)}
+    linked = tmp_path / "bin" / "sh"
+    linked.symlink_to(tool)
+    assert observe.program_of(None, ["tool", "-x"], path, None) == str(tool)
+    assert observe.program_of(None, ["./tool"], {}, tool.parent) == str(tool)
+    assert observe.program_of(str(tool), ["anything"], {}, None) == str(tool)
+    assert observe.program_of(None, ["sh", "-c", "true"], path, None) == str(linked)
+    assert observe.program_of(None, "absent-program", path, None) == "absent-program"
+    assert observe.program_of(None, [], path, None) is None
+    assert observe.program_of(None, [object()], path, None) is None  # never raises
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="a database made on the test server")
+def test_the_ledger_records_a_database_its_process_makes_after_a_launch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """psycopg's own cursor, wrapped once psycopg is imported: a database made before its
+    owner's first launch is no parent's; one made after it is, by host and name; a statement
+    that fails makes nothing."""
+    import psycopg
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", psycopg.Cursor.execute)  # restored after
+    hook = SimpleNamespace(owner=NODE, nodes={NODE: {"children": 0}})
+    ledger = observe.Ledger(child, hook)
+    ledger.watch_postgres()
+    names = [f"ledger_{os.getpid()}_{n}_{time.monotonic_ns()}" for n in range(2)]
+    try:
+        with psycopg.connect(POSTGRES_URL, autocommit=True) as connection:
+            connection.execute(f'CREATE DATABASE "{names[0]}"')
+            hook.nodes[NODE]["children"] = 1
+            ledger.sync(time.monotonic_ns(), "subprocess.Popen")
+            connection.execute(f'CREATE DATABASE "{names[1]}" TEMPLATE "{names[0]}"'.encode())
+            with pytest.raises(psycopg.Error):
+                connection.execute(f'CREATE DATABASE "{names[1]}"')
+    finally:
+        with psycopg.connect(POSTGRES_URL, autocommit=True) as connection:
+            for name in names:
+                connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    (made,) = ledger.report()["created"]
+    host = urlsplit(POSTGRES_URL).hostname
+    assert suite._place(made["location"]) == ("postgres", host, names[1])
+    assert (made["owner"], made["how"], made["source"]) == (NODE, "database", names[0])
