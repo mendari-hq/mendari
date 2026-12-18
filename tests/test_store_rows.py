@@ -19,8 +19,9 @@ The original E3 scenario supplied three ordinary upload rows as corrections, wit
 no source decisions. Its frozen references remain evidence of the precise input
 now refused. For parity of all tables, including the chain, run the full scenario
 with three actual reviews. The reviewed-* references were written with the prior
-writer at be37dec5, before the source checks. SQLite and Postgres each have a
-reference because row types depend on the database."""
+writer at be37dec5, before the source checks, at `mendari-engine/5`: the rows `/6` writes are
+held to them but for what `/6` changes, each difference checked (`tests/support/rows_at_six.py`).
+SQLite and Postgres each have a reference because row types depend on the database."""
 
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ from mendari.providers.base import Metered
 from mendari.providers.http import ALLOWED_ORIGINS_ENV
 from mendari.providers.judge import Judge
 from tests.conftest import ROOT, TRIAGE_DIR, message
+from tests.support import rows_at_six
 
 REFERENCE = ROOT / "tests" / "fixtures" / "store_rows"
 WRITER = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
@@ -399,8 +401,9 @@ def _value(value: Any) -> Any:
     return value
 
 
-def dump(target: str) -> dict[str, list[str]]:
-    """Every table's rows, each as canonical JSON, sorted: what the reference holds."""
+def dump(target: str, *, at_five: bool = False) -> dict[str, list[str]]:
+    """Every table's rows, each as canonical JSON, sorted: what the reference holds. `at_five`:
+    each row first as the `/5` writer wrote it (`rows_at_six.settle`), less an event's hashes."""
     with AuditStore(target, marks=False, read_only=True) as store, store._db.snapshot() as db:
         if store.backend == "sqlite":
             names = [
@@ -418,13 +421,19 @@ def dump(target: str) -> dict[str, list[str]]:
                     "WHERE table_schema = current_schema()"
                 )
             ]
-        return {
-            name: sorted(
-                json.dumps({k: _value(v) for k, v in row.items()}, sort_keys=True, default=str)
-                for row in db.all(f'SELECT * FROM "{name}"')
-            )
-            for name in sorted(names)
-        }
+        tables = {name: db.all(f'SELECT * FROM "{name}"') for name in sorted(names)}
+    if at_five:
+        kept = rows_at_six.records(tables.get("decisions", []))
+        for name, rows in tables.items():
+            for row in rows:
+                rows_at_six.settle(name, row, kept)
+    return {
+        name: sorted(
+            json.dumps({k: _value(v) for k, v in row.items()}, sort_keys=True, default=str)
+            for row in rows
+        )
+        for name, rows in tables.items()
+    }
 
 
 def test_original_batch_5_dataset_has_no_reviewed_sources(
@@ -454,18 +463,21 @@ def test_every_site_matches_the_previous_writer_with_reviewed_sources(
     if kind == "sqlite":
         target = str(tmp_path / "audit.db")
         scenario(target, fixed, tmp_path)
-        found = dump(target)
+        found = dump(target, at_five=True)
     else:
         from tests.conftest import postgres_target
 
         with postgres_target() as target:
             scenario(target, fixed, tmp_path)
-            found = dump(target)
+            found = dump(target, at_five=True)
     reference = REFERENCE / f"reviewed-{kind}.json"
-    if os.environ.get("MENDARI_STORE_ROWS") == "update":
-        reference.parent.mkdir(parents=True, exist_ok=True)
-        reference.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # A `/5` writer wrote the reference; this release writes `/6` and never writes it again.
+    assert os.environ.get("MENDARI_STORE_ROWS") != "update", (
+        "the reference stays as the /5 writer wrote it"
+    )
     expected = json.loads(reference.read_text(encoding="utf-8"))
+    # Written at `/5`: every byte the same, but for what `/6` changes (`rows_at_six`).
     assert sorted(found) == sorted(expected)
     for table in expected:
-        assert found[table] == expected[table], table
+        before = rows_at_six.unhashed(table, [json.loads(row) for row in expected[table]])
+        assert found[table] == sorted(json.dumps(row, sort_keys=True) for row in before), table

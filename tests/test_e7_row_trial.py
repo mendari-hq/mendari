@@ -1473,7 +1473,11 @@ def test_chain_rows_and_public_statements(cases: Examples) -> None:
         for row in sorted(cases.frozen("audit_events"), key=lambda row: int(row["seq"]))[:3]
     )
     assert first["prev_hash"] == GENESIS and second["prev_hash"] == first["hash"]
-    assert first["writer"] == ENGINE_SCHEMA.version
+    # Frozen by the `/5` writer (`test_store_rows`). The same rows, written now, name this
+    # release's writer, which no event's hash covers.
+    assert {row["writer"] for row in (first, second, third)} == {5}
+    for row in (first, second, third):
+        row["writer"] = ENGINE_SCHEMA.version
     digest = second["hash"]
     malformed = (
         "",

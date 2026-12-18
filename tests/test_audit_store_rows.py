@@ -17,8 +17,10 @@ the same bytes at each run.
 
 Every table's rows, the chain's included, are held equal to what the tree before the batch wrote
 (`tests/fixtures/audit_store_rows/`, written by that tree with `MENDARI_AUDIT_ROWS=update`): the
-reference is today's path's own output, kept in the tests. `verify` passes after it. SQLite and
-Postgres, each against its own reference (a value's type is its database's)."""
+reference is today's path's own output, kept in the tests. Written at `mendari-engine/5`, it is
+held to the rows `/6` writes but for what `/6` changes, each difference checked
+(`tests/support/rows_at_six.py`). `verify` passes after it. SQLite and Postgres, each against its
+own reference (a value's type is its database's)."""
 
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from mendari.errors import (
 )
 from mendari.providers.base import Metered
 from tests.conftest import ROOT, message
+from tests.support import rows_at_six
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
 REFERENCE = ROOT / "tests" / "fixtures" / "audit_store_rows"
@@ -655,10 +658,10 @@ def test_every_site_writes_what_it_wrote_before_batch_4(
             scenario(target, fixed)
             found = dump(target)
     reference = REFERENCE / f"{kind}.json"
-    if os.environ.get("MENDARI_AUDIT_ROWS") == "update":
-        reference.parent.mkdir(parents=True, exist_ok=True)
-        reference.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # A `/5` writer wrote the reference; this release writes `/6` and never writes it again.
+    assert os.environ.get("MENDARI_AUDIT_ROWS") != "update", (
+        "the reference stays as the /5 writer wrote it"
+    )
     expected = json.loads(reference.read_text(encoding="utf-8"))
-    assert sorted(found) == sorted(expected)
-    for table in expected:
-        assert found[table] == expected[table], table
+    # Written at `/5`: every byte the same, but for what `/6` changes (`rows_at_six`).
+    rows_at_six.compare(found, expected)
