@@ -3061,7 +3061,9 @@ class Backend(ABC):
         of 0) and without failing (an error is logged by its type and counted as incomplete).
         True when it completed, False when a reader's snapshot or a writer still kept it, and
         None, with nothing tried or counted, where no attempt is held: none was incomplete
-        since the last that completed, or the store has no such log (as `truncate_wal`). What
+        since the last that completed, or the store has no such log (as `truncate_wal`). A store
+        that opens on a log with frames in it (another connection kept it past the last close
+        of a store, whose note of what it held ended with it) holds it from the start. What
         runs it is the server's (`server/wal_retry.py`). Counted as a `retry`."""
         return None
 
@@ -3401,6 +3403,14 @@ class _SqlitePool:
         _close_kept(self.path, idle)
 
 
+def _wal_found(path: str) -> bool:
+    """Whether a write-ahead log with frames in it is beside the SQLite file at `path`."""
+    try:
+        return os.stat(f"{path}-wal").st_size > 0
+    except FileNotFoundError:
+        return False
+
+
 class SqliteBackend(Backend):
     kind = "sqlite"
 
@@ -3445,6 +3455,10 @@ class SqliteBackend(Backend):
         )
         if self._memory is None:
             self._pool = _SqlitePool(path)
+            # A log beside the file before this store wrote to it outlived the last close of a
+            # store whose note died with it (another connection, a reader of another process,
+            # kept it): it may hold what that store erased, so it is held for `retry_wal`.
+            self._wal_held = _wal_found(path)
         try:
             self._open(schema, migration, baseline, migrate, first_rows)
         except BaseException:

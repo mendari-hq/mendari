@@ -327,6 +327,38 @@ def test_a_retry_finishes_what_an_erasure_left_and_never_waits(
         assert store.verify(notes=True)["ok"]
 
 
+def test_a_store_that_opens_on_a_log_it_did_not_write_holds_it(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    """What an erasure left held is a note of the store that made it, gone when its process
+    stops: a store that opens while another connection keeps a log of the file's (another
+    process's reader, so the log outlived that close) cannot know whose frames it holds, and
+    holds it for the retry, which truncates it once that reader is gone. A store that opens with
+    no log (a file nothing else has open) holds nothing."""
+    path = tmp_path / "restarted.sqlite"
+    with closing(sqlite3.connect(path, isolation_level=None)) as reader:
+        with AuditStore(path) as first:
+            case = Decision(triage_agent, store=first)(message(INPUT))
+            first.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
+            cells = _cells(first, "SELECT sealed FROM notes")
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM notes").fetchone()  # its snapshot holds the log
+            first.erase_input(case.id, erased_by="operator", reason="request")
+            assert first.retry_wal() is False  # held by the store that made it
+        assert _held(path, cells)["wal"] == set(cells)  # the control: its close was not the last
+        with AuditStore(path) as restarted:
+            retry = WalRetry(restarted)
+            assert retry.step() is False  # the reader still there
+            assert _held(path, cells)["wal"] == set(cells)
+            reader.execute("ROLLBACK")
+            assert retry.step() is True
+            assert _held(path, cells) == {"main": set(), "wal": set()}
+            assert retry.step() is None
+    assert _wal_size(path) == 0
+    with AuditStore(path) as quiet:  # nothing else has the file open: no log, nothing held
+        assert quiet.retry_wal() is None
+
+
 def test_a_completed_attempt_releases_the_log_and_a_failed_retry_holds_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

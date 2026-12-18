@@ -365,6 +365,7 @@ NO_INPUT: tuple[str, ...] = (
     "server/presets.py",
     "server/readiness.py",
     "server/snippets.py",
+    "server/wal_retry.py",  # a timer that asks the store to retry its own truncation
     "standards/__init__.py",
     "standards/audit_fhir.py",
     "standards/capability.py",

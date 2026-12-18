@@ -566,16 +566,19 @@ purge where a SQLite server is asked for it, wait for the readers (up to
 1, the route answers `wal: incomplete` and records the run as partial). While it waits, the
 checkpoint holds SQLite's write lock: every other write to the store waits too, and one whose
 own wait (the same bound) runs out is refused as busy (`503`). Run the purge when the store is
-quiet. Nothing
-schedules a purge on SQLite (the scheduled routes run on Vercel and the one-machine install,
-both Postgres), so a SQLite server tries again itself: every minute, while an attempt of its own
-was left incomplete, it makes the same truncating checkpoint, as the erasure did, without
-waiting for anyone, until one completes (counted with the attempt `retry`; the other attempts
-are `erasure` and `purge`). With the reader gone, the erased text's frames last a minute at
-most. An erasure on the command line is not the server's to retry: the command says when its
-attempt was incomplete, and then the frames last until the next `mendari phi purge` or the
-store's last close (which folds the log in and deletes it). Postgres keeps and recycles its own write-ahead log as the installation
-sets it: the engine truncates nothing there.
+quiet. Nothing schedules a purge on SQLite (the scheduled routes run on Vercel and the
+one-machine install, both Postgres), so a SQLite server tries again itself: every minute, while
+an attempt is held incomplete, it makes the same truncating checkpoint, as the erasure did,
+without waiting for anyone, until one completes (counted with the attempt `retry`; the other
+attempts are `erasure` and `purge`). With the reader gone, the erased text's frames last until
+the first of those attempts that finds no other reader or writer in its way (each one gives up
+at once when it meets one, the server's own sessions included), not a fixed time. A server that
+starts while another process keeps a log beside the file holds it too, so a restart does not
+forget what an erasure left. An erasure on the command line is not the server's to retry: the
+command says when its attempt was incomplete, and then the frames last until the next `mendari
+phi purge` or the store's last close (which folds the log in and deletes it). Postgres keeps and
+recycles its own write-ahead log as the installation sets it: the engine truncates nothing
+there.
 
 A SQLite file written before writers required `secure_delete` (or by another tool) can still
 hold erased text in its free pages, which no later write overwrites. Compact it once:

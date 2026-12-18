@@ -9,9 +9,10 @@ SQLite (the scheduled routes run on Vercel and the one-machine install, both Pos
 `RETRY_S` this thread tries the held truncation again (`AuditStore.retry_wal`): as the erasure's
 own, with a busy timeout of 0, so a reader or a writer still in the way costs it nothing and
 delays nobody; and only while one is held, so a log already truncated is left alone and nothing
-is counted. Each attempt is counted (`mendari.store.wal_truncations`, attempt `retry`, outcome
-`truncated` or `incomplete`), never with what was erased. Started where the store is SQLite,
-stopped with the app; Postgres keeps its own log, and nothing runs for it."""
+is counted. A store that opens on a log another connection kept holds it too (`core/db.py`), so
+a restart forgets nothing. Each attempt is counted (`mendari.store.wal_truncations`, attempt
+`retry`, outcome `truncated` or `incomplete`), never with what was erased. Started where the
+store is SQLite, stopped with the app; Postgres keeps its own log, and nothing runs for it."""
 
 from __future__ import annotations
 
