@@ -816,3 +816,14 @@ def test_what_12_broke_counts_when_32_left_no_report() -> None:
     made[0][1] = {"cap12": broken}
     said = cap.verdict(made)
     assert said["broke"] == 1 and said["verdict"] == "not shown"
+
+
+def test_a_request_no_answer_came_to_is_no_wrong_answer() -> None:
+    """A transport error (a reset, the client's timeout) has no status: it may be the runner's, so
+    it is no break, which decides alone; it still fails the job's comparison, read in both arms."""
+    reset = Answer("o", 0, 0, 60.0, 0, error="ConnectionResetError: reset")
+    said = job.misanswered_summary([Answer("o", 0, 0, 0.01, 200)] * 10 + [reset])
+    assert (said["neither"], said["unanswered"], said["count"]) == (0, 1, 1)
+    unanswered = {**LATE, "count": 1, "late": 0, "neither": 0, "unanswered": 1}
+    found = record("cap12", 1.0, overload_part("cap12", misanswered=unanswered))
+    assert found["broken"] == [] and found["failed"]["overload"]

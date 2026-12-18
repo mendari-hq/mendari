@@ -60,7 +60,8 @@ only sets the offers):
   too. One of `default`'s never counts for `cap12`.
 
 What a server **broke** (a decision answered and not recorded, a chain that does not verify, an
-answer neither a success nor a refusal with `Retry-After`) is counted in every pair with a report
+answer neither a success nor a refusal with `Retry-After`; a request no answer came to, a
+transport error the runner may have made, is no answer and fails only the comparison) is counted in every pair with a report
 of `cap12`, a spoiled one too: where `default` left none, 12's break counts as it is.
 
 **All pairs**: `PAIRS`, three dispatches of `PAIRS_A_DISPATCH` at the commit the trial was first
@@ -136,7 +137,8 @@ def _dispatch() -> dict[str, int] | None:
 
 
 def _broken(found: Found) -> list[str]:
-    """What a part did that no load excuses: a decision lost, a chain broken, a wrong answer."""
+    """What a part did that no load excuses: a decision lost, a chain broken, a wrong answer. A
+    request no answer came to is none: it may be the runner's, and it fails the comparison."""
     said = job.judge_kept(found)
     for key in ("misanswered", "strangers_misanswered"):
         if neither := found.get(key, {}).get("neither"):

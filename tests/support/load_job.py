@@ -1247,12 +1247,15 @@ def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[
     neither = [
         each
         for each in answers
-        if not (each.status == expected or (each.status == 503 and each.retry_after))
+        if each.status
+        and not (each.status == expected or (each.status == 503 and each.retry_after))
     ]
     return {
         "late": len(late),
         # Neither `expected` nor a refusal with `Retry-After`, however soon: a wrong answer.
         "neither": len(neither),
+        # No answer came (a transport error: the server's or the runner's, which none can tell).
+        "unanswered": len([each for each in answers if not each.status]),
         "latest_ms": round(max((each.took for each in late), default=0.0) * 1000, 1),
         "count": len(wrong),
         "examples": [
