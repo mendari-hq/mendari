@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mendari.core import clock
 from mendari.core.recovery import journal
 from mendari.core.recovery.journal import (
     EMERGENCY,
@@ -46,8 +47,10 @@ from mendari.core.recovery.journal import (
     Trusted,
 )
 from mendari.errors import JournalUnreachable, MendariError
+from mendari.retrying import read_within
 
 TIMEOUT_S = 5.0  # of each wait on a custodian
+WITHIN_S = 30.0  # of one question to it, from when it is sent to its answer's last byte
 MAX_LANE_BYTES = 1 << 28
 
 
@@ -336,8 +339,9 @@ def custodian_url(url: str) -> str:
 
 
 class HttpCustodian:
-    """The custodian behind an address. One wait is at most `TIMEOUT_S`; an answer that does not
-    come, or is not one of a custodian's, is `JournalUnreachable`, never read as "nothing"."""
+    """The custodian behind an address. One wait is at most `TIMEOUT_S`, a whole answer
+    `WITHIN_S`; one that does not come, or is not one of a custodian's, is `JournalUnreachable`,
+    never read as "nothing"."""
 
     def __init__(
         self,
@@ -353,13 +357,18 @@ class HttpCustodian:
                 trust = ssl.create_default_context(cadata=authority)
             except ssl.SSLError:
                 raise MendariError("MENDARI_RECOVERY_CA holds no certificate") from None
-            client = httpx.Client(
-                verify=trust, trust_env=False, follow_redirects=False, timeout=TIMEOUT_S
+            client = read_within(
+                httpx.Client(
+                    verify=trust, trust_env=False, follow_redirects=False, timeout=TIMEOUT_S
+                ),
+                WITHIN_S,
+                clock.monotonic,
             )
         self._client = client
 
     def _ask(self, method: str, path: str, most: int, body: bytes | None = None) -> bytes | None:
         headers = {"Authorization": f"Bearer {self._token}"}
+        until = clock.monotonic() + WITHIN_S
         try:
             with self._client.stream(
                 method, f"{self._url}/v1/{path}", headers=headers, content=body
@@ -377,6 +386,8 @@ class HttpCustodian:
                     data += part
                     if len(data) > most:
                         raise JournalUnreachable("the custodian's answer is too long")
+                    if clock.monotonic() > until:
+                        raise JournalUnreachable("the custodian's answer took too long")
                 return bytes(data)
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise JournalUnreachable(

@@ -57,7 +57,10 @@ Where the code differs from this page, the code's facts were followed:
   (`core/db.py` raises an unknown COMMIT as the driver's), so a busy store ends the intent as
   `aborted`. Only the driver's error, or a stopped process, leaves it open.
 - **An intent left open past 120 s is completed, not cancelled**: what it names that is still kept
-  is erased as `mendari:restore`, because a person asked for it.
+  is erased as `mendari:restore`, because a person asked for it. A server does this before its first
+  answer. It cannot for an intent younger than that, which another process may still be making: a
+  store restored in those 120 s serves the item until the thread's next turn, at most a minute
+  after they pass. The site's restore stops every writer, and waits for nothing.
 - **One end for each operation is the custodian's rule** (`410`): two processes settling one late
   intent would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
 - **A carried erasure has a `state:` witness**: the next generation says the history that begins there

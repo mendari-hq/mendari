@@ -96,8 +96,10 @@ ADDRESSES = {
     "MENDARI_ALERT_WEBHOOK": "https://hooks.example.test/services/{}",
 }
 # A setting whose presence turns on what a test server cannot run: the hosted log archive (its
-# other settings, Vercel production). It is planted where a start is refused instead.
-START_REFUSED = {"MENDARI_LOG_ARCHIVE_MAPPING_KEY"}
+# other settings, Vercel production), and the recovery journal (its custodian, on another machine:
+# without one every request is refused). They are planted where a start is refused instead.
+RECOVERY = ("MENDARI_RECOVERY_TOKEN", "MENDARI_RECOVERY_KEY", "MENDARI_RECOVERY_TAG_KEY")
+START_REFUSED = {"MENDARI_LOG_ARCHIVE_MAPPING_KEY", *RECOVERY}
 # The settings beside the secrets that make the server use them: sign-in, PHI mode `encrypt`,
 # the log's names, the registry mounted, and an agent service the bearer goes to.
 BESIDE = {
@@ -519,7 +521,7 @@ def test_no_planted_secret_is_in_an_exceptions_chain(
 ) -> None:
     """A sealed value that names a key the ring lacks, one whose tag does not verify (its
     `InvalidTag` kept as the context a `from None` hides), each malformed key, and a start the
-    hosted archive's mapping key refuses."""
+    hosted archive's mapping key refuses, and the recovery journal's."""
     values = list(planted.values())
     key, other = planted["MENDARI_PHI_KEY"].key, planted["MENDARI_PHI_READ_KEYS"].key
     assert key is not None and other is not None
@@ -564,7 +566,18 @@ def test_no_planted_secret_is_in_an_exceptions_chain(
     )
     monkeypatch.setenv("MENDARI_LOG_KEY", planted["MENDARI_LOG_KEY"].value)
     caught(settings.log_settings)
-    assert len(errors) == 11  # every failure above was raised, and is searched
+    # The recovery journal's: with no custodian, then each key malformed, then one key for both.
+    for name in RECOVERY:
+        monkeypatch.setenv(name, planted[name].value)
+    caught(settings.recovery_settings)
+    monkeypatch.setenv("MENDARI_RECOVERY_CUSTODIAN", "https://custodian.example.test")
+    for name in RECOVERY[1:]:
+        with monkeypatch.context() as malformed_key:
+            malformed_key.setenv(name, planted[name].value + "AAAA")
+            caught(settings.recovery_settings)
+    monkeypatch.setenv("MENDARI_RECOVERY_TAG_KEY", planted["MENDARI_RECOVERY_KEY"].value)
+    caught(settings.recovery_settings)
+    assert len(errors) == 15  # every failure above was raised, and is searched
     found = search_text("exception", "\n".join(chain_text(error) for error in errors), values)
     assert not found, said(found)
 

@@ -20,6 +20,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from mendari.core.recovery import lane
+from mendari.errors import JournalUnreachable
 from mendari.mcp import McpServer
 from mendari.server import erasures
 from mendari.server.app import create_app
@@ -51,6 +52,10 @@ def time(clock_override: Callable[..., None]) -> Time:
 
 
 Server = Callable[[str], TestClient]
+
+
+def unreachable(*_: Any) -> None:
+    raise JournalUnreachable("synthetic")
 
 
 @pytest.fixture
@@ -264,7 +269,8 @@ def test_the_servers_thread_asks_and_ends_with_it(
 def test_the_upkeep_finishes_what_a_stopped_process_left(
     enrolled: Filled, line: Line, server: Server, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An erasure asked for whose process stopped before its transaction: made by the server."""
+    """An erasure asked for whose process stopped before its transaction: made by the server, and
+    once its time to end has passed, before the server's first answer."""
 
     def stopped(*_: Any) -> None:
         raise OSError("synthetic")
@@ -275,10 +281,24 @@ def test_the_upkeep_finishes_what_a_stopped_process_left(
             enrolled.store.erase_input(enrolled.case, erased_by="operator", reason="request")
     client = server(db_target)
     guard(client).tend()
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
     assert enrolled.case in live(enrolled.store)["input"]  # it has its time to end
     monkeypatch.setattr(lane, "ERASE_PREPARED_S", -1)
-    guard(client).tend()
+    with monkeypatch.context() as cut:  # the journal read, and gone before the erasure's end
+        cut.setattr(lane.ErasureLane, "settle", unreachable)
+        refused(server(db_target), enrolled.case, UNKNOWN)
+    assert server(db_target).get(f"/api/audit/{enrolled.letter}").status_code == 200
     assert enrolled.case not in live(enrolled.store)["input"]
+
+
+def test_a_first_question_still_unanswered_refuses_who_waits_for_it(
+    enrolled: Filled, server: Server, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asking = guard(server(db_target))
+    monkeypatch.setattr(erasures, "FIRST_WAIT_S", 0.01)
+    with asking._lock:
+        assert asking.check() == UNKNOWN
+    assert asking.check() is None
 
 
 def test_without_a_journal_nothing_is_in_front_of_a_request(

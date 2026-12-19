@@ -1733,8 +1733,9 @@ EOF
                     again=unrelated
                 engine_options=
                 if [ -n "$(setting MENDARI_RECOVERY_CUSTODIAN)" ]; then
-                    said=$(in_engine 'mendari recovery erasures --check --db "$DATABASE_URL"') ||
-                        die "the recovery journal could not confirm what was erased since the backup."
+                    said=$(
+                        in_engine 'mendari recovery erasures --check --db "$DATABASE_URL"'
+                    ) || die "the recovery journal could not confirm what was erased since the backup."
                     case $said in
                     *"recovery journal: ok"*) again=journal ;;
                     esac

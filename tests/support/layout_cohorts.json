@@ -686,8 +686,8 @@
   "cohort": "exact-schema",
   "reason": "Inspects SQLite's pages and a backup through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
   "nodes": [
-   "tests/test_data_lifetime_media.py::test_retained_restore[postgres]",
-   "tests/test_data_lifetime_media.py::test_retained_restore[sqlite]",
+   "tests/test_data_lifetime_media.py::test_covered_restore[postgres]",
+   "tests/test_data_lifetime_media.py::test_covered_restore[sqlite]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-secure_delete]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-stock]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[off-secure_delete]",
@@ -1598,6 +1598,14 @@
    "tests/test_previous_suite_children.py::test_a_report_is_its_lines_and_a_torn_or_unknown_line_is_refused",
    "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The recovery journal's custodian serves a folder over TLS from a process of its own, and opens no store.",
+  "nodes": [
+   "tests/test_recovery_lane.py::test_the_command_serves_the_journals_over_tls[postgres]",
+   "tests/test_recovery_lane.py::test_the_command_serves_the_journals_over_tls[sqlite]"
   ]
  }
 ]

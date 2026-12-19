@@ -15,8 +15,12 @@ comes first, one read of the store: is the last event this process saw still the
 hash? A database put back under a running server lacks it, and is refused from that moment. While
 refused the whole question is asked again at the same interval, so the refusal lifts by itself
 once the erasures are made again, with no restart. A thread (`start`) asks it every `TEND_S` too,
-and does the journal's upkeep: the intents a stopped process left are finished, and a lane nearly
-full is renewed. So no request waits for the custodian while all is well.
+and renews a lane nearly full. So no request waits for the custodian while all is well.
+
+**What a stopped process left.** An erasure asked for and not confirmed for longer than one may
+take (`lane.ERASE_PREPARED_S`) is made, if what it names is still kept, before the question is
+answered: a restored store may be one whose erasure was made and its confirmation lost. A younger
+one may be under way; the thread's next turns end it.
 
 **A custodian that stops answering** refuses erasures, not the server: what it said before still
 holds while the store's events are the ones seen then. A server that starts without it is refused.
@@ -35,7 +39,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.recovery.lane import ErasureLane, Status, enrolment, status_of
-from mendari.errors import ErasuresWaiting
+from mendari.errors import ErasuresWaiting, JournalUnreachable
 from mendari.server.asgi import on_a_thread
 from mendari.server.errors import unavailable_response
 
@@ -43,6 +47,7 @@ THREAD = "mendari-erasures"  # the thread, by name
 EVERY_S = 5.0  # between two reads of the store, as readiness's
 TEND_S = 60.0  # between two questions to the journal while all is well
 STOP_WAIT_S = 5.0
+FIRST_WAIT_S = 30.0  # for another request's question, while none was answered yet
 SERVES = ("ok", "off")
 
 # What answers whatever the state is: exact paths, and the prefixes of sign-in and the console's
@@ -109,8 +114,9 @@ class ErasureGuard:
         never on the event loop."""
         if self.fresh:
             return self.code
-        if not self._lock.acquire(blocking=self._status is None):
-            return self.code
+        patience = FIRST_WAIT_S if self._status is None else 0.0
+        if not self._lock.acquire(timeout=patience):
+            return "erasures_unknown" if self._status is None else self.code
         try:
             if not self.fresh:
                 self._ask()
@@ -124,6 +130,19 @@ class ErasureGuard:
         if code is not None:
             raise ErasuresWaiting(code)
 
+    def _whole(self) -> Status:
+        """The whole question; what a stopped process left is ended before it is answered `ok`."""
+        found = status_of(self._store, self._lane)
+        if self._lane is None or found.state != "ok":
+            return found
+        try:
+            ended = self._lane.settle(self._store)
+        except JournalUnreachable:
+            return Status("erasures_unknown", "unreachable")
+        if ended:
+            logger.warning("%d erasure(s) a stopped process left were finished", ended)
+        return found
+
     def _ask(self, found: Status | None = None) -> None:
         """Read the store's end, and ask the whole question where that is not enough to go on
         serving. `found` is its answer, where the caller asked it already."""
@@ -134,7 +153,7 @@ class ErasureGuard:
                 logger.error("the store lacks an event this server read: it was put back")
                 self._said(Status("erasures_unknown", "replaced"))
             if not (kept and same):
-                found = status_of(self._store, self._lane)
+                found = self._whole()
             elif found is not None and found.detail == "unreachable":
                 logger.warning("the journal's custodian does not answer: no erasure is made")
                 found = None
@@ -171,14 +190,11 @@ class ErasureGuard:
 
     def tend(self) -> None:
         """The whole question, then the journal's upkeep where the store is served."""
-        found = status_of(self._store, self._lane)  # no request waits for this
+        found = self._whole()  # no request waits for this
         with self._lock:
             self._ask(found)
         if self._lane is None or found.state != "ok" or self.code is not None:
             return
-        ended = self._lane.settle(self._store)
-        if ended:
-            logger.warning("%d erasure(s) a stopped process left were finished", ended)
         self._lane.renew(self._store)
 
     def start(self) -> None:
