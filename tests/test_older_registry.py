@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The registry of the latest published release, from its wheel, and this tree's on one database
-(ADR-0028's note of 2026-12-15, ADR-0039). 0.5.2 writes this tree's mark, `mendari-registry/4`,
+(ADR-0028's note of 2026-12-15, ADR-0039). 0.6.0 writes this tree's mark, `mendari-registry/4`,
 so the two share it, and the scenario that fences the release is skipped. Once the registry's mark
 rises, with the engine's or alone, that one runs and the sharing one is skipped (`is_fenced`,
 held by `tests/test_older_releases_rule.py`). It knows nothing of what a migration adds to the

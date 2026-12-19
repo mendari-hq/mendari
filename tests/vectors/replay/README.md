@@ -8,8 +8,8 @@ on Python 3.11, 3.12 and 3.13.
 ## Sets
 
 - `0.5.2/` is the legacy set. It holds the four decisions the released 0.5.2
-  stored, exactly as stored. They come from the committed observation in
-  `tests/contracts/releases/0.5.2/`, and each matches the digest its creation
+  stored, exactly as stored. They come from the observation of that release in
+  `tests/contracts/decisions-0.5.2.json`, and each matches the digest its creation
   event chained. They predate the replay member, so each must read as `legacy`
   and exit 2. A fifth record adds a member to a legacy record and must be
   refused as `invalid`.
