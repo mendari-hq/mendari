@@ -369,6 +369,16 @@ After a restore, **before serving from it**:
      again over the grades the restored database holds, so its report can differ. It stops and
      erases nothing when the two databases are not the same one's history, or disagree
      (`erasures_unknown`, `erasures_incomplete`);
+     Where the deployment has a [recovery journal](../decisions/ADR-0042-erasures-survive-a-restore.md),
+     leave `--from` out if no incident's database is left: the same command, with the
+     engine's `MENDARI_RECOVERY_*` settings and every engine stopped, erases again from the
+     journal. Until then every engine on the restored database answers `503`
+     (`erasures_pending`) to all but health, readiness, sign-in and the System view, and serves
+     again by itself once it is done. `erasures_unknown` means that the journal cannot say:
+     `--check` names why (a setting missing, the custodian not answering, a journal altered or
+     older than the database). Put that right. Only when the journal is lost for good, erase by
+     hand what you know of, then begin a new one at a new custodian or with a new key:
+     `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
      On the one-machine install `restore` and `recover` run it themselves, before they start
      anything. After `rollback --restore` do it by hand, as next;
    - with no incident's database left, or a release without that command (0.6.0 and earlier):

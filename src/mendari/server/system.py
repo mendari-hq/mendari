@@ -529,6 +529,28 @@ def _database(d: Deployment) -> SystemCheck:
             "which now writes nothing to it.",
             "Run the newer version, and retire this one.",
         )
+    if state == "erasures_pending":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "This database was restored from a backup and holds again what was erased since, so "
+            "this server answers nothing but this page.",
+            "Stop every server on it and run `mendari recovery erasures --apply --db <the "
+            "database>`, which erases it again. This page then says so, with no restart.",
+        )
+    if state == "erasures_unknown":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "The recovery journal cannot say whether this database holds again what was erased, "
+            "so this server answers nothing but this page.",
+            "Run `mendari recovery erasures --check --db <the database>`: it says what is "
+            "missing, such as the journal's settings or its custodian.",
+        )
     if state != "ok":
         return _check(
             "database",

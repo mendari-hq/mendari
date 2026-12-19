@@ -28,9 +28,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   `--from`: a restored database is known by the last event the journal names, and what was
   erased is erased again from the journal alone. A journal that is missing, altered, older than
   the store or unreachable is an error, never "nothing was erased"; a person can end one that is
-  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. Six settings
+  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. While a restored
+  database still holds what was erased, or while nobody can tell, its engine answers `503` to
+  everything but health, readiness, sign-in and the System view's checks, and readiness says
+  `erasures_pending` or `erasures_unknown`; it serves again by itself once the erasures are
+  made. That holds for a database put back under a running engine too: each engine looks at
+  most every 5 s whether the last event it read is still there. Six settings
   (`MENDARI_RECOVERY_*`, [every setting](docs/deploying-with-phi.md)). With none of them
-  set, an erasure does what it did.
+  set, and no store enrolled, an erasure and every request do what they did.
 
 ## 0.6.0
 

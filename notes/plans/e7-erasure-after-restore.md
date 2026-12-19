@@ -24,7 +24,7 @@ to its section.
 |---|---|
 | 1. Re-application from a kept database, and the command | Built: `core/recovery/erasures.py`, `mendari recovery erasures`, `tests/test_erasure_restore.py` on SQLite and Postgres, each restore a real one |
 | 2. The site's step | Built: `deploy/site/restore.py` (`site-restore/4`), `mendari-site`; `tests/test_site_recovery.py` offline, `tests/test_erasure_restore.py` on real rows |
-| 3. Detection and refusal | Not built |
+| 3. Detection and refusal | Built: `server/erasures.py`, in front of sign-in and every route; readiness, the System view's check and `mendari mcp`; `tests/test_erasure_guard.py` on SQLite and Postgres, a database put back under a running server included |
 | 4. The journal's erasure lane | Built before step 3, which needs the journal to say what is missing: the format and its verifier (`core/recovery/journal.py`), the custodian's interface, its folder and its service for a second machine (`core/recovery/custodian.py`, `server/custodian.py`), the lane (`core/recovery/lane.py`), `mendari recovery enrol`, `custodian` and `erasures`; `tests/test_recovery_lane.py` on SQLite and Postgres |
 | 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
 
@@ -68,7 +68,18 @@ Where the code differs from this page, the code's facts were followed:
 - **The folder custodian is not write-once.** Whoever administers that machine can delete the
   journal. A deleted or an older one is refused, never read as "nothing was erased": the store's
   row names the generation it expects.
-- **The log's export is not read for what is missing** (layer 2): the journal names the last event.
+- **The log's export is not read for what is missing** (layer 2, rules 3 and 4 of *Detecting a
+  restore*): the journal names the last event. So readiness never says `erasures_incomplete`, which
+  only `--from` can find.
+- **The server's thread asks the journal, not its requests**: the custodian is asked every minute, and
+  a request waits for it only before the first answer and while the store is refused. A custodian
+  that stops answering under a running server stops erasures; the server goes on while its
+  events are the ones it saw. One that starts without it is refused.
+- **The refusal is the server's and `mendari mcp`'s.** A command run in a shell on a restored database
+  (`mendari audit export`, say) is not refused: whoever runs it holds the database's credentials.
+- **What was answered in the 5 s before a database is put back is found** is not undone.
+- **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
+  store behaves as it did.
 
 What needs the mark after `/6`, and is not built:
 

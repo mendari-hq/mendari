@@ -376,6 +376,7 @@ NO_INPUT: tuple[str, ...] = (
     "server/presets.py",
     "server/readiness.py",
     "server/snippets.py",
+    "server/erasures.py",  # a request's path, compared with a fixed list, and the store's state
     "server/wal_retry.py",  # a timer that asks the store to retry its own truncation
     "standards/__init__.py",
     "standards/audit_fhir.py",

@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A store that may hold erased text again serves nothing (ADR-0042): `ErasureGuard`, in front of
+every route but the few that say what is wrong.
+
+A restored backup holds what was erased since it was made, and its trail verifies. So a server
+whose store is in a recovery journal (one is configured, or the store's own row says one was)
+asks before it answers whether the store lacks an erasure (`core/recovery/lane.py` `status`), and
+while it does, or while nobody can tell, answers `503` with the state's code before any route
+reads the store: an erased text can leave by many routes, and a list of them would be wrong the
+day one is added. `OPEN` names what still answers: health, readiness, sign-in, the console's own
+page and the System view's checks.
+
+**When it asks.** Before the first answer. Then, at most every `EVERY_S`, on whichever request
+comes first, one read of the store: is the last event this process saw still there, with its
+hash? A database put back under a running server lacks it, and is refused from that moment. While
+refused the whole question is asked again at the same interval, so the refusal lifts by itself
+once the erasures are made again, with no restart. A thread (`start`) asks it every `TEND_S` too,
+and does the journal's upkeep: the intents a stopped process left are finished, and a lane nearly
+full is renewed. So no request waits for the custodian while all is well.
+
+**A custodian that stops answering** refuses erasures, not the server: what it said before still
+holds while the store's events are the ones seen then. A server that starts without it is refused.
+
+`mendari mcp`, which answers from a store too, asks the same before each tool (`require`).
+
+With no journal, none of this is installed, and every request is as it was."""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from mendari.core import clock
+from mendari.core.audit import AuditStore
+from mendari.core.recovery.lane import ErasureLane, Status, enrolment, status_of
+from mendari.errors import ErasuresWaiting
+from mendari.server.asgi import on_a_thread
+from mendari.server.errors import unavailable_response
+
+THREAD = "mendari-erasures"  # the thread, by name
+EVERY_S = 5.0  # between two reads of the store, as readiness's
+TEND_S = 60.0  # between two questions to the journal while all is well
+STOP_WAIT_S = 5.0
+SERVES = ("ok", "off")
+
+# What answers whatever the state is: exact paths, and the prefixes of sign-in and the console's
+# own files. Nothing here reads an input, a note, a decision or a grade.
+OPEN = frozenset(
+    {
+        "/",
+        "/favicon.ico",
+        "/status",
+        "/api/health",
+        "/api/health/live",
+        "/api/health/ready",
+        "/api/auth/me",
+        "/api/auth/organization",
+        "/api/system/checks",
+    }
+)
+OPEN_UNDER = ("/auth/", "/static/")
+
+logger = logging.getLogger("mendari.recovery")
+
+
+def guard_for(store: AuditStore) -> ErasureGuard | None:
+    """The guard, where the store is in a journal or one is configured; None otherwise."""
+    lane = store.recovery
+    if lane is None:
+        with store._db.snapshot() as db:
+            if enrolment(db) is None:
+                return None
+    return ErasureGuard(store, lane)
+
+
+class ErasureGuard:
+    """Whether the store may be served, kept for `EVERY_S`. One caller asks at a time; the others
+    get the last answer."""
+
+    def __init__(self, store: AuditStore, lane: ErasureLane | None):
+        self._store, self._lane = store, lane
+        self._lock = threading.Lock()
+        self._status: Status | None = None
+        self._at = 0.0
+        self._seen: tuple[int, str] | None = None  # the last event read, and its hash
+        self._ended = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- the question --------------------------------------------------------------------------
+
+    @property
+    def code(self) -> str | None:
+        """The state the store is refused under, as last found; None while it is served."""
+        status = self._status
+        return None if status is None or status.state in SERVES else status.state
+
+    @property
+    def detail(self) -> str:
+        return "" if self._status is None else self._status.detail
+
+    @property
+    def fresh(self) -> bool:
+        return self._status is not None and clock.monotonic() - self._at < EVERY_S
+
+    def check(self) -> str | None:
+        """The code to refuse with, asked again when the last answer is old. Reads the store, so
+        never on the event loop."""
+        if self.fresh:
+            return self.code
+        if not self._lock.acquire(blocking=self._status is None):
+            return self.code
+        try:
+            if not self.fresh:
+                self._ask()
+            return self.code
+        finally:
+            self._lock.release()
+
+    def require(self) -> None:
+        """Refuse a caller that is not a request while the store is refused."""
+        code = self.check()
+        if code is not None:
+            raise ErasuresWaiting(code)
+
+    def _ask(self, found: Status | None = None) -> None:
+        """Read the store's end, and ask the whole question where that is not enough to go on
+        serving. `found` is its answer, where the caller asked it already."""
+        kept = self._status is not None and self.code is None
+        try:
+            same = self._same()
+            if kept and not same:
+                logger.error("the store lacks an event this server read: it was put back")
+                self._said(Status("erasures_unknown", "replaced"))
+            if not (kept and same):
+                found = status_of(self._store, self._lane)
+            elif found is not None and found.detail == "unreachable":
+                logger.warning("the journal's custodian does not answer: no erasure is made")
+                found = None
+        except Exception as error:
+            # The database does not answer, and the routes say so; nothing was learned of it.
+            logger.warning("the store was not read (%s)", type(error).__name__)
+            if self._status is None:
+                self._said(Status("erasures_unknown", "database"))
+            return
+        if found is not None:
+            self._said(found)
+        self._at = clock.monotonic()
+
+    def _said(self, status: Status) -> None:
+        before, self._status = self._status, status
+        if before is None or (before.state, before.detail) != (status.state, status.detail):
+            level = logging.INFO if status.state in SERVES else logging.ERROR
+            logger.log(level, "recovery journal: %s %s", status.state, status.detail)
+
+    def _same(self) -> bool:
+        """Whether the event seen last is still in the store; the last one now is seen."""
+        seen = self._seen
+        with self._store._db.snapshot() as db:
+            row = db.one("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+            now = None if row is None else (int(row["seq"]), str(row["hash"]))
+            same = seen is None or seen == now
+            if seen is not None and not same:
+                there = db.one("SELECT hash FROM audit_events WHERE seq = ?", (seen[0],))
+                same = there is not None and there["hash"] == seen[1]
+        self._seen = now
+        return same
+
+    # -- the journal's upkeep ------------------------------------------------------------------
+
+    def tend(self) -> None:
+        """The whole question, then the journal's upkeep where the store is served."""
+        found = status_of(self._store, self._lane)  # no request waits for this
+        with self._lock:
+            self._ask(found)
+        if self._lane is None or found.state != "ok" or self.code is not None:
+            return
+        ended = self._lane.settle(self._store)
+        if ended:
+            logger.warning("%d erasure(s) a stopped process left were finished", ended)
+        self._lane.renew(self._store)
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name=THREAD, daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._ended.set()
+        if self._thread is not None:
+            self._thread.join(STOP_WAIT_S)
+
+    def _run(self) -> None:
+        while not self._ended.is_set():
+            try:
+                self.tend()
+            except Exception as error:  # the next turn tries again: the thread never ends on one
+                logger.warning("the journal's upkeep failed (%s)", type(error).__name__)
+            self._ended.wait(TEND_S)
+
+    # -- the gate ------------------------------------------------------------------------------
+
+    async def handle(self, app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
+        """One request (`server/asgi.py` `Handled`), refused before sign-in reads the store."""
+        path = str(scope["path"])
+        if path not in OPEN and not path.startswith(OPEN_UNDER):
+            code = self.code if self.fresh else await on_a_thread(self.check)
+            if code is not None:
+                await unavailable_response(path, ErasuresWaiting(code))(scope, receive, send)
+                return
+        await app(scope, receive, send)
