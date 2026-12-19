@@ -41,7 +41,7 @@
       },
       "frozen": true
     },
-    "candidate": {
+    "0.6.0": {
       "coverage": {
         "branches": {
           "policy": 1374,
@@ -109,7 +109,7 @@
         }
       },
       "files": {
-        "candidate/compensated64-1/demo.jsonl": {
+        "0.6.0/compensated64-1/demo.jsonl": {
           "cases": [
             "demo-0001",
             "demo-0002",
@@ -712,9 +712,9 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "7c6fb2863a667b7b5c5b482b036af9a6581d04270842d65c83aefc5a017a0625"
+          "sha256": "9aa73e3c872024ef81142d2ada7a8f38994f7e09e12ef0d6750a39af73ce826f"
         },
-        "candidate/compensated64-1/fixtures.jsonl": {
+        "0.6.0/compensated64-1/fixtures.jsonl": {
           "cases": [
             "ordinal-zero",
             "pre-policy-refused",
@@ -802,31 +802,31 @@
             "pre-policy-unread-noted",
             "every-stop"
           ],
-          "sha256": "59eed1102f17799d7e0d2aca444d1fc99148cf0bd9631e2f953b1e8cc481e67a"
+          "sha256": "e48ca1cf468dbc85fa5362d1333162f9034537115093fc408716b09fb2964a84"
         },
-        "candidate/compensated64-1/seed-0.jsonl": {
+        "0.6.0/compensated64-1/seed-0.jsonl": {
           "cases": [
             "filled",
             "below",
             "stacked",
             "shadow"
           ],
-          "sha256": "50ba40753d01717203dce325fa5d3cc5b63dc7069a7f25c7591f311698e885c1"
+          "sha256": "1fa1090e256d8d4fb2103786d1a09b9eeda2a79b03e30386f745cb5a78a3ed87"
         },
-        "candidate/compensated64-1/seed-2.jsonl": {
+        "0.6.0/compensated64-1/seed-2.jsonl": {
           "cases": [
             "filled",
             "below",
             "stacked",
             "shadow"
           ],
-          "sha256": "97a7238335d924d32b09e301d54a192ca4c1f03b9e1400bcee9b6f3bfc173a43"
+          "sha256": "5e04610d593a0906ac252450caa9ef80f6ecb62be7f5b1bf8c5f12bb96546f32"
         },
-        "candidate/expected.json": {
+        "0.6.0/expected.json": {
           "cases": [],
-          "sha256": "2d37b27ae4aca986c105fe989050e6d5177cbca3b3e7098b7daf2fa57a1f13b7"
+          "sha256": "3540a56452fb7c88a40080690097af590e368431a22401b8958a01bdefc8aacc"
         },
-        "candidate/left64-1/demo.jsonl": {
+        "0.6.0/left64-1/demo.jsonl": {
           "cases": [
             "demo-0001",
             "demo-0002",
@@ -1429,9 +1429,9 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "8f4bd5de8411397d78b2d645c61008db374a406aa739aedd4655dd92d099d617"
+          "sha256": "6527e61f02c0042e5b2010101264fd49948d293bd2449b0f0ad77e2f5f2165d4"
         },
-        "candidate/left64-1/fixtures.jsonl": {
+        "0.6.0/left64-1/fixtures.jsonl": {
           "cases": [
             "ordinal-zero",
             "pre-policy-refused",
@@ -1519,28 +1519,28 @@
             "pre-policy-unread-noted",
             "every-stop"
           ],
-          "sha256": "2e526d072bcf6118051f28a3d0f8ea9a5847046bc4a940acf8588e59cf0fdbcf"
+          "sha256": "336caf921c3c467cc129d24d9e706bb9dcf6f9d4e5169f96b493bb254dba9427"
         },
-        "candidate/left64-1/seed-0.jsonl": {
+        "0.6.0/left64-1/seed-0.jsonl": {
           "cases": [
             "filled",
             "below",
             "stacked",
             "shadow"
           ],
-          "sha256": "1a6dccfdf9668b06afa3fbab4d982ea6ea6838b5904e4c7f25ec4c87e0f6ab3d"
+          "sha256": "092ba279a329713264fad27e7222a567379e0b3d76bd36f6f18a45206386cb07"
         },
-        "candidate/left64-1/seed-2.jsonl": {
+        "0.6.0/left64-1/seed-2.jsonl": {
           "cases": [
             "filled",
             "below",
             "stacked",
             "shadow"
           ],
-          "sha256": "43641e349a4e7a4a5fcfa97b54eb804b1bff847225cff6049db9066e12cb663f"
+          "sha256": "361ef895c9ae0737a7724398f7277cebe95300193bf371825ce419b6f141dcdb"
         }
       },
-      "frozen": false,
+      "frozen": true,
       "record": "mendari.decision-record/2",
       "revisions": {
         "arithmetic": [
@@ -1548,7 +1548,7 @@
           "left64/1"
         ],
         "engine": [
-          "0.5.2"
+          "0.6.0"
         ],
         "format": [
           "mendari.policy-replay/1"

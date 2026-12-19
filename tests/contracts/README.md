@@ -129,11 +129,13 @@ four released files. Never regenerate over a released baseline. The predecessor
 observations remain unchanged. A reviewed difference is a file of its own, its digest
 pinned in the baseline's `transitions`. Each field in it has an exact path and before and
 after values, with an absent side for an addition or removal, under a reason. Duplicate,
-wildcard, stale and unclassified differences fail. The candidate and the pinned release currently
-agree on all four surfaces, but for the engine's pin and its /6 records (below). The transition used to review the change in
-registry publication metadata is preserved in the release tag. It is no
-longer an allowed difference. Two independent registry publications with
-the same engine version must produce the same rows and event digests.
+wildcard, stale and unclassified differences fail. The candidate and the pinned release
+agree on all four surfaces, but for the engine's pin and its /6 records (below) and one
+publication. The [0.6.0 publication transition](publication-0.6.0.json) pins one four-event
+sequence: the registry's metadata names the engine's version (`engine_release`), so the version
+row's digest changes, and the published statement's reference to it. A test makes both digests
+again by changing that one field. Two independent registry publications with the same engine
+version must produce the same rows and event digests.
 
 The engine /5 pin's metadata also lists five interval fields already understood by 0.5.2.
 This tree's pin adds the four fields of a version's findings (`store_versions.validation`), which
