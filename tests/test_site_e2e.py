@@ -63,6 +63,7 @@ import httpx
 import pytest
 
 from mendari import install
+from mendari.core import audit
 from mendari.server.origin import OWN_REQUEST
 from tests.conftest import ROOT
 
@@ -478,7 +479,7 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     assert upgraded.returncode == 0, upgraded.stdout[-3000:] + upgraded.stderr[-3000:]
     steps = [
         "1 of 7. Whether the database needs migrating, asked of the new version (read-only)",
-        "mendari-engine: /5, up to date",
+        f"mendari-engine: /{audit.ENGINE_SCHEMA.version}, up to date",
         "2 of 7. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
         "3 of 7. The settings this version adds, made where .env lacks them",
