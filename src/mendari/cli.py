@@ -4384,7 +4384,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             if journal is not None:
                 done = journal.recover(store)
                 status = done.status
-        if status.state == "off" and args.kept is None:
+        if journal is None and status.state == "off" and args.kept is None:
             raise MendariError(
                 "give --from, the database the restore replaced: this one is in no recovery "
                 "journal that says what was erased"
@@ -4432,7 +4432,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
         if found is not None:
             left = ", ".join(f"{n} {what}(s)" for what, n in found.counts().items() if n)
             print(f"still to erase again: {left or 'nothing'}")
-        if status.state != "off":
+        if journal is not None or status.state != "off":
             why = f" ({status.detail})" if status.detail else ""
             print(f"recovery journal: {status.state}{why}")
     for round_id in withheld:
@@ -4490,6 +4490,7 @@ def cmd_recovery_custodian(args: argparse.Namespace) -> int:
         ssl_keyfile=args.key,
         access_log=False,
         server_header=False,
+        timeout_graceful_shutdown=5,  # a batch cut by the stop is taken whole or not at all
     )
     return 0
 

@@ -583,7 +583,9 @@ Read this before you choose a restore. The backup holds the database as it was, 
 
 - **What was erased since the backup is back.** An input or a note erased after it is in the
   restored database until it is erased again. On the one-machine install, `restore` and `recover`
-  erase it again before they start anything, from the database they replaced. `rollback
+  erase it again before they start anything, from the database they replaced and from the
+  [recovery journal](../guides/install-at-your-site.md#a-recovery-journal-on-another-machine), if
+  you keep one. `rollback
   --restore` cannot, because the older image has no such command: it prints the commands that list
   those erasures. After it, or after a restore by hand, [make each again](incident-runbook.md#backup-and-restore)
   (step 3) before you lift the hold.

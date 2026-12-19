@@ -328,7 +328,7 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
 | sqlite_pages | retained | SQLite alone. See below. |
-| restore | covered | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy said the item was erased. The database the restore replaced did, and erasing again from it (ADR-0042, `mendari recovery erasures`) removed both. Where that database is gone, only an enrolled journal replays it. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
+| restore | covered | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy said the item was erased. The database the restore replaced did, and erasing again from it (ADR-0042, `mendari recovery erasures`) removed both. Where that database is gone, a recovery journal replays it, if the store was enrolled in one before ([its tests](../../tests/test_recovery_lane.py)); off by default. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
 
 After an erasure no row holds the text. The SQLite files still can. The original
 trial measured the following two connection defaults before writers set their
@@ -596,7 +596,8 @@ bindings. It opens a session's body only with the cookie a test gives it. Access
 by an admitted worker, concurrent reads, migration, crash recovery
 and cross-process behavior are unverified. A restore is witnessed as
 bringing an erased item back, and as losing it again once the erasure is replayed from the
-database that was replaced ([ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md)). Postgres was read
+database that was replaced, or from a recovery journal on another machine where one is kept
+([ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md)). Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
 evidence. 244 fields have no direct observation. None of them can hold text, by its type, the

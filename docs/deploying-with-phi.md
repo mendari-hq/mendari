@@ -804,7 +804,8 @@ taken after the erasure copies the database's pages, which hold the erased bytes
 database writes over them. Its last upgrade's own backup is not deleted for its age: it holds
 what was erased since until another upgrade backs up with writers stopped, or until you delete
 it. **A restore brings back what was erased after the backup**. While the database it replaced is
-kept, `mendari recovery erasures` erases it again from there
+kept, or with a [recovery journal](guides/install-at-your-site.md#a-recovery-journal-on-another-machine),
+`mendari recovery erasures` erases it again from there
 ([what a restore brings back](operations/upgrades.md#what-a-restore-brings-back)).
 
 **What no erasure removes from a record.** Since 0.6.0 a decision's record holds the facts its

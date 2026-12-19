@@ -2191,6 +2191,8 @@ if ARGS[0] == "compose":
                 if image not in state.get("logless", []) and not fresh:
                     origin = state.get("new_origin", state["copy_origin"])
                     c.execute("INSERT INTO settings VALUES('log.origin',?)", (origin,))
+                if state.get("enrolled"):
+                    c.execute("INSERT INTO settings VALUES('recovery.enrolment','{}')")
                 if state.get("reopened"):
                     event(8, "log.reopened", previous=state["copy_origin"], origin=origin)
                 if state.get("hold_event"):
@@ -2273,6 +2275,9 @@ if ARGS[0] == "compose":
             state["sessions"], state["ended"] = False, True
         if "recovery erasures --apply" in asked:
             state["erased_again"] = True
+        if "recovery erasures --check" in asked and "--from" not in asked:
+            found = "ok" if state.get("enrolled") else "off (not_enrolled)"
+            done(out=f"recovery journal: {found}\n")
         if "recovery erasures --check" in asked and state.get("unrelated"):
             done(status=2, err="erasures_unknown")
         if "audit checkpoint" in asked:

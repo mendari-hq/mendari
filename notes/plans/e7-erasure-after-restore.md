@@ -26,6 +26,7 @@ to its section.
 | 2. The site's step | Built: `deploy/site/restore.py` (`site-restore/4`), `mendari-site`; `tests/test_site_recovery.py` offline, `tests/test_erasure_restore.py` on real rows |
 | 3. Detection and refusal | Built: `server/erasures.py`, in front of sign-in and every route; readiness, the System view's check and `mendari mcp`; `tests/test_erasure_guard.py` on SQLite and Postgres, a database put back under a running server included |
 | 4. The journal's erasure lane | Built before step 3, which needs the journal to say what is missing: the format and its verifier (`core/recovery/journal.py`), the custodian's interface, its folder and its service for a second machine (`core/recovery/custodian.py`, `server/custodian.py`), the lane (`core/recovery/lane.py`), `mendari recovery enrol`, `custodian` and `erasures`; `tests/test_recovery_lane.py` on SQLite and Postgres |
+| 4, at a site. The custodian on a second machine, and the journal read by `restore` and `recover` | Built: `deploy/site/mendari-site` asks the journal before the restore's checkpoint, `deploy/site/restore.py` accepts what it knew, [the guide](../../docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine); `tests/test_site_recovery.py` offline, `tests/test_recovery_lane.py` on real rows and over real TLS. Not run with Docker |
 | 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
 
 Where the code differs from this page, the code's facts were followed:
@@ -77,6 +78,9 @@ Where the code differs from this page, the code's facts were followed:
   events are the ones it saw. One that starts without it is refused.
 - **The refusal is the server's and `mendari mcp`'s.** A command run in a shell on a restored database
   (`mendari audit export`, say) is not refused: whoever runs it holds the database's credentials.
+- **The site has no step of its own for the journal**: it is asked inside the step `checkpoint`, which
+  every restore has, because a cut plan's steps are read from the databases alone and these do not
+  say what the custodian holds.
 - **What was answered in the 5 s before a database is put back is found** is not undone.
 - **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
   store behaves as it did.

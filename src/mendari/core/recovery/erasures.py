@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from mendari.core.recovery.records import (
+    ENROLMENT,
     ERASURE_KINDS,
     INPUT_ERASED,
     INPUT_PURGED,
@@ -335,17 +336,22 @@ def _told_gone(kept: Session, kind: str, subject: str, note_id: str) -> bool:
     return kind == ROUND_CLOSED and row is not None
 
 
-def only_these(kept: Session, restored: Session, since: int) -> tuple[int, str]:
+def only_these(kept: Session | None, restored: Session, since: int) -> tuple[int, str]:
     """That every event the restored chain holds after `since` is an erasure the kept one implies:
     one it chained too, made again as `mendari:restore`, or one a person made by hand of an item
-    the kept rows say is erased and no event there explains. Returns the restored chain's last
-    event. An `ErasuresUnproven` for anything else."""
-    seq, _ = shared(kept, restored)
+    the kept rows say is erased and no event there explains. A store in a recovery journal also
+    holds what the journal alone knew of, made again under that name, which no person can give.
+    `kept`: None where no kept database is of this store's history. Returns the restored
+    chain's last event. An `ErasuresUnproven` for anything else."""
+    enrolled = restored.one("SELECT value FROM settings WHERE name = ?", (ENROLMENT,)) is not None
 
     def name(kind: str, subject: str, payload: dict[str, Any]) -> tuple[str, str, str]:
         return kind, subject, str(payload.get("note_id")) if kind == NOTE_ERASED else ""
 
-    told = {name(kind, subject, payload) for kind, subject, payload in _erasing(kept, seq)}
+    told = set()
+    if kept is not None:
+        seq, _ = shared(kept, restored)
+        told = {name(kind, subject, payload) for kind, subject, payload in _erasing(kept, seq)}
     while True:
         rows = restored.all(
             "SELECT seq, decision_id, event, payload FROM audit_events WHERE seq > ? "
@@ -357,10 +363,12 @@ def only_these(kept: Session, restored: Session, since: int) -> tuple[int, str]:
             payload = _payload(row["payload"])
             one = name(kind, subject, payload)
             by = payload.get("erased_by", payload.get("by", RESTORE_ID))
-            if one in told:
-                expected = by == RESTORE_ID
+            if by == RESTORE_ID:
+                expected = kind in ERASURE_KINDS and (one in told or enrolled)
             else:
-                expected = by != RESTORE_ID and _told_gone(kept, kind, subject, one[2])
+                expected = (
+                    kept is not None and one not in told and _told_gone(kept, kind, subject, one[2])
+                )
             if not expected:
                 raise ErasuresUnproven("unknown", "unexpected event after the restore point")
         if len(rows) < PAGE:

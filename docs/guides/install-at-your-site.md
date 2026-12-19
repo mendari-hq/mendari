@@ -279,7 +279,8 @@ For a supported restore, run
 It asks first. Then it restores the backup into a new database, **verifies the restored audit
 trail before using it**, puts it in place while keeping the database as it was beside it, holds
 all automation, signs everyone out, **erases again what was erased since that backup**, and
-starts. It reads those erasures from the database it replaced. The audit trail names them
+starts. It reads those erasures from the database it replaced, and from the
+[recovery journal](#a-recovery-journal-on-another-machine) where you keep one. The audit trail names them
 `mendari:restore`. No other data is deleted. It ends by saying what to do next: what else was done
 after that backup (people or keys removed, approvals revoked) must be done again, as the
 [incident runbook](../operations/incident-runbook.md) describes. Where the replaced database
@@ -343,6 +344,56 @@ as before and the `jobs` container says `THE CONTINUOUS ARCHIVE IS NOT WHOLE` ev
 shown as unhealthy, and the daily jobs fail. The console's System view does not show the archive
 yet. The database keeps up to 4 GB of its log for an archive that has stopped, then goes on
 without it. That leaves a gap no time inside can be restored to, which the jobs also report.
+
+### A recovery journal on another machine
+
+Without it, what was erased after a backup is erased again only from the database a restore
+replaced. If that database is gone, with the machine say, nothing knows what was erased. A
+recovery journal does: the engine records each erasure there **before** it makes it, signed, as
+tags that name no patient ([ADR-0042](../decisions/ADR-0042-erasures-survive-a-restore.md)). It is off until
+you set it up, and it must be on a **second machine**: one on this machine is lost, or put back,
+with the database, so Mendari offers none.
+
+What it costs: from then on **an erasure is refused while that machine does not answer**, and an
+engine started, or a backup restored, without it answers nothing but health, sign-in and the System
+view. Enrol only after you have restored one of your backups as a test, on a test install.
+
+1. On the second machine, make a folder with a certificate for its name, and run the custodian
+   with the engine's own image:
+
+   ```bash
+   mkdir -p mendari-custodian/journals mendari-custodian/tls && cd mendari-custodian
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 730 -subj "/CN=custodian.example" -addext "subjectAltName=DNS:custodian.example" -keyout tls/key.pem -out tls/cert.pem
+   umask 077 && printf 'MENDARI_RECOVERY_TOKEN=%s\n' "$(openssl rand -hex 32)" > token.env
+   docker run -d --name mendari-custodian --restart unless-stopped --user "$(id -u):$(id -g)" --env-file token.env -p 8443:8443 -v "$PWD/journals:/journals" -v "$PWD/tls:/tls:ro" <the engine's image> mendari recovery custodian --folder /journals --cert /tls/cert.pem --key /tls/key.pem
+   ```
+
+2. On the engine's machine, add to `.env` the address, the same token, two new keys and the
+   certificate:
+
+   ```bash
+   printf 'MENDARI_RECOVERY_CUSTODIAN=https://custodian.example:8443\nMENDARI_RECOVERY_KEY=%s\nMENDARI_RECOVERY_TAG_KEY=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" >> .env
+   cat token.env >> .env
+   printf 'MENDARI_RECOVERY_CA=%s\n' "$(openssl base64 -A -in cert.pem)" >> .env
+   ```
+
+   Keep a copy of the two keys with your copy of `.env`, and never on the second machine: the
+   journal cannot be read for a restore without them.
+
+3. Stop the engine, enrol its database, and start:
+
+   ```bash
+   docker compose stop engine jobs
+   docker compose run --rm --no-deps -T engine sh -c 'mendari recovery enrol --db "$DATABASE_URL"'
+   ./mendari-site start
+   ```
+
+`restore` and `recover` then ask the journal themselves, before the restored database is served.
+`rollback --restore` does not: the older release has no such command. Whoever administers the second
+machine can delete the journal, though not change it unseen: a missing, altered or older one
+stops the engine from serving, and is never read as "nothing was erased". Back its folder up like
+anything else, apart from the engine's own backups. If it is lost for good, the
+[incident runbook](../operations/incident-runbook.md#backup-and-restore) says how a person ends it.
 
 ### Recover from the archive
 

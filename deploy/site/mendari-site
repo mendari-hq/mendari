@@ -1701,6 +1701,12 @@ EOF
             engine_options=
             ;;
         checkpoint)
+            # A recovery journal, where the settings name one, also knows what was erased when no
+            # database was kept. A second run does only what is left.
+            if [ "$again" = erasures ] && [ -n "$(setting MENDARI_RECOVERY_CUSTODIAN)" ]; then
+                in_engine 'mendari recovery erasures --apply --db "$DATABASE_URL"' ||
+                    die "the recovery journal could not confirm what was erased since the backup."
+            fi
             # Never sign another statement for a day already published.
             engine_options="-e MENDARI_CHECKPOINT_KEY="
             in_engine 'mendari audit checkpoint --db "$DATABASE_URL"' >/dev/null ||
@@ -1726,6 +1732,13 @@ EOF
                 in_engine 'mendari recovery erasures --check --db "$DATABASE_URL" --from "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${REPLACED}"' >/dev/null ||
                     again=unrelated
                 engine_options=
+                if [ -n "$(setting MENDARI_RECOVERY_CUSTODIAN)" ]; then
+                    said=$(in_engine 'mendari recovery erasures --check --db "$DATABASE_URL"') ||
+                        die "the recovery journal could not confirm what was erased since the backup."
+                    case $said in
+                    *"recovery journal: ok"*) again=journal ;;
+                    esac
+                fi
             fi
             writers_stopped
             if [ "$retry_cut" = reverse ]; then require_idle_database "$staged"; fi
@@ -1768,6 +1781,11 @@ EOF
     case $again in
     erasures)
         say "  - What was erased after that backup was erased again, from the database that was kept."
+        say "  - Do again what else was done after it: keys and people removed since, approvals"
+        say "    revoked (docs/operations/incident-runbook.md says what each takes)."
+        ;;
+    journal)
+        say "  - What was erased after that backup was erased again, as the recovery journal has it."
         say "  - Do again what else was done after it: keys and people removed since, approvals"
         say "    revoked (docs/operations/incident-runbook.md says what each takes)."
         ;;

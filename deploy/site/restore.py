@@ -481,7 +481,8 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
     """Whether the restored database still keeps what the replaced one had erased, and its last
     event, once every event after the sign-out is one of those erasures. A backup of another
     database (a new machine's first restore) shares no history with the replaced one, which then
-    says nothing of it: no event may follow the sign-out."""
+    says nothing of it: no event may follow the sign-out but what the store's recovery journal,
+    where it has one, knew was erased (`mendari-site` asks it before the checkpoint)."""
     from mendari.core.recovery import erasures
     from mendari.errors import ErasuresUnproven
 
@@ -489,10 +490,11 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
     try:
         erasures.shared(kept, db)
     except ErasuresUnproven:
-        require(last["seq"] == since, "unexpected event after the restore point")
-        return False, last
+        kept = None
     try:
         erasures.only_these(kept, db, since)
+        if kept is None:
+            return False, last
         found = erasures.compare(kept, db)
     except ErasuresUnproven as error:
         raise Refused(error.args[0]) from None

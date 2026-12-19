@@ -370,6 +370,44 @@ def test_a_backup_of_another_database_restores_and_says_nothing_was_erased_again
     assert "could not be matched" in done.stdout and "inputs erased on request" in done.stdout
 
 
+@pytest.mark.parametrize("kept", ["another database's", "the same store's"])
+def test_a_restore_asks_the_recovery_journal_before_its_checkpoint(
+    tmp_path: Path, kept: str
+) -> None:
+    """Configured and enrolled, what no kept database says was erased is erased again too, a cut
+    of that step resumes, and the last message says where it was read."""
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, enrolled=True, unrelated=kept == "another database's")
+    site_state(site, rules=[{"when": "recovery erasures --apply", "status": 1}])
+    cut = site.run("restore", KEPT, "--yes")
+    assert cut.returncode == 1 and "recovery journal" in cut.stderr
+    assert site.running() == ["postgres"]
+    site_state(site, rules=[], calls=[])
+    done = site.run("restore", "--resume")
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = site.lines()
+    again, checkpoint = (
+        next(n for n, line in enumerate(lines) if word in line)
+        for word in ("erasures --apply", "audit checkpoint")
+    )
+    assert again < checkpoint and "--from" not in lines[again]
+    assert "as the recovery journal has it" in done.stdout
+    assert "inputs erased on request" not in done.stdout
+
+
+def test_without_an_enrolment_no_event_may_follow_the_sign_out(tmp_path: Path) -> None:
+    site = ordinary_restore(tmp_path)
+    site_state(site, unrelated=True)
+    site_state(site, rules=[{"when": "access end-sessions", "status": 1, "committed": True}])
+    assert site.run("restore", KEPT, "--yes").returncode == 1
+    site_state(site, rules=[], erased_again=True)
+    stopped = site.run("restore", "--resume")
+    assert stopped.returncode == 1 and "unexpected event after the restore" in stopped.stderr
+
+
 @pytest.mark.parametrize(
     "odd", [{"again_by": "dpo@site.example"}, {"again_kind": "note.erased"}, {"again_kind": "x"}]
 )

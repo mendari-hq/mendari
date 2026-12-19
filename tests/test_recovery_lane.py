@@ -7,7 +7,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,7 +22,7 @@ import pytest
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
 from mendari.core.recovery import journal, lane
-from mendari.core.recovery.custodian import FolderCustodian, Moved, custodian_url
+from mendari.core.recovery.custodian import FolderCustodian, HttpCustodian, Moved, custodian_url
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import ENROLMENT, RESTORE_ID
 from mendari.core.written import CLOSED, WrittenStore
@@ -30,7 +35,9 @@ from mendari.errors import (
     StoreBusy,
 )
 from tests.conftest import encrypt_mode, encrypted_store, message
-from tests.support.recovery_custodian import KEY, TAG_KEY, Line
+from tests.support.child_env import measured
+from tests.support.recovery_custodian import KEY, TAG_KEY, TOKEN, Line
+from tests.test_cds_open_mode import free_port
 from tests.test_data_lifetime_media import _backups
 from tests.test_erasure_restore import (
     ERASED_AGAIN,
@@ -41,6 +48,8 @@ from tests.test_erasure_restore import (
     filled,
     inspect_store,
     live,
+    site_plan,
+    site_scripts,
     the_run,
     writer_agent,
 )
@@ -544,23 +553,28 @@ def test_the_commands_enrol_check_recover_and_acknowledge(
         code, said = ran("erasures", *command, "--json")
         return code, json.loads(said)
 
+    code, said = ran("erasures", "--check", "--db", db_target)
+    assert code == 0 and "recovery journal: off (not_enrolled)" in said
+    journal_set, now[0] = now[0], None
     assert ran("erasures", "--check", "--db", db_target)[0] == 1  # no journal, and no --from
+    now[0] = journal_set
     assert "generation 1" in ran("enrol", "--db", db_target)[1]
     with _backups(db_target, tmp_path) as copies:
         filled.store.recovery = line.lane()
         by_hand("input")(filled)
         copy = str(copies[0])
-        code, said = shown("--check", "--db", copy)
-        assert code == 1 and said["journal"]["state"] == "erasures_pending"
-        code, said = shown("--apply", "--db", copy)
-        assert (code, said["journal"]["state"], said["erased_again"]) == (0, "ok", 2)
+        code, found = shown("--check", "--db", copy)
+        assert code == 1 and found["journal"]["state"] == "erasures_pending"
+        code, found = shown("--apply", "--db", copy)
+        assert (code, found["journal"]["state"], found["erased_again"]) == (0, "ok", 2)
         assert shown("--check", "--db", copy)[0] == 0
-        code, said = shown("--apply", "--db", copy)
-        assert (code, said["erased_again"]) == (0, 0)
+        assert "recovery journal: ok" in ran("erasures", "--check", "--db", copy)[1]
+        code, found = shown("--apply", "--db", copy)
+        assert (code, found["erased_again"]) == (0, 0)
 
         now[0] = None
-        code, said = shown("--check", "--db", copy)
-        assert code == 1 and said["journal"]["detail"] == "no_settings"
+        code, found = shown("--check", "--db", copy)
+        assert code == 1 and found["journal"]["detail"] == "no_settings"
         erase = ["notes", "erase", "--db", copy, "--id", "n-1", "--reason", "request"]
         assert main([*erase, "--by", "operator"]) == 1
         assert "MENDARI_RECOVERY_CUSTODIAN" in capsys.readouterr().err
@@ -573,6 +587,45 @@ def test_the_commands_enrol_check_recover_and_acknowledge(
         assert shown("--check", "--db", copy)[1]["journal"] == {
             "state": "ok", "detail": "", "generation": 1
         }  # fmt: skip
+
+
+def test_the_sites_restore_accepts_what_the_journal_alone_knew(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new machine: the database the restore replaced is another store's, and says nothing."""
+    restore = site_scripts(tmp_path, monkeypatch)
+    with _backups(db_target, tmp_path) as copies:
+        for what in ("input", "round"):
+            by_hand(what)(enrolled)
+        with (
+            AuditStore(tmp_path / "another.db") as other,
+            restored_from(copies[0], line.lane()) as restored,
+        ):
+            other.hold_automation(
+                org=None, agent_id=None, agent_digest=None, reason="r", set_by="operator"
+            )
+            plan, marks = site_plan(restore, restored)
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
+
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(
+                        restore["next_step"](db, plan, marks, plan.final_log, other._db.snapshot)[0]
+                    )
+
+            assert step() == "checkpoint"
+            assert ours(restored).recover(restored).erased == 2
+            assert live(restored) == live(enrolled.store)
+            assert step() == "checkpoint"
+            assert restored.record_checkpoint()["ok"]
+            assert step() == "ready"
+            (note,) = enrolled.notes(enrolled.letter)[:1]
+            restored.erase_note(note, erased_by="operator", reason="request")
+            with pytest.raises(restore["Refused"], match="unexpected event"):
+                step()
 
 
 def test_a_torn_copy_is_not_trusted(enrolled: Filled, line: Line) -> None:
@@ -664,6 +717,86 @@ def test_the_service_asks_for_its_token_and_repeats_nothing(line: Line, tmp_path
     long = client.post(f"/v1/{one}/1", headers=known, content=io.BytesIO(b"x" * (1 << 19)))
     assert long.status_code == 413
     assert client.delete(f"/v1/{one}/1", headers=known).status_code == 405
+
+
+def test_the_command_serves_the_journals_over_tls(enrolled: Filled, tmp_path: Path) -> None:
+    """`mendari recovery custodian` in a process of its own, reached as a deployment reaches it:
+    over TLS, checked against the authority given. What one process kept the next one holds."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(UTC)
+    made = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    certificate, private = tmp_path / "cert.pem", tmp_path / "key.pem"
+    certificate.write_bytes(made.public_bytes(serialization.Encoding.PEM))
+    private.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    folder, port = tmp_path / "journals", free_port()
+    folder.mkdir()
+    command = [
+        sys.executable, "-m", "mendari.cli", "recovery", "custodian", "--folder", str(folder),
+        "--host", "127.0.0.1", "--port", str(port), "--cert", str(certificate),
+        "--key", str(private),
+    ]  # fmt: skip
+    environment = measured(
+        {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "MENDARI_RECOVERY_TOKEN": TOKEN}
+    )
+
+    def reached(authority: str | None, token: str = TOKEN) -> ErasureLane:
+        address = f"https://localhost:{port}"
+        return ErasureLane(HttpCustodian(address, token, authority=authority), KEY, TAG_KEY)
+
+    @contextmanager
+    def serving() -> Iterator[ErasureLane]:
+        with subprocess.Popen(command, env=environment, cwd=tmp_path) as child:
+            try:
+                mine = reached(certificate.read_text())
+                while True:
+                    assert child.poll() is None, "the custodian ended"
+                    try:
+                        mine.custodian.trusted(mine.deployment, None)
+                        break
+                    except JournalUnreachable:
+                        time.sleep(0.05)
+                yield mine
+                assert isinstance(mine.custodian, HttpCustodian)
+                mine.custodian._client.close()  # else the stop waits for its connection
+            finally:
+                child.terminate()
+                child.wait()
+
+    store = enrolled.store
+    with serving() as mine:
+        for wrong in (reached(None), reached(certificate.read_text(), "x" * 40)):
+            with pytest.raises(JournalUnreachable):
+                wrong.custodian.trusted(wrong.deployment, None)
+        assert mine.enrol(store, acknowledged=("no_journal", "dr.synthetic")).state == "ok"
+        store.recovery = mine
+        store.erase_input(enrolled.case, erased_by="operator", reason="request")
+    with serving() as again:
+        assert again.status(store).state == "ok"
+        found = again.follow()
+        assert found is not None and [one.state for one in found.operations] == ["committed"]
 
 
 @pytest.mark.parametrize(

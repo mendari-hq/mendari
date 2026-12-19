@@ -33,7 +33,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   everything but health, readiness, sign-in and the System view's checks, and readiness says
   `erasures_pending` or `erasures_unknown`; it serves again by itself once the erasures are
   made. That holds for a database put back under a running engine too: each engine looks at
-  most every 5 s whether the last event it read is still there. Six settings
+  most every 5 s whether the last event it read is still there. On the one-machine install `restore` and `recover` ask
+  the journal themselves ([how to set one up](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
+  There is no custodian for the hosted deployment yet. Six settings
   (`MENDARI_RECOVERY_*`, [every setting](docs/deploying-with-phi.md)). With none of them
   set, and no store enrolled, an erasure and every request do what they did.
 

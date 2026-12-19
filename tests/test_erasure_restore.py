@@ -391,6 +391,39 @@ def test_the_command_checks_applies_and_says_what_is_left(
         assert main([*erase, "--by", RESTORE_ID]) == 1
 
 
+def site_plan(restore: dict[str, Any], restored: AuditStore) -> tuple[Any, str]:
+    """The plan a site's restore of this copy confirms, and the copy's marks."""
+    with restored._db.snapshot() as db:
+        marks = f"{ENGINE_SCHEMA.version}.0"
+        head = restore["head"](db, "audit_events")
+        origin = restore["site"].commitment("origin", restore["engine_origin"](db))
+    plan = restore["Plan"](
+        stamp="20261212000000123456",
+        name="mendari-20261212T000000Z.dump",
+        source=IMAGE,
+        target=IMAGE,
+        source_id="sha256:" + "5" * 64,
+        target_id="sha256:" + "5" * 64,
+        database="123-42",
+        staged="123-43",
+        before=marks,
+        copy=marks,
+        after=marks,
+        mode="keep",
+        origin="site.example/reopened",
+        engine_log="-." + origin,
+        registry_log="-",
+        audit=head,
+        registry="-",
+        old_origin=origin,
+        registry_origin="-",
+        sha256="6" * 64,
+        upgrade="-",
+        again="erasures",
+    )
+    return plan, marks
+
+
 @pytest.mark.parametrize("what", ["input", "round", "retention"])
 def test_the_sites_restore_reads_the_erasures_made_again_from_real_rows(
     filled: Filled,
@@ -411,34 +444,7 @@ def test_the_sites_restore_reads_the_erasures_made_again_from_real_rows(
             def replaced() -> Iterator[Any]:
                 yield kept
 
-            with restored._db.snapshot() as db:
-                marks = f"{ENGINE_SCHEMA.version}.0"
-                head = restore["head"](db, "audit_events")
-                origin = restore["site"].commitment("origin", restore["engine_origin"](db))
-            plan = restore["Plan"](
-                stamp="20261212000000123456",
-                name="mendari-20261212T000000Z.dump",
-                source=IMAGE,
-                target=IMAGE,
-                source_id="sha256:" + "5" * 64,
-                target_id="sha256:" + "5" * 64,
-                database="123-42",
-                staged="123-43",
-                before=marks,
-                copy=marks,
-                after=marks,
-                mode="keep",
-                origin="site.example/reopened",
-                engine_log="-." + origin,
-                registry_log="-",
-                audit=head,
-                registry="-",
-                old_origin=origin,
-                registry_origin="-",
-                sha256="6" * 64,
-                upgrade="-",
-                again="erasures",
-            )
+            plan, marks = site_plan(restore, restored)
             assert plan.line.startswith("site-restore/4 ")
             assert restore["Plan"].parse(plan.line) == plan
 

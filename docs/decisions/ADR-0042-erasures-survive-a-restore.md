@@ -6,7 +6,10 @@ Accepted on 2026-12-19: the owner took every default proposed below and in the p
 *What the owner decided* records. Proposed on 2026-12-17 for wave E7, rows 9 and 11 of the
 [engineering standard](../engineering-standard.md). Mendari remains in research preview. This
 record changes no running service, retention setting or stored format, and authorizes
-no new store, credential or spending. It is a profile of
+no new store, credential or spending. What is built is off until a deployment sets it up: the
+journal's erasures, a custodian for a second machine, the refusal and the recovery. The hosted
+bucket of decision 4 and the log's export as a detector are described here and not built; where
+the code differs from this page, the plan's *The build* lists it. It is a profile of
 [ADR-0040](ADR-0040-replay-upgrades-and-recovery.md) section 3: it takes that
 section's independent journal for one kind of restriction, erasure, and orders its build ahead
 of the keeper. Where it does less than ADR-0040 it says so below. The design, the options
