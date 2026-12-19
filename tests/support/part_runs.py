@@ -13,15 +13,18 @@ what its run saw in a file:
 
 and the job `test (3.12)` reads the folder they were all put in:
 
-    uv run python -m tests.support.part_runs FOLDER --parts 4
+    uv run python -m tests.support.part_runs FOLDER --parts 4 --python 3.12
 
 It first holds the files to be one run of the whole suite: each part from 1 to n there once, in a
-file whose digest is its own, from this checkout's commit, of that number of parts, on one
+file whose digest is its own, from this checkout's commit, of that number of parts, on that
 version of Python, with every test passed, nothing selected but the part, and the ratchet
 counting; every part collected the same tests, and the tests the parts kept add up to them.
 Otherwise it says what is wrong, compares nothing and fails. A test is in one part only
 (`suite_parts.part_of`), so the sum says that none was left out. Then it makes the whole run's
 comparisons, as the end of an unsplit run does.
+
+A part GitHub ran again leaves a file of each attempt, and its last is read: "Re-run failed jobs"
+runs only some parts again, so the parts of one run may be of several attempts.
 
 Every other check at the end of a run is of each process alone, and each part makes it whole: a
 key, a kind or a value a pin does not hold, a site over its baseline, a row that breaks its schema
@@ -36,6 +39,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -55,9 +59,13 @@ FORMAT = "mendari.suite-part/1"
 ROOT = Path(__file__).resolve().parents[2]
 Run = dict[str, Any]
 FIELDS = {
-    "commit", "part", "parts", "python", "exitstatus", "default", "collected", "kept",
+    "commit", "part", "parts", "attempt", "python", "exitstatus", "default", "collected", "kept",
     "pins", "lock",
 }  # fmt: skip
+# Said when the comparison fails: in GitHub's other choice only this job would run again.
+AGAIN = (
+    'To run the suite again choose "Re-run all jobs": "Re-run failed jobs" reads these files again.'
+)
 
 
 def head() -> str:
@@ -125,6 +133,7 @@ class Report:
             "commit": self.commit,
             "part": self.part[0],
             "parts": self.part[1],
+            "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1),
             "python": ".".join(platform.python_version_tuple()[:2]),
             "exitstatus": exitstatus,
             "default": writer_pin.default_run(self.config) and not self.config.option.collectonly,
@@ -173,13 +182,15 @@ def read(path: Path) -> Run:
     return run
 
 
-def _not_of_the_run(run: Run, parts: int, commit: str) -> list[str]:
-    """Why a part's file is none of a passed run of `parts` parts at `commit`."""
+def _not_of_the_run(run: Run, parts: int, commit: str, python: str) -> list[str]:
+    """Why a part's file is none of a passed run of `parts` parts at `commit` on `python`."""
     wrong = []
     if run["commit"] != commit:
         wrong.append(f"it ran at commit {run['commit']}, not {commit}")
     if run["parts"] != parts:
         wrong.append(f"it is of {run['parts']} parts, not {parts}")
+    if run["python"] != python:
+        wrong.append(f"it ran on Python {run['python']}, not {python}")
     if run["exitstatus"] != 0:
         wrong.append(f"its run did not pass (exit status {run['exitstatus']})")
     if not run["default"]:
@@ -189,9 +200,9 @@ def _not_of_the_run(run: Run, parts: int, commit: str) -> list[str]:
     return wrong
 
 
-def gather(folder: Path, parts: int, commit: str) -> tuple[list[Run], list[str]]:
-    """The parts' runs, in order, and why they are not one run of the whole suite (nothing when
-    they are)."""
+def gather(folder: Path, parts: int, commit: str, python: str) -> tuple[list[Run], list[str]]:
+    """The parts' runs, in order, each of its last attempt, and why they are not one run of the
+    whole suite (nothing when they are)."""
     held: dict[int, Run] = {}
     problems = []
     for path in sorted(path for path in folder.rglob("*") if not path.is_dir()):
@@ -201,17 +212,17 @@ def gather(folder: Path, parts: int, commit: str) -> tuple[list[Run], list[str]]
         except ValueError as error:
             problems.append(f"{name}: {error}")
             continue
-        problems += [f"{name}: {why}" for why in _not_of_the_run(run, parts, commit)]
-        if run["part"] in held:
-            problems.append(f"{name}: part {run['part']} is there twice")
-        held[run["part"]] = run
+        problems += [f"{name}: {why}" for why in _not_of_the_run(run, parts, commit, python)]
+        part, attempt = run["part"], run["attempt"]
+        if part in held and held[part]["attempt"] == attempt:
+            problems.append(f"{name}: part {part} is there twice, of attempt {attempt}")
+        if part not in held or held[part]["attempt"] < attempt:
+            held[part] = run
     expected = set(range(1, parts + 1))
     problems += [f"part {part} of {parts} left no file" for part in sorted(expected - set(held))]
     problems += [f"there is no part {part} of {parts}" for part in sorted(set(held) - expected)]
     runs = [held[part] for part in sorted(held)]
     if not problems:
-        if len({run["python"] for run in runs}) != 1:
-            problems.append("the parts ran on several versions of Python")
         if len({digest(run["collected"]) for run in runs}) != 1:
             problems.append("the parts did not collect the same tests")
         else:
@@ -248,18 +259,23 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("folder", type=Path, help="where every part's file was put, and no other")
     parser.add_argument("--parts", type=int, required=True, help="how many parts the suite ran in")
+    parser.add_argument("--python", required=True, help="the version they ran on, such as 3.12")
     given = parser.parse_args(arguments)
-    runs, problems = gather(given.folder, given.parts, head())
+    runs, problems = gather(given.folder, given.parts, head(), given.python)
     if problems:
         print("the parts are not one run of the whole suite, and nothing was compared:")
         print("\n".join(f"  {problem}" for problem in problems))
+        print(AGAIN)
         return 1
     failed, lines = compare(runs)
     print("\n".join(lines))
+    print("read: " + ", ".join(f"part {run['part']} of attempt {run['attempt']}" for run in runs))
     print(
         f"{given.parts} parts, {runs[0]['collected']['tests']} tests collected, each in one part: "
         + ("the whole run's comparisons FAIL" if failed else "the whole run's comparisons hold")
     )
+    if failed:
+        print(AGAIN)
     return int(failed)
 
 

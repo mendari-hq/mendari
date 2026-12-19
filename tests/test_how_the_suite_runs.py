@@ -210,3 +210,15 @@ def test_the_3_12_check_fails_unless_every_part_and_every_check_beside_them_pass
         assert ran_beside.count(command) == 1, command
         if "check_doc_snippets" not in command:  # `quickstart` runs it too, on a clean runner
             assert everywhere.count(command) == 1, command
+
+
+def test_the_3_12_check_is_of_python_3_12() -> None:
+    """A matrix names its check by the version it installs; `test (3.12)` is a name written by
+    hand. So each of its jobs installs 3.12, and the last holds every part's file to the version
+    its own name says (`tests/support/part_runs.py`)."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    for name in ("test-run", "test-checks", "test-whole"):
+        (setup,) = [step for step in jobs[name]["steps"] if "setup-uv" in step.get("uses", "")]
+        assert setup["with"]["python-version"] == "3.12", name
+    held = shlex.split(jobs["test-whole"]["steps"][-1]["run"])
+    assert jobs["test-whole"]["name"] == f"test ({held[held.index('--python') + 1]})"

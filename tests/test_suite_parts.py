@@ -120,13 +120,19 @@ def test_the_workflow_runs_every_part_of_the_number_it_names() -> None:
 
 def test_each_part_leaves_what_it_saw_and_the_last_job_reads_every_one() -> None:
     """A part's file is kept or the part fails; `test (3.12)` takes each in a folder of its own
-    (put in one, a file of the same name would hide another) and asks for as many as there are."""
+    (put in one, a file of the same name would hide another) and asks for as many as there are.
+    The name says the attempt: of two artifacts of one name the download keeps one, by its id,
+    which need not be the last (`gather` reads a part's last attempt). They are kept as long as
+    GitHub lets a run be run again, 30 days, or a part run again late would miss the others'."""
     run, whole = JOBS["test-run"], JOBS["test-whole"]
     (suite,) = [step["run"] for step in run["steps"] if "--suite-part" in step.get("run", "")]
     assert suite.endswith(' --part-report "$RUNNER_TEMP/suite-part-$PART.json"')
     (kept,) = [step for step in run["steps"] if "upload-artifact" in step.get("uses", "")]
     assert kept["with"]["path"] == "${{ runner.temp }}/suite-part-${{ matrix.part }}.json"
-    assert kept["with"]["name"] == "suite-part-${{ matrix.part }}"
+    assert kept["with"]["name"] == (
+        "suite-part-${{ matrix.part }}-attempt-${{ github.run_attempt }}"
+    )
+    assert kept["with"]["retention-days"] == 30
     assert kept["with"]["if-no-files-found"] == "error"
     (fetched,) = [step for step in whole["steps"] if "download-artifact" in step.get("uses", "")]
     assert fetched["with"] == {
@@ -135,4 +141,5 @@ def test_each_part_leaves_what_it_saw_and_the_last_job_reads_every_one() -> None
     assert whole["env"] == {"PARTS": run["env"]["PARTS"]}
     assert whole["steps"][-1]["run"] == (
         'uv run python -m tests.support.part_runs "$RUNNER_TEMP/suite-parts" --parts "$PARTS"'
+        " --python 3.12"
     )

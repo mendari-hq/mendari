@@ -23,6 +23,7 @@ from tests.support import part_runs, suite_parts, writer_pin
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "c" * 40
 PARTS = 3
+PYTHON = "3.12"
 
 
 def a_run(part: int) -> part_runs.Run:
@@ -33,7 +34,8 @@ def a_run(part: int) -> part_runs.Run:
         "commit": COMMIT,
         "part": part,
         "parts": PARTS,
-        "python": "3.12",
+        "attempt": 1,
+        "python": PYTHON,
         "exitstatus": 0,
         "default": True,
         "collected": {"tests": 10, "sha256": "d" * 64},
@@ -53,9 +55,34 @@ def leave(folder: Path, runs: list[part_runs.Run]) -> None:
 
 def test_every_part_once_is_one_run_whatever_order_the_files_are_in(tmp_path: Path) -> None:
     leave(tmp_path, [a_run(3), a_run(1), a_run(2)])
-    runs, problems = part_runs.gather(tmp_path, PARTS, COMMIT)
+    runs, problems = part_runs.gather(tmp_path, PARTS, COMMIT, PYTHON)
     assert problems == []
     assert [run["part"] for run in runs] == [1, 2, 3]
+
+
+def test_a_part_run_again_is_read_from_its_last_attempt(tmp_path: Path) -> None:
+    """GitHub's "Re-run failed jobs" leaves a second file of the parts it ran, and "Re-run all
+    jobs" of each: the last is read, wherever it lies. Two of one attempt are no re-run, and are
+    refused."""
+    again = {**a_run(2), "attempt": 10, "exitstatus": 0}
+    again["pins"] = {**again["pins"], "told": "apart"}
+    for order in ([a_run(1), a_run(2), a_run(3), again], [again, a_run(3), a_run(2), a_run(1)]):
+        folder = tmp_path / str(order.index(again))
+        leave(folder, order)
+        runs, problems = part_runs.gather(folder, PARTS, COMMIT, PYTHON)
+        assert problems == [] and runs == [a_run(1), again, a_run(3)]
+    leave(tmp_path / "twice", [a_run(1), again, again, a_run(2), a_run(3)])
+    assert part_runs.gather(tmp_path / "twice", PARTS, COMMIT, PYTHON)[1] == [
+        "suite-part-2/suite-part-2.json: part 2 is there twice, of attempt 10"
+    ]
+
+
+def test_parts_all_run_on_another_python_are_refused(tmp_path: Path) -> None:
+    """The check is named `test (3.12)`: parts that agree on another version are none of it."""
+    leave(tmp_path, [{**a_run(part), "python": "3.13"} for part in (1, 2, 3)])
+    problems = part_runs.gather(tmp_path, PARTS, COMMIT, PYTHON)[1]
+    assert len(problems) == 3
+    assert all(problem.endswith("it ran on Python 3.13, not 3.12") for problem in problems)
 
 
 WRONG: dict[str, tuple[Callable[[part_runs.Run], object], str]] = {
@@ -64,7 +91,7 @@ WRONG: dict[str, tuple[Callable[[part_runs.Run], object], str]] = {
         f"it ran at commit {'e' * 40}, not {COMMIT}",
     ),
     "another number of parts": (lambda run: run.update(parts=4), "it is of 4 parts, not 3"),
-    "a part twice": (lambda run: run.update(part=1), "part 1 is there twice"),
+    "a part twice": (lambda run: run.update(part=1), "part 1 is there twice, of attempt 1"),
     "a part there is none of": (lambda run: run.update(part=4), "there is no part 4 of 3"),
     "a run that failed": (
         lambda run: run.update(exitstatus=1),
@@ -84,7 +111,7 @@ WRONG: dict[str, tuple[Callable[[part_runs.Run], object], str]] = {
     ),
     "another Python": (
         lambda run: run.update(python="3.13"),
-        "the parts ran on several versions of Python",
+        "it ran on Python 3.13, not 3.12",
     ),
     "other tests collected": (
         lambda run: run["collected"].update(sha256="f" * 64),
@@ -106,14 +133,14 @@ def test_files_that_are_not_one_run_of_the_whole_suite_are_refused(
     second = a_run(2)
     change(second)
     leave(tmp_path, [a_run(1), second, a_run(3)])
-    _, problems = part_runs.gather(tmp_path, PARTS, COMMIT)
+    _, problems = part_runs.gather(tmp_path, PARTS, COMMIT, PYTHON)
     assert any(problem.endswith(said) for problem in problems), problems
 
 
 def test_a_part_that_left_no_file_is_named(tmp_path: Path) -> None:
     leave(tmp_path, [a_run(1), a_run(3)])
-    assert part_runs.gather(tmp_path, PARTS, COMMIT)[1] == ["part 2 of 3 left no file"]
-    assert part_runs.gather(tmp_path / "none", PARTS, COMMIT)[1] == [
+    assert part_runs.gather(tmp_path, PARTS, COMMIT, PYTHON)[1] == ["part 2 of 3 left no file"]
+    assert part_runs.gather(tmp_path / "none", PARTS, COMMIT, PYTHON)[1] == [
         f"part {part} of 3 left no file" for part in (1, 2, 3)
     ]
 
@@ -138,7 +165,7 @@ def test_a_file_that_is_damaged_is_refused(tmp_path: Path) -> None:
             part_runs.read(at)
     leave(tmp_path / "all", [a_run(part) for part in (1, 2, 3)])
     (tmp_path / "all" / "notes.txt").write_text("no part's")
-    assert part_runs.gather(tmp_path / "all", PARTS, COMMIT)[1] == [
+    assert part_runs.gather(tmp_path / "all", PARTS, COMMIT, PYTHON)[1] == [
         "notes.txt: damaged: it is not JSON"
     ]
 
@@ -155,6 +182,7 @@ def part_run(part: int, workers: str, left: Path) -> subprocess.CompletedProcess
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers]
     command += [suite_parts.OPTION, f"{part}/2", part_runs.OPTION, str(left), NOTICE, HOLD]
     env = {**os.environ, lock_ratchet.ENV: "check" if POSTGRES_URL else "off"}
+    env["GITHUB_RUN_ATTEMPT"] = str(part)  # as if the second was run again
     env.pop(lock_ratchet.DIR_ENV, None)  # a run of its own, also when this suite runs under it
     return subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
 
@@ -175,11 +203,14 @@ def test_parts_really_run_are_held_together_to_what_a_whole_run_is(
         run = part_runs.read(left)
         assert (run["part"], run["parts"], run["kept"], run["exitstatus"]) == (part, 2, 1, 0)
         assert run["commit"] == part_runs.head() and run["collected"]["tests"] == 2
+        assert run["attempt"] == part
         assert run["default"] is False and (run["lock"] is not None) == bool(POSTGRES_URL)
         runs.append(run)
-    command = [str(tmp_path / "left"), "--parts", "2"]
+    command = [str(tmp_path / "left"), "--parts", "2", "--python", runs[0]["python"]]
     assert part_runs.main(command) == 1
-    assert capsys.readouterr().out.count("its run selected less than the part") == 2
+    said = capsys.readouterr().out
+    assert said.count("its run selected less than the part") == 2
+    assert said.endswith(part_runs.AGAIN + "\n")
 
     def check(*held: part_runs.Run) -> tuple[int, str]:
         for run in held:
@@ -216,6 +247,7 @@ def test_parts_really_run_are_held_together_to_what_a_whole_run_is(
     code, said = check(*runs)
     assert code == 0, said
     assert "2 parts, 2 tests collected, each in one part: the whole run's comparisons hold" in said
+    assert "read: part 1 of attempt 1, part 2 of attempt 2" in said and part_runs.AGAIN not in said
     if POSTGRES_URL:  # the ratchet's stale figures, which only a whole run can tell
         assert "did not run: on a run of the whole suite, lower them with" in said
 
@@ -228,7 +260,7 @@ def test_parts_really_run_are_held_together_to_what_a_whole_run_is(
     code, said = check(*stopped)
     assert code == 1
     assert f"{kind}: keys the pin holds and nothing written carried: [{key!r}]" in said
-    assert "the whole run's comparisons FAIL" in said
+    assert "the whole run's comparisons FAIL" in said and said.endswith(part_runs.AGAIN + "\n")
 
     # A pinned key nothing wrote.
     pins["engine"]["kinds"][kind].append("left_out")
