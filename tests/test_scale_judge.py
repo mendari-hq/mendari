@@ -14,18 +14,25 @@ import pytest
 
 from tests.support import bench_data as bench
 from tests.support.bench_scale_judge import (
+    EXCUSED,
+    PACE,
     STOP,
     TYPESCRIPT,
+    broken,
     checks,
     done,
     forecast,
     growth,
+    overrun,
     refusals,
+    spoiled,
     stages,
+    tried_again,
     verdict,
 )
 from tests.support.bench_scale_limits import MIB
 from tests.support.bench_scale_profile import Profile
+from tests.support.e7_soak_health import VIOLATIONS
 
 RAW = (bench.ROOT / "tests/baselines/scale-profiles/qualifying.json").read_bytes()
 GIB = 1024 * MIB
@@ -222,8 +229,67 @@ def test_nothing_is_forecast_from_a_stage_that_failed_or_is_missing() -> None:
             forecast(PROFILE, records)
     records = passing(PROFILE)
     guess = forecast(PROFILE, records)
-    records["first/sqlite/drill"]["state"] = "failed"
+    records["first/sqlite/drill"].update(state="failed", reason={"code": "disk-reserve"})
     assert refusals(PROFILE, records, guess, 700 * GIB) == ["a stage of the first size failed"]
+
+
+def test_a_failure_tried_again_stands_unless_the_machine_made_it() -> None:
+    soak = "first/postgres/soak/direct-41-jobs-on"
+    again = "a failure that was tried again: the run can no longer qualify"
+    for reason in (
+        "worker-failed",
+        "failures-found",
+        "rss-limit",
+        "worker-timeout",
+        "stage-failed",
+    ):
+        records = passing(PROFILE)
+        records[soak]["attempts"] = [{"state": "failed", "reason": {"code": reason}}]
+        assert spoiled(records) == [soak]
+        assert judged(records) == ["a stage failed and was tried again"]
+        assert refusals(PROFILE, records, forecast(PROFILE, records), 700 * GIB) == [again]
+    for attempt in (
+        {"state": "started", "began_utc": "2026-12-19T00:00:00+00:00"},  # a reboot cut it short
+        *({"state": "failed", "reason": {"code": code}} for code in sorted(EXCUSED)),
+    ):
+        records = passing(PROFILE)
+        records[soak]["attempts"] = [attempt]
+        assert judged(records) == []
+        assert refusals(PROFILE, records, forecast(PROFILE, records), 700 * GIB) == []
+        assert tried_again(records) == {soak: [attempt]}  # said all the same
+    assert tried_again(passing(PROFILE)) == {}
+
+
+def test_what_a_soak_found_breaks_it_and_only_a_rehearsal_may_be_late() -> None:
+    listed = {s.name: s for s in stages(PROFILE)}
+    soak, drill = (listed[f"first/sqlite/{n}"] for n in ("soak/sqlite-41-jobs-on", "drill"))
+    raw = (bench.ROOT / "tests/baselines/scale-profiles/rehearsal.json").read_bytes()
+    rehearsal = Profile.read(raw)
+    said = {"failures": ["lag", "lost"], "observed_soak": False}
+    assert broken(PROFILE, soak, said) == ["lag", "lost", "not_observed"]
+    assert broken(PROFILE, drill, {"failures": ["lag"]}) == ["lag"]
+    assert broken(rehearsal, soak, said) == ["lost"]
+    assert broken(rehearsal, soak, {**said, "failures": ["lag"]}) == []
+    assert broken(PROFILE, listed[STOP], {}) == []
+    # What a witness, a job or a process showed is no matter of time.
+    proofs = {"unreconciled", "unconfirmed_fault", "incomplete", "outcome", "unverified"}
+    assert not PACE & (VIOLATIONS | proofs)
+
+
+def test_the_hours_left_are_held_to_while_the_last_size_runs() -> None:
+    records = passing(PROFILE)
+    guess = forecast(PROFILE, records)
+    records[STOP]["result"] = guess
+    for name in guess["parts_hours"]:
+        records[name]["state"] = "started"
+    spare = guess["stated_hours"] - sum(guess["parts_hours"].values())
+    assert overrun(PROFILE, records, spare - 0.01) is None
+    past = overrun(PROFILE, records, spare + 0.01)
+    assert past is not None and past["stated_hours"] == 220
+    for name in guess["parts_hours"]:
+        records[name]["state"] = "done"  # what is done is no longer ahead
+    assert overrun(PROFILE, records, 219.9) is None
+    assert overrun(PROFILE, records, 220) is not None
 
 
 # -- the ceilings and the verdict --------------------------------------------------------------

@@ -15,7 +15,7 @@ import pytest
 
 from tests.support import bench_data as bench
 from tests.support import bench_scale_profile as profiles
-from tests.support.bench_scale_profile import Profile, Soak, commitment, shortfalls
+from tests.support.bench_scale_profile import Profile, Soak, commitment, moved, shortfalls
 
 FOLDER = bench.ROOT / "tests/baselines/scale-profiles"
 KEPT = {name: (FOLDER / f"{name}.json").read_bytes() for name in ("qualifying", "rehearsal")}
@@ -95,11 +95,28 @@ def test_an_approval_covers_the_ceilings_and_names_who_and_when() -> None:
         ("machine.system", "any"),
         ("postgres.settings", ["shared_buffers=4GB", "fsync=off"]),
         ("postgres.settings", ["synchronous_commit=off"]),
+        ("postgres.settings", ["track_counts=off"]),  # autovacuum off by another name
+        ("postgres.settings", ["autovacuum_naptime=2147483"]),
+        ("machine.swap_mib", 1),
+        ("ceilings.first.engine_verify_s", 301),
+        ("ceilings.last.retention_s", 1201),
+        ("ceilings.growth_times", 13),
+        ("ceilings.queue_p99_ms", 501),
+        ("ceilings.decision_p99_ms", 751),
+        ("ceilings.peak_mib.export_node", 2049),
     ],
 )
 def test_a_qualifying_profile_shortens_nothing_of_the_plan(path: str, value: Any) -> None:
     with pytest.raises(ValueError):
         read(changed("qualifying", (path, value)))
+
+
+def test_a_qualifying_profile_may_be_stricter_than_the_budgets() -> None:
+    profile = Profile.read(KEPT["qualifying"])
+    given = {k: v for k, v in profile.data["ceilings"].items() if k in profiles.BUDGETS}
+    assert given == profiles.BUDGETS  # the proposal is ADR-0041's own
+    stricter = (("ceilings.growth_times", 11), ("ceilings.peak_mib.server", 256))
+    assert read(changed("qualifying", *stricter, ("postgres.settings", ["work_mem=64MB"])))
 
 
 @pytest.mark.parametrize(
@@ -204,8 +221,36 @@ def test_a_smaller_machine_is_named_for_what_it_lacks(tmp_path: Path) -> None:
     ):
         assert shortfalls(profile, {**fits, key: value}) == [name]
     here = profiles.machine(tmp_path)
+    assert profiles.host(tmp_path).keys() == here.keys() - {"fsync_ms"}
     assert here["cpus"] >= 1 and here["memory_bytes"] > gib and here["fsync_ms"] > 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_run_goes_on_only_on_the_machine_it_began_on() -> None:
+    profile = Profile.read(KEPT["qualifying"])
+    gib = 1024**3
+    first = {
+        "system": "Linux",
+        "arch": "x86_64",
+        "cpus": 16,
+        "memory_bytes": 64 * gib,
+        "swap_bytes": 0,
+        "disk_bytes": 900 * gib,
+        "disk_free_bytes": 800 * gib,
+    }
+    # The run fills the disk itself, and a kernel keeps a little more of the memory.
+    later = {**first, "disk_free_bytes": 200 * gib, "memory_bytes": 63 * gib}
+    assert moved(profile, first, later) == []
+    for change, names in (
+        ({"cpus": 8}, ["cpus"]),  # still the profile's, and not the same
+        ({"cpus": 32}, ["cpus"]),
+        ({"memory_bytes": 32 * gib}, ["memory"]),
+        ({"swap_bytes": 1}, ["swap"]),
+        ({"disk_bytes": 1000 * gib}, ["disk"]),
+        ({"arch": "aarch64"}, ["system"]),
+        ({"cpus": 2, "memory_bytes": gib, "swap_bytes": gib}, ["cpus", "memory", "swap"]),
+    ):
+        assert moved(profile, first, {**later, **change}) == names
 
 
 def test_the_profile_given_is_not_changed_by_reading_it() -> None:

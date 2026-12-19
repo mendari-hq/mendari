@@ -8,7 +8,7 @@ while building it. **No qualifying run has been made.** Nothing here ran at a mi
 ## The steps
 
 1. The owner reads `tests/baselines/scale-profiles/qualifying.json`: the machine, the ceilings, the
-   durations and the most hours the last size may take. Its ceilings are
+   durations and the most hours the last size may take, which the run holds to. Its ceilings are
    [ADR-0041's proposals](../../docs/decisions/ADR-0041-organization-data-and-scale.md#proposed-acceptance-budgets)
    and are marked `proposed`.
 2. To approve, change two fields and **commit**: `approved` from `null` to
@@ -24,7 +24,7 @@ while building it. **No qualifying run has been made.** Nothing here ran at a mi
    sh bootstrap_scale.sh status
    ```
 
-   The rehearsal tries the machine for an hour or two and proves nothing. Then clear its folder and
+   The rehearsal tries the machine for two or three hours and proves nothing. Then clear its folder and
    start the real one, which goes on alone, after a reboot too:
 
    ```sh
@@ -52,7 +52,7 @@ chooses nothing while it runs but to stop.
 | Size | What runs, on SQLite and on Postgres |
 |---|---|
 | 100,000 (pilot) | One seed: two builds, then every offline job, the queue and the grid, engine and registry. It only measures growth. |
-| 1,000,000 | The same with seeds 41 and 4101. Then both histories in one database, each fault once (the drill), and twelve soaks of 6 hours after a 15-minute warmup: SQLite, direct and pooled, both seeds, with the jobs and without. |
+| 1,000,000 | The same with seeds 41 and 4101. Then both histories in one database, each fault once as a soak will meet it (the drill), and twelve soaks of 6 hours after a 15-minute warmup: SQLite, direct and pooled, both seeds, with the jobs and without. |
 | the stop rule | below |
 | 10,000,000 | As at 1,000,000, and one soak of 24 hours, direct, seed 41. |
 
@@ -65,8 +65,14 @@ The soaks' schedules alone take 75 hours at the first size and 99.25 at the last
   was told. At the end everything is drained, reopened, verified and compared with it.
 - **Before its hours are spent** a soak reckons the disk its whole schedule will fill, from what each
   request stored flat out, with 25% to spare. One that would not fit fails in its first minutes.
-- **Two faults are stand-ins**, and the report says so: 0.6.0 has no key cache and no key manager.
-  `cache_expiry` replaces every session, `manager_outage` stops the agent's service.
+- **The drill** gives each fault its own minute of the plan and the steady minute before it, on the real
+  clock, at the soak's load and held to the soak's score. What breaks there costs a quarter of an hour. It
+  holds back the soaks that rest on it.
+- **Two faults are stand-ins**, and the report says what each one is: 0.6.0 has no key cache and no key
+  manager. `cache_expiry` replaces every session, `manager_outage` stops the agent's service.
+- **The stalled row** is the `load` job's fault: a process of the product's own writes the hot owner's
+  usage row and is stopped (`SIGSTOP`) for 30 seconds once its write has left
+  ([what it was before](#the-stalled-row)).
 - **The development soak** (`scripts/bench_soak.py`, 5 or 10 minutes) is as it was and says
   `qualifying: false`, as do `bench_data.py` and `bench_scale.py`.
 
@@ -74,16 +80,31 @@ The soaks' schedules alone take 75 hours at the first size and 99.25 at the last
 
 Each stage's record is written whole when it ends. The same command on the same folder keeps every
 finished stage, drops what the stop cut short and does that stage again from its start, a soak
-included: six hours in two halves are not six hours. A failed stage stays failed, so that no plain
-restart hides it, and `--retry-failed` tries it again with the earlier attempts kept in its record.
-The folder refuses another profile, changed code or a second runner.
+included: six hours in two halves are not six hours. The folder refuses another profile, changed code, a
+second runner, and **another machine**: one whose processors, memory, disk or swap are not those the run
+began on, or a checkout that is not the same clean commit. The machine is read again around every stage.
+
+A failed stage stays failed, so that no plain restart hides it. `--retry-failed` tries it again, with the
+earlier attempts kept in its record and printed with the verdict. **A failure that may be the product's
+stands whatever a later attempt shows**: that run cannot qualify, and does not start its last size. Only
+what the machine or the run itself stopped may be tried again and still qualify: the disk's reserve, a
+machine or code that changed, a clean-up that waited for another stage. So may a stage cut short by a
+reboot or a stop, which the report names. It cannot tell a reboot from a person who did not like how a
+soak was going, so read `tried_again` in the report.
 
 ### The stop rule
 
 Before the last size, the hours are reckoned from the pilot and the first size: each job takes as much
 longer again as it just did, and never less than the data grows. Soaks add their schedules, and
 latency cells, a fixed number of requests, do not grow. The run ends with exit 3 when that is over
-`stop.last_hours` (220), when the disk would not hold it, or when a stage of the first size failed.
+`stop.last_hours` (220), when the disk would not hold it, or when a stage of the first size failed. A soak
+or a drill that ended and found something wrong, a lost decision or a late answer, has failed. (A
+rehearsal goes on past late answers alone.)
+
+**The hours are held to, not only reckoned.** Before each stage of the last size, the hours on the wall
+since it was let start, stops included, and those still forecast must fit in the 220. No worker may
+outlast what is left of them. A run stopped there ends with exit 3, and no later start goes on.
+
 The forecast, by stage, is in the record either way. It also names each job whose memory is on its way
 past its ceiling. That is a warning alone: a ceiling missed at 1,000,000 does not stop the run, since
 the larger size is still worth knowing, and the owner may stop it there with `bootstrap_scale.sh stop`.
@@ -95,15 +116,18 @@ the larger size is still worth knowing, and the owner may stop it there with `bo
 - the profile is of the kind `qualifying`, approved, and byte for byte the file of the commit that
   ran, made before the start, in a clean checkout;
 - the machine is at least the one the profile names;
-- every stage finished, the two databases agree on each build, and each soak ran whole on the real
+- every stage finished, with no failure tried again but those named above, the two databases agree on each build, and each soak ran whole on the real
   clock with no failure in its score, its faults or its comparison with the witness;
 - every figure is under its ceiling: 1,000 replies or more in each latency cell, none refused. A
   figure that is missing is a failed check.
 
 A run that could never qualify (not approved, not committed, a smaller machine) is refused before any
 work. A profile of the kind `rehearsal` can be neither approved nor qualify. A qualifying one cannot
-shorten a duration, drop a seed, path or store, speed up the clock, or turn off what makes Postgres
-keep a commit.
+shorten a duration, drop a seed, path or store, speed up the clock, raise a ceiling over ADR-0041's, allow
+swap, or give Postgres any setting but the sizes of its memory, its log and its connections.
+
+Left to the owner's reading alone: how large the machine is (a smaller one makes the ceilings harder to
+meet, not easier), what each stage may use of it (`limits`), and the 220 hours.
 
 ## Why builds, purge and full checks grew faster than the data
 
@@ -219,11 +243,49 @@ What earlier tries of the same day showed:
   six hours where the rehearsal's are equally long, and now goes by the schedule.
 - **One soak of five minutes on the real clock** (Postgres, direct, 48 requests a second flat out): all
   8,686 requests answered and kept, with the busy machine's slow answers its only failures (`lag`, and the
-  p99 of decisions and of the queue). **No soak has passed its score yet.** The rented machine's
-  will be the first with a fair chance.
+  p99 of decisions and of the queue). **No soak has passed its score yet**, and until the change below
+  none with the jobs on could have.
+
+This rehearsal came before the review's changes of the same day. It was not run whole again: what was tried
+of the changed parts is below.
 
 A sped-up clock also hid one fault of the harness, found by reading: a session ends after 30 idle minutes,
 and the administrator who sets holds asks once an hour. Everyone now signs in again every 15 minutes.
+
+### The stalled row
+
+Every soak with the jobs on meets this fault in its second hour, 13 of the 25. As first built, the harness
+itself locked the hot owner's usage row for 20 seconds (on SQLite, the one writer's lock for two). A
+decision's record waits for that row while it holds the chain's lock, so everyone waited, up to the five
+seconds of a lock's bound and one after another. The score allows a small owner's p99 250 ms more. So on
+Postgres each of those soaks would have failed on any machine, and on SQLite nearly every one.
+
+The bound was not changed. The fault was the wrong one. The bound is the `load` job's, for a writer of the
+product's own that is stopped, and since [ADR-0038](../../docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)
+(D3) such a writer sends its row and its `COMMIT` together and holds nothing while it is stopped. The soak
+now does what that job does. A release whose writer held the row again would fail here.
+
+One minute of the plan on real servers and the real clock, 14,000 events, the shared Mac, the p99 of the small
+owner in the steady minute before and in the fault's:
+
+| Offered | What was stalled | SQLite | Postgres | The minute's failures |
+|---|---|---|---|---|
+| 12 a second | the row locked by the harness | 36 to 1,497 ms | 58 to 19,508 ms | late answers; on Postgres also late refusals and a failed job |
+| 12 a second | the product's writer stopped | 23 to 30 ms | 186 to 407 ms | none on SQLite, `lag` on Postgres |
+| 36 a second | the row locked by the harness | 27 to 2,206 ms | 487 to 19,627 ms | as above |
+| 36 a second | the product's writer stopped | 25 to 28 ms | 134 to 112 ms, then 35 to 102 | none |
+| 36 a second | nothing, the minute's jobs alone | not tried | 41 to 131 ms, then 46 to 87 | none |
+
+In a busier quarter of an hour the same Postgres trial at 36 a second went from 107 to 1,346 ms, with no
+refusal. The whole drill at 77 a second, on Postgres, confirmed all six faults, refused nothing and
+agreed with the witness on every decision, but was late in most of its minutes, with a fault or without. So this Mac
+shows that the fault no longer fails a soak by itself. Whether a machine set aside holds the score at 60% of its
+capacity, with four jobs starting in the same minute, only the drill there will show, in its first quarter
+of an hour.
+
+**What stays true of the product.** A transaction that is not Mendari's own, such as a person's at a
+database prompt, that keeps that row locked makes every organization's decisions wait, up to five
+seconds each. The soak no longer tries it.
 
 ## What this run does not cover
 

@@ -18,6 +18,23 @@ JSON = dict[str, Any]
 Records = Mapping[str, JSON]  # a stage's name and its last record
 STOP = "stop"
 TYPESCRIPT = "typescript"
+HOURS = "past-the-stated-hours"
+# What a sped-up clock or a busy machine does to a soak's score by itself. Never said of a
+# decision lost, doubled or shown to another, of a job, of a fault, or of a process.
+PACE = {
+    *("lag", "spill", "deadline", "missing", "steady_success", "no_hot_decision"),
+    *("no_sparse_decision", "refusal_limit", "slow_refusal", "sparse_refusal", "probe_refusal"),
+    *("decision_p99", "queue_p99", "live_p99", "queue_probe_p99", "hold_p99", "lift_p99"),
+    *("stalled", "sample_clock", "missing_sample", "recovery", "rss_continuity"),
+}
+# Why a stage may be tried again and the run still qualify: the machine or the run itself stopped
+# it, and nothing it measured did. Any other reason may be the product's, so it stands.
+EXCUSED = {
+    "disk-reserve",
+    "sources-changed",
+    "machine-changed",
+    "kept-for-a-failed-stage",
+}
 
 
 @dataclass(frozen=True)
@@ -77,6 +94,45 @@ def done(records: Records, name: str) -> JSON | None:
     """A stage's result, only where it finished well."""
     record = records.get(name)
     return record["result"] if record and record["state"] == "done" else None
+
+
+def broken(profile: Profile, stage: Stage, result: JSON) -> list[str]:
+    """What a soak or a drill that ended found wrong. In a qualifying run that is everything. A
+    rehearsal is answered late by design, and goes on past that alone."""
+    if stage.work not in ("soak", "drill"):
+        return []
+    found = set(result["failures"])
+    if profile.kind != "qualifying":
+        return sorted(found - PACE)
+    if stage.work == "soak" and result["observed_soak"] is not True:
+        found.add("not_observed")
+    return sorted(found)
+
+
+def spoiled(records: Records) -> list[str]:
+    """The stages that failed at any attempt, the last or an earlier one, for a reason that a
+    better attempt does not undo: a failure tried again until it passes is still a failure."""
+    return sorted(
+        name
+        for name, record in records.items()
+        if name != STOP  # it measures nothing, and reckons again at every start
+        and any(
+            attempt["state"] == "failed" and attempt.get("reason", {}).get("code") not in EXCUSED
+            for attempt in (*record.get("attempts", ()), record)
+        )
+    )
+
+
+def tried_again(records: Records) -> dict[str, list[JSON]]:
+    """Every attempt before the one that counts. One cut short says only when it began."""
+    return {
+        name: [
+            {k: attempt[k] for k in ("state", "began_utc", "seconds", "reason") if k in attempt}
+            for attempt in record["attempts"]
+        ]
+        for name, record in records.items()
+        if record.get("attempts")
+    }
 
 
 # -- the stop rule -----------------------------------------------------------------------------
@@ -209,6 +265,8 @@ def refusals(profile: Profile, records: Records, guess: JSON, free_bytes: int) -
     reasons = []
     if any(r["state"] != "done" for n, r in records.items() if n.startswith("first/")):
         reasons.append("a stage of the first size failed")
+    if profile.kind == "qualifying" and spoiled(records):
+        reasons.append("a failure that was tried again: the run can no longer qualify")
     if guess["hours"] > guess["stated_hours"]:
         reasons.append("past the stated hours")
     if guess["disk_bytes"] > limits.scratch_mib * MIB:
@@ -216,6 +274,18 @@ def refusals(profile: Profile, records: Records, guess: JSON, free_bytes: int) -
     if guess["disk_bytes"] > free_bytes - limits.reserve_mib * MIB:
         reasons.append("not enough disk")
     return reasons
+
+
+def overrun(profile: Profile, records: Records, spent: float) -> JSON | None:
+    """The same rule while the last size runs. `spent`: the hours since it was let start, stops
+    and all, since the machine is rented through those too. What is left is the forecast of each
+    stage not yet done. None: go on."""
+    parts = records[STOP]["result"]["parts_hours"]
+    left = sum(hours for name, hours in parts.items() if done(records, name) is None)
+    stated = profile.data["stop"]["last_hours"]
+    if spent < stated and spent + left <= stated:
+        return None
+    return {"spent_hours": round(spent, 3), "left_hours": round(left, 3), "stated_hours": stated}
 
 
 # -- the ceilings ------------------------------------------------------------------------------
@@ -348,7 +418,7 @@ def standing(profile: Profile, identity: JSON) -> list[str]:
 
 def verdict(profile: Profile, identity: JSON, records: Records, held: list[JSON]) -> list[str]:
     """Every reason this run does not qualify. Empty: it does."""
-    failed = [n for n, r in records.items() if r["state"] != "done"]
+    failed = {n for n, r in records.items() if r["state"] != "done"}
     missing = [s.name for s in stages(profile) if s.name not in records]
     soaks = [
         s.name
@@ -357,7 +427,7 @@ def verdict(profile: Profile, identity: JSON, records: Records, held: list[JSON]
         and (
             (result := done(records, s.name)) is None
             or result["failures"]
-            or (s.work == "soak" and result["observed_soak"] is not True)
+            or broken(profile, s, result)
         )
     ]
     builds: dict[tuple[str, str, int], set[str]] = {}
@@ -368,6 +438,7 @@ def verdict(profile: Profile, identity: JSON, records: Records, held: list[JSON]
     reasons = (
         ("a stage is missing", bool(missing)),
         ("a stage failed", bool(failed)),
+        ("a stage failed and was tried again", bool(set(spoiled(records)) - failed)),
         ("a soak failed", bool(soaks)),
         ("the stores disagree on a build", any(len(found) != 1 for found in builds.values())),
         ("a ceiling was missed", not held or any(check["ok"] is not True for check in held)),

@@ -24,6 +24,7 @@ umask 022
 
 BASE=${SCALE_BASE:-/srv/mendari-scale}
 UNITS=${SCALE_UNITS:-/etc/systemd/system}
+FSTAB=${SCALE_FSTAB:-/etc/fstab}
 REPOSITORY=https://github.com/mendari-hq/mendari.git
 OWNER=mendari-scale
 UNIT=mendari-scale.service
@@ -56,8 +57,17 @@ server_only() {
 
 install_system() {
   command -v apt-get > /dev/null || die "this needs a Debian or an Ubuntu"
-  # An upgrade that starts by itself would be in the measurements, and so would swap.
-  systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+  # An upgrade that starts by itself would be in the measurements, and so would swap. Both stay
+  # off after a reboot, through which the run goes on by itself: a masked unit starts for nobody.
+  set -- apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service \
+    unattended-upgrades.service swap.target
+  systemctl mask "$@"
+  systemctl stop "$@" || true  # one that is not installed is not running
+  if [ -f "$FSTAB" ]; then
+    awk '$1 !~ /^#/ && $3 == "swap" { printf "# " } { print }' "$FSTAB" > "$FSTAB.scale"
+    cat "$FSTAB.scale" > "$FSTAB"
+    rm "$FSTAB.scale"
+  fi
   swapoff -a
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q

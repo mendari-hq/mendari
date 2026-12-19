@@ -6,8 +6,11 @@ over loopback HTTP, runs the maintenance jobs in processes of their own, injects
 faults and reads each minute's sample. `Ledger` is the independent witness: what was answered,
 in a file of its own, compared with the store once everything has drained.
 
-Two of the faults are stand-ins, since 0.6.0 has neither a key cache nor a key manager to fail
-(`STAND_INS`): the report names them.
+`FAULTS_ARE` says what each fault really does, and the report repeats it. Two are stand-ins,
+since 0.6.0 has neither a key cache nor a key manager to fail. The stalled row is the `load`
+job's (`tests/support/load_job.py`), whose bound on a small owner's p99 the score takes: a writer
+of the product's own, stopped once its write left. No client of the product can hold that row
+while it is stopped (ADR-0038, D3), and a release whose client could would fail here.
 """
 
 from __future__ import annotations
@@ -57,13 +60,14 @@ chain: Any = importlib.import_module("bench_chain")
 HOST = "127.0.0.1"
 IDLE_S = 3.0  # below the 5 s after which uvicorn closes a connection kept open
 HOLDER = 64  # the owner that sets and lifts holds, with no decision of its own
-STAND_INS = {
+FAULTS_ARE = {
     "cache_expiry": "every signed-in session replaced and the old ones deleted (no key cache)",
     "manager_outage": "the agent service stopped (no key manager)",
     "dropped_commit_reply": "the answer of one committed decision never read by its caller",
-    "stalled_row": "the hot owner's usage row locked; on SQLite the one writer's lock",
+    "stalled_row": "a process writing the hot owner's usage row stopped once its write left",
 }
-STALL_S = {"postgres": 20.0, "sqlite": 2.0}
+STALL_S = 30.0  # from the kernel's word that the writer stopped
+STOPPING_S = 60  # for its start, its imports and its store's open
 OUTAGE_S = 10.0
 # A session ends after 30 minutes without a request, and after 8 hours. The holder's administrator
 # asks only in the bursts, an hour apart, so everyone signs in again well before either.
@@ -82,12 +86,13 @@ JOBS = ("retention", "checkpoint", "verification", "rotation")
 class Paced:
     """The plan's clock: the monotonic one, or `speed` times as fast in a rehearsal."""
 
-    def __init__(self, speed: int = 1) -> None:
+    def __init__(self, speed: int = 1, at: int | None = None) -> None:
         self.speed, self.origin = speed, time.monotonic_ns()
+        self.at = self.origin if at is None else at  # what it says now
         self.name = "monotonic" if speed == 1 else f"monotonic x{speed}"
 
     def now(self) -> int:
-        return self.origin + (time.monotonic_ns() - self.origin) * self.speed
+        return self.at + (time.monotonic_ns() - self.origin) * self.speed
 
     def receive(self, inbox: Inbox, until: int, running: int) -> Event | None:
         from queue import Empty
@@ -190,6 +195,13 @@ class _Fault:
     pending: int = 1
     confirmed: bool = False
     detail: JSON = field(default_factory=dict)
+
+
+def _stopped(pid: int) -> bool:
+    """Whether the kernel says this child stopped itself. One that ended instead never will."""
+    found, status = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+    require(not found or os.WIFSTOPPED(status), "the writer ended")
+    return bool(found)
 
 
 def descriptors(pid: int) -> int | None:
@@ -623,6 +635,11 @@ class Service:
         if name in self.running:
             self.overlapped[name] += 1
             return
+        process, output = self._spawn(name, dies=dies)
+        self.running[name] = _Job(name, process, output, time.perf_counter_ns(), dies)
+
+    def _spawn(self, name: str, *, dies: bool = False) -> tuple[subprocess.Popen[bytes], Path]:
+        """One job in a process of its own, and the file its result goes to."""
         output = self.folder / f"job-{name}-{next(self.serial)}.json"
         request = {
             "work": "job",
@@ -648,7 +665,7 @@ class Service:
         assert process.stdin is not None
         process.stdin.write(encoded(request))
         process.stdin.close()
-        self.running[name] = _Job(name, process, output, time.perf_counter_ns(), dies)
+        return process, output
 
     def reap(self) -> None:
         for name, job in list(self.running.items()):
@@ -738,24 +755,24 @@ class Service:
         return fault
 
     def _stall(self, fault: _Fault) -> None:
-        seconds = STALL_S[self.kind]
-        fault.detail["held_s"] = seconds
-        if self.kind == "sqlite":
-            with closing(sqlite3.connect(self.target, isolation_level=None, timeout=30)) as db:
-                db.execute("BEGIN IMMEDIATE")
-                time.sleep(seconds)
-                db.execute("ROLLBACK")
-            return
-        import psycopg
-
-        with psycopg.connect(self.target) as connection:
-            rows = connection.execute(
-                "SELECT 1 FROM usage_ledger WHERE org = 'e7-00' AND day = "
-                "(SELECT MAX(day) FROM usage_ledger WHERE org = 'e7-00') FOR UPDATE"
-            ).fetchall()
-            require(rows, "no row to stall")
-            time.sleep(seconds)
-            connection.rollback()
+        """A writer of the hot owner's usage row stops once its write left, and is let go."""
+        process, output = self._spawn("usage")
+        try:
+            until = time.monotonic() + STOPPING_S
+            while not _stopped(process.pid):
+                require(time.monotonic() < until, "the writer did not stop")
+                time.sleep(0.01)
+            self._closing.wait(STALL_S)
+            pid, _ = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+            require(pid == 0, "the writer did not stay stopped")
+            os.kill(process.pid, signal.SIGCONT)
+            require(process.wait(timeout=STOPPING_S) == 0, "the writer did not end")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        require(json.loads(output.read_bytes()).get("ok") is True, "the writer failed")
+        fault.detail["stopped_s"] = STALL_S
 
     def _expire(self, fault: _Fault) -> None:
         with self.guard:

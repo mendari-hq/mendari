@@ -2,10 +2,12 @@
 """Run a scale profile's whole schedule, unattended, in a work folder it can be stopped in.
 
 Every stage's record is written once, whole, as it ends. A run started again on the same folder
-keeps what is done, cleans what the stop cut short and does that stage again. A stage that
-failed stays failed, with every attempt kept, until it is asked for again by name of
-`--retry-failed`. Before the last size the stop rule reckons, from what was measured, how long
-that size will take, and refuses to go on past the profile's hours.
+keeps what is done, cleans what the stop cut short and does that stage again, on the same
+machine only. A stage that failed stays failed, with every attempt kept, until it is asked for
+again by name of `--retry-failed`, and a failure that may be the product's keeps the run from
+qualifying whatever a later attempt shows. Before the last size the stop rule reckons, from what
+was measured, how long that size will take, and refuses to go on past the profile's hours, then
+and before each of its stages.
 """
 
 from __future__ import annotations
@@ -32,19 +34,23 @@ from tests.support import bench_data as bench
 from tests.support import bench_scale_soak as soak
 from tests.support.bench_data import ROOT, digest, encoded
 from tests.support.bench_scale_judge import (
+    HOURS,
     STOP,
     TYPESCRIPT,
     Stage,
+    broken,
     checks,
     done,
     forecast,
+    overrun,
     refusals,
     stages,
     standing,
+    tried_again,
     verdict,
 )
 from tests.support.bench_scale_limits import MIB, Guard, Stopped
-from tests.support.bench_scale_profile import Profile, commitment, machine, shortfalls
+from tests.support.bench_scale_profile import Profile, commitment, host, machine, moved, shortfalls
 from tests.support.bench_scale_store import (
     Databases,
     Files,
@@ -154,6 +160,7 @@ class Work:
                 "machine": found,
                 "shortfalls": shortfalls(profile, found),
                 "started_utc": _now(),
+                "resumed": [],
             }
             # Days of a rented machine are not spent on a run that cannot qualify. A rehearsal
             # makes no such claim.
@@ -163,11 +170,27 @@ class Work:
                 raise ValueError(f"it could never qualify: {'; '.join(never)}{lacks}")
             self.stores.mkdir()
             _keep(self.identity_path, made)
+            return made
         kept: JSON = json.loads(self.identity_path.read_bytes())
         if kept["format"] != FORMAT or kept["profile_sha256"] != profile.sha256:
             raise ValueError("this folder's run has another profile")
         if kept["sources"] != sources():
             raise ValueError("the code changed since this run began")
+        # What was measured on one machine is not carried on with on another. Nothing has been
+        # measured here yet, so a run refused for this goes on once it is put right.
+        now = machine(self.folder)
+        other = moved(profile, kept["machine"], now)
+        if other:
+            raise ValueError(f"not the machine this run began on ({', '.join(other)})")
+        found = commitment(profile, path)
+        if profile.kind == "qualifying" and not (
+            found["commit"] == kept["commitment"]["commit"]
+            and found["profile_committed"]
+            and found["clean"]
+        ):
+            raise ValueError("not the clean checkout this run began with")
+        kept["resumed"].append({"at_utc": _now(), "machine": now, "commitment": found})
+        _keep(self.identity_path, kept)
         return kept
 
 
@@ -204,6 +227,8 @@ class Runner:
             record = self.records.get(stage.name)
             again = record is not None and record["state"] != "done" and self.retry
             if record is not None and not again and stage.name != STOP:
+                if self._refused(stage.name):
+                    return "stopped"
                 state = state if record["state"] == "done" else "failed"
                 continue
             if stage.name == STOP and record is not None and record["state"] == "done":
@@ -216,9 +241,27 @@ class Runner:
             if self._attempt(stage):
                 continue
             state = "failed"
-            if stage.name == STOP:
+            if self._refused(stage.name):
                 return "stopped"
         return state
+
+    def _refused(self, name: str) -> bool:
+        """Whether this stage's record is the stop rule's own refusal, before or within a size."""
+        record = self.records[name]
+        failed = record["state"] == "failed"
+        return failed and (name == STOP or record["reason"]["code"] == HOURS)
+
+    def _spent(self) -> float:
+        """Hours on the wall since the last size was let start, however often it stopped since."""
+        began = datetime.fromisoformat(self.records[STOP]["ended_utc"])
+        return (datetime.fromisoformat(_now()) - began).total_seconds() / 3600
+
+    def _unchanged(self) -> None:
+        """Before a stage and after it: the code, and the machine, are the run's own."""
+        if sources() != self.identity["sources"]:
+            raise Stopped("sources-changed")
+        if moved(self.profile, self.identity["machine"], host(self.work.folder)):
+            raise Stopped("machine-changed")
 
     def _attempt(self, stage: Stage) -> bool:
         path = self.work.record_path(stage.name)
@@ -234,11 +277,19 @@ class Runner:
         guard = Guard(self.work.folder, self._limits(stage), self.work.held)
         start = time.monotonic()
         try:
-            if sources() != self.identity["sources"]:
-                raise Stopped("sources-changed")
-            record["result"] = self._work(stage, guard)
-            if sources() != self.identity["sources"]:
-                raise Stopped("sources-changed")
+            self._unchanged()
+            if stage.tier == "last" and stage.name != STOP:
+                past = overrun(self.profile, self.records, self._spent())
+                if past:
+                    raise Past(past)
+            result = self._work(stage, guard)
+            wrong = broken(self.profile, stage, result)
+            if wrong:
+                # First: a machine that changed as well does not excuse what was found.
+                record["result"] = result
+                raise Broken(wrong)
+            self._unchanged()
+            record["result"] = result
             record["state"] = "done"
         except (KeyboardInterrupt, SystemExit):
             # Left as started: the next start cleans what it made and does it again.
@@ -266,6 +317,12 @@ class Runner:
         if stage.soak is not None:
             paced = int(self.profile.paced_s(stage.soak))
             limits = replace(limits, worker_seconds=limits.worker_seconds + paced)
+        if stage.work == "drill":
+            limits = replace(limits, worker_seconds=limits.worker_seconds + soak.DRILL_S)
+        if stage.tier == "last" and stage.name != STOP:
+            # No worker outlasts the hours that are left of the last size's.
+            left = int(3600 * (self.profile.data["stop"]["last_hours"] - self._spent()))
+            limits = replace(limits, worker_seconds=max(1, min(limits.worker_seconds, left)))
         return limits
 
     # -- a stage -------------------------------------------------------------------------------
@@ -502,6 +559,20 @@ class Refused(Stopped):
         self.detail = {"refused": reasons, "forecast": guess}
 
 
+class Past(Stopped):
+    def __init__(self, detail: JSON) -> None:
+        super().__init__(HOURS)
+        self.detail = detail
+
+
+class Broken(Stopped):
+    """A soak or a drill that ran to its end and found something wrong. Its result is kept."""
+
+    def __init__(self, failures: list[str]) -> None:
+        super().__init__("failures-found")
+        self.detail = {"failures": failures}
+
+
 class ServiceFailure(Stopped):
     def __init__(self, detail: JSON) -> None:
         super().__init__("worker-failed")
@@ -512,7 +583,7 @@ def _reason(error: Exception) -> JSON:
     """Fixed words and places. Never an error's own text, which could hold an address."""
     if isinstance(error, bench.WorkerFailure):
         return {"code": str(error), "at": error.diagnostic}
-    if isinstance(error, Refused | ServiceFailure):
+    if isinstance(error, Refused | Past | Broken | ServiceFailure):
         return {"code": str(error), "at": error.detail}
     if isinstance(error, Stopped):
         return {"code": str(error)}
@@ -546,6 +617,7 @@ def assemble(profile: Profile, identity: JSON, records: dict[str, JSON], work: W
         "qualifying": not reasons,
         "not_qualifying_because": reasons,
         "ceilings_status": profile.data["ceilings"]["status"],
+        "tried_again": tried_again(records),
         "checks": held,
         "stages": {
             name: {
@@ -653,6 +725,7 @@ def _verdict_of(report: JSON) -> JSON:
             for name, record in report["stages"].items()
             if record.get("result", {}).get("failures")
         },
+        "tried_again": report["tried_again"],
         "failed": {n: r["reason"] for n, r in report["stages"].items() if r["state"] == "failed"},
     }
 

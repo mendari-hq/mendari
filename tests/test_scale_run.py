@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,13 +22,13 @@ import pytest
 
 from tests.support import bench_data as bench
 from tests.support import bench_scale_run as scale
-from tests.support.bench_scale_judge import STOP, Stage, stages
+from tests.support.bench_scale_judge import HOURS, STOP, Stage, stages
 from tests.support.bench_scale_limits import MIB, Guard, Limits, Stopped
 from tests.support.bench_scale_profile import Profile
 from tests.support.bench_scale_run import Runner, Work, check, main
 from tests.support.bench_scale_store import Files
 from tests.support.child_env import measured
-from tests.test_scale_judge import passing
+from tests.test_scale_judge import approved, passing
 
 PROFILES = bench.ROOT / "tests/baselines/scale-profiles"
 QUALIFYING, REHEARSAL = PROFILES / "qualifying.json", PROFILES / "rehearsal.json"
@@ -55,6 +56,7 @@ class Trial(Runner):
 
     def __init__(self, profile: Profile, folder: Path, **asked: Any) -> None:
         super().__init__(profile, REHEARSAL, Work(folder), **asked)
+        self.found: dict[str, list[str]] = {}  # what a soak that ran to its end found
         self.asked: Counter[str] = Counter()
         self.does: dict[str, BaseException] = {}
         self.good = passing(profile)
@@ -67,6 +69,8 @@ class Trial(Runner):
         if stage.name == STOP:
             return self._stop_rule()
         result: dict[str, Any] = self.good[stage.name]["result"]
+        if stage.name in self.found:
+            return {**result, "failures": self.found[stage.name]}
         return result
 
 
@@ -155,6 +159,282 @@ def test_the_last_size_does_not_start_past_the_profiles_hours(
     assert said["refused"] == ["past the stated hours"] and said["forecast"]["hours"] > 2
     # A plain start reckons again and refuses again. It never slips past.
     assert Trial(profile, tmp_path / "run").run() == "stopped"
+
+
+SOAK = "first/postgres/soak/direct-41-jobs-on"
+
+
+@pytest.fixture
+def real(profile: Profile, monkeypatch: pytest.MonkeyPatch) -> Profile:
+    """A qualifying profile, approved, on a machine and in a checkout that are what it asks."""
+    ready = {
+        "commit": "a" * 40,
+        "profile_committed": True,
+        "clean": True,
+        "committed_at": 1,
+        "started_at": 2,
+    }
+    monkeypatch.setattr(scale, "commitment", lambda *_: dict(ready))
+    monkeypatch.setattr(scale, "shortfalls", lambda *_: [])
+    monkeypatch.setattr(scale, "moved", lambda *_: [])
+    roomy = SimpleNamespace(total=2**50, free=2**50)
+    monkeypatch.setattr(scale.shutil, "disk_usage", lambda _: roomy)
+    return approved()
+
+
+def verdict_of(folder: Path) -> list[str]:
+    found: list[str] = check(folder)["not_qualifying_because"]
+    return found
+
+
+@pytest.fixture
+def judged_by_its_own_profile(real: Profile, monkeypatch: pytest.MonkeyPatch) -> Profile:
+    """`check` reads the committed file, which is not approved. Here it is given this one."""
+    monkeypatch.setattr(scale.Profile, "read", classmethod(lambda cls, raw: real))
+    return real
+
+
+def test_a_qualifying_run_that_holds_everything_qualifies(
+    judged_by_its_own_profile: Profile, tmp_path: Path
+) -> None:
+    assert Trial(judged_by_its_own_profile, tmp_path / "run").run() == "done"
+    assert verdict_of(tmp_path / "run") == []
+
+
+def test_a_failure_tried_again_until_it_passes_never_qualifies(
+    judged_by_its_own_profile: Profile, tmp_path: Path
+) -> None:
+    profile, folder = judged_by_its_own_profile, tmp_path / "run"
+    first = Trial(profile, folder)
+    first.does[SOAK] = ValueError("chain broken")
+    assert first.run() == "stopped"
+    second = Trial(profile, folder, retry=True)
+    # It passes now, and days of the last size are not spent on a run that cannot qualify.
+    assert second.run() == "stopped" and second.asked[SOAK] == 1
+    assert not any(name.startswith("last/") for name in second.asked)
+    assert "a stage failed and was tried again" in verdict_of(folder)
+    report = json.loads((folder / "report.json").read_bytes())
+    said = scale._verdict_of(report)["tried_again"][SOAK]
+    assert [a["state"] for a in said] == ["failed"] and said[0]["reason"]["code"] == "stage-failed"
+
+
+def test_a_failure_of_the_last_size_tried_again_never_qualifies(
+    judged_by_its_own_profile: Profile, tmp_path: Path
+) -> None:
+    profile, folder = judged_by_its_own_profile, tmp_path / "run"
+    last = "last/postgres/soak/direct-final-41"
+    for found in (["lost"], ["unreconciled"], []):
+        run = Trial(profile, folder, retry=True)
+        run.found[last] = found
+        assert run.run() == ("failed" if found else "done")
+    assert verdict_of(folder) == ["a stage failed and was tried again"]
+
+
+def test_what_the_machine_stopped_may_be_tried_again(
+    judged_by_its_own_profile: Profile, tmp_path: Path
+) -> None:
+    profile, folder = judged_by_its_own_profile, tmp_path / "run"
+    first = Trial(profile, folder)
+    first.does[SOAK] = Stopped("disk-reserve")
+    assert first.run() == "stopped"
+    assert Trial(profile, folder, retry=True).run() == "done"
+    assert verdict_of(folder) == []
+    assert SOAK in check(folder)["tried_again"]
+
+
+@pytest.mark.parametrize("kind", ["real", "profile"])
+def test_a_soak_that_lost_a_decision_stops_the_run_before_the_last_size(
+    kind: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    profile: Profile = request.getfixturevalue(kind)
+    run = Trial(profile, tmp_path / "run")
+    run.found[SOAK] = ["lost"]
+    assert run.run() == "stopped"
+    assert not any(name.startswith("last/") for name in run.asked)
+    record = json.loads(run.work.record_path(SOAK).read_bytes())
+    assert record["state"] == "failed" and record["result"]["failures"] == ["lost"]
+    assert record["reason"] == {"code": "failures-found", "at": {"failures": ["lost"]}}
+    again = Trial(profile, tmp_path / "run", retry=True)
+    again.run()
+    assert again.asked[SOAK] == 1
+
+
+def test_a_drill_that_found_something_holds_back_the_soaks(
+    profile: Profile, tmp_path: Path
+) -> None:
+    run = Trial(profile, tmp_path / "run")
+    run.found["first/postgres/drill"] = ["duplicate_effect"]
+    assert run.run() == "stopped"
+    soaks = {name for name in run.asked if "/soak/" in name}
+    assert soaks and all(name.startswith("first/sqlite/") for name in soaks)
+
+
+def test_a_rehearsals_late_answers_do_not_stop_it(
+    profile: Profile, real: Profile, tmp_path: Path
+) -> None:
+    for given, state in ((profile, "done"), (real, "stopped")):
+        run = Trial(given, tmp_path / state)
+        run.found[SOAK] = ["decision_p99", "lag"]
+        assert run.run() == state
+
+
+def test_the_stated_hours_hold_while_the_last_size_runs(
+    profile: Profile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reckoned once, the hours were a forecast and no more: 828 were spent where 220 were
+    stated. Two are stated here, and each stage of the last size takes half of one."""
+    at = [datetime(2026, 12, 19, tzinfo=UTC)]
+    monkeypatch.setattr(scale, "_now", lambda: at[0].isoformat())
+
+    class Slow(Trial):
+        def _work(self, stage: Stage, guard: Guard) -> dict[str, Any]:
+            if stage.tier == "last" and stage.name != STOP:
+                left = 2 * 3600 - (at[0] - began).total_seconds()
+                assert guard.limits.worker_seconds <= left  # no worker outlasts them either
+                at[0] += timedelta(minutes=30)
+            return super()._work(stage, guard)
+
+    began = at[0]
+    run = Slow(profile, tmp_path / "run")
+    assert run.run() == "stopped"
+    assert sum(name.startswith("last/") for name in run.asked) <= 4
+    refused = [r for r in run.records.values() if r.get("reason", {}).get("code") == HOURS]
+    assert len(refused) == 1 and refused[0]["reason"]["at"]["stated_hours"] == 2
+    # A later start, plain or not, finds the hours gone: the clock ran on meanwhile.
+    for retry in (False, True):
+        later = Slow(profile, tmp_path / "run", retry=retry)
+        assert later.run() == "stopped" and not later.asked
+
+
+def test_a_run_goes_on_only_on_its_own_machine_and_checkout(
+    real: Profile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "run"
+    Trial(real, folder).run("pilot")
+    ready = scale.commitment(real, QUALIFYING)
+    monkeypatch.setattr(scale, "moved", lambda *_: ["cpus", "swap"])
+    refused = Trial(real, folder)
+    with pytest.raises(ValueError, match=r"not the machine this run began on \(cpus, swap\)"):
+        refused.run()
+    assert not refused.asked
+    monkeypatch.setattr(scale, "moved", lambda *_: [])
+    for change in ({"commit": "b" * 40}, {"clean": False}, {"profile_committed": False}):
+        monkeypatch.setattr(scale, "commitment", lambda *_, c=change: {**ready, **c})
+        with pytest.raises(ValueError, match="not the clean checkout"):
+            Trial(real, folder).run()
+    # Put right, it goes on, and the record says that it was started again.
+    monkeypatch.setattr(scale, "commitment", lambda *_: ready)
+    assert Trial(real, folder).run() == "done"
+    assert len(json.loads((folder / "run.json").read_bytes())["resumed"]) == 1
+
+
+def test_a_machine_or_a_code_that_changes_under_a_stage_fails_it(
+    profile: Profile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = "pilot/sqlite/engine-41/verify"
+
+    def stage_of(folder: str, name: str, change: Any) -> dict[str, Any]:
+        class Changed(Trial):
+            def _work(self, stage: Stage, guard: Guard) -> dict[str, Any]:
+                if stage.name == at:
+                    monkeypatch.setattr(scale, name, change)
+                return super()._work(stage, guard)
+
+        run = Changed(profile, tmp_path / folder)
+        assert run.run("pilot") == "failed"
+        # Nothing after it is measured either.
+        assert list(run.asked)[-1] == at
+        found: dict[str, Any] = json.loads(run.work.record_path(at).read_bytes())
+        assert "result" not in found
+        return found
+
+    given = scale.moved
+    swapped = stage_of("machine", "moved", lambda *_: ["swap"])
+    assert swapped["reason"] == {"code": "machine-changed"}
+    monkeypatch.setattr(scale, "moved", given)
+    edited = stage_of("code", "sources", lambda: {"engine_sha256": "2"})
+    assert edited["reason"] == {"code": "sources-changed"}
+
+
+def test_a_machine_that_changed_does_not_excuse_what_a_soak_found(
+    profile: Profile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Changed(Trial):
+        def _work(self, stage: Stage, guard: Guard) -> dict[str, Any]:
+            if stage.name == SOAK:
+                monkeypatch.setattr(scale, "moved", lambda *_: ["swap"])
+            return super()._work(stage, guard)
+
+    run = Changed(profile, tmp_path / "run")
+    run.found[SOAK] = ["lost"]
+    assert run.run("first") == "failed"
+    assert run.records[SOAK]["reason"]["code"] == "failures-found"
+    assert run.records[SOAK]["result"]["failures"] == ["lost"]
+
+
+def test_the_databases_of_a_failed_stage_are_kept_for_it(profile: Profile, tmp_path: Path) -> None:
+    run = Runner(profile, REHEARSAL, Work(tmp_path / "run"))
+    stage = next(s for s in stages(profile) if s.name == "pilot/sqlite/cleanup")
+    kept = run.work.stores / "pilot-sqlite-engine-41"
+    kept.mkdir(parents=True)
+    run.records = {"pilot/sqlite/engine-41/queue": {"state": "failed"}}
+    with pytest.raises(Stopped, match="kept-for-a-failed-stage"):
+        run._cleanup(stage)
+    assert kept.exists()
+    run.records = {"first/sqlite/engine-41/queue": {"state": "failed"}}  # another size's
+    run._cleanup(stage)
+    assert not kept.exists()
+
+
+def test_a_soaks_worker_may_take_its_schedule_beside_its_limit(
+    profile: Profile, tmp_path: Path
+) -> None:
+    run = Runner(profile, REHEARSAL, Work(tmp_path / "run"))
+    listed = {s.name: s for s in stages(profile)}
+    most = profile.limits("first").worker_seconds
+    soak = listed[SOAK]
+    assert soak.soak is not None
+    assert run._limits(listed["first/postgres/engine-41/verify"]).worker_seconds == most
+    drill = run._limits(listed["first/postgres/drill"]).worker_seconds
+    assert drill == most + 12 * 60  # six faults, each with the minute before it
+    assert run._limits(soak).worker_seconds == most + int(profile.paced_s(soak.soak))
+
+
+def test_no_worker_of_the_last_size_outlasts_the_stated_hours(
+    profile: Profile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Runner(profile, REHEARSAL, Work(tmp_path / "run"))
+    began = datetime(2026, 12, 19, tzinfo=UTC)
+    run.records = {STOP: {"ended_utc": began.isoformat()}}
+    build = next(s for s in stages(profile) if s.name == "last/postgres/engine-41/seed")
+    for minutes, seconds in ((0, 900), (110, 600), (121, 1)):  # of two hours, and 900 s a worker
+        now = began + timedelta(minutes=minutes)
+        monkeypatch.setattr(scale, "_now", lambda now=now: now.isoformat())
+        assert run._limits(build).worker_seconds == seconds
+
+
+def test_the_command_fails_where_a_qualifying_run_does_not_qualify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in list(os.environ):
+        if name.startswith(bench.SETTINGS):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    report: dict[str, Any] = {"checks": [], "stages": {}, "tried_again": {}}
+
+    def run(self: Runner, until: str | None) -> str:
+        scale._keep(self.work.folder / "report.json", report)
+        return "done"
+
+    monkeypatch.setattr(Runner, "run", run)
+    for path, qualifying, code in (
+        (QUALIFYING, False, 1),
+        (QUALIFYING, True, 0),
+        (REHEARSAL, False, 0),  # it never qualifies, and went through
+    ):
+        report.update(qualifying=qualifying, not_qualifying_because=[])
+        assert main(["run", "--profile", str(path), "--work", str(tmp_path / "run")]) == code
+    capsys.readouterr()
 
 
 def test_a_folder_holds_one_run_of_one_profile_and_one_code(

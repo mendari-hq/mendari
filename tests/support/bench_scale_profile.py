@@ -46,8 +46,40 @@ PEAKS = (
     "retention",
     "server",
 )
-# What makes Postgres fast by making a commit, or a plan, worth less than in service.
-UNSAFE = {"fsync", "synchronous_commit", "full_page_writes", "wal_level", "autovacuum"}
+# The sizes a qualifying Postgres may be given. Any other setting is refused: more than one of
+# them makes a commit, or the upkeep a service pays for, worth less (`fsync`, `track_counts`).
+SIZED = {
+    *("shared_buffers", "effective_cache_size", "work_mem", "maintenance_work_mem"),
+    *("max_wal_size", "max_connections"),
+}
+# ADR-0041's acceptance budgets. A qualifying profile may be stricter and never looser: other
+# budgets are another decision, written there and here.
+BUDGETS: JSON = {
+    "first": {
+        "engine_verify_s": 300,
+        "registry_verify_s": 300,
+        "export_verify_s": 90,
+        "retention_s": 120,
+    },
+    "last": {
+        "engine_verify_s": 3000,
+        "registry_verify_s": 3000,
+        "export_verify_s": 900,
+        "retention_s": 1200,
+    },
+    "growth_times": 12,
+    "queue_p99_ms": 500,
+    "decision_p99_ms": 750,
+    "peak_mib": {
+        "engine_verify": 1024,
+        "registry_verify": 1024,
+        "export_python": 512,
+        "export_node": 2048,
+        "queue": 512,
+        "retention": 512,
+        "server": 512,
+    },
+}
 # The plan's, which a qualifying profile may not shorten.
 HOURS, FINAL_HOURS, SEEDS = 6, 24, (41, 4101)
 MAX_BYTES = 64 * 1024
@@ -60,6 +92,13 @@ def _whole(value: Any, least: int = 1) -> bool:
 def _keys(data: Any, *names: str) -> None:
     if not isinstance(data, dict) or set(data) != set(names):
         raise ValueError("invalid profile fields")
+
+
+def _looser(given: JSON, most: JSON) -> bool:
+    return any(
+        _looser(given[key], value) if isinstance(value, dict) else given[key] > value
+        for key, value in most.items()
+    )
 
 
 @dataclass(frozen=True)
@@ -227,8 +266,10 @@ class Profile:
             or data["seeds"] != list(SEEDS)
         ):
             raise ValueError("a qualifying profile keeps the plan's sizes, stores and seeds")
-        if qualifying and {s.partition("=")[0] for s in data["postgres"]["settings"]} & UNSAFE:
-            raise ValueError("a qualifying Postgres keeps every commit")
+        if qualifying and {s.partition("=")[0] for s in data["postgres"]["settings"]} - SIZED:
+            raise ValueError("a qualifying Postgres is given sizes alone")
+        if qualifying and data["machine"]["swap_mib"]:
+            raise ValueError("a qualifying machine has no swap")
 
     def _check_ceilings(self) -> None:
         ceilings = self.data["ceilings"]
@@ -249,6 +290,8 @@ class Profile:
             numbers += ceilings[group].values()
         if not all(map(_whole, numbers)):
             raise ValueError("invalid ceilings")
+        if self.kind == "qualifying" and _looser(ceilings, BUDGETS):
+            raise ValueError("a ceiling is looser than ADR-0041's")
 
     def _check_soak(self) -> None:
         soak = self.data["soak"]
@@ -325,8 +368,8 @@ def commitment(profile: Profile, path: Path, *, now: float | None = None) -> JSO
     }
 
 
-def machine(folder: Path) -> JSON:
-    """This host as the profile names one. `fsync_ms`: what one small durable write costs."""
+def host(folder: Path) -> JSON:
+    """This machine as the profile names one, read again around every stage."""
     memory = swap = 0
     info = Path("/proc/meminfo")
     if info.exists():
@@ -336,6 +379,21 @@ def machine(folder: Path) -> JSON:
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     affinity = getattr(os, "sched_getaffinity", None)
     cpus = len(affinity(0)) if affinity else os.cpu_count() or 1
+    return {
+        "system": platform.system(),
+        "release": platform.release(),
+        "arch": platform.machine(),
+        "python": platform.python_version(),
+        "cpus": cpus,
+        "memory_bytes": memory,
+        "swap_bytes": swap,
+        "disk_bytes": shutil.disk_usage(folder).total,
+        "disk_free_bytes": shutil.disk_usage(folder).free,
+    }
+
+
+def machine(folder: Path) -> JSON:
+    """The same, with what one small durable write costs (`fsync_ms`)."""
     took = []
     probe = folder / "fsync.probe"
     with probe.open("wb") as file:
@@ -346,17 +404,7 @@ def machine(folder: Path) -> JSON:
             os.fsync(file.fileno())
             took.append((time.perf_counter_ns() - start) / 1e6)
     probe.unlink()
-    return {
-        "system": platform.system(),
-        "release": platform.release(),
-        "arch": platform.machine(),
-        "python": platform.python_version(),
-        "cpus": cpus,
-        "memory_bytes": memory,
-        "swap_bytes": swap,
-        "disk_free_bytes": shutil.disk_usage(folder).free,
-        "fsync_ms": sorted(took)[len(took) // 2],
-    }
+    return {**host(folder), "fsync_ms": sorted(took)[len(took) // 2]}
 
 
 def shortfalls(profile: Profile, found: JSON) -> list[str]:
@@ -375,3 +423,18 @@ def shortfalls(profile: Profile, found: JSON) -> list[str]:
         )
         if short
     ]
+
+
+def moved(profile: Profile, first: JSON, now: JSON) -> list[str]:
+    """What sets this machine apart from the one the run began on. A figure is compared with one
+    of another size, so a larger machine is no better than a smaller. The disk's free part is the
+    run's own to fill, and each stage asks for it (`Guard.preflight`)."""
+    lacks = [name for name in shortfalls(profile, now) if name != "disk"]
+    other = {
+        "system": first["system"] != now["system"] or first["arch"] != now["arch"],
+        "cpus": first["cpus"] != now["cpus"],
+        # A kernel keeps a little more or less for itself from one start to the next.
+        "memory": abs(first["memory_bytes"] - now["memory_bytes"]) > first["memory_bytes"] // 16,
+        "disk": first["disk_bytes"] != now["disk_bytes"],
+    }
+    return sorted({*lacks, *(name for name, differs in other.items() if differs)})

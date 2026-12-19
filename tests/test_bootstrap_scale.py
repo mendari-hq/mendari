@@ -76,6 +76,7 @@ def server(tmp_path: Path) -> dict[str, str]:
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
         "SCALE_BASE": str(base),
         "SCALE_UNITS": str(tmp_path / "units"),
+        "SCALE_FSTAB": str(tmp_path / "fstab"),
         "CALLS": str(tmp_path / "calls"),
         "COPYFILE_DISABLE": "1",  # no `._` twins on a Mac
         "FOUND": COMMIT,
@@ -111,6 +112,26 @@ def test_a_fresh_server_is_prepared_from_hashes_alone(server: dict[str, str]) ->
     assert next(c for c in made if "uv sync" in c).count("--frozen") == 1
     # Nothing of the caller's environment reaches the runner's account.
     assert all("env -i HOME=" in c for c in made if c.startswith("as-owner"))
+
+
+def test_neither_swap_nor_an_upgrade_comes_back_with_a_reboot(server: dict[str, str]) -> None:
+    """The run goes on by itself after one, in the middle of its measurements."""
+    disk = "UUID=1 / ext4 defaults 0 1\n"
+    note = "# a swap file: /old none swap sw 0 0\n"
+    table = Path(server["SCALE_FSTAB"])
+    table.write_text(f"{disk}{note}/swapfile none swap sw 0 0\nUUID=2\tnone\tswap\tsw\t0\t0\n")
+    for _ in range(2):  # prepared again, it says the same
+        assert run("prepare", COMMIT, env=server).returncode == 0
+        assert table.read_text() == (
+            f"{disk}{note}# /swapfile none swap sw 0 0\n# UUID=2\tnone\tswap\tsw\t0\t0\n"
+        )
+    assert [path.name for path in table.parent.glob("fstab*")] == ["fstab"]
+    made = calls(server)
+    assert "swapoff -a" in made
+    masked = next(c for c in made if c.startswith("systemctl mask ")).split()[2:]
+    assert {"apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service"} < {*masked}
+    assert "swap.target" in masked
+    assert not any(c.startswith("systemctl unmask") for c in made)
 
 
 @pytest.mark.parametrize(

@@ -27,16 +27,17 @@ from typing import Any
 from unittest.mock import patch
 
 from mendari import AuditStore
-from mendari.core import failpoints
+from mendari.core import failpoints, tenancy
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.hub.registry import RegistryStore
+from mendari.providers.base import Metered
 from tests.support import bench_data as bench
 from tests.support import bench_data_fixture as base
 from tests.support.bench_data import JSON, elapsed, encoded, peak_bytes
 from tests.support.bench_data_fixture import Scenario, require
 from tests.support.bench_mounted_fixture import BUCKET, NOW_MS, _seed, settings_for
 from tests.support.bench_scale_limits import follow_parent
-from tests.support.bench_scale_service import STAND_INS, Paced, Service, agreed
+from tests.support.bench_scale_service import FAULTS_ARE, Paced, Service, _Fault, agreed
 from tests.support.e7_soak_driver import drive
 from tests.support.e7_soak_plan import FAULTS, NS, Offer, Plan
 
@@ -44,6 +45,7 @@ MAX_BYTES = 64 * 1024 * 1024  # a day of minutes, each an aggregate; no record o
 REGISTRY_SEED = 4101
 CALLERS = 16  # flat out, to find what the servers complete
 HEADROOM = Fraction(5, 4)  # the plan's, on the disk a soak is expected to fill
+DRILL_S = len(FAULTS) * 2 * 60  # each fault's own minute of the plan and the one before it
 
 
 class Unfit(ValueError):
@@ -119,6 +121,35 @@ def _dying(commits: int) -> Any:
     return failpoints.install({"db.commit.sent": hit, "db.commit.after": hit})
 
 
+def _stopping() -> Any:
+    """Stop this process (`SIGSTOP`) once, where its write of the usage row has left: with its
+    `COMMIT` on Postgres, in process on SQLite. A statement sent alone would stop there too,
+    its row held, which is what the score would then see."""
+    writing = stopped = False
+
+    def about(name: str, context: Any) -> None:
+        nonlocal writing
+        writing = writing or "usage_ledger" in context["sql"]
+
+    def left(name: str, context: Any) -> None:
+        nonlocal stopped
+        if writing and not stopped:
+            stopped = True
+            os.kill(os.getpid(), signal.SIGSTOP)
+
+    sent = ("db.statement.after", "db.commit.sent", "db.commit.after")
+    return failpoints.install({"db.statement.before": about, **dict.fromkeys(sent, left)})
+
+
+def _usage(store: AuditStore) -> JSON:
+    """Add one call to the row each of the hot owner's decisions adds to, and stop there."""
+    rows = [row for row in store.usage_ledger("e7-00") if row["purpose"] == "decision"]
+    require(rows, "no row to stall")
+    with tenancy.acting_for("e7-00"), _stopping():
+        store.add_usage("decision", {rows[-1]["provider_type"]: Metered(calls=1)})
+    return {"calls": 1}
+
+
 def _job(request: JSON) -> JSON:
     engine, _ = _scenarios(request)
     new = base64.b64decode(request["new_key"])
@@ -140,6 +171,9 @@ def _job(request: JSON) -> JSON:
         with AuditStore(target, phi=phi) as store:
             swept = store.purge(request["days"], source="schedule")
         ok, result = True, {"inputs": int(swept.get("inputs", 0))}
+    elif name == "usage":
+        with AuditStore(target, phi=phi) as store:
+            ok, result = True, _usage(store)
     elif name == "rotation":
         with AuditStore(target, phi=phi) as store:
             if request["dies"]:
@@ -248,16 +282,22 @@ def _finished(service: Service, request: JSON, folder: Path) -> JSON:
     }
 
 
+def _unsettled(faults: list[JSON], final: JSON) -> set[str]:
+    """What the end itself shows: a witness that disagrees, a fault nobody saw happen or end."""
+    failures = set()
+    if not final["reconciled"]:
+        failures.add("unreconciled")
+    if any(not f["confirmed"] or f["pending"] for f in faults):
+        failures.add("unconfirmed_fault")
+    return failures
+
+
 def _soak(request: JSON, folder: Path) -> JSON:
     service = _service(request, folder)
     speed = request["speed"]
     with closing(service.ledger):
         with service.serving(request["processes"]):
-            before = service.stored()
-            rate, capacity = flat_out(service, request["capacity_seconds"], request["seed"])
-            service.drain(60)
-            grown = service.stored() - before
-            service.violations.clear()
+            rate, capacity, grown = _sustained(service, request)
             clock = service.clock = Paced(speed)
             plan = Plan(
                 rate / speed,
@@ -286,13 +326,9 @@ def _soak(request: JSON, folder: Path) -> JSON:
         {"fault": f.name, "confirmed": f.confirmed, "pending": f.pending, **f.detail}
         for f in service.faults
     ]
-    failures = set(driven.score["failures"]) | set(left)
+    failures = {*driven.score["failures"], *left, *_unsettled(faults, final)}
     if not driven.complete:
         failures.add("incomplete")
-    if not final["reconciled"]:
-        failures.add("unreconciled")
-    if any(not f["confirmed"] or f["pending"] for f in faults):
-        failures.add("unconfirmed_fault")
     return {
         "capacity": capacity,
         "preflight": fits,
@@ -307,60 +343,74 @@ def _soak(request: JSON, folder: Path) -> JSON:
         "jobs": dict(sorted(service.ran.items())),
         "overlapped": dict(service.overlapped),
         "faults": faults,
-        "stand_ins": STAND_INS,
+        "faults_are": FAULTS_ARE,
         "final": final,
         "failures": sorted(failures),
         "score": driven.score,
     }
 
 
+def _sustained(service: Service, request: JSON) -> tuple[Fraction, JSON, int]:
+    """What the servers complete flat out, and the bytes that stored."""
+    before = service.stored()
+    rate, capacity = flat_out(service, request["capacity_seconds"], request["seed"])
+    service.drain(60)
+    # A caller that gave up flat out is asked for again later. Another's row is never forgiven.
+    service.violations &= {"foreign"}
+    return rate, capacity, service.stored() - before
+
+
+def _tried(service: Service, rate: Fraction, hour: int, request: JSON) -> JSON:
+    """One fault's own minute of the plan and the one before it, on the real clock, at the soak's
+    load and held to the soak's score. Then how long until nothing of the fault is left."""
+    plan = Plan(rate, seed=request["seed"])
+    at = plan.warmup + 60 * hour + 15
+    clock = service.clock = Paced(at=plan.minute(at - 1).start_ns - NS)
+    service.dropping(plan)
+    driven = drive(
+        plan,
+        service.dispatch,
+        service,
+        clock=clock,
+        workers=request["workers"],
+        processes=request["processes"],
+        only=range(at - 1, at + 1),
+    )
+    start = time.perf_counter_ns()
+    service.drain(request["drain_seconds"])
+    fault = next((f for f in service.faults[hour:] if f.name == FAULTS[hour]), _Fault("none"))
+    pair = [p for p in driven.score["isolation"]["pairs"] if p["minute"] == at]
+    return {
+        "fault": FAULTS[hour],
+        "confirmed": fault.confirmed,
+        "pending": fault.pending,
+        "recovered_ms": round(elapsed(start), 1),
+        **fault.detail,
+        "minutes": driven.score["minutes"][at - 1 : at + 1],
+        **({"isolation": pair[0]} if pair else {}),
+    }
+
+
 def _drill(request: JSON, folder: Path) -> JSON:
-    """Each fault once, with requests around it, and how long until nothing of it is left."""
+    """Every fault once, as a soak will meet it: what this finds costs minutes, not six hours."""
     service = _service({**request, "jobs": True}, folder)
-    plan = Plan(1, seed=41, control_minutes=5)
-    faults = []
     with closing(service.ledger):
         with service.serving(request["processes"]):
-            service.start("retention")
-            service.start("checkpoint")
-            service.start("verification")
-            for turn, name in enumerate(FAULTS):
-                useful: Counter[bool] = Counter()
-                start = time.perf_counter_ns()
-                if name == "dropped_commit_reply":
-                    service._drop.add((turn, 0))
-                fault = service.inject(name)
-                if name == "interrupted_rotation":
-                    service.start("rotation", dies=True)
-                for n in range(60):
-                    op, owner = ("decision", 0) if n == 0 else plan.cycle[n]
-                    reply = service.dispatch(Offer(turn, n, 0, op, owner))
-                    useful[reply.useful] += 1
-                service.drain(request["drain_seconds"])
-                faults.append(
-                    {
-                        "fault": name,
-                        "confirmed": fault.confirmed,
-                        "pending": fault.pending,
-                        "useful": useful[True],
-                        "refused": useful[False],
-                        "recovered_ms": round(elapsed(start), 1),
-                        **fault.detail,
-                    }
-                )
+            rate, capacity, _ = _sustained(service, request)
+            faults = [_tried(service, rate, hour, request) for hour in range(len(FAULTS))]
             left = sorted(service.violations)
         final = _finished(service, request, folder)
-    failures = set(left)
-    failures.update(f"fault:{f['fault']}" for f in faults if not f["confirmed"] or f["pending"])
-    if not final["reconciled"]:
-        failures.add("unreconciled")
+    failures = set(left).union(*(m["failures"] for f in faults for m in f["minutes"]))
+    if any(f.get("isolation", {}).get("over") for f in faults):
+        failures.add("stalled")
     return {
+        "capacity": capacity,
         "faults": faults,
-        "stand_ins": STAND_INS,
+        "faults_are": FAULTS_ARE,
         "answers": dict(sorted(service.answers.items())),
         "jobs": dict(sorted(service.ran.items())),
         "final": final,
-        "failures": sorted(failures),
+        "failures": sorted(failures | _unsettled(faults, final)),
     }
 
 
