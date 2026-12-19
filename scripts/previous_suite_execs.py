@@ -82,7 +82,6 @@ DELEGATES = frozenset(
     }
 )
 MARKER = "/bin/true"  # what `start` runs until every probe has printed a line
-LAUNCHES = 5  # the most times one session's bpftrace is launched to have it begin
 RAW_LIMIT = 1 << 30  # the most bytes of bpftrace's output a run's record is read again from
 
 # One ring buffer for the machine, at its most (4,096 pages, 16 MiB): a session starts thousands of
@@ -142,34 +141,21 @@ def _attached(text: str) -> bool:
 
 def start(binary: str, folder: Path, wait: float = 120.0) -> Observer:
     """bpftrace as root (`sudo -n`), printing to `folder/execs.txt`, once every probe has printed
-    a line: `begin` comes before they are attached, so the marker runs until they have.
-
-    Its one file mounts itself before it runs, and at times opens that folder too early ("open
-    dir error", run 50514837290). One that ended with nothing printed watched nothing, so it is
-    launched again, `LAUNCHES` times in all; one that had begun is not."""
+    a line: `begin` comes before they are attached, so the marker runs until they have."""
     script = folder / "execs.bt"
     script.write_text(PROGRAM, encoding="utf-8")
     out = folder / "execs.txt"
     streams = (out.open("xb"), (folder / "execs.err").open("xb"))
 
-    def launched() -> Observer:
-        process = subprocess.Popen(
-            ["sudo", "-n", binary, "-B", "line", str(script)],
-            stdin=subprocess.DEVNULL,
-            stdout=streams[0],
-            stderr=streams[1],
-        )
-        return Observer(process, out, streams)
-
-    observer = launched()
-    launches = 1
+    process = subprocess.Popen(
+        ["sudo", "-n", binary, "-B", "line", str(script)],
+        stdin=subprocess.DEVNULL,
+        stdout=streams[0],
+        stderr=streams[1],
+    )
+    observer = Observer(process, out, streams)
     deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        if observer.process.poll() is not None:
-            if out.stat().st_size or launches == LAUNCHES:
-                break
-            observer = launched()
-            launches += 1
+    while time.monotonic() < deadline and process.poll() is None:
         text = out.read_text(encoding="utf-8", errors="replace")
         if text.startswith("begin\t"):
             if _attached(text):

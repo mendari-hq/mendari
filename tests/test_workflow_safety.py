@@ -872,9 +872,14 @@ def test_each_expanded_session_is_observed_by_the_pinned_bpftrace_checked_by_its
         'echo "${BPFTRACE_SHA256}  $file" | sha256sum -c -',
         'sudo -n install -o root -g root -m 0755 "$file" /usr/local/sbin/mendari-bpftrace',
         'echo "${BPFTRACE_SHA256}  /usr/local/sbin/mendari-bpftrace" | sha256sum -c -',
-        'if said="$(sudo -n /usr/local/sbin/mendari-bpftrace --version)"; then break; fi',
-        'test "$said" = "bpftrace $BPFTRACE_VERSION"',
-        'echo "BPFTRACE=/usr/local/sbin/mendari-bpftrace" >> "$GITHUB_ENV"',
+        "sudo -n mkdir -m 0755 /usr/local/lib/mendari-bpftrace",
+        "sudo -n sh -c 'umask 022 && cd /usr/local/lib/mendari-bpftrace && "
+        "/usr/local/sbin/mendari-bpftrace --appimage-extract' > /dev/null",
+        'test -z "$(sudo -n find /usr/local/lib/mendari-bpftrace ! -type l '
+        "'(' ! -user root -o -perm /022 ')' -print -quit)\"",
+        "unpacked=/usr/local/lib/mendari-bpftrace/squashfs-root/AppRun",
+        'test "$(sudo -n "$unpacked" --version)" = "bpftrace $BPFTRACE_VERSION"',
+        'echo "BPFTRACE=$unpacked" >> "$GITHUB_ENV"',
     ]
     assert [lines.index(line) for line in order] == sorted(lines.index(line) for line in order)
     assert '"https://github.com/bpftrace/bpftrace/releases/download/$BPFTRACE_VERSION/' in script

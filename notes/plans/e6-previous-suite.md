@@ -613,8 +613,7 @@ children (`check_children`); without `verify` that is no proof.
 ### The first dispatch on 0.6.0 (19 December 2026)
 
 Run 50514837290 did not pass. Its four ordinary cells did. Of the four expanded ones,
-`paired-expanded-1` never started (bpftrace ended before it began; it is launched again since
-a75c0f92), and the three others failed with the same 14 tests: 13 of
+`paired-expanded-1` never started (bpftrace ended before it began: see "Two kinds of runner"), and the three others failed with the same 14 tests: 13 of
 `tests/test_previous_suite_children.py` and
 `tests/test_previous_suite.py::test_pytest_reports_survive_the_worker_handoff_without_a_second_process`.
 
@@ -661,6 +660,19 @@ its own: the calling code alone is asked whether it is coverage's, not every fra
 
 **Still to be proven** by a new run: the whole suite, with four workers, on the runner's x86_64
 kernel; the first half of the paired expanded pair; and `verify` on evidence nobody amended.
+
+### Two kinds of runner (19 December 2026)
+
+Run 50547587517, on the branch that mended the recorder, lost `sqlite-expanded-1` and
+`paired-expanded-1` before any test: bpftrace ended five times out of five with "open dir error".
+The cause is the machine. GitHub serves one image, `ubuntu-26.04`, on machines with an Azure
+kernel and on others with an AWS one (`7.0.0-1024-azure`, `7.0.0-1021-aws`). bpftrace's file is an
+archive that mounts itself through FUSE to run. On ten Azure machines and two AWS ones (run 50554242456) it ran 10
+times out of 10 on each Azure one and never on an AWS one; unpacked first, it ran 10 times out of
+10 on both. `paired-expanded-1` of run 50514837290 had been given an AWS machine too. The second
+launch added in a75c0f92, for what was taken for a race, could not help and is gone: root unpacks
+the checked file once, and one start is enough. The kernel is sealed with each cell's evidence and
+is not one of the things two cells must share.
 
 ### Child processes, observed from inside
 
