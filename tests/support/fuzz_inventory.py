@@ -22,6 +22,7 @@ CORE = "test_fuzz_core_parsers.py"
 STANDARDS = "test_fuzz_standards_parsers.py"
 SERVER_HUB = "test_fuzz_server_hub_parsers.py"
 LOG = "test_fuzz_log_parsers.py"
+JOURNAL = "test_fuzz_recovery_journal_parsers.py"
 
 # A parser of untrusted input, fuzzed directly: a target of the file named calls it.
 FUZZED: dict[str, str] = {
@@ -56,6 +57,8 @@ FUZZED: dict[str, str] = {
     "hub/pull_log.py": LOG,
     "core/log/s3.py": LOG,
     "core/log/archive_store.py": LOG,
+    # The recovery journal as a custodian gives it back (ADR-0042).
+    "core/recovery/journal.py": JOURNAL,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -241,6 +244,9 @@ OWN: tuple[str, ...] = (
     "core/db.py",
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
+    "core/recovery/__init__.py",
+    "core/recovery/erasures.py",  # two databases' rows, the deployment's own
+    "core/recovery/records.py",
     "core/log/__init__.py",
     "core/log/archive_stage.py",  # checked database rows under an exact signed head
     "core/log/archive_session.py",  # encrypted local projection read only after authentication
@@ -371,13 +377,6 @@ NO_INPUT: tuple[str, ...] = (
     "standards/capability.py",
     "standards/task_fhir.py",
 )
-
-# A trial's parser, outside `src/` (its path is from the repository's root) and fuzzed all the
-# same: the recovery journal's draft format (ADR-0040, proposed). It moves to `FUZZED` with the
-# module, if the decision is accepted.
-TRIALS: dict[str, str] = {
-    "tests/support/recovery_journal_format.py": "test_fuzz_recovery_journal_parsers.py",
-}
 
 
 def every_module() -> list[str]:

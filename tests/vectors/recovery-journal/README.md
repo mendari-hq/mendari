@@ -1,9 +1,10 @@
 # The recovery journal's test vectors
 
 Cases for a verifier of `mendari.recovery-journal/1`, as
-[the draft](../../../notes/plans/e6-recovery-journal-format.md) writes it. **A trial:**
-[ADR-0040](../../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md) is only proposed,
-nothing in Mendari writes a journal, and these may change until it is accepted.
+[its page](../../../notes/plans/e6-recovery-journal-format.md) writes it. Mendari writes its
+erasures ([ADR-0042](../../../docs/decisions/ADR-0042-erasures-survive-a-restore.md)); the rest is a
+draft of [ADR-0040](../../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)'s, and may
+change.
 
 `scripts/journal_vectors.py` writes every file here but this one, the same bytes each time, and
 `--check` fails on any difference. The keys are made from fixed seeds and sign nothing but these
@@ -11,7 +12,7 @@ files. Everything is synthetic.
 
 A file is `{"format": "mendari.recovery-journal-vectors/1", "file": "<name>", "cases": [...]}`. A
 case has a `name`, an `input`, and an `output` that must be given exactly or an `error`, a code of
-the draft's section 10. With the error come `lane` and `at`, its place. Where they are absent, the
+the page's section 10. With the error come `lane` and `at`, its place. Where they are absent, the
 refusal has none.
 
 | File | `input` | `output` |

@@ -1,11 +1,11 @@
-# The recovery journal's format, a draft
+# The recovery journal's format
 
-**A draft for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md), which
-is Proposed.** It writes down `mendari.recovery-journal/1` far enough to test it: this page,
-[synthetic vectors](../../tests/vectors/recovery-journal/README.md) and an offline
-[verifier](../../tests/support/recovery_journal_format.py). Nothing in Mendari writes, stores or
-reads a journal, and no release carries any of this. Any of it may change until the ADR is
-accepted. Only then does the page move to `docs/spec/` and the verifier to `src/`.
+**What [ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md) uses, and a draft for
+the rest of [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).** Mendari
+writes and reads a journal's erasures, where a deployment enrols in one
+(`src/mendari/core/recovery/lane.py`). Nothing writes the other restrictions yet, and their part may
+change. This page has [synthetic vectors](../../tests/vectors/recovery-journal/README.md) and a
+[verifier](../../src/mendari/core/recovery/journal.py), which imports nothing of Mendari.
 
 MUST and MUST NOT are used as RFC 2119 has them.
 
@@ -22,7 +22,7 @@ force there. It does not show:
 
 - that the custodian's marks are fresh. They must come from the independent custodian, never from
   beside the journal;
-- that an intent was committed. One with no confirmation is given back as **open**, and denies,
+- that an intent was committed. One with no confirmation and no abort is given back as **open**, and denies,
   erases or consumes;
 - what a tag names. Only a holder of the tag key can match one.
 
@@ -101,14 +101,19 @@ An entry is `{"type", "operation", "payload"}`.
 
 | `type` | `payload` |
 |---|---|
-| `intent` | `store` (one of the batch's scope), `restriction` (`consume`, `deny`, `erase`, `hold` or `revoke`), and `targets`: one tag or more, ascending, none twice |
-| `committed` | `intent` (the intent's digest) and `witness`: `event:<digest>`, the chained event's hash, or `state:<digest>`, where the change chains nothing |
+| `intent` | `store` (one of the batch's scope), `restriction` (`consume`, `deny`, `erase`, `hold` or `revoke`), and `targets`: one tag or more, ascending, none twice. For `erase` also `at`, when it was asked (seconds since 1970), and `facts`, a tag of how (section 8) |
+| `committed` | `intent` (the intent's digest) and `witness`: `event:<digest>`, the chained event's hash, with `seq`, its place in the chain, from 1; or `state:<digest>`, where the change chains nothing, with no `seq` |
+| `aborted` | `intent`: the change was refused, and can never be made by this operation |
+| `start` | `anchor`, the store's last event when the generation began (`<seq>:<digest>`, or `0:-` for none); `carried`, how many intents of the generation before follow it; `horizon`, the oldest moment a backup can restore to (seconds since 1970, 0: not known); `previous`, the digest of where the generation before ended, or 64 zeros for none; and `tags`, a tag that shows which tag key is in use (section 8) |
+| `acknowledged` | a person took responsibility for a refusal that could not lift by itself: its `state` (`erasures_unknown` or `erasures_incomplete`), `listed`, the digest of what they were shown, and `by`, a tag of who |
 | `seal` | `recovery`, the id of the recovery run that sealed the generation |
 
 - An operation has one intent, in one lane. The same entry again is a retry and counts once. The
   same id with another intent, or another witness, is refused (`operation`).
-- A `committed` entry comes after its intent, in the same lane, under the same operation, and
-  names the intent's digest (`intent`).
+- A `committed` or `aborted` entry comes after its intent, in the same lane, under the same
+  operation, and names the intent's digest (`intent`). One operation has one of the two.
+- **A start** is only the first entry of `ordinary` (`start`). It and an acknowledgement have an
+  operation id of their own.
 - **The seal** is the only entry of its batch, with an operation id of its own. Its fence is above
   that of every earlier batch in the lane: the recovery fenced the old controller first. Nothing
   follows it (`sealed`), and a lane that ends with no seal is refused (`unsealed`), since a cut
@@ -171,6 +176,13 @@ never the keeper's. Text fields are UTF-8.
 |---|---|
 | `mendari.recovery-subject/1` | deployment, store, what kind of subject it is, the subject's id |
 | `mendari.recovery-proposal/1` | deployment, organization, decision id, the action's declared name, the canonical argument bytes |
+| `mendari.recovery-facts/1` | the operation's id, then `reason` and `request` or `error`; or `retention_days` and their number; or `round_closed` and nothing |
+| `mendari.recovery-tag-key/1` | deployment |
+| `mendari.recovery-person/1` | deployment, the person's name as given |
+
+The kinds of a subject an erasure names are `input` (a decision's id), `note`, `written_item` and
+`round`. A `facts` tag is read by trying what it can hold: two reasons, a round's close and the
+retention days a deployment can set. It is bound to its operation, so two are never seen to be equal.
 
 The proposal's tag leaves out the generation, runner, attempt, request key and action id on
 purpose (ADR-0040, "Durable proposal identity and settlement").
@@ -213,6 +225,13 @@ It gives back, for each lane, its entries, batches and head and the open operati
 order. It holds one batch at a time, and for each operation its id and two digests: some
 40 MB in Python with both lanes at their limit.
 
+**Reading an open generation.** The journal's own writer, and whoever looks for an erasure a
+restore undid, read a generation with no cut. The custodian's marks then say where it ends. Steps 1
+and 6 are taken, with these differences: the root's keys alone are followed; each lane's batches end
+exactly at its mark (`unsealed` where the file ends before it, `fork` where a mark is inside a batch
+or the file goes on past it); no fence is above the custodian's (`fence`); a seal may be there or
+not; and `ordinary` begins with a start (`start`).
+
 ## 10. Errors
 
 An error is a code, and from step 6.1 on the lane and an index: the entry's own in step 6.9, and
@@ -239,6 +258,7 @@ never repeats what was read.
 | `intent` | a confirmation with no such intent before it |
 | `seal` | a seal among other entries, or of another recovery |
 | `sealed` | something follows the seal |
+| `start` | a start elsewhere than first in `ordinary`, or none where one is needed |
 | `truncated` | the file ends inside a batch |
 | `unsealed` | the file ends with no seal |
 | `cut` | the lane is not what the cut says |
@@ -250,10 +270,11 @@ For the design review that would accept this, or the work that follows it:
 
 - **A suffix from a snapshot.** ADR-0040's timed recovery starts at an authenticated snapshot.
   This draft verifies a generation from its start, and the snapshot has no format yet.
-- **The next generation.** How it carries the last one's open facts, and whether its lanes' starts
-  should bind the last cut.
-- **Proposal bindings, settlements and permits.** The three entry types do not carry them.
-- **A purge by cutoff.** An intent names its targets, and has no member for an evaluated cutoff.
+- **The next generation** carries erasures alone (a start's `carried`). How it carries other
+  restrictions is open.
+- **Proposal bindings, settlements and permits.** The entry types do not carry them.
+- **A change of keys in a generation still open.** Reading one follows the root's keys alone, so the
+  erasures' writer changes a key only with a new deployment id.
 - **The limit of 65,536 entries a lane**, and the 16 introductions, are guesses until a journal is measured.
 - **Ed25519's edge cases.** Two libraries may differ on a key of small order
   ([the log](../../docs/spec/log.md), section 7.2, refuses them). This draft leaves it to the library.

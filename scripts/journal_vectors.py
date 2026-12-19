@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The recovery journal's test vectors (`tests/vectors/recovery-journal/`), from the draft
-`notes/plans/e6-recovery-journal-format.md`. A trial: ADR-0040 is only proposed, and nothing in
-Mendari writes a journal.
+`notes/plans/e6-recovery-journal-format.md`.
 
     uv run python scripts/journal_vectors.py           # write them
     uv run python scripts/journal_vectors.py --check   # fail if a committed file is not this
 
 What a case must give is written here from the draft: each refusal's code and place by hand,
 beside the change that breaks it. This never imports the verifier
-(`tests/support/recovery_journal_format.py`), so a mistake in one is not made twice. The keys and
+(`src/mendari/core/recovery/journal.py`), so a mistake in one is not made twice. The keys and
 ids come from fixed seeds, every byte is the same each time, and everything is synthetic.
 """
 
@@ -116,20 +115,54 @@ ROTATED = Keys("second", "second companion")
 
 def intent(name: str, *targets: str, restriction: str = "erase", store: str = "engine") -> Entry:
     """An intent, its operation and, unless others are given, its one target made from `name`."""
-    payload = {
+    payload: dict[str, Any] = {
         "store": store,
         "restriction": restriction,
         "targets": sorted(targets or [target(name)]),
     }
+    if restriction == "erase":
+        payload |= {"at": 1_800_000_000, "facts": facts(name)}
     return {"type": "intent", "operation": made_id(name), "payload": payload}
 
 
-def committed(said: Entry, witness: str | None = None) -> Entry:
+def facts(name: str) -> str:
+    """An erasure's reason, as only the tag key's holder can read it."""
+    fields = (made_id(name), "reason", "request")
+    return tag(TAG_KEY, 1, "mendari.recovery-facts/1", *(part.encode() for part in fields))
+
+
+def committed(said: Entry, witness: str | None = None, seq: int | None = 7) -> Entry:
+    witness = witness or "event:" + h(b"event " + said["operation"].encode()).hex()
+    payload = {"intent": digest("mendari.recovery-intent/1", said), "witness": witness}
+    placed = {"seq": seq} if seq is not None and witness.startswith("event:") else {}
+    return {"type": "committed", "operation": said["operation"], "payload": {**payload, **placed}}
+
+
+def aborted(said: Entry) -> Entry:
+    payload = {"intent": digest("mendari.recovery-intent/1", said)}
+    return {"type": "aborted", "operation": said["operation"], "payload": payload}
+
+
+def start_entry(name: str = "start", **changes: Any) -> Entry:
     payload = {
-        "intent": digest("mendari.recovery-intent/1", said),
-        "witness": witness or "event:" + h(b"event " + said["operation"].encode()).hex(),
+        "anchor": "7:" + h(b"anchor").hex(),
+        "carried": 1,
+        "horizon": 1_790_000_000,
+        "previous": h(b"previous").hex(),
+        "tags": tag(TAG_KEY, 1, "mendari.recovery-tag-key/1", made_id("deployment").encode()),
+        **changes,
     }
-    return {"type": "committed", "operation": said["operation"], "payload": payload}
+    return {"type": "start", "operation": made_id(name), "payload": payload}
+
+
+def acknowledged(**changes: Any) -> Entry:
+    payload = {
+        "state": "erasures_unknown",
+        "listed": h(b"listed").hex(),
+        "by": target("synthetic-operator"),
+        **changes,
+    }
+    return {"type": "acknowledged", "operation": made_id("acknowledged"), "payload": payload}
 
 
 def seal(lane: str, recovery: str = "recovery") -> Entry:
@@ -396,8 +429,8 @@ def digest_cases() -> Cases:
     return cases
 
 
-A, B, C, D, HOLD = (intent(name) for name in ("a", "b", "c", "d", "hold"))
-HOLD["payload"]["restriction"] = "hold"
+A, B, C, D = (intent(name) for name in ("a", "b", "c", "d"))
+HOLD = intent("hold", restriction="hold")
 
 
 def one_key() -> Journal:
@@ -420,7 +453,7 @@ def two_keys() -> Journal:
 
 def long_entry(size: int, name: str = "long") -> Entry:
     """An intent of `size` bytes: as many tags as fit, the first epochs long enough to fill it."""
-    tags = [target(f"{name} {at}") for at in range((size - 160) // 81)]
+    tags = [target(f"{name} {at}") for at in range((size - 320) // 81)]
     made, at = intent(name, *tags), 0
     while (short := size - len(canonical(made))) > 0:
         tags[at] = target(f"{name} {at}", 10 ** min(short, 15))
@@ -448,6 +481,7 @@ ONE, TWO = "one key", "two introductions"
 def cut_cases() -> Cases:
     cases = Cases("cuts")
     valid_cases(cases)
+    lane_cases(cases)
     file_cases(cases)
     statement_cases(cases)
     entry_cases(cases)
@@ -505,6 +539,68 @@ def valid_cases(cases: Cases) -> None:
     )
 
 
+def lane_cases(cases: Cases) -> None:
+    """What the erasures' entries add (ADR-0042)."""
+    began = Journal().batch(ORDINARY, start_entry(), A, committed(A))
+    began.batch(ORDINARY, acknowledged(), B, aborted(B), C)
+    began.batch(EMERGENCY, HOLD).seal()
+    cases.gives(
+        "a start, a carried erasure, an acknowledgement and an abort",
+        began.given(),
+        began.holds(emergency=["hold"], ordinary=["c"]),
+    )
+    state = Journal().batch(EMERGENCY, HOLD)
+    state.batch(
+        ORDINARY, start_entry(anchor="0:-", carried=0), A, committed(A, "state:" + "1" * 64)
+    )
+    cases.gives("an empty chain's start", state.seal().given(), state.holds(emergency=["hold"]))
+
+    def refuses(name: str, error: str, at: int, *entries: Entry) -> None:
+        journal = Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, A, B, committed(A))
+        journal.batch(ORDINARY, *entries).seal()
+        cases.refuses(name, ONE, journal.given(), error, ORDINARY, at)
+
+    refuses("a start after another entry", "start", 3, start_entry())
+    refuses("an abort after its confirmation", "operation", 3, aborted(A))
+    refuses("a confirmation after its abort", "operation", 4, aborted(B), committed(B))
+    refuses("an abort of nothing", "intent", 3, aborted(C))
+    refuses("an acknowledgement twice", "operation", 4, acknowledged(), acknowledged())
+    refuses(
+        "an acknowledgement of a state there is none of", "malformed", 3, acknowledged(state="ok")
+    )
+    refuses(
+        "an acknowledgement that names a person", "malformed", 3, acknowledged(by="synthetic name")
+    )
+    refuses("an event with no place", "malformed", 3, committed(B, seq=None))
+    refuses("an event at place 0", "malformed", 3, committed(B, seq=0))
+    placed = committed(B, "state:" + "1" * 64)
+    placed["payload"]["seq"] = 7
+    refuses("a state with a place", "malformed", 3, placed)
+    refuses("the same event at another place", "operation", 3, committed(A, seq=8))
+    for member in ("at", "facts"):
+        bare = copy.deepcopy(C)
+        del bare["payload"][member]
+        refuses(f"an erasure with no {member}", "malformed", 3, bare)
+    told = intent("d", restriction="deny")
+    told["payload"]["at"] = 1
+    refuses("another restriction with an instant", "malformed", 3, told)
+    clear = copy.deepcopy(C)
+    clear["payload"]["facts"] = "request"
+    refuses("an erasure's reason in clear", "malformed", 3, clear)
+
+    def began_with(name: str, error: str, lane: str, entry: Entry) -> None:
+        journal = Journal()
+        for one in LANES:
+            journal.batch(one, *([entry] if one == lane else [HOLD if one == EMERGENCY else A]))
+        cases.refuses(name, ONE, journal.seal().given(), error, lane, 0)
+
+    began_with("a start in the other lane", "start", EMERGENCY, start_entry())
+    began_with("a start with no anchor's hash", "malformed", ORDINARY, start_entry(anchor="7:-"))
+    began_with(
+        "a start that says why in free text", "malformed", ORDINARY, start_entry(why="synthetic")
+    )
+
+
 def file_cases(cases: Cases) -> None:
     """The files changed after they were signed."""
     one = one_key().seal()
@@ -514,7 +610,7 @@ def file_cases(cases: Cases) -> None:
         cases.refuses(name, ONE, one.given(ordinary=text), error, *place)
 
     text = "".join(lines)
-    ordinary("a restriction changed", replaced(text, "erase", "revoke"), "signature", ORDINARY, 0)
+    ordinary("an instant changed", replaced(text, '"at":18', '"at":17'), "signature", ORDINARY, 0)
     changed = [lines[0], replaced(lines[1], target("c"), target("z")), *lines[2:]]
     ordinary("a target changed", "".join(changed), "signature", ORDINARY, 2)
     swapped = json.loads(lines[0])

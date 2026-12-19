@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Hostile input into the recovery journal's trial verifier
-(`tests/support/recovery_journal_format.py`, ADR-0040, proposed): what is trusted, a cut, a lane,
-and the same once the right key signed them, so that what is behind the signature is reached too.
-Each is refused with a code of the draft, or verifies (`tests/support/parser_cases.py` `fuzz`)."""
+"""Hostile input into the recovery journal's verifier (`core/recovery/journal.py`): what is
+trusted, a cut, a lane, a generation still open, and the same once the right key signed them, so
+that what is behind the signature is reached too. Each is refused with a code of the page, or
+verifies (`tests/support/parser_cases.py` `fuzz`)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 from scripts import journal_vectors as writer
 from scripts.journal_vectors import EMERGENCY, HOLD, ORDINARY, Journal
 
-from tests.support import recovery_journal_format as rj
+from mendari.core.recovery import journal as rj
 from tests.support.parser_cases import (
     JSON_BYTES_FORMS,
     JSON_FORMS,
@@ -79,6 +79,19 @@ def test_lane(value: bytes) -> None:
     unchanged_or_refused(ORDINARY, value)
 
 
+OPEN = Journal().batch(EMERGENCY, HOLD)
+OPEN.batch(ORDINARY, writer.start_entry(), writer.A, writer.committed(writer.A))
+OPENED = OPEN.lanes[ORDINARY].text.encode()
+
+
+@fuzz(near(OPENED) | document(OPENED[:-1]).map(lambda data: data + b"\n"), rj.JournalRefused,
+      examples=(OPENED, b"", b"\n"))  # fmt: skip
+def test_open_generation(value: bytes) -> None:
+    lanes = {EMERGENCY: OPEN.lanes[EMERGENCY].text.encode(), ORDINARY: value}
+    rj.follow({name: io.BytesIO(text) for name, text in lanes.items()}, OPEN.trusted().encode())
+    assert value == OPENED
+
+
 def signed_lane(statement: Any) -> bytes:
     signatures = writer.FIRST.sign(statement, rj.JOURNAL)
     return encoded({"statement": statement, "signatures": signatures}) + b"\n"
@@ -97,7 +110,14 @@ def test_signed_cut(statement: Any) -> None:
     assert statement == CUT["statement"]
 
 
-ENTRIES = [writer.A, writer.committed(writer.A), writer.seal(ORDINARY)]
+ENTRIES = [
+    writer.A,
+    writer.committed(writer.A),
+    writer.seal(ORDINARY),
+    writer.aborted(writer.A),
+    writer.start_entry(),
+    writer.acknowledged(),
+]
 entry_like = (
     st.sampled_from(ENTRIES).flatmap(shaped)
     | st.sampled_from(ENTRIES).flatmap(
@@ -113,4 +133,5 @@ def test_signed_entries(entries: Any) -> None:
     journal.batch(ORDINARY, *entries).seal()
     members = {name: (text or "").encode() for name, text in journal.given().items()}
     verify(**members)
-    assert all(entry["type"] in ("intent", "committed") for entry in entries)
+    allowed = ("intent", "committed", "aborted", "acknowledged")
+    assert all(entry["type"] in allowed for entry in entries)

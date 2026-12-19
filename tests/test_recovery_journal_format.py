@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The recovery journal's draft format (`notes/plans/e6-recovery-journal-format.md`, for ADR-0040,
-which is proposed): the trial's verifier gives each vector its output or its error, stands alone,
-repeats nothing it read, and holds one batch in memory at a time."""
+"""The recovery journal's format (`notes/plans/e6-recovery-journal-format.md`): the verifier gives
+each vector its output or its error, stands alone, repeats nothing it read, and holds one batch in
+memory at a time. `follow`, which reads a generation still open, gives what `verify` does."""
 
 from __future__ import annotations
 
@@ -22,9 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from scripts import journal_vectors as writer
 from scripts.journal_vectors import EMERGENCY, HOLD, HYBRID, ORDINARY, Journal
 
+from mendari.core.recovery import journal as rj
 from tests.conftest import ROOT
-from tests.support import fuzz_inventory
-from tests.support import recovery_journal_format as rj
 
 VERIFIER = Path(rj.__file__)
 DRAFT = ROOT / "notes" / "plans" / "e6-recovery-journal-format.md"
@@ -129,7 +128,7 @@ def test_every_code_of_the_draft_has_a_case_and_no_other_is_given() -> None:
     assert said == {case["error"] for case in REFUSED}
     raised = re.findall(r"JournalRefused\(([^)]*)", VERIFIER.read_text(encoding="utf-8"))
     names = {name for given in raised for name in re.findall(r"\b[A-Z][A-Z_]+\b", given)}
-    assert {getattr(rj, name) for name in names} == said
+    assert {getattr(rj, name) for name in names - {"ORDINARY"}} == said  # a lane, its place
 
 
 # -- it stands alone ------------------------------------------------------------------------------
@@ -151,11 +150,7 @@ def test_the_verifier_imports_the_standard_library_and_pyca_alone() -> None:
     assert not roots & {"os", "socket", "ssl", "urllib", "http", "subprocess", "time", "datetime"}
     # And what the vectors must give is never asked of it.
     script = ROOT / "scripts" / "journal_vectors.py"
-    assert not any("recovery_journal_format" in name for name in imported(script))
-    # A trial: nothing that ships names it.
-    assert not any(
-        b"recovery_journal_format" in path.read_bytes() for path in (ROOT / "src").rglob("*.py")
-    )
+    assert not any("mendari" in name for name in imported(script))
 
 
 ALONE = """
@@ -187,12 +182,6 @@ def test_it_runs_by_itself_and_opens_nothing() -> None:
         input=json.dumps(VALID[writer.TWO]), capture_output=True, text=True, timeout=60,
     )  # fmt: skip
     assert (ran.returncode, ran.stdout, ran.stderr) == (0, "1 []\n", "")
-
-
-def test_the_trial_is_on_the_fuzz_inventory() -> None:
-    assert list(fuzz_inventory.TRIALS) == [VERIFIER.relative_to(ROOT).as_posix()]
-    for name in fuzz_inventory.TRIALS.values():
-        assert "@fuzz(" in (ROOT / "tests" / name).read_text(encoding="utf-8")
 
 
 # -- the limits -----------------------------------------------------------------------------------
@@ -308,3 +297,82 @@ def test_another_valid_signature_is_not_the_file_the_cut_names() -> None:
     assert text != given[ORDINARY]
     with pytest.raises(rj.JournalRefused, match=r"^checksum in ordinary at 6$"):
         verify({**given, ORDINARY: text})
+
+
+# -- a generation that may still be open ----------------------------------------------------------
+
+
+def began() -> Journal:
+    journal = Journal().batch(EMERGENCY, HOLD)
+    journal.batch(ORDINARY, writer.start_entry(carried=0), writer.A, writer.B)
+    journal.batch(ORDINARY, writer.committed(writer.A), writer.aborted(writer.B), writer.C)
+    return journal
+
+
+def follow(journal: Journal, lanes: dict[str, str] | None = None, **told: Any) -> rj.Followed:
+    """With the custodian's marks where the lanes stand, unless `told`."""
+    marks = {
+        lane: {"entries": held.first, "head": held.head} for lane, held in journal.lanes.items()
+    }
+    trusted = journal.trusted(**{"marks": marks, "fence": journal.fence, **told})
+    texts = {lane: held.text for lane, held in journal.lanes.items()} | (lanes or {})
+    return rj.follow({k: io.BytesIO(v.encode()) for k, v in texts.items()}, trusted.encode())
+
+
+def test_an_open_generation_is_read_up_to_the_custodians_marks() -> None:
+    journal = began()
+    found = follow(journal)
+    assert [(one.operation, one.state, one.seq) for one in found.operations] == [
+        (writer.made_id("hold"), "open", 0),
+        (writer.made_id("a"), "committed", 7),
+        (writer.made_id("b"), "aborted", 0),
+        (writer.made_id("c"), "open", 0),
+    ]
+    assert found.operations[1].payload == writer.A["payload"] and not found.sealed
+    assert found.start == writer.start_entry(carried=0)["payload"]
+    journal.seal()
+    sealed = follow(journal)
+    assert sealed.operations == found.operations
+    assert sealed.sealed == dict.fromkeys(rj.LANES, writer.made_id("recovery"))
+    given = journal.given()
+    assert verify(given).lanes[ORDINARY].open == (writer.made_id("c"),)
+
+
+def test_an_open_generation_that_is_cut_longer_or_anothers_is_refused() -> None:
+    journal = began()
+    text = journal.lanes[ORDINARY].text
+    first = text.split("\n")[0] + "\n"
+    (before, (_, head)), ((held, hold),) = (
+        journal.lanes[lane].ends for lane in (ORDINARY, EMERGENCY)
+    )
+    place, other = (
+        dict(zip(("entries", "head"), before, strict=True)),
+        {"entries": held, "head": hold},
+    )
+    assert head != place["head"]
+    for lanes, told, code in (
+        ({ORDINARY: first}, {}, "unsealed"),  # its last batch left out
+        ({ORDINARY: text[:-1]}, {}, "truncated"),
+        ({ORDINARY: ""}, {}, "unsealed"),
+        ({}, {"marks": {ORDINARY: place, EMERGENCY: other}}, "fork"),  # more than was confirmed
+        ({}, {"marks": {ORDINARY: {**place, "entries": 6}, EMERGENCY: other}}, "fork"),
+        ({}, {"deployment": writer.made_id("other")}, "deployment"),
+        ({}, {"generation": 2}, "generation"),
+        ({}, {"root": {"epoch": 1, "keys": writer.Keys("thief").public()}}, "signature"),
+    ):
+        with pytest.raises(rj.JournalRefused) as refused:
+            follow(journal, lanes, **told)
+        assert refused.value.code == code, (lanes.keys(), told.keys())
+    journal.fence = 0
+    with pytest.raises(rj.JournalRefused, match="malformed"):
+        follow(journal)
+    with pytest.raises(rj.JournalRefused, match=r"^start in ordinary at 0$"):
+        follow(Journal().batch(EMERGENCY, HOLD).batch(ORDINARY, writer.A))
+    raised = began().batch(ORDINARY, writer.D, fence=3)
+    with pytest.raises(rj.JournalRefused, match=r"^fence in ordinary at 7$"):
+        follow(raised)
+    with pytest.raises(rj.JournalRefused, match=r"^lane$"):
+        rj.follow({ORDINARY: io.BytesIO()}, journal.trusted(fence=1).encode())
+    after = began().seal().batch(ORDINARY, writer.D)
+    with pytest.raises(rj.JournalRefused, match=r"^sealed in ordinary at 7$"):
+        follow(after)

@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""An offline verifier of the recovery journal's draft format (`mendari.recovery-journal/1`,
-`notes/plans/e6-recovery-journal-format.md`). A trial: nothing in Mendari writes a journal, and
-ADR-0040, whose format this is, is only proposed.
+"""The recovery journal's format (`mendari.recovery-journal/1`) and its verifier, as
+`notes/plans/e6-recovery-journal-format.md` writes it. Its erasure entries are what keeps an
+erasure past a restore (ADR-0042, `core/recovery/lane.py` writes them); the rest is a draft of
+ADR-0040's.
 
 It stands alone, on the standard library and pyca/cryptography: no import from Mendari, no
 network, no clock, no credential. `verify` is given a cut, its two lanes and what the custodian
-says of them, and returns what they hold or raises `JournalRefused`, which says a code of the
-specification's section 10 and a place, and never repeats what was read. Section numbers below
-are the specification's."""
+says of them, and returns what they hold; `follow` is given a generation that may still be open,
+and returns what it holds up to the custodian's marks. Either raises `JournalRefused`, which says a
+code of the specification's section 10 and a place, and never repeats what was read. Section
+numbers below are the specification's."""
 
 from __future__ import annotations
 
@@ -66,6 +68,7 @@ OPERATION = "operation"
 INTENT = "intent"
 SEAL = "seal"
 SEALED = "sealed"
+START = "start"
 TRUNCATED = "truncated"
 UNSEALED = "unsealed"
 CUT_DIFFERS = "cut"
@@ -75,6 +78,9 @@ _ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _TAG = re.compile(r"hmac-sha256:[1-9][0-9]{0,15}:[0-9a-f]{64}")
 _WITNESS = re.compile(r"(?:event|state):[0-9a-f]{64}")
+_ANCHOR = re.compile(r"0:-|[1-9][0-9]{0,15}:[0-9a-f]{64}")
+COMMITTED, ABORTED, ACKNOWLEDGED = "committed", "aborted", "acknowledged"
+STATES = frozenset({"erasures_unknown", "erasures_incomplete"})
 _MOST = 2**53 - 1
 
 Object = dict[str, Any]
@@ -172,6 +178,11 @@ def digest(label: str, data: bytes) -> str:
 def lane_start(deployment: str, stores: Mapping[str, str], generation: int, lane: str) -> str:
     named = {"deployment": deployment, "generation": generation, "lane": lane}
     return digest("mendari.recovery-lane-start/1", canonical({**named, "stores": dict(stores)}))
+
+
+def intent_digest(entry: Object) -> str:
+    """What a confirmation names its intent by."""
+    return digest("mendari.recovery-intent/1", canonical(entry))
 
 
 def slot(predecessor: str) -> str:
@@ -307,7 +318,7 @@ class CutLane:
 @dataclass(frozen=True)
 class Cut:
     fence: int
-    recovery: str
+    recovery: str  # "" while there is no cut (`follow`): a seal is taken as it says
     lanes: Mapping[str, CutLane]
     introduced: Sequence[Introduced]  # the root first, in force from each lane's start
 
@@ -443,9 +454,14 @@ def _check_cut(data: bytes, trusted: Trusted) -> Cut:
 def _entry(value: Any, stores: Mapping[str, str]) -> Object:
     entry = _object(value, "type", "operation", "payload")
     _text(entry["operation"], _ID)
-    kind = _one_of(entry["type"], (INTENT, "committed", SEAL))
+    kind = _one_of(entry["type"], (INTENT, COMMITTED, ABORTED, SEAL, START, ACKNOWLEDGED))
     if kind == INTENT:
-        payload = _object(entry["payload"], "store", "restriction", "targets")
+        payload = _object(entry["payload"])
+        # An erasure says when it was asked, and how, in a tag.
+        more = ("at", "facts") if payload.get("restriction") == "erase" else ()
+        _object(payload, "store", "restriction", "targets", *more)
+        for name in more:
+            _number(payload[name]) if name == "at" else _text(payload[name], _TAG)
         _one_of(payload["store"], frozenset(stores))
         _one_of(payload["restriction"], RESTRICTIONS)
         targets = [_text(target, _TAG) for target in _list(payload["targets"])]
@@ -453,10 +469,30 @@ def _entry(value: Any, stores: Mapping[str, str]) -> Object:
             raise JournalRefused(MALFORMED)
     elif kind == SEAL:
         _text(_object(entry["payload"], "recovery")["recovery"], _ID)
+    elif kind == START:
+        names = ("anchor", "carried", "horizon", "previous", "tags")
+        payload = _object(entry["payload"], *names)
+        _text(payload["anchor"], _ANCHOR)
+        _number(payload["carried"])
+        _number(payload["horizon"])
+        _text(payload["previous"], _DIGEST)
+        _text(payload["tags"], _TAG)
+    elif kind == ACKNOWLEDGED:
+        payload = _object(entry["payload"], "state", "listed", "by")
+        _one_of(payload["state"], STATES)
+        _text(payload["listed"], _DIGEST)
+        _text(payload["by"], _TAG)
+    elif kind == ABORTED:
+        _text(_object(entry["payload"], "intent")["intent"], _DIGEST)
     else:
-        payload = _object(entry["payload"], "intent", "witness")
+        payload = _object(entry["payload"])
+        # A chained event has a place in its chain.
+        event = str(payload.get("witness")).startswith("event:")
+        _object(payload, "intent", "witness", *(("seq",) if event else ()))
         _text(payload["intent"], _DIGEST)
         _text(payload["witness"], _WITNESS)
+        if event:
+            _number(payload["seq"], 1)
     return entry
 
 
@@ -481,12 +517,14 @@ class Operations:
         said, intended, before = self.held.get(name, ("", b"", None))
         if (said, intended.hex()) != (lane, payload["intent"]):
             raise JournalRefused(INTENT)
-        confirmed = hashlib.sha256(payload["witness"].encode()).digest()
+        told = {name: value for name, value in payload.items() if name != "intent"}
+        confirmed = hashlib.sha256(canonical(told)).digest()
         if before is not None and before != confirmed:
             raise JournalRefused(OPERATION)
         self.held[name] = (lane, intended, confirmed)
 
-    def seal(self, lane: str, entry: Object) -> None:
+    def alone(self, lane: str, entry: Object) -> None:
+        """A seal, a start or an acknowledgement: an operation of its own, with no intent."""
         name = bytes.fromhex(entry["operation"])
         if name in self.held:
             raise JournalRefused(OPERATION)
@@ -553,6 +591,7 @@ class _Lane:
     batches: int = 0
     fence: int = 0
     sealed: bool = False
+    recovery: str = ""  # its seal's, once there is one
 
     def _in_force(self, told: Object) -> TrustEntry:
         """Step 6.5: the trust entry that signs the batch starting here."""
@@ -576,7 +615,7 @@ class _Lane:
         if self.first < mark.entries < end or (end == mark.entries and head != mark.head):
             raise JournalRefused(FORK)
 
-    def take(self, line: bytes) -> None:
+    def take(self, line: bytes) -> list[Object]:
         told, signatures = _batch(line, self.trusted.stores)
         if (told["deployment"], told["stores"]) != (
             self.trusted.deployment,
@@ -606,21 +645,27 @@ class _Lane:
         self.fence, self.batches = told["fence"], self.batches + 1
         for at, entry in enumerate(entries, started):
             try:
-                self._entry(entry, alone=alone)
+                self._entry(entry, at, alone=alone)
             except JournalRefused as refused:
                 raise JournalRefused(refused.code, self.name, at) from None
+        return list(entries)
 
-    def _entry(self, entry: Object, *, alone: bool) -> None:
+    def _entry(self, entry: Object, at: int, *, alone: bool) -> None:
+        if entry["type"] == START and (self.name, at) != (ORDINARY, 0):
+            raise JournalRefused(START)
         if entry["type"] == INTENT:
             self.operations.intent(self.name, entry)
-        elif entry["type"] == "committed":
+        elif entry["type"] in (COMMITTED, ABORTED):
             self.operations.committed(self.name, entry)
+        elif entry["type"] in (START, ACKNOWLEDGED):
+            self.operations.alone(self.name, entry)
         elif not alone:
             raise JournalRefused(SEAL)
         else:
-            self.operations.seal(self.name, entry)
+            self.operations.alone(self.name, entry)
             self.sealed = True
-            if entry["payload"]["recovery"] != self.cut.recovery:
+            self.recovery = entry["payload"]["recovery"]
+            if self.cut.recovery not in ("", self.recovery):
                 raise JournalRefused(SEAL)
 
     def finish(self, size: int, sha256: str) -> VerifiedLane:
@@ -681,3 +726,139 @@ def verify(cut: bytes, lanes: Mapping[str, IO[bytes]], trusted: bytes) -> Verifi
                 raise
             raise JournalRefused(refused.code, name, lane.first) from None
     return Verified(told.generation, checked.recovery, checked.introduced[-1].entry.epoch, found)
+
+
+@dataclass(frozen=True)
+class Batch:
+    """One batch as its custodian takes it: where it says it stands, and what it ends."""
+
+    lane: str
+    fence: int
+    first: int
+    end: int
+    predecessor: str
+    head: str
+    entries: tuple[tuple[str, str], ...]  # each entry's type and operation
+
+
+def check_batch(line: bytes, trusted: Trusted) -> Batch:
+    """A batch alone, for the custodian that is asked to keep it: its shape, whose it is, its
+    generation and the root's signature. Where it goes is the custodian's to hold, and what its
+    entries mean in their lane is a reader's (`follow`)."""
+    told, signatures = _batch(line, trusted.stores)
+    if (told["deployment"], told["stores"]) != (trusted.deployment, trusted.stores):
+        raise JournalRefused(DEPLOYMENT)
+    if told["generation"] != trusted.generation:
+        raise JournalRefused(GENERATION)
+    if told["key_epoch"] != trusted.root.epoch:
+        raise JournalRefused(KEY_EPOCH)
+    if told["count"] != len(told["entries"]):
+        raise JournalRefused(ORDER)
+    _check_signed(signatures, trusted.root, told)
+    return Batch(
+        told["lane"],
+        told["fence"],
+        told["first"],
+        told["first"] + told["count"],
+        told["predecessor"],
+        digest("mendari.recovery-batch/1", canonical(told)),
+        tuple((entry["type"], entry["operation"]) for entry in told["entries"]),
+    )
+
+
+# -- a generation still open (section 9, "Reading an open generation") ----------------------------
+
+
+@dataclass(frozen=True)
+class Operation:
+    """An intent, and how it ended: `committed` with its witness (and the event's place in its
+    chain), `aborted`, or `open`."""
+
+    operation: str
+    intent: str  # the intent's digest
+    payload: Object
+    state: str = "open"
+    witness: str = ""
+    seq: int = 0
+
+
+@dataclass(frozen=True)
+class Followed:
+    generation: int
+    fence: int
+    marks: Mapping[str, Mark]
+    start: Object  # the start entry's payload
+    operations: tuple[Operation, ...]  # `ordinary`'s, in journal order
+    acknowledged: tuple[Object, ...]
+    sealed: Mapping[str, str]  # each sealed lane's recovery
+
+
+def follow(lanes: Mapping[str, IO[bytes]], trusted: bytes) -> Followed:
+    """What a generation holds up to the custodian's marks, sealed or not. Each lane ends exactly
+    at its mark: one that is shorter was cut, and one that goes on was not confirmed. There is no
+    cut to say which keys were introduced, so the root's alone are followed."""
+    told = read_trusted(trusted)
+    if lanes.keys() != set(LANES):
+        raise JournalRefused(LANE)
+    cut = Cut(0, "", {}, _introductions((), told))
+    checked, held, sealed = Operations(), _Held(), {}
+    for name in LANES:
+        lane = _Lane(name, told, cut, checked, cut.introduced[0].at[name].predecessor)
+        try:
+            lane.check_mark(0, lane.head)
+            while lane.first < told.marks[name].entries:
+                if lane.sealed:
+                    raise JournalRefused(SEALED)
+                if lane.first >= MAX_LANE_ENTRIES:
+                    raise JournalRefused(BOUND)
+                for entry in lane.take(lanes[name].readline(MAX_BATCH_BYTES + 1)):
+                    held.take(entry)
+            if lanes[name].read(1):
+                raise JournalRefused(FORK)
+            if lane.fence > told.fence:
+                raise JournalRefused(FENCE)
+        except JournalRefused as refused:
+            if refused.lane is not None:
+                raise
+            raise JournalRefused(refused.code, name, lane.first) from None
+        if lane.sealed:
+            sealed[name] = lane.recovery
+    if held.start is None:
+        raise JournalRefused(START, ORDINARY, 0)
+    return Followed(
+        told.generation,
+        told.fence,
+        told.marks,
+        held.start,
+        tuple(held.operations.values()),
+        tuple(held.acknowledged),
+        sealed,
+    )
+
+
+@dataclass
+class _Held:
+    """What `follow` gives back of the entries a lane's checks passed."""
+
+    start: Object | None = None
+    operations: dict[str, Operation] = field(default_factory=dict)
+    acknowledged: list[Object] = field(default_factory=list)
+
+    def take(self, entry: Object) -> None:
+        kind, name, payload = entry["type"], entry["operation"], entry["payload"]
+        if kind == START:
+            self.start = payload
+        elif kind == ACKNOWLEDGED:
+            self.acknowledged.append(payload)
+        elif kind == INTENT:
+            self.operations.setdefault(name, Operation(name, intent_digest(entry), payload))
+        elif kind != SEAL:
+            before = self.operations[name]
+            self.operations[name] = Operation(
+                name,
+                before.intent,
+                before.payload,
+                kind,
+                payload.get("witness", ""),
+                payload.get("seq", 0),
+            )
