@@ -610,6 +610,53 @@ say. Both tests are repaired in 0.6.0. The proof moved to 0.6.0 with the pin, an
 run again. The three expanded cells that succeeded had each accepted every launch of their
 children (`check_children`); without `verify` that is no proof.
 
+### The first dispatch on 0.6.0 (19 December 2026)
+
+Run 50514837290 did not pass. Its four ordinary cells did. Of the four expanded ones,
+`paired-expanded-1` never started (bpftrace ended before it began; it is launched again since
+a75c0f92), and the three others failed with the same 14 tests: 13 of
+`tests/test_previous_suite_children.py` and
+`tests/test_previous_suite.py::test_pytest_reports_survive_the_worker_handoff_without_a_second_process`.
+
+**Cause.** 0.6.0 is the first release whose suite holds the tests of this tool. The installed
+recorder and the one those tests load had one module name, `_previous_suite_child`. The tests'
+line does nothing where that name is loaded, so their recorder never started; and the release's
+copy of the observer, imported by a test, found the installed recorder by that name.
+
+**Behind it**, hidden by the failed tests, from the saved reports with those 14 taken as passed (in a
+copy, for diagnosis alone). The results, skips, layouts and cohorts are as recorded, in each of the
+three cells. `check_children` refused 23 launches of the same two files, in each cell. The same name
+was the cause of all: a pytest that a test starts under the release's own observer declared the
+installed recorder's process one of the collector's (31 processes with no ledger), and in an
+environment a test makes, the test's recorder loads first and kept the installed one out. Then two
+faults of the last job, apart from the name:
+
+- The run's report on the paired databases was 134,883,631 bytes, indented, and the last job reads
+  134,217,728 at most. It is written on one line now (about 81.6 MB); the limit is unchanged.
+- `gather` did not copy what the exec observer printed into the pair's folder, where the independent
+  check reads it, so that check refused every expanded run. It is copied now.
+
+**Fix.** A recorder's module name is made from its session's folder of reports. The observer finds
+its recorder by the file beside its own copy, never by a name, so one a test imports finds none. Two
+recorders now share a process, in either order, 0.6.0's published one included: each wrapper carries
+the marks of those beneath it, the finder does not answer one it is asking, and a fork begins at its
+first event, whichever recorder's fork hook runs first.
+
+**Shown**, on macOS and in a Linux container (arm64, Python 3.12.16, bpftrace 0.27.1), one file a
+session, serially, on the proposed template: with the tool as it was, the 14 fail and the same
+launches are refused; with the fix, no test of 0.6.0's two files fails and `check_children` accepts
+every launch. On SQLite on both systems, and on the paired databases on macOS alone. Apart from
+bytecode that only a first run writes, the installed recorder recorded everything it had, and 30
+processes more in one file and 31 in the other, which had reported nothing. This tree's copies of the
+two files pass under its own recorder too, as the next release's will run.
+`test_two_recorders_in_one_process_each_record_the_whole` holds each order, with this tree's
+recorder and 0.6.0's. With every refusal above repaired in the copy, `gather` and the independent
+check pass; there `paired-expanded-2` stood for the half that never ran, and six launches for the
+reports they now make.
+
+**Still to be proven** by a new run: the whole suite, with four workers, on the runner's x86_64
+kernel; the first half of the paired expanded pair; and `verify` on evidence nobody amended.
+
 ### Child processes, observed from inside
 
 Built after the passing run, in `tests/support/previous_suite_child.py`, the observer's

@@ -1601,5 +1601,15 @@
    "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
   ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Processes that load two child recorders, or one, and make stores of their own.",
+  "nodes": [
+   "tests/test_previous_suite_children.py::test_two_recorders_in_one_process_each_record_the_whole[0.6.0's-installed first]",
+   "tests/test_previous_suite_children.py::test_two_recorders_in_one_process_each_record_the_whole[0.6.0's-installed last]",
+   "tests/test_previous_suite_children.py::test_two_recorders_in_one_process_each_record_the_whole[this tree's-installed first]",
+   "tests/test_previous_suite_children.py::test_two_recorders_in_one_process_each_record_the_whole[this tree's-installed last]"
+  ]
  }
 ]

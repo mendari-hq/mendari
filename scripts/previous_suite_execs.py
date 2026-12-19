@@ -194,7 +194,8 @@ def _end(observer: Observer) -> None:
             stream.close()
 
 
-def _raw(stem: Path) -> tuple[Path, Path]:
+def raw(stem: Path) -> tuple[Path, Path]:
+    """Where what the observer printed and said is kept, beside the run's report."""
     return stem.with_name(f"{stem.name}.execs.txt.gz"), stem.with_name(f"{stem.name}.execs.err")
 
 
@@ -202,7 +203,7 @@ def stop(observer: Observer, root: tuple[int, int], stem: Path) -> Document:
     """Ends bpftrace (its END prints the counts), keeps what it printed and said beside the
     run's report (`stem`, the report's path without `.json`) and reads what it printed."""
     _end(observer)
-    printed, said = _raw(stem)
+    printed, said = raw(stem)
     with (
         observer.out.open("rb") as source,
         printed.open("xb") as target,
@@ -215,17 +216,17 @@ def stop(observer: Observer, root: tuple[int, int], stem: Path) -> Document:
 
 def kept(stem: Path, record: Any) -> None:
     """The run's record, derived again from the observer's output kept beside it, or why not."""
-    printed, said = _raw(stem)
+    printed, said = raw(stem)
     if not isinstance(record, dict) or not isinstance(record.get("root"), list):
         raise ValueError("a run's record of what was executed is not one")
     if any(path.is_symlink() or not path.is_file() for path in (printed, said)):
         raise ValueError("a run's record of what was executed: its observer's output is not kept")
     with gzip.open(printed, "rb") as source:
-        raw = source.read(RAW_LIMIT + 1)
-    if len(raw) > RAW_LIMIT:
+        text = source.read(RAW_LIMIT + 1)
+    if len(text) > RAW_LIMIT:
         raise ValueError("a run's record of what was executed: its observer's output is too long")
     root = tuple(record["root"])
-    if len(root) != 2 or read(raw.decode("utf-8", errors="replace"), root) != record:
+    if len(root) != 2 or read(text.decode("utf-8", errors="replace"), root) != record:
         raise ValueError(
             "a run's record of what was executed is not the one its observer's output gives"
         )
