@@ -651,7 +651,7 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "store_jobs.claimed_until": {"code": "faae679f4f2d"},
+          "store_jobs.claimed_until": {"code": "f65e85e7b545"},
           "store_jobs.created_at": {"code": "44acabd3ffe9"},
           "store_jobs.finished_at": {"code": "d741b64e62b5"},
           "store_pins.pinned_at": {"code": "85abb6fcef0d"},
@@ -783,14 +783,14 @@
           "idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
             "mendari.core.request_key.key_hash"
           ]},
-          "store_datasets.sha256": {"code": "b18d4ddadc6b", "through": [
+          "store_datasets.sha256": {"code": "a9c2fa0bb521", "through": [
             "mendari.evals.harness.load_dataset"
           ]},
           "store_files.sha256": {"code": "3687955f9d3a", "through": [
             "mendari.core.agent_store.AgentStore._insert",
             "mendari.core.agent_store._prepare"
           ]},
-          "store_jobs.dataset_sha256": {"code": "2d18891c7dcf", "through": [
+          "store_jobs.dataset_sha256": {"code": "317f49992a13", "through": [
             "mendari.evals.harness.load_dataset"
           ]},
           "written_rounds.rubric_sha256": {"code": "1769a4328440", "through": [
@@ -957,7 +957,7 @@
           ]},
           "idempotency_keys.state": {"code": "11a18f9d6ddc"},
           "idempotency_parts.state": {"code": "288a02ceaff0"},
-          "store_jobs.state": {"code": "6b3a8c25342d"},
+          "store_jobs.state": {"code": "680f029f9aaa"},
           "store_versions.source": {"code": "636799a2dae7", "through": [
             "mendari.core.agent_store.AgentStore.admit",
             "mendari.core.agent_store.AgentStore.put",

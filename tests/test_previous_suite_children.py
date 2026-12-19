@@ -1552,6 +1552,49 @@ def test_the_observer_waits_until_its_marker_shows_every_probe_attached(
     assert execs.read(out.read_text() + "end\t5\n", (1, 0))["watching"] == 4
 
 
+@pytest.mark.parametrize(
+    ("early", "begun", "launched"),
+    [(0, False, 1), (2, False, 3), (execs.LAUNCHES, False, execs.LAUNCHES), (1, True, 1)],
+)
+def test_an_observer_that_ended_before_it_printed_is_launched_again_and_one_that_began_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, early: int, begun: bool, launched: int
+) -> None:
+    """bpftrace's file fails at times to mount itself: nothing was watched, and none is lost."""
+    launches: list[int] = []
+
+    class Launched:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            launches.append(1)
+            self.ended = len(launches) <= early
+            if self.ended:
+                kwargs["stderr"].write(b"open dir error: No such file or directory\n")
+                kwargs["stderr"].flush()
+            if begun or not self.ended:
+                kwargs["stdout"].write(b"begin\t1\n")
+            if not self.ended:
+                kwargs["stdout"].write(b"fork\t2\t1\t1\t50\t2\nexec\t3\t50\t2\ttrue\t/true\n")
+                kwargs["stdout"].write(b"exit\t4\t50\t2\n")
+            kwargs["stdout"].flush()
+
+        def poll(self) -> int | None:
+            return 1 if self.ended else None
+
+        def wait(self, timeout: float) -> int:
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", Launched)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    if early == launched:
+        with pytest.raises(ValueError, match="did not begin"):
+            execs.start("/bpftrace", tmp_path)
+    else:
+        for stream in execs.start("/bpftrace", tmp_path).streams:
+            stream.close()
+        assert (tmp_path / "execs.txt").read_text().count("begin") == 1
+    assert len(launches) == launched
+    assert (tmp_path / "execs.err").read_text().count("open dir error") == early  # each is kept
+
+
 def test_the_observers_own_output_is_kept_and_the_record_is_read_again_from_it(
     tmp_path: Path,
 ) -> None:

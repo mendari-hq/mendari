@@ -1514,7 +1514,10 @@ class Decision:
         instant = None if until is None else partial(within_stop, until)
         progress = attempt or RecordAttempt()
 
-        def write() -> str | DecisionUnrecorded:
+        settled: DecisionUnrecorded | None = None
+
+        def write() -> str | None:
+            nonlocal settled
             # An opaque failure from record cannot prove rollback. The store knows when it
             # is still preparing. StoreBusy, by contract, means this try committed nothing.
             progress.pending = False
@@ -1528,10 +1531,12 @@ class Decision:
                     attempt=progress if result.usage else None,
                     replay=member,
                 )
-            except DecisionUnrecorded as settled:
+            except DecisionUnrecorded as unrecorded:
                 # Its usage already has a disposition. Carry it past retried(), which
                 # would otherwise try this StoreBusy subclass like a rolled-back attempt.
-                return settled
+                # Kept beside, never returned: what retried() returns is work's answer.
+                settled = unrecorded
+                return None
             except StoreBusy:
                 if progress.confirmed is not None:
                     return progress.confirmed
@@ -1541,8 +1546,9 @@ class Decision:
         for rebuilt in range(MAX_REBUILDS + 1):
             try:
                 committed = retried(write, until=instant, first_s=RECORD_FIRST_S)
-                if isinstance(committed, DecisionUnrecorded):
-                    raise committed
+                if committed is None:
+                    assert settled is not None
+                    raise settled
             except StopsMoved as moved:
                 if rebuild is None or rebuilt == MAX_REBUILDS:
                     # Stops kept moving under it (a risk approval replaced again and again):
