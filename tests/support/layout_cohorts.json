@@ -1113,6 +1113,18 @@
  },
  {
   "cohort": "subprocess",
+  "reason": "Two processes erase the same text at once in the store the test opened first.",
+  "nodes": [
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[postgres-erased_datasets]",
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[postgres-invitation_addresses]",
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[postgres-later_notes]",
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[sqlite-erased_datasets]",
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[sqlite-invitation_addresses]",
+   "tests/test_retention_sources.py::test_two_processes_at_once_erase_each_thing_once[sqlite-later_notes]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
   "reason": "A worker process exits part way through a request on the database the test opened first.",
   "nodes": [
    "tests/test_retry_process_loss.py::test_recover_after_worker_exit[advance_job-db.commit.before]",
