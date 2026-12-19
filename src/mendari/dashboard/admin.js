@@ -413,7 +413,7 @@ function showInvitations() {
     id: "invitations",
     caption: `Invitations to ${esc(orgName())}, newest first`,
     columns: [
-      { key: "email", label: "Address", cell: (i) => esc(i.email), sort: (i) => i.email },
+      { key: "email", label: "Address", cell: (i) => (i.email ? esc(i.email) : '<span class="muted">Erased</span>'), sort: (i) => i.email },
       { key: "roles", label: "Roles", cell: (i) => rolesHtml(i.roles) },
       { key: "status", label: "Status", cell: (i) => statusBadge(i.status), sort: (i) => i.status },
       { key: "by", label: "Made by", cell: (i) => who(i.created_by) },
@@ -421,7 +421,7 @@ function showInvitations() {
       { key: "ends", label: "Ends", className: "nowrap", cell: ends },
       {
         key: "actions", label: "Actions", className: "nowrap",
-        cell: (i) => (revocable(i) ? actionButton("revoke", i.id, `Revoke the invitation for ${i.email}`, "Revoke") : ""),
+        cell: (i) => (revocable(i) ? actionButton("revoke", i.id, `Revoke the invitation for ${i.email || "an erased address"}`, "Revoke") : ""),
       },
     ],
     rows: adminState.invitations,
@@ -510,15 +510,16 @@ function showOnce({ id, input: inputId, title, warning, label, value, details, c
 }
 
 async function revokeInvitation(invitation) {
+  const address = invitation.email || "an erased address";
   const revoked = await actionDialog({
-    title: `Revoke the invitation for ${invitation.email}?`,
+    title: `Revoke the invitation for ${address}?`,
     body: "<p>Its link stops working at once.</p>",
     action: "Revoke",
     danger: true,
     run: () => api(`/api/auth/invitations/${encodeURIComponent(invitation.id)}`, { method: "DELETE" }).catch(refused),
   });
   if (!revoked) return;
-  toast(revoked === GONE ? "It was accepted or revoked meanwhile." : `The invitation for ${invitation.email} is revoked.`);
+  toast(revoked === GONE ? "It was accepted or revoked meanwhile." : `The invitation for ${address} is revoked.`);
   await reload("invitations");
 }
 

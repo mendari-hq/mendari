@@ -21,6 +21,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -177,6 +178,16 @@ def _alert(
     )
 
 
+def _named(failed: list[str]) -> str:
+    """The failed parts as a run's detail, a code of 64 characters at most (`record_run`): whole
+    names, then `more` where they do not all fit. The answer and the log name every one."""
+    said = ":".join(failed)
+    while len(said) > 64:
+        failed = failed[:-1]
+        said = ":".join([*failed, "more"])
+    return said
+
+
 def add_scheduled_routes(
     app: FastAPI,
     store: AuditStore,
@@ -274,7 +285,11 @@ def add_scheduled_routes(
         chains a summary (`retention.purged`); then removes the agent stores' files no version
         names at all (`store_files`: what a request refused under the chain's lock, or a
         process that died, left after its files were kept before it, ADR-0038 point 6), never a
-        withdrawn version's. The separate upload sweep uses its own 24-hour lifetime, the idle job
+        withdrawn version's. What a source took with it follows: the notes still kept about a
+        decision whose input was erased or purged (`later_notes`) and the improvement datasets
+        holding such an input (`erased_datasets`). The address of an invitation that ended more
+        than 30 days ago is emptied (`invitation_addresses`).
+        The separate upload sweep uses its own 24-hour lifetime, the idle job
         sweep fails an evaluation job still running 30 days after it was made (`idle_jobs`), and
         the sweep of sign-in rows and machine tokens uses each row's own expiry
         (`expired_access`). On SQLite it then truncates the store's write-ahead log, waiting for
@@ -308,37 +323,26 @@ def add_scheduled_routes(
                 "retention.store_files", outcome="error", reason=type(error).__name__
             )
             failed.append("store_files")
-        try:
-            with repeatable():
-                uploads = AgentStore(store).purge_uploads()
-                if uploads:
-                    summary["store_uploads"] = uploads
-        except Exception as error:
-            summary["store_uploads"] = "failed"
-            security_log.event(
-                "retention.store_uploads", outcome="error", reason=type(error).__name__
-            )
-            failed.append("store_uploads")
-        try:
-            with repeatable():
-                idle = AgentStore(store).end_idle_jobs()
-                if idle:
-                    summary["idle_jobs"] = idle
-        except Exception as error:  # the next run finds the same jobs, older still
-            summary["idle_jobs"] = "failed"
-            security_log.event("retention.idle_jobs", outcome="error", reason=type(error).__name__)
-            failed.append("idle_jobs")
-        try:
-            with repeatable():
-                expired = store.purge_access()
-                if expired:
-                    summary["expired_access"] = expired
-        except Exception as error:
-            summary["expired_access"] = "failed"
-            security_log.event(
-                "retention.expired_access", outcome="error", reason=type(error).__name__
-            )
-            failed.append("expired_access")
+        # Each step fails apart from the others, and the next run finds what it left.
+        steps: tuple[tuple[str, Callable[[], int]], ...] = (
+            ("later_notes", partial(store.erase_later_notes, retention_days)),
+            ("erased_datasets", AgentStore(store).erase_datasets),
+            ("invitation_addresses", store.erase_invitation_addresses),
+            ("store_uploads", AgentStore(store).purge_uploads),
+            ("idle_jobs", AgentStore(store).end_idle_jobs),
+            ("expired_access", store.purge_access),
+        )
+        for name, step in steps:
+            try:
+                with repeatable():
+                    if count := step():
+                        summary[name] = count
+            except Exception as error:
+                summary[name] = "failed"
+                security_log.event(
+                    f"retention.{name}", outcome="error", reason=type(error).__name__
+                )
+                failed.append(name)
         # A SQLite store's log still holds what the purge erased until it is folded into the
         # file and truncated, waiting for its readers (the lock's bound). Postgres: nothing.
         try:
@@ -351,7 +355,7 @@ def add_scheduled_routes(
             if not truncated:
                 failed.append("wal")
         if failed:
-            scheduled_run(store, "retention", ok=True, outcome="partial", detail=":".join(failed))
+            scheduled_run(store, "retention", ok=True, outcome="partial", detail=_named(failed))
         else:
             scheduled_run(store, "retention", ok=True)
         return summary

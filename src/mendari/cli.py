@@ -14,6 +14,7 @@ import shutil
 import sys
 import textwrap
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -4173,6 +4174,7 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_purge(args: argparse.Namespace) -> int:
+    from mendari.core.accounts import INVITE_ADDRESS_DAYS
     from mendari.core.agent_store import IDLE_JOB_DAYS, AgentStore
     from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
@@ -4198,23 +4200,45 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
         # The main retention work has already committed. A busy sweep must not stop the other,
         # say that the command changed nothing or reveal any part of what it failed on.
         failed: dict[str, Exception] = {}
-        try:
-            if uploads := AgentStore(store).purge_uploads():
-                print(f"{uploads} temporary upload(s) removed after consumption or expiry")
-        except Exception as error:
-            failed["temporary upload cleanup failed"] = error
-        try:
-            if idle := AgentStore(store).end_idle_jobs():
-                print(
-                    f"{idle} evaluation job(s) failed, unfinished {IDLE_JOB_DAYS} days after made"
-                )
-        except Exception as error:
-            failed["idle evaluation job cleanup failed"] = error
-        try:
-            if expired := store.purge_access():
-                print(f"{expired} expired sign-in or token row(s) removed")
-        except Exception as error:
-            failed["expired sign-in and token cleanup failed"] = error
+        agents = AgentStore(store)
+        steps: tuple[tuple[str, Callable[[], int], str], ...] = (
+            (
+                "later note cleanup",
+                partial(store.erase_later_notes, days),
+                "note(s) erased, written about a decision whose input is gone",
+            ),
+            (
+                "improvement dataset cleanup",
+                agents.erase_datasets,
+                "improvement dataset(s) erased, holding an input erased since",
+            ),
+            (
+                "invitation address cleanup",
+                store.erase_invitation_addresses,
+                f"invitation address(es) erased, {INVITE_ADDRESS_DAYS} days after the end",
+            ),
+            (
+                "temporary upload cleanup",
+                agents.purge_uploads,
+                "temporary upload(s) removed after consumption or expiry",
+            ),
+            (
+                "idle evaluation job cleanup",
+                agents.end_idle_jobs,
+                f"evaluation job(s) failed, unfinished {IDLE_JOB_DAYS} days after made",
+            ),
+            (
+                "expired sign-in and token cleanup",
+                store.purge_access,
+                "expired sign-in or token row(s) removed",
+            ),
+        )
+        for what, step, said in steps:
+            try:
+                if count := step():
+                    print(f"{count} {said}")
+            except Exception as error:
+                failed[f"{what} failed"] = error
         # SQLite: the log's frames still hold what was just erased until it is folded into the
         # file and truncated, which waits for readers (the lock's bound), whatever else failed,
         # as the scheduled purge does. Postgres: None.

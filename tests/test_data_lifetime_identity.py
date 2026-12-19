@@ -52,7 +52,8 @@ def _person(store: AuditStore, address: str) -> str:
 
 
 def test_retained_invitation_address(db_target: str) -> None:
-    """An invitation ends by acceptance or revocation. Either way its row keeps the address."""
+    """An invitation ends by acceptance or revocation. Either way its row keeps the address
+    until 30 days after (`test_covered_ended_address`), and who ended it for good."""
     accepted, revoked = "accepted.iris@synthetic.invalid", "revoked.sage@synthetic.invalid"
     marks = {"accepted": accepted, "revoked": revoked}
 
@@ -105,6 +106,34 @@ def test_retained_invitation_address(db_target: str) -> None:
         ended(store)
     with encrypted_store(db_target) as reopened:
         ended(reopened)
+
+
+def test_covered_ended_address(db_target: str, moment: Callable[[timedelta], None]) -> None:
+    """30 days after it was accepted, revoked or left to expire, an invitation loses its address
+    at a retention run. The person who accepted keeps the same address on their own row."""
+    marks = {
+        each: f"{each}.lovage@synthetic.invalid" for each in ("accepted", "revoked", "expired")
+    }
+    with encrypted_store(db_target) as store:
+        store.create_organization(org=ORG_A, name="Synthetic clinic", created_by=ADMIN)
+        made = {
+            each: store.create_invitation(
+                org=ORG_A, email=email, roles=["viewer"], created_by=ADMIN, days=1
+            )
+            for each, email in marks.items()
+        }
+        user = _person(store, marks["accepted"])
+        store.accept_invitation(
+            made["accepted"]["token"], user_id=user, verified_email=marks["accepted"]
+        )
+        assert store.revoke_invitation(made["revoked"]["id"], org=ORG_A, revoked_by=ADMIN)
+        assert store.erase_invitation_addresses() == 0
+        moment(timedelta(days=31, seconds=1))
+        assert store.erase_invitation_addresses() == 3
+    with encrypted_store(db_target) as reopened:
+        assert inspect_store(db_target, reopened.phi, marks) == {"accepted": ["users.email"]}
+        assert len(_rows(reopened, "SELECT id FROM invitations WHERE email = ''")) == 3
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_covered_bound_address(db_target: str) -> None:
