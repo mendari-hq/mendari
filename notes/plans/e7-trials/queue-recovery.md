@@ -2,7 +2,8 @@
 
 **The queue returned the expected data. The empty and small organizations
 missed the proposed latency target.** This is a diagnostic on a shared
-machine. Statement 14 remains open.
+machine. Statement 14 remains open. What most likely ended the first run's
+queue worker is in [the qualifying run](../e7-qualifying-run.md#what-the-queue-stages-failure-was).
 
 ## Which run produced each result
 

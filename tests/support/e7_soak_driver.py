@@ -121,10 +121,11 @@ class _Run:
         workers: int,
         deadline_ns: int,
         stop: threading.Event,
+        processes: int = 1,
     ):
         self.plan, self.dispatch, self.witness, self.clock = plan, dispatch, witness, clock
         self.workers, self.deadline, self.stop = workers, deadline_ns, stop
-        self.score = Scorer(plan, deadline_ns=deadline_ns)
+        self.score = Scorer(plan, processes=processes, deadline_ns=deadline_ns)
         self.inbox: Inbox = SimpleQueue()
         self.out: Counter[int] = Counter()  # offers sent, by minute, whose end is not known
         self.samples: dict[int, Sample | None] = {}
@@ -269,12 +270,14 @@ def drive(
     workers: int = WORKERS,
     deadline_ns: int = MINUTE,
     stop: threading.Event | None = None,
+    processes: int = 1,
 ) -> Driven:
     """Send exactly `plan.offers`, each no earlier than its absolute due instant and in due
     order, never waiting for an answer, then seal each minute once its answers and its sample
-    are in, or its deadline has come. `stop` ends the sending: the scorer charges the rest."""
+    are in, or its deadline has come. `stop` ends the sending: the scorer charges the rest.
+    `processes`: how many serving processes each sample holds the memory of."""
     return _Run(
-        plan, dispatch, witness, clock, workers, deadline_ns, stop or threading.Event()
+        plan, dispatch, witness, clock, workers, deadline_ns, stop or threading.Event(), processes
     ).run()
 
 
