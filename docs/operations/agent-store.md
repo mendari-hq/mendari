@@ -196,7 +196,9 @@ where it came from (the decision, the reviewer by id, when, whether they overrod
 the version that decided). Each input read is chained. Decisions kept as a hash only are
 counted as skipped. The dataset holds patients' inputs: it is sealed under the PHI policy,
 stays in the organization's store, can be a job's dataset, and is never downloadable (no route,
-export, registry or site report carries it).
+export, registry or site report carries it). Once one of its inputs is erased or purged, nothing
+can use the dataset, and the next retention run erases its content whole: the row stays, marked
+`erased`. Build another from the decisions that are left.
 
 It is offered to the draft as **proposed behaviour tests**: each case run against the draft,
 shown by its case id with the label it expects and whether the draft decides it, never its

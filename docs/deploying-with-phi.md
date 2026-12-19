@@ -553,6 +553,34 @@ temporary rows. A row another transaction holds, such as one a sign-in is
 removing, is passed over and left to a later run. An interrupted cleanup can
 be retried. This does not remove copies in backups or on a client.
 
+**What follows its source, and ended invitations.** After the purge by age, each run also
+erases three things that have no age of their own:
+
+- **later notes**: each note still kept about a decision whose input was erased or purged,
+  however young (a review, a rating, a held text or an action's arguments), each with its
+  `note.erased`. An action's arguments stay while its decision awaits a review, so that whoever
+  releases the action can read what it does, and go at the first run after the review, or at
+  their own age;
+- **improvement datasets**: each sealed copy that holds an input erased since, whole. Its row
+  stays, marked `erased`, and nothing can use it, as nothing could since the erasure;
+- **invitation addresses**: the address of an invitation that ended more than 30 days ago, by
+  its acceptance, its revocation or its expiry. Its row stays, with the address empty.
+
+Until that run, such a copy or note is still in the database. The second and third chain no
+event, and none of the three is counted in `retention.purged`. The server must hold the key a
+dataset was sealed under: one that cannot be read is kept, and the run says that cleanup
+failed until it is settled. Under PHI mode `off` the record itself holds the input, so no input
+is ever erased and no note follows one: notes go by age alone. Datasets an author uploaded are
+left to whoever uploaded them: nothing erases their content.
+
+**The record is kept, and nothing deletes it.** The audit history (decisions, the chain and what
+it names) and signed reports are to be kept at least six years. Mendari has no automatic deletion
+of them, after six years or any other time, so how long they last is your database's and your
+backups' retention. The period is the project's working rule, not legal advice: **have a
+healthcare lawyer confirm it for your organization and your state before any real patient data.**
+The people, organizations, promotions, alerts and uploaded datasets' names the database holds
+are kept too.
+
 **The write-ahead log, on SQLite.** A SQLite store appends every change to its `-wal` file, so
 the frame that brought a text in outlives the text's erasure until the log is folded into the
 file and truncated. Every erasure (`mendari phi erase`, `mendari notes erase`,
@@ -659,7 +687,8 @@ results: the age counts from when it was made, not from its last step, so advanc
 a long evaluation within that time. Until a retention run reaches it, such a job can still be
 advanced, so schedule retention (the site's daily jobs and Vercel Cron do) or run
 `mendari phi purge` where nothing schedules it.
-The scheduled response includes `store_uploads` when a batch removed uploads,
+The scheduled response includes `later_notes`, `erased_datasets` and `invitation_addresses`
+when that run erased any, with how many, `store_uploads` when a batch removed uploads,
 `idle_jobs` when evaluation jobs were failed, and `expired_access` when expired sign-in or
 token rows went, each `"failed"` when its cleanup failed. A failure of one leaves the others to
 run and is recorded as
@@ -1791,6 +1820,9 @@ reads of PHI, then operations. Keep the answers with your go-live record.
       response carried, and no line holds a key, a query value or case text.
 - [ ] Retention, monitoring and `mendari audit checkpoint` are scheduled (§3, *Checkpoints*);
       `mendari audit verify` passes.
+- [ ] A healthcare lawyer has confirmed how long the audit history and signed reports are kept
+      (at least six years here, and nothing deletes them: §3, *Retention*), and the database's
+      and the backups' retention match.
 - [ ] With the alert webhook set, `mendari alerts test` says `delivered`, and the receiver
       accepts its signature (§6, *Alerts*).
 

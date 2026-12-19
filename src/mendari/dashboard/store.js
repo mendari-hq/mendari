@@ -321,7 +321,7 @@ async function showResults(body) {
   const datasetRows = datasets.map((d) => [
     { html: esc(d.name) },
     { html: esc(d.kind ?? "upload") },
-    { html: esc(d.cases ?? "") },
+    { html: d.state === "erased" ? `${esc(d.cases)} <span class="muted">(erased)</span>` : esc(d.cases ?? "") },
     { html: d.report ? esc(d.report.schema_problems.count + d.report.label_problems.count) : "" },
     { html: esc(time(d.created_at)), sort: d.created_at },
   ]);
@@ -342,7 +342,7 @@ async function showResults(body) {
       <label for="job-agent">Or an agent served here (the current one)</label>
       <input id="job-agent" name="agent" placeholder="mendari/portal-message-agent">
       <label for="job-dataset">Dataset</label>
-      <select id="job-dataset" name="source">${datasets.map((d) => `<option value="id:${esc(d.id)}">${esc(d.name)} (${esc(d.cases)} cases)</option>`).join("")}
+      <select id="job-dataset" name="source">${datasets.filter((d) => d.state !== "erased").map((d) => `<option value="id:${esc(d.id)}">${esc(d.name)} (${esc(d.cases)} cases)</option>`).join("")}
         <option value="name:test">The version's own test set</option></select>
       <button type="submit" class="primary">Make the job</button>
     </form>
