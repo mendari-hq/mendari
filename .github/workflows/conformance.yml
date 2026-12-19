@@ -41,6 +41,8 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Build the engine and the kits
         run: docker compose -f sandbox/inferno/scripted/docker-compose.yml build engine inferno
       - name: Start the open engine, Inferno and its worker
@@ -86,6 +88,8 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Build the engine and the kits
         run: docker compose -f sandbox/inferno/scripted/docker-compose.yml build engine inferno
       - name: Start the open engine, HAPI, Inferno and its worker
