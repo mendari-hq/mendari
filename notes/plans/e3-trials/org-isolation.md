@@ -261,3 +261,36 @@ out. A database some milliseconds away should do the same, for the same reason (
 rule already ends at `not shown` with one refusal of B, so it can tell if a GitHub runner is such a
 machine. Nothing here makes the number of turns follow the machine. That would be the next design
 step, before any default.
+
+## The trial's verdict: `not shown`
+
+2026-12-19, three dispatches at commit `52239044` (runs
+[50479044450](https://github.com/mendari-hq/mendari/actions/runs/50479044450),
+[50479051635](https://github.com/mendari-hq/mendari/actions/runs/50479051635) and
+[50479059315](https://github.com/mendari-hq/mendari/actions/runs/50479059315)), 30 pairs, none
+spoiled, none lost, read by the rule as it was written. **Turns stay off by default.**
+
+| What was read | Result |
+|---|---|
+| Isolation with turns, against B alone in the same run | Missed in 22 of 30 (5 make it `not shown`) |
+| Against B alone as shipped | Missed in 24 of 30 |
+| B refused; something broken | 0; 0 |
+| The job's other checks | Behind the shipped server in 7 pairs, ahead in 2 |
+| Accepted in the overload | 96.7% of the shipped server's (95% needed) |
+| A accepted beside B | 85.5% of the shipped server's (50% needed) |
+
+Medians over the 30 pairs, with the least and the most:
+
+| | As shipped | `MENDARI_TURNS=1` |
+|---|---|---|
+| B's p99 alone (ms) | 19.2 (11.5 to 25.8) | 19.2 (11.6 to 25.1) |
+| B's p99 beside A (ms) | 312.9 (188.4 to 511.3) | 24.1 (15.1 to 31.2) |
+| Beside A, over alone | 17.8 (11.2 to 21.6) | 1.28 (0.87 to 1.67) |
+| Beside strangers, over alone | 1.26 (0.90 to 1.81) | 1.25 (0.86 to 1.74) |
+
+**What is left is the cost of arrivals** (a reading made after the runs, which changes no verdict).
+Beside strangers, who are refused before any decision, B already passes 1.2 in 21 of the 30 runs
+with turns. B beside A is 1.00 times B beside strangers at the median (0.83 to 1.29). So a rule
+about whose decision starts next has little left to give, and the 20% margin is not met on these
+machines until an arrival that will be refused costs less processor time, or each organization has
+a process of its own. Cheaper arrivals come first: they help the server as it ships too.
