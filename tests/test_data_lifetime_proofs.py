@@ -236,7 +236,7 @@ def test_retained_legacy(db_target: str, triage_agent: Agent) -> None:
         assert reopened.verify(notes=True)["ok"]
 
 
-def test_retained_improvement(tmp_path: Path, db_target: str, triage_agent: Agent) -> None:
+def test_covered_improvement(tmp_path: Path, db_target: str, triage_agent: Agent) -> None:
     markers = {
         "gone": f"hello? {MARKER} {ORG_A}",
         "sibling": f"an appointment {MARKER} {ORG_A}",
@@ -287,7 +287,17 @@ def test_retained_improvement(tmp_path: Path, db_target: str, triage_agent: Agen
             **before,
             "gone": ["store_datasets.data"],
         }
-        assert reopened.verify(notes=True)["ok"]
+        # The copy goes whole at the next retention run, with the sibling's case in it.
+        assert agents.erase_datasets() == 1
+        with refused():
+            agents.dataset_records(ORG_A, dataset)
+        assert agents.dataset_records(ORG_B, control["id"]) == other.records
+    with encrypted_store(db_target) as swept:
+        assert inspect_store(db_target, swept.phi, markers) == {
+            "sibling": ["decision_inputs.ciphertext"],
+            "other": before["other"],
+        }
+        assert swept.verify(notes=True)["ok"]
 
 
 def test_retained_proposal(tmp_path: Path, db_target: str, triage_agent: Agent) -> None:
@@ -467,8 +477,9 @@ def test_covered_limiter(db_target: str) -> None:
             assert not db.all("SELECT * FROM rate_limits")
 
 
-def test_retained_younger_note(db_target: str, triage_agent: Agent) -> None:
-    """A real second copy of the input, created two days later than the decision."""
+def test_covered_younger_note(db_target: str, triage_agent: Agent) -> None:
+    """A real second copy of the input, created two days later than the decision. The purge of
+    the input leaves it, and the sweep of the same retention run erases it, before its age."""
     now = datetime(2026, 7, 10, 12, tzinfo=UTC)
     with (
         clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
@@ -498,8 +509,7 @@ def test_retained_younger_note(db_target: str, triage_agent: Agent) -> None:
         encrypted_store(db_target) as store,
     ):
         assert inspect_store(db_target, store.phi, MARKERS) == {"input": ["notes.sealed"]}
-        now += timedelta(days=2)
-        assert store.purge(1, source="schedule")["notes"] == 1
+        assert store.erase_later_notes(1) == 1
         assert not inspect_store(db_target, store.phi, MARKERS)
     with encrypted_store(db_target) as reopened:
         assert not inspect_store(db_target, reopened.phi, MARKERS)
@@ -508,7 +518,7 @@ def test_retained_younger_note(db_target: str, triage_agent: Agent) -> None:
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
 @pytest.mark.parametrize("marker", [INPUT, "synthetic-sói-83"], ids=["ascii", "escaped"])
-def test_retained_action_note(db_target: str, mode: str, marker: str) -> None:
+def test_covered_action_note(db_target: str, mode: str, marker: str) -> None:
     now = datetime(2026, 7, 10, 12, tzinfo=UTC)
     encrypted = mode == "encrypt"
     source = "decision_inputs.ciphertext" if encrypted else "decisions.record"
@@ -548,8 +558,10 @@ def test_retained_action_note(db_target: str, mode: str, marker: str) -> None:
         assert inspect_store(db_target, later.phi, markers) == {
             "echo": [*survivors, "notes.sealed"]
         }
+        # A source in the record itself is never erased: the copy then waits for its own age.
+        assert later.erase_later_notes(1) == int(encrypted)
         now += timedelta(days=2)
-        assert later.purge(1, source="schedule")["notes"] == 1
+        assert later.purge(1, source="schedule")["notes"] == int(not encrypted)
         remaining = {} if encrypted else {"echo": [source]}
         assert inspect_store(db_target, later.phi, markers) == remaining
         assert later.verify(notes=True)["ok"]
@@ -663,7 +675,7 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "store_files.data",
             "hub_archives.data",
         },
-        test_retained_improvement.__name__: {"store_datasets.data"},
+        test_covered_improvement.__name__: {"store_datasets.data"},
         test_retained_proposal.__name__: {
             "store_proposals.org",
             "store_proposals.decided_by",
@@ -679,8 +691,8 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "hub_claims.note",
             "hub_events.payload",
         },
-        test_retained_younger_note.__name__: {"notes.sealed"},
-        test_retained_action_note.__name__: {"notes.sealed"},
+        test_covered_younger_note.__name__: {"notes.sealed"},
+        test_covered_action_note.__name__: {"notes.sealed"},
         prose.test_covered_attachment.__name__: {
             "decision_inputs.ciphertext",
             "decision_inputs.decision_id",
@@ -802,6 +814,7 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "invitations.created_by",
             "users.email",
         },
+        identity.test_covered_ended_address.__name__: {"invitations.email"},
         identity.test_covered_bound_address.__name__: {"memberships.pending_email"},
         identity.test_retained_removed_membership.__name__: {
             "memberships.user_id",

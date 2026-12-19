@@ -204,6 +204,19 @@ def _events(
     return found
 
 
+def source_gone(db: Session, ids: Sequence[str]) -> bool:
+    """Whether any of these decisions had its input erased or purged, as the chain says."""
+    for start in range(0, len(ids), _BATCH):
+        batch = ids[start : start + _BATCH]
+        if db.one(
+            f"SELECT 1 AS gone FROM audit_events WHERE decision_id IN ({_marks(batch)}) "
+            "AND event IN ('input.erased', 'input.purged') LIMIT 1",
+            tuple(batch),
+        ):
+            return True
+    return False
+
+
 def stored(db: Session, org: str, dataset_id: str) -> dict[str, Any] | None:
     """Bound the check report and dataset independently using the actual byte lengths."""
     from mendari import settings

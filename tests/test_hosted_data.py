@@ -849,11 +849,17 @@ def test_a_scheduled_purge_whose_store_files_fail_keeps_its_purge_and_says_so(
 
 
 SWEEPS = {
+    "later_notes": (AuditStore, "erase_later_notes"),
+    "erased_datasets": (AgentStore, "erase_datasets"),
+    "invitation_addresses": (AuditStore, "erase_invitation_addresses"),
     "store_uploads": (AgentStore, "purge_uploads"),
     "idle_jobs": (AgentStore, "end_idle_jobs"),
     "expired_access": (AuditStore, "purge_access"),
 }
 SAID = {
+    "later_notes": "later note cleanup failed",
+    "erased_datasets": "improvement dataset cleanup failed",
+    "invitation_addresses": "invitation address cleanup failed",
     "store_uploads": "temporary upload cleanup failed",
     "idle_jobs": "idle evaluation job cleanup failed",
     "expired_access": "expired sign-in and token cleanup failed",
@@ -875,7 +881,7 @@ def test_manual_retention_reports_a_failed_sweep_without_its_contents(
     ran = []
 
     def sweep(name: str) -> Any:
-        def run(self: Any) -> int:
+        def run(self: Any, *_: Any) -> int:
             ran.append(name)
             if name in failing:
                 raise StoreBusy("row", SECRET)
@@ -889,6 +895,11 @@ def test_manual_retention_reports_a_failed_sweep_without_its_contents(
     said = capsys.readouterr()
     assert sorted(ran) == sorted(SWEEPS)
     assert {name for name in SWEEPS if SAID[name] in said.err} == set(failing)
+    assert ("2 note(s) erased, written about" in said.out) is ("later_notes" not in failing)
+    assert ("2 improvement dataset(s) erased" in said.out) is ("erased_datasets" not in failing)
+    assert ("2 invitation address(es) erased" in said.out) is (
+        "invitation_addresses" not in failing
+    )
     assert ("2 temporary upload(s) removed" in said.out) is ("store_uploads" not in failing)
     assert ("2 evaluation job(s) failed, unfinished 30 days" in said.out) is (
         "idle_jobs" not in failing
@@ -912,7 +923,7 @@ def test_a_failed_sweep_preserves_the_completed_retention_summary(
 ) -> None:
     client = cron_client(tmp_path, monkeypatch)
 
-    def busy(self: Any, **_: Any) -> int:
+    def busy(self: Any, *_: Any, **__: Any) -> int:
         raise StoreBusy("row")
 
     with monkeypatch.context() as patch:

@@ -1,6 +1,6 @@
 {
   "engine": {
-    "catalog_sha256": "5f3119567ce92c283511dc5b80864e1a279831010fd866ef57efead8346ed206",
+    "catalog_sha256": "afdf6b8c299298add69402a056c2a529fccf1da7b703e3895e9483f9374de4b9",
     "compatible": [
       {
         "document": "written_rounds.report",
@@ -12,6 +12,16 @@
           "criteria.*.judge_agreement.pass_fail_kappa.interval.low"
         ],
         "reason": "The published 0.5.0 writer and reader already use these fields. A bootstrap interval gives low and high when estimable, or a reason when any draw is undefined. The existing grade calculation and report format are unchanged."
+      },
+      {
+        "document": "store_versions.validation",
+        "keys": [
+          "[].file",
+          "[].kind",
+          "[].place",
+          "[].text"
+        ],
+        "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
       }
     ],
     "kinds": {
@@ -517,8 +527,8 @@
         "seed"
       ]
     },
-    "mark": "mendari-engine/5",
-    "pin_sha256": "9a9b2b07b10a4b6797b39faa3867977b3dc2853d6a578841ed43e438b00a54cc",
+    "mark": "mendari-engine/6",
+    "pin_sha256": "46cb68b7b53e16867f2e86f22bfa8fcbc009a7db42012290e8cd3c9ac482a2d2",
     "values": {
       "action.proposed": {
         "disposition": [
@@ -605,11 +615,27 @@
           "BLOCK",
           "HUMAN_REVIEW"
         ],
+        "policy_replay.branch": [
+          "policy",
+          "refused",
+          "unavailable",
+          "unreadable"
+        ],
+        "policy_replay.code": [
+          "bounds",
+          "no_basis"
+        ],
+        "policy_replay.format": [
+          "mendari.policy-replay/1"
+        ],
         "priority": [
           "asap",
           "routine",
           "stat",
           "urgent"
+        ],
+        "record_format": [
+          "mendari.decision-record/2"
         ],
         "shadow.held_from": [
           "ABSTAIN",
@@ -684,7 +710,7 @@
         "row": {
           "key": "mendari-test/triage@1.0.0",
           "kind": "versions",
-          "sha256": "fb55208e227e3b3189ac4311014a7ae32b9aa6a54f43eccc5d90d8ad1bd1afb8"
+          "sha256": "1104b08fd6df0d1947eebc6932c5cee07928383561460343aedf5d597ebc0f9a"
         },
         "version": "1.0.0"
       },
@@ -696,7 +722,7 @@
         "agent": "mendari-test/triage",
         "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
         "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
-        "source_sha256": "fb55208e227e3b3189ac4311014a7ae32b9aa6a54f43eccc5d90d8ad1bd1afb8",
+        "source_sha256": "1104b08fd6df0d1947eebc6932c5cee07928383561460343aedf5d597ebc0f9a",
         "version": "1.0.0"
       },
       "subject": "mendari-test/triage@1.0.0"

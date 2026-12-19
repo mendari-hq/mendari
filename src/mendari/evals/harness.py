@@ -45,6 +45,7 @@ from mendari.core.spec import AgentManifest
 from mendari.errors import (
     AccountRefused,
     Cut,
+    DatasetError,
     FigureWork,
     MendariError,
     PartlyDone,
@@ -98,7 +99,7 @@ def load_dataset(
     """A JSONL dataset: the file at `path`, or `raw` (an agent's dataset, as its digest covers
     it). A line that is not UTF-8 or not JSON (an integer over Python's 4,300 digits, nested too
     deep), or holds what a JSON report cannot (a lone surrogate, NaN), or a case whose input
-    nests deeper than a decision takes (`core/nesting.py`), is a `MendariError` naming the file
+    nests deeper than a decision takes (`core/nesting.py`), is a `DatasetError` naming the file
     (`label`, or `path`) and the line, never the line's text."""
     path = Path(path)
     where = label or str(path)
@@ -108,7 +109,7 @@ def load_dataset(
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         number = raw.count(b"\n", 0, error.start) + 1
-        raise MendariError(f"{where}:{number}: not UTF-8 text") from None
+        raise DatasetError(f"{where}:{number}: not UTF-8 text") from None
     records = []
     # Lines end at "\n" only: str.splitlines would also break one at U+2028, U+2029 or U+0085,
     # which a writer with ensure_ascii=False leaves raw inside a JSON string.
@@ -118,20 +119,20 @@ def load_dataset(
         try:
             record = json.loads(line)
         except json.JSONDecodeError as error:
-            raise MendariError(f"{where}:{number}: invalid JSON ({error.msg})") from None
+            raise DatasetError(f"{where}:{number}: invalid JSON ({error.msg})") from None
         except (ValueError, RecursionError) as error:  # over 4,300 digits, nested too deep
-            raise MendariError(f"{where}:{number}: invalid JSON ({type(error).__name__})") from None
+            raise DatasetError(f"{where}:{number}: invalid JSON ({type(error).__name__})") from None
         if not isinstance(record, dict) or not isinstance(record.get("input"), dict):
-            raise MendariError(f"{where}:{number}: each case needs an 'input' object")
+            raise DatasetError(f"{where}:{number}: each case needs an 'input' object")
         if too_deep(record["input"]):  # as a decision refuses it: here, by the case's line
-            raise MendariError(f"{where}:{number}: its input {TOO_DEEP}")
+            raise DatasetError(f"{where}:{number}: its input {TOO_DEEP}")
         what = not_json(record)
         if what is not None:
-            raise MendariError(f"{where}:{number}: not JSON, it holds {what}")
+            raise DatasetError(f"{where}:{number}: not JSON, it holds {what}")
         record.setdefault("id", f"{path.stem}-{number}")
         records.append(record)
     if not records:
-        raise MendariError(f"{where}: dataset is empty")
+        raise DatasetError(f"{where}: dataset is empty")
     return Dataset(
         name=name or path.stem,
         path=path,

@@ -86,7 +86,16 @@ from mendari.core.db import (
 )
 from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.origin import Origin
-from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    AgentValidationError,
+    DatasetError,
+    HubError,
+    MendariError,
+    NotComparable,
+    ProviderError,
+    StoreBusy,
+    Unavailable,
+)
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -115,6 +124,8 @@ STALE_BATCH = 100  # at most this many abandoned or consumed uploads in one tran
 # idle job sweep, its ledger lines emptied (docs/engineering-standard.md, statement 11).
 IDLE_JOB_DAYS = 30
 IDLE_JOB_ERROR = f"the job was not finished within {IDLE_JOB_DAYS} days of being made"
+# The state of an improvement dataset whose body went with a source's input (`erase_datasets`).
+ERASED = "erased"
 MAX_PARTS = 64
 # Namespaces no agent in a store may take, whatever an organization is called.
 STORE_RESERVED = ("mendari", "openhealth")
@@ -123,10 +134,13 @@ STORE_RESERVED = ("mendari", "openhealth")
 class StoreError(MendariError):
     """A store request refused: `status` is the HTTP status a route answers with (404 no such
     version of this organization, 409 a conflict with what is stored, 413 over a limit, 429
-    over a quota, 503 a check that cannot run now, 422 otherwise)."""
+    over a quota, 503 a check that cannot run now, 422 otherwise). `said` is the sentence an
+    answer gives for it, written where it is raised and never taken from an exception nobody
+    planned (`tests/test_answer_words.py`)."""
 
     def __init__(self, message: str, status: int = 422):
         self.status = status
+        self.said = message
         super().__init__(message)
 
 
@@ -136,6 +150,21 @@ class StorageFull(StoreError):
 
 class DatasetMoved(StoreError):
     """The chain changed between source validation and the guarded write."""
+
+
+def answer_words(error: MendariError, unsaid: str | None = None) -> str:
+    """What an answer says of an error met on an author's behalf: the words of a refusal written
+    for whoever asked (a store's, what is wrong in an agent's files or in a dataset's, why two
+    runs are not compared). Of anything else only its type and a provider's fixed code, after
+    `unsaid` where it is given: its words were written for another reader, and may quote what a
+    library or a service said."""
+    if isinstance(error, StoreError | DatasetError | NotComparable):
+        return error.said
+    if isinstance(error, AgentValidationError):
+        return str(AgentValidationError(error.agent, error.problems))
+    code = f": {error.code}" if isinstance(error, ProviderError) else ""
+    named = f"{type(error).__name__}{code}"
+    return named if unsaid is None else f"{unsaid} ({named})"
 
 
 @dataclass(frozen=True)
@@ -324,12 +353,14 @@ def _write(files: Mapping[str, bytes], root: Path) -> None:
 def _load(root: Path, origin: Origin = "store") -> Agent:
     """The agent at `root` as a store's (or, for a version pulled from a registry, as one from a
     registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not, without
-    `root`, a scratch folder of this process's (`without_folder`)."""
+    `root`, a scratch folder of this process's (`without_folder`). Only the loader's own refusal
+    (`AgentValidationError`: what is wrong in these files) is quoted: anything else is named by
+    its type, since its words were not written for whoever sent the files."""
     try:
         return load_agent(root, origin=origin)
     except Unavailable:
         raise
-    except MendariError as error:
+    except AgentValidationError as error:
         raise StoreError(f"the agent does not load: {without_folder(error, root)}") from None
     except Exception as error:  # someone else's files: named, never a 500
         raise StoreError(f"the agent does not load ({type(error).__name__})") from None
@@ -1581,6 +1612,86 @@ class AgentStore:
             if len(page) < STALE_BATCH:
                 return ended_jobs
             after = str(page[-1]["id"])
+
+    def erase_datasets(self) -> int:
+        """Erase each improvement dataset that holds a case whose decision's input was erased or
+        purged since: the dataset is a sealed copy of that input. It goes whole, as it is
+        refused whole from the moment one source goes (`checked_dataset`): its body is emptied
+        and its state is `ERASED`, which no reader serves. How many it erased. Its name, hash,
+        counts and check report stay, and so does what an evaluation on it recorded. No event
+        says it: none exists for it at this mark.
+
+        Nothing outside the body names its cases, so each dataset still kept is opened, one at
+        a time, each once, on a reader; the row is then locked and emptied in a transaction of
+        its own under the chain's lock, as a key rotation re-seals it, so that neither writes
+        back what the other changed, passing over one another holds (the next sweep finds it). One
+        that cannot be read (its key is gone, its body is not what it was) is left as it is and
+        stops nothing; the sweep then fails once every other was looked at, since a copy
+        it could not judge may remain. An uploaded dataset has no source here, and is never
+        touched."""
+        erased = unreadable = 0
+        after = ""
+        while True:
+            with self.store._db.session(exclusive=False) as db:
+                page = db.all(
+                    "SELECT id, org FROM store_datasets WHERE kind = 'improvement' "
+                    "AND state <> ? AND id > ? ORDER BY id LIMIT ?",
+                    (ERASED, after, STALE_BATCH),
+                )
+            for row in page:
+                try:
+                    gone = self._source_gone(str(row["org"]), str(row["id"]))
+                except StoreError:
+                    unreadable += 1
+                    continue
+                if not gone:
+                    continue
+                locked = Read(
+                    "SELECT id FROM store_datasets WHERE id = ? AND state <> ?",
+                    (row["id"], ERASED),
+                    lock=True,
+                    skip=True,
+                )
+                with self.store._db.session(exclusive=True, reads=[locked]) as db:
+                    if not db.found[0]:
+                        continue
+                    emptied = ((row["id"], "", 0, 0, ERASED),)
+                    columns = ("data", "sealed", "size", "state")
+                    db.commit_with([Update("store_datasets", ("id",), columns, emptied)], "")
+                erased += 1
+            if len(page) < STALE_BATCH:
+                break
+            after = str(page[-1]["id"])
+        if unreadable:
+            raise StoreError(
+                f"{unreadable} improvement dataset(s) could not be read, so whether a source of "
+                f"theirs was erased is not known ({erased} erased)",
+                409,
+            )
+        return erased
+
+    def _source_gone(self, org: str, dataset_id: str) -> bool:
+        """Whether a decision an improvement dataset copied had its input erased or purged."""
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            row = _improvement.stored(db, org, dataset_id)
+            if row is None:
+                # Gone meanwhile, or still there and past the bound of a read: not judged.
+                if db.one("SELECT 1 AS kept FROM store_datasets WHERE id = ?", (dataset_id,)):
+                    raise StoreError(_DATASET_UNAVAILABLE, 409)
+                return False
+            if row["state"] == ERASED:
+                return False  # another sweep erased it meanwhile
+            if not isinstance(row["data"], str):
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            text = row["data"]
+            if row["sealed"]:
+                text = self.store.phi.open("dataset", text, dataset_id)[0]
+            raw = text.encode("utf-8")
+            if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            return _improvement.source_gone(
+                db, [case["id"] for case in _improvement.cases(raw, "improvement")]
+            )
 
     def finish_upload(self, org: str, upload_id: str) -> None:
         """An upload and its parts removed, once its archive was checked, whatever the check

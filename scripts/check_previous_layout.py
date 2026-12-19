@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Recheck the four released-suite captures against the tag and the reviewed queue catalogs.
+"""Recheck the four released-suite captures against the tag and the reviewed catalogs.
 
 Use the same isolated host as previous_suite.py. No database is opened here. The tagged
 interpreter reports its own exception list. A child launch alone cannot prove a child read: each
@@ -33,11 +33,17 @@ from mendari.core.layout import manifests  # noqa: E402
 Document = dict[str, Any]
 
 
+def newest(mark: str) -> int:
+    """The last layout revision this tree knows at that mark: the layout its suite is run on.
+    0.6.0's marks have one layout each, so it is the one the release makes itself."""
+    return max(revision for _, known, revision in manifests() if known == mark)
+
+
 def expected(postgres: bool) -> Document:
     """Rebuild the expected objects independently of the template that drove the tests."""
     stores = {}
     for store, mark in collector.release()["writers"].items():
-        revision = 1 if store == "engine" else 0
+        revision = newest(mark)
         spec: Document = {"mark": mark, "layout": str(revision) if revision else None}
         for backend in ("sqlite", "postgres") if postgres else ("sqlite",):
             spec[backend] = {"objects": dict(manifests()[backend, mark, revision].objects)}
@@ -182,9 +188,10 @@ def _cell(
         raise ValueError("the saved summary disagrees with the raw observations")
     readings = []
     if wanted is not None:
+        mode = str(newest(collector.release()["writers"]["engine"]))
         for run in runs:
             check_layout_suite.check_coverage(
-                run["layout"], wanted, "1", postgres=postgres, declarations_sha256=declarations
+                run["layout"], wanted, mode, postgres=postgres, declarations_sha256=declarations
             )
             report = run["layout"]
             readings.append(
@@ -279,7 +286,7 @@ def check(root: Path, folder: Path, workers: int) -> Document:
             modules=modules,
             workers=workers,
             postgres=postgres,
-            wanted=template(folder / f"{name}-queue.json", postgres),
+            wanted=template(folder / f"{name}-proposed.json", postgres),
             declarations=declarations,
         )
     if cases["sqlite"]["collection_sha256"] != cases["paired"]["collection_sha256"]:

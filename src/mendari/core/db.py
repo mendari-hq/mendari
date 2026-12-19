@@ -144,7 +144,7 @@ from types import MappingProxyType, ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
 from xml.etree import ElementTree
 
-from mendari.core import clock, failpoints, ids, layout
+from mendari.core import clock, failpoints, ids, layout, turns
 from mendari.core.layout_catalog import POSTGRES_CATALOG, SQLITE_CATALOG, census
 from mendari.core.telemetry import count_bytes_over, count_wal_truncation, db_session, lock_held
 from mendari.errors import (
@@ -4400,6 +4400,7 @@ class PostgresBackend(Backend):
         refused or not."""
         import psycopg
 
+        turns.step()  # before any connection is asked for: a wait there holds none
         if failpoints.ENABLED:
             failpoints.hit("db.session.open", backend=self, lock=lock_key is not None)
         # The waits its work's own time bounds (`_instant_bounds`), as each begins: the wait for
@@ -4411,7 +4412,11 @@ class PostgresBackend(Backend):
             waited = _at_most(_connection_wait(own_s), left)
             if _instant_bounds(left, own_s):
                 timed = frozenset({"connection"})
-            with _handed_within(waited), pool.connection(timeout=waited) as connection:
+            with (
+                turns.holding(),
+                _handed_within(waited),
+                pool.connection(timeout=waited) as connection,
+            ):
                 selection = _single_read(query) if query is not None else None
                 left = _left()
                 timed |= {

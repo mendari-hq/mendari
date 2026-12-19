@@ -181,6 +181,14 @@ as they were.
    `/5` and registry `/4`. Results from earlier release checks remain historical
    evidence. The suite installs only the current pin.
 
+   *Baseline update, 2026-12-19.* The sole pin is now 0.6.0, at engine `/6` and registry `/4`,
+   the marks this tree writes. While 0.5.2 was the pin the engine's mark had risen, so its four
+   fence scenarios ran against a released engine, and this tree's migration refused that
+   engine's writes, as they stand at the tag `v0.6.0`. They are skipped again until a mark
+   rises. The migration from `/5` is tested on stores built at that mark, at each of its two
+   layouts (`tests/test_migrate.py`, `tests/test_layout_manifests.py`,
+   `tests/test_layout_releases.py`).
+
 6. **The mark moves with what a writer writes.** A test pins, for each mark (`tests/pins/`):
    the schema; the kinds of chained event and the keys of each kind's payload; the keys of the
    documents a reader concludes from beside the chain; and the values of the closed
