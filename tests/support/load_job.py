@@ -44,6 +44,11 @@ both parts as the ordinary job runs them, with the shipped slots (`default`) or
 `MENDARI_MAX_DECISIONS=12` (`cap12`), each server saying what it runs at once. It judges nothing
 (`unjudged`), and its record for the trial's rule is the report's `matched_cap`.
 
+`--org-isolation ARM` is one arm of a pair of the organization isolation trial
+(`tests/support/org_isolation.py`): both parts again, with the server as it ships (`default`) or
+with `MENDARI_TURNS=1` (`turns1`), each server saying its slots, its turns and the waits for one.
+It judges nothing either, and its record is the report's `org_isolation`.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -198,6 +203,8 @@ ROW_WAIT_S = 1.0
 EXTRA_SETTINGS: dict[str, str] = {}
 # The arms of the matched cap trial (`--matched-cap`, `tests/support/matched_cap.py`, `ARMS`).
 MATCHED_CAP_ARMS = ("default", "cap12")
+# And of the organization isolation trial (`--org-isolation`, `tests/support/org_isolation.py`).
+ORG_ISOLATION_ARMS = ("default", "turns1")
 # How long the stopped writer may take to start and stop (its imports, its store's open).
 STOPPING_S = 10.0
 # How often each probe asks, in seconds.
@@ -1669,9 +1676,10 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
-        if getattr(args, "matched_cap", None):
+        if paired(args):
             # What each server said it runs at once: the arm's setting, as it took effect.
             found["limits"] = [server.get("limits") for server in taken]
+            found["turns"] = [server.get("turns") for server in taken]
     if run.diagnostics:
         _aggregate_errors(found)
     found["failures"] = judge_overload(found)
@@ -1914,9 +1922,10 @@ def orgs(
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
-        if getattr(args, "matched_cap", None):
+        if paired(args):
             # What each server said it runs at once, and what B's stream sent in each phase.
             found["limits"] = [server.get("limits") for server in during_stop]
+            found["turns"] = [server.get("turns") for server in during_stop]
             found["b_offered"] = {
                 phase: offered_found(b_in[phase], b_rate, span[1] - span[0])
                 for phase, span in phases.items()
@@ -2090,9 +2099,29 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         if calibrated:
             lines.append(f"isolation calibration: {json.dumps(calibrated)}")
         lines.append("```")
-    if paired := report.get("matched_cap"):
-        lines += ["```", f"matched cap arm (not judged): {json.dumps(paired)}", "```"]
+    for trial in ("matched_cap", "org_isolation"):
+        if arm := report.get(trial):
+            named = f"{trial.replace('_', ' ')} arm (not judged)"
+            lines += ["```", f"{named}: {json.dumps(arm)}", "```"]
     return lines
+
+
+def paired(args: argparse.Namespace) -> bool:
+    """Whether this run is one arm of a trial of pairs."""
+    return bool(getattr(args, "matched_cap", None) or getattr(args, "org_isolation", None))
+
+
+def pairs_rule(args: argparse.Namespace) -> Any:
+    """The module of the trial this run is an arm of, and its arm, or None."""
+    if args.matched_cap:
+        from tests.support import matched_cap
+
+        return matched_cap, args.matched_cap
+    if args.org_isolation:
+        from tests.support import org_isolation
+
+        return org_isolation, args.org_isolation
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2151,6 +2180,12 @@ def main(argv: list[str] | None = None) -> int:
         help="one arm of the matched cap trial, reported and not judged: the ordinary job's two "
         "parts with the shipped slots (default) or MENDARI_MAX_DECISIONS=12 (cap12)",
     )
+    parser.add_argument(
+        "--org-isolation",
+        choices=ORG_ISOLATION_ARMS,
+        help="one arm of the organization isolation trial, reported and not judged: the ordinary "
+        "job's two parts with the server as it ships (default) or MENDARI_TURNS=1 (turns1)",
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
@@ -2203,7 +2238,9 @@ def main(argv: list[str] | None = None) -> int:
             "--calibrate-isolation is one fixed experiment: --part orgs alone, as the ordinary job "
             "runs it at the install's shape straight to Postgres, and no other option of a trial's"
         )
-    if args.matched_cap and (
+    if args.matched_cap and args.org_isolation:
+        parser.error("--matched-cap and --org-isolation are two trials: one at a time")
+    if paired(args) and (
         (args.part, args.shape, args.seconds, args.factor)
         != (["overload", "orgs"], "install", 60.0, 1.0)
         or args.pooler
@@ -2215,15 +2252,15 @@ def main(argv: list[str] | None = None) -> int:
         or args.calibrate_isolation
     ):
         parser.error(
-            "--matched-cap is one fixed experiment: --part overload --part orgs, as the ordinary "
-            "job runs them at the install's shape straight to Postgres, and no other option of a "
-            "trial's"
+            f"{'--matched-cap' if args.matched_cap else '--org-isolation'} is one fixed "
+            "experiment: --part overload --part orgs, as the ordinary job runs them at the "
+            "install's shape straight to Postgres, and no other option of a trial's"
         )
     EXTRA_SETTINGS.update(dict(each.split("=", 1) for each in args.setting))
-    if args.matched_cap:
-        from tests.support import matched_cap
-
-        EXTRA_SETTINGS.update(matched_cap.SETTINGS[args.matched_cap])
+    trial_of_pairs = pairs_rule(args)
+    if trial_of_pairs:
+        rule, arm = trial_of_pairs
+        EXTRA_SETTINGS.update(rule.SETTINGS[arm])
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
         raise SystemExit("MENDARI_TEST_DATABASE_URL names the Postgres to run on")
@@ -2279,12 +2316,9 @@ def main(argv: list[str] | None = None) -> int:
                 }
             load.append(round(os.getloadavg()[0], 1))
             print(json.dumps({part: report["parts"][part]}, indent=1, default=str), flush=True)
-    if args.matched_cap:
-        from tests.support import matched_cap
-
-        report[matched_cap.PART] = matched_cap.run_found(
-            report["parts"], args.matched_cap, began_at
-        )
+    if trial_of_pairs:
+        rule, arm = trial_of_pairs
+        report[rule.PART] = rule.run_found(report["parts"], arm, began_at)
         for found in report["parts"].values():
             found["unjudged"], found["failures"] = found["failures"], []
     report["minutes"] = round((time.monotonic() - started) / 60, 2)

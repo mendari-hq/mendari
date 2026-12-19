@@ -70,6 +70,9 @@ _WORK = re.compile(
     r"|api/store/jobs/[^/]+/advance|api/store/versions/[^/]+/tests"
     r"|api/connections/[^/]+/[^/]+/check)\Z"
 )
+_DECIDES = re.compile(
+    r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide)|fhir/\$decide|api/smart/decide)\Z"
+)
 _PROPOSED = re.compile(r"^/api/store/versions/[^/]+/proposed-tests\Z")
 _HOOK = re.compile(r"^/cds-services/[^/]+\Z")
 
@@ -83,6 +86,13 @@ def model_work(method: str, path: str) -> Kind | None:
     if (method == "POST" and _WORK.match(path)) or (method == "GET" and _PROPOSED.match(path)):
         return "work"
     return None
+
+
+def takes_turn(kind: Kind, path: str) -> bool:
+    """Whether work that calls a model is a request for a decision, which takes a turn where
+    `MENDARI_TURNS` is set (`core/turns.py`). An evaluation, a job's slice, a draft's tests and a
+    connection's check do not."""
+    return kind == "cds" or _DECIDES.match(path) is not None
 
 
 def cds_slots(total: int) -> int:
