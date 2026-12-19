@@ -34,11 +34,14 @@ from scripts.check_coverage import git_environment  # noqa: E402
 from tests.support import layout_hook  # noqa: E402
 from tests.support.e6_fixture_inventory import AUDIT, REGISTRY  # noqa: E402
 
+from mendari.core.audit._schema import ENGINE_SCHEMA  # noqa: E402
+
 Document = dict[str, Any]
 BACKENDS = ("sqlite", "paired")
 FIXTURES = ("ordinary", "expanded")
 CELLS = ("prepare", *(f"{b}-{f}-{n}" for f in FIXTURES for b in BACKENDS for n in (1, 2)))
-# The templates: this layout's own, the proposed one, and that one with a column nobody knows.
+# The templates: the layout this tree's engine makes itself, at its own mark; the one the released
+# suite runs on, at the release's mark; and that one with a column nobody knows.
 MODES = {
     "normal": (0, ""),
     "queue": (1, ""),
@@ -47,8 +50,11 @@ MODES = {
 }
 SEAL = "sealed.json"
 SEALED = "mendari.previous-suite-evidence/1"
-CONTROLS = "mendari.previous-suite-controls/1"
+CONTROLS = "mendari.previous-suite-controls/2"
 REFUSED = "mendari-engine/5 layout mismatch: changed table decisions (1)."
+# This tree's engine mark, and what a released engine at an older one says of a store at it.
+MARK = f"{ENGINE_SCHEMA.name}/{ENGINE_SCHEMA.version}"
+NEWER = "This database was made by a newer Mendari (schema {mark}; this release reads {reads})"
 # What a test can observe of the machine. One capture has one machine, so two jobs must agree.
 COMPARED = ("python", "build", "sqlite", "architecture", "system", "pg_dump", "git", "uv", "node")
 LIMIT = 128 << 20
@@ -245,17 +251,23 @@ def control_nodes(backend: str) -> list[str]:
 
 
 def expected_control(mode: str) -> Document:
-    refused = mode in ("nullable", "required")
+    """What the released reader must do, and the one reason it may give where it must refuse: a
+    catalog it does not know (`mismatch`), or a store at a later mark than its own (`newer`)."""
+    mismatch = mode in ("nullable", "required")
+    newer = mode == "normal" and collector.release()["writers"]["engine"] != MARK
+    refused = mismatch or newer
     return {
         "engine": "failed" if refused else "passed",
         "registry": "passed",
-        "mismatch": refused,
+        "mismatch": mismatch,
+        "newer": newer,
         "returncode": int(refused),
     }
 
 
 def check_controls(record: Document, folder: Path) -> None:
-    """The tag passes on both layouts, and refuses the same layout with one column more."""
+    """The tag passes on the layout its suite runs on, refuses that layout with one column more,
+    and refuses this tree's own by its mark where that is later than the tag's."""
     wanted = {f"{b}-{m}": expected_control(m) for b in ("sqlite", "postgres") for m in MODES}
     if (
         record.get("format") != CONTROLS
@@ -268,6 +280,7 @@ def check_controls(record: Document, folder: Path) -> None:
 
 def controls(root: Path, folder: Path) -> Document:
     cases = {}
+    newer = NEWER.format(mark=MARK, reads=collector.release()["writers"]["engine"])
     for backend in ("sqlite", "postgres"):
         for mode in MODES:
             path = folder / f"paired-{mode}.json"
@@ -298,6 +311,7 @@ def controls(root: Path, folder: Path) -> Document:
                 "engine": engine,
                 "registry": registry,
                 "mismatch": REFUSED in done.stdout,
+                "newer": newer in done.stdout,
                 "returncode": done.returncode,
             }
     record = {
