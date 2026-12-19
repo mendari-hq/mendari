@@ -8,15 +8,17 @@ here the wheel's run is this tree's writer, and what is refused before and after
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
 import shutil
 import subprocess
 import sys
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 from unittest.mock import patch
 
 import pytest
@@ -38,6 +40,12 @@ def _script(name: str) -> ModuleType:
 corpus = _script("replay_corpus")
 writer = _script("replay_corpus_writer")
 SAME_TAG = {"tag": "v0.0.0", "sets": []}
+# What the store of one run counts: the demo, the trial's four and the fixtures.
+STORE = {
+    "verified": True,
+    "decisions": 600 + 4 + 78,
+    "scan": {"same": 676, "no_policy": 4, "unavailable": 2},
+}
 
 
 def _index(folder: Path = corpus.FOLDER) -> dict[str, Any]:
@@ -111,14 +119,23 @@ def _fails(folder: Path, pin: str, said: str, **options: Any) -> None:
         corpus.check(folder, pin, **{"runner": None, **options})
 
 
+def _rows(entry: dict[str, Any]) -> int:
+    """How many records a set of the index lists."""
+    files = entry["files"].items()
+    return sum(len(item["cases"]) for name, item in files if name.endswith(".jsonl"))
+
+
 def test_the_corpus_holds_and_replays_with_no_mismatch_and_no_policy_change() -> None:
     report = corpus.check()
-    sets = sorted(set(_index()["sets"]) - {corpus.LEGACY})  # each made by a wheel
+    made = {name: e for name, e in _index()["sets"].items() if name != corpus.LEGACY}
+    sets = sorted(made)  # each made by a wheel, with the cases of its own time
     assert CURRENT in sets and report["files"] == 6 + len(sets) * (2 * 4 + 1)
     assert report["historical_mismatches"] == 0 and report["policy_changes"] == 0
-    assert report["legacy"] == 5 and report["rows"] == len(sets) * 2 * (600 + 9 + 4 + 4)
-    assert report["no_policy"] == report["unavailable"] == len(sets) * 4
-    assert report["same"] == report["rows"] - len(sets) * 8
+    assert report["legacy"] == 5 and report["rows"] == sum(map(_rows, made.values()))
+    branches = sum((Counter(e["coverage"]["branches"]) for e in made.values()), Counter())
+    assert report["no_policy"] == branches["refused"] + branches["unreadable"]
+    assert report["unavailable"] == branches["unavailable"] == len(sets) * 4
+    assert report["same"] == branches["policy"]
     # The order-sensitive case: recorded under one profile at seed 0 and replayed under the
     # other, a runtime difference, never a policy change.
     other = {corpus.LEFT: "compensated64-1", corpus.COMPENSATED: "left64-1"}[report["target"]]
@@ -152,11 +169,7 @@ def test_the_current_set_is_what_this_trees_writer_stores(tmp_path: Path) -> Non
         made = b"".join(row.record.encode() + b"\n" for row in found if row.file == kind)
         if made != (corpus.FOLDER / name).read_bytes():
             pytest.fail(f"{name}: not what this tree writes: make the candidate set again")
-    assert store == {
-        "verified": True,
-        "decisions": 613,
-        "scan": {"same": 609, "no_policy": 2, "unavailable": 2},
-    }
+    assert store == STORE
 
 
 def test_the_writer_refuses_to_run_from_the_source_tree() -> None:
@@ -171,17 +184,90 @@ def test_the_writer_refuses_to_run_from_the_source_tree() -> None:
     assert "an installed wheel, not a source tree" in done.stderr
 
 
-def test_the_current_set_covers_every_branch_code_and_cap() -> None:
+def _literals(annotation: Any) -> set[str]:
+    """The closed list a field of the member's format takes, however it is wrapped."""
+    if get_origin(annotation) is Literal:
+        return set(get_args(annotation))
+    return set().union(*(_literals(inner) for inner in get_args(annotation)), set())
+
+
+def test_the_current_set_covers_every_code_cause_and_cap_the_format_has() -> None:
+    """The lists are the format's own (`core/replay_wire.py`): a stop added to it has no record
+    here until a fixture is written for it, and a frozen set can gain none."""
+    from mendari.core import replay_wire as wire
+
     coverage = _index()["sets"][CURRENT]["coverage"]
     assert coverage["branches"] == {
-        "policy": 1226,
-        "refused": 2,
+        "policy": 1352,
+        "refused": 4,
         "unavailable": 4,
-        "unreadable": 2,
+        "unreadable": 4,
     }
     assert coverage["omissions"] == {"bounds": 2, "no_basis": 2}
-    assert coverage["caps"] == {"calibration": 2, "check": 2, "repeat": 2}
-    assert {"workflow_waits", "hold", "absent", "label"} <= coverage["reasons"].keys()
+    step = wire.Step.model_fields
+    assert coverage["reasons"].keys() == _literals(step["code"].annotation)
+    assert coverage["causes"].keys() == _literals(step["causes"].annotation)
+    assert coverage["caps"].keys() == _literals(wire.Cap.model_fields["kind"].annotation)
+
+
+def test_the_fixtures_hold_every_kind_of_fact_the_policy_reads() -> None:
+    from mendari.core import replay_wire as wire
+
+    found: dict[str, set[Any]] = defaultdict(set)
+    for line in corpus._lines((corpus.FOLDER / CURRENT / "left64-1/fixtures.jsonl").read_bytes()):
+        facts = json.loads(line)["policy_replay"].get("facts")
+        if facts is None or facts["evaluation"] is None:
+            continue
+        policy = facts["evaluation"]
+        found["risk"].add(policy["risk"])
+        found["holds"].update(policy["holds"])
+        found["origin"].update(policy["origin"])
+        found["category"].update(item["category"] for item in policy["failures"])
+        found["state"].update(item["state"] for item in facts["upstream"])
+        found["version"].update(item["version"] for item in facts["upstream"])
+        found["allowed"].add((policy["governance"] or {}).get("allow_auto"))
+        for proposal in policy["proposals"]:
+            for key in ("effect", "refusal", "disputed", "free_text", "allow_auto"):
+                found[key].add(proposal[key])
+    fields = (
+        (wire.Evaluation, "holds"),
+        (wire.Evaluation, "origin"),
+        (wire.Failure, "category"),
+        (wire.Upstream, "state"),
+        (wire.Upstream, "version"),
+        (wire.Proposal, "effect"),
+        (wire.Proposal, "refusal"),
+    )
+    for model, key in fields:
+        assert found[key] - {None} == _literals(model.model_fields[key].annotation), key
+    assert found["risk"] == set(range(5)) and found["allowed"] == {None, True, False}
+    for key in ("disputed", "free_text", "allow_auto"):
+        assert found[key] == {True, False}, key
+
+
+def test_the_cases_the_script_names_are_the_writers() -> None:
+    assert tuple(corpus.FIXTURES) == writer.FIXTURE_CASES
+    assert corpus.TRIAL == writer.TRIAL
+    decided = {case for case, said in corpus.FIXTURES.items() if said is None}
+    assert decided == corpus.OMITTED.keys()
+
+
+def test_a_fixture_decided_otherwise_than_the_specification_says_is_refused(folder: Path) -> None:
+    """With every digest made again: a cap that never applied cannot be recorded as that cap's."""
+    path = folder / "candidate" / "left64-1" / "fixtures.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    at = list(corpus.FIXTURES).index("site-code")
+    assert b'"code":"translated"' in lines[at]
+    lines[at] = lines[at].replace(b'"code":"translated"', b'"code":"canned"')
+    path.write_bytes(b"".join(lines))
+
+    def described(index: dict[str, Any]) -> None:
+        entry = index["sets"]["candidate"]
+        entry.update(
+            corpus.described({name: (folder / name).read_bytes() for name in entry["files"]})
+        )
+
+    _fails(folder, _reindex(folder, described), "site-code: not decided as the specification")
 
 
 # An edited, missing or extra file.
@@ -205,12 +291,12 @@ def test_candidate_version_cannot_rewrite_the_frozen_refusal(
 
 
 def test_an_edited_record_fails_at_each_layer(folder: Path, pin: str) -> None:
-    name = "candidate/left64-1/fixtures.jsonl"
+    name = "candidate/left64-1/demo.jsonl"
     path = folder / name
     edited = path.read_bytes().replace(b'"outcome":"HUMAN_REVIEW"', b'"outcome":"AUTO"')
     assert edited != path.read_bytes()
     path.write_bytes(edited)
-    _fails(folder, pin, "fixtures.jsonl: not the file the index lists")
+    _fails(folder, pin, "demo.jsonl: not the file the index lists")
     _fails(folder, _reindex(folder), "expected.json is not what the specification gives")
     respecified = _respecified(folder)
     _fails(folder, respecified, "a historical result differs", runner=corpus.in_process)
@@ -318,6 +404,104 @@ def test_a_policy_changed_in_the_candidate_fails(folder: Path, pin: str) -> None
     )
 
 
+# One edit of the policy each, and the first fixture that refuses it: every one lets a decision be
+# more automated, or an action be released, than the specification allows.
+LOOSER = [
+    ("_caps", "not label_policy.allow_auto", "False", "ordinal-zero"),
+    ("_caps", "if failures:", "if False:", "failure-elsewhere"),
+    ("_caps", "running not in allowed", "False", "variant-other"),
+    ("_caps", "level <= MAX_AUTONOMOUS_RISK", "True", "risk-2"),
+    ("_caps", "level in OVERRIDABLE_RISK", "True", "risk-4-approved"),
+    ("_caps", "governance is not None and governance.allow_auto", "True", "risk-2"),
+    ("_caps", " and governance.allow_auto", "", "risk-2-refused"),
+    ("_cap", "if site_code:", "if False:", "site-code"),
+    ("_cap", "for limit in not_offered:", "for limit in ():", "not-offered"),
+    ("_cap", "if canned is not None:", "if False:", "canned"),
+    ("_cap", "return Outcome.HUMAN_REVIEW", "return outcome", "on-hold"),
+    ("lowered", "if result.outcome is Outcome.AUTO", "if False", "provider-capped"),
+    ("_action_capped", "if result.outcome is Outcome.AUTO", "if False", "action-undeclared"),
+    ("apply_policy", "blocks_to_person and was_block", "False", "block-unapproved"),
+    ("apply_policy", "translated and was_block", "False", "block-site-code"),
+    ("apply_policy", "limits and was_block", "False", "block-not-offered"),
+    ("apply_policy", "canned is not None and was_block", "False", "block-canned"),
+    ("apply_policy", "and recommendation is None", "and False", "no-recommendation"),
+    (
+        "apply_policy",
+        "max(label_policy.auto_threshold, policy",
+        "min(0.5, policy",
+        "label-threshold",
+    ),
+    ("apply_policy", "primary.confidence >= auto_at", "True", "auto-under-threshold"),
+    (
+        "apply_policy",
+        "primary.confidence < policy.thresholds.review",
+        "False",
+        "review-under-threshold",
+    ),
+    ("matches", "answer.confidence < condition.min_confidence", "False", "ordinal-zero"),
+    ("action_stops", "not item.spec.allow_auto", "False", "action-disabled"),
+    ("action_stops", 'item.refusal == "invalid_arguments"', "False", "action-invalid"),
+    ("action_stops", "vouched=vouched) is Gate.PERSON", "vouched=vouched) is None", "action-order"),
+    ("action_stops", "free_text=item.spec.free_text", "free_text=False", "action-free-text"),
+    ("gate_of", "if not vouched:", "if False:", "origin-unapproved"),
+    ("gate_of", "free_text and gate is Gate.AUTO", "False", "action-free-text"),
+    ("gate_of", " or not agreed", "", "action-disputed"),
+    ("disposition", "if recommendation is None:", "if False:", "review-under-threshold"),
+    ("disposition", 'if review == "pending":', "if False:", "ordinal-zero"),
+    ("disposition", "if outcome is Outcome.BLOCK:", "if False:", "block-stands"),
+]
+
+
+@pytest.fixture(scope="module")
+def fixtures_only(
+    basis: tuple[Path, str], tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, dict[str, Any]]:
+    """The candidate's fixtures alone, of one profile, with what they must give."""
+    folder = tmp_path_factory.mktemp("fixtures")
+    name = "candidate/left64-1/fixtures.jsonl"
+    (folder / name).parent.mkdir(parents=True)
+    (folder / name).write_bytes((basis[0] / name).read_bytes())
+    expected = json.loads((basis[0] / "candidate" / corpus.EXPECTED).read_bytes())["cases"]
+    (folder / "candidate" / corpus.EXPECTED).write_bytes(
+        corpus._pretty({"cases": {name: expected[name]}})
+    )
+    return folder, _index(basis[0])["sets"]["candidate"]
+
+
+def _replayed(fixtures: tuple[Path, dict[str, Any]]) -> None:
+    folder, entry = fixtures
+    corpus._replayed_set(folder, "candidate", entry, corpus.in_process, Counter())
+
+
+def test_the_fixtures_alone_replay(fixtures_only: tuple[Path, dict[str, Any]]) -> None:
+    _replayed(fixtures_only)
+
+
+@pytest.mark.parametrize(
+    ("function", "old", "new", "case"), LOOSER, ids=[f"{f}-{o}" for f, o, _, _ in LOOSER]
+)
+def test_a_policy_made_looser_fails_on_the_fixture_of_that_stop(
+    fixtures_only: tuple[Path, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    function: str,
+    old: str,
+    new: str,
+    case: str,
+) -> None:
+    """The policy's own code with one condition edited, where it is run from."""
+    from mendari.core import decision, policy
+
+    source = inspect.getsource(getattr(policy, function))
+    assert source.count(old) == 1, "the policy's code moved: write this edit again"
+    edited: dict[str, Any] = {}
+    exec(compile(source.replace(old, new), function, "exec"), vars(policy), edited)
+    for module in (policy, decision):
+        if hasattr(module, function):
+            monkeypatch.setattr(module, function, edited[function])
+    with pytest.raises(corpus.CorpusError, match=f"fixtures.jsonl {case}: a historical result"):
+        _replayed(fixtures_only)
+
+
 def test_a_record_with_another_decisions_member_fails(folder: Path) -> None:
     """Each member replays the same by itself; only the whole record says it is not its own."""
     path = folder / "candidate" / "left64-1" / "seed-2.jsonl"
@@ -374,7 +558,7 @@ def test_only_the_candidate_is_unfrozen_and_it_says_so(folder: Path) -> None:
     assert frozen[LATEST.version] is True  # the release tested against has its set
     assert [name for name, held in frozen.items() if not held] in ([], ["candidate"])
     assert (
-        "**The candidate\n  set is unreleased and not frozen.**"
+        "**A candidate set is unreleased and not frozen.**"
         in (corpus.FOLDER / corpus.README).read_text()
     )
 
@@ -523,11 +707,7 @@ def runs(basis: tuple[Path, str], monkeypatch: pytest.MonkeyPatch) -> list[str]:
             "python": ["cpython", 3, minor],
             "profile": profile,
             "seed": str(seed),
-            "store": {
-                "verified": True,
-                "decisions": 613,
-                "scan": {"same": 609, "no_policy": 2, "unavailable": 2},
-            },
+            "store": {**STORE},
         }
         return head, rows
 
@@ -548,57 +728,122 @@ def test_the_candidate_is_made_again_byte_for_byte(
     assert runs == pythons * 2
 
 
-def test_a_release_freezes_its_set_and_its_wheel_is_compared_with_it(
-    folder: Path,
-    wheel: Path,
-    runs: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> None:
-    """Batch 7's command, then batch 8's, at a version with no set yet."""
-    version = "99.0.0"
-    released = wheel.with_name(f"mendari-{version}-py3-none-any.whl")
-    released.write_bytes(b"the release's bytes")
-    digest = corpus.sha256(released.read_bytes())
+NEXT = "99.0.0"  # a version with no set yet
+
+
+@pytest.fixture
+def released(wheel: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+    """That version's wheel and its digest: it writes the candidate's records as its own."""
+    path = wheel.with_name(f"mendari-{NEXT}-py3-none-any.whl")
+    path.write_bytes(b"the release's bytes")
     now = corpus.emitted
 
     def at_version(*args: Any) -> Any:
         head, rows = now(*args)
         for row in rows:
-            row["record"] = row["record"].replace(f'"engine":"{__version__}"', '"engine":"99.0.0"')
+            row["record"] = row["record"].replace(f'"engine":"{__version__}"', f'"engine":"{NEXT}"')
             row["record_sha256"] = corpus.sha256(row["record"].encode())
-        return {**head, "engine": version}, rows
+        return {**head, "engine": NEXT}, rows
 
     monkeypatch.setattr(corpus, "emitted", at_version)
+    return path, corpus.sha256(path.read_bytes())
+
+
+def test_a_release_freezes_its_set_and_its_wheel_is_compared_with_it(
+    folder: Path,
+    released: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Batch 7's command, then batch 8's."""
+    version, (path, digest) = NEXT, released
     pythons = ["3.11", "3.13"]
     frozen = _frozen(folder)
-    pin = corpus.make(version, released, f"sha256:{digest}", pythons, folder)
+    pin = corpus.make(version, path, f"sha256:{digest}", pythons, folder)
     corpus.verified(folder, pin)
     assert _frozen(folder) == sorted([*frozen, version]) == sorted(_index(folder)["sets"])
     assert not (folder / "candidate").exists()
     with patch.object(corpus, "unchanged", lambda *_: SAME_TAG):
         report = corpus.check(folder, pin, runner=corpus.in_process)
-    assert report["rows"] == 1234 * (len(frozen)) and report["policy_changes"] == 0
-
-    request.getfixturevalue("stricter")  # a frozen set refuses a policy change as a candidate does
-    with (
-        patch.object(corpus, "unchanged", lambda *_: SAME_TAG),
-        pytest.raises(corpus.CorpusError, match=r"^99\.0\.0/.*the candidate changes a policy"),
-    ):
-        corpus.check(folder, pin, runner=corpus.in_process)
+    sets = _index(folder)["sets"]
+    made = [entry for name, entry in sets.items() if name != corpus.LEGACY]
+    assert report["rows"] == sum(map(_rows, made)) and report["policy_changes"] == 0
 
     options = {"folder": folder, "index_sha256": pin}
     for named in (version, "current"):
-        report = corpus.compare(named, released, digest, pythons, **options)
+        report = corpus.compare(named, path, digest, pythons, **options)
         assert report["set"] == version and report["sha256"] == digest
-    with pytest.raises(corpus.CorpusError, match="is frozen"):
-        corpus.make(version, released, digest, pythons, folder)
     # The published wheel writes one other byte: requirement 7 stays open.
-    monkeypatch.setattr(
-        corpus, "emitted", lambda *args: ({**now(*args)[0], "engine": version}, now(*args)[1])
-    )
-    with pytest.raises(corpus.CorpusError, match="not what the wheel writes"):
-        corpus.compare(version, released, digest, pythons, **options)
+    now = corpus.emitted
+
+    def other(*args: Any) -> Any:
+        head, rows = now(*args)
+        record = rows[0]["record"].replace('"latency_ms":0.0', '"latency_ms":1.0')
+        rows[0].update(record=record, record_sha256=corpus.sha256(record.encode()))
+        return head, rows
+
+    with (
+        patch.object(corpus, "emitted", other),
+        pytest.raises(corpus.CorpusError, match="not what the wheel writes"),
+    ):
+        corpus.compare(version, path, digest, pythons, **options)
+
+    request.getfixturevalue("stricter")  # a frozen set refuses a policy change as a candidate does
+    # This set by itself: the check stops at the first set that differs, and there may be others.
+    with pytest.raises(corpus.CorpusError, match=r"^99\.0\.0/.*the candidate changes a policy"):
+        corpus._replayed_set(folder, version, sets[version], corpus.in_process, Counter())
+    with (
+        patch.object(corpus, "unchanged", lambda *_: SAME_TAG),
+        pytest.raises(corpus.CorpusError, match="the candidate changes a policy"),
+    ):
+        corpus.check(folder, pin, runner=corpus.in_process)
+
+
+def test_a_frozen_set_and_a_new_candidate_are_checked_together(
+    folder: Path, wheel: Path, released: tuple[Path, str]
+) -> None:
+    """`main` after a release, once what a record holds changes: both sets replay and cover."""
+    version, (path, digest) = NEXT, released
+    pythons = ["3.11", "3.13"]
+    corpus.make(version, path, digest, pythons, folder)
+    now = corpus.emitted
+
+    def at_this_version(*args: Any) -> Any:
+        head, rows = now(*args)
+        for row in rows:
+            row["record"] = row["record"].replace(f'"engine":"{NEXT}"', f'"engine":"{__version__}"')
+            row["record_sha256"] = corpus.sha256(row["record"].encode())
+        return {**head, "engine": __version__}, rows
+
+    with patch.object(corpus, "emitted", at_this_version):
+        pin = corpus.make("candidate", wheel, None, pythons, folder)
+    sets = _index(folder)["sets"]
+    assert {version, "candidate"} < sets.keys()
+    assert corpus.current(_index(folder), version) == "candidate"
+    with patch.object(corpus, "unchanged", lambda *_: SAME_TAG):
+        report = corpus.check(folder, pin, runner=corpus.in_process)
+    assert report["rows"] == sum(_rows(e) for name, e in sets.items() if name != corpus.LEGACY)
+
+
+def test_a_releases_set_is_made_again_until_its_tag(
+    tagged: tuple[Path, Path], released: tuple[Path, str]
+) -> None:
+    """A release commit may still change after its set is made; once tagged, its set may not."""
+    root, held = tagged
+    given = (NEXT, *released, ["3.11", "3.13"], held, root)
+    pin = corpus.make(*given)
+    (held / NEXT / corpus.EXPECTED).write_bytes(b"{}\n")  # what a change would leave behind
+    assert corpus.make(*given) == pin
+    assert corpus.verified(held, pin)
+    _git(root, "add", ".")
+    _git(root, "commit", "--quiet", "-m", "the release")
+    _git(root, "tag", f"v{NEXT}")
+    with pytest.raises(corpus.CorpusError, match="is released and frozen"):
+        corpus.make(*given)
+    _git(root, "tag", "-d", f"v{NEXT}")
+    _git(root, "tag", "-d", "v9.0.0")
+    with pytest.raises(corpus.CorpusError, match="git describe failed"):  # a clone without tags
+        corpus.make(*given)
 
 
 def test_a_wheel_is_checked_before_anything_is_installed(
