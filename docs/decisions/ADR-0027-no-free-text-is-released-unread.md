@@ -109,6 +109,20 @@ record), on the review this one builds.
    4), the verdict is still required: the reviewer read the draft where the caller shows it,
    and withholds one nobody was shown.
 
+   **An action whose text was erased while it waited is never released** (added on
+   2026-12-19, decided by the maintainer). What is kept of an action, its name and arguments,
+   can be erased on request, at its own age or with its decision's input before anyone reviewed
+   it. Naming it, or confirming the label of one whose arguments are a menu, then released what
+   nobody could read any more. Confirming the label now denies it (`text_erased`), after an
+   override and a reviewer's own refusal and before `not_named`, and a review that names it to
+   release is refused whole. It is read from the chain, in the events the review already opens
+   with under the chain's lock (the proposal's note and its `note.erased`): an erasure that
+   committed first is seen, and one that comes after follows the release. A text that was never
+   kept (PHI mode `hash`, `store_input: hash`) was not erased: its reviewer reads it where the
+   caller shows it, and it is reviewed as before. The reason is a new value of a key every
+   reader of the mark already shows as it finds it, so the writer's mark does not rise, and a
+   release chained before this rule reads and verifies as it did.
+
 6. **The record says where each text stands, and no more.** A decision whose agent wrote
    texts gains `written` in its record and its answer: each output's `state`, `held` (it
    awaits a person, who is handed it) or `not_released` (the decision automated or was

@@ -7,7 +7,7 @@ and does in the queue before such a decision is resolved, and what the queue say
 - each text takes a verdict, "Release as written" or "Withhold", with neither chosen at first,
   and the labels that resolve the review wait for every verdict, saying why;
 - a held action is released by its tick: one whose arguments can hold free text starts
-  unticked, and each text withheld unticks every one;
+  unticked, each text withheld unticks every one, and one whose text was erased has none;
 - the review sends each verdict (`texts`), the ticks that need a name (`release_actions`) and
   the refusals (`deny_actions`), never both for one action;
 - afterwards the queue lists what the review did to each text and action, as the server
@@ -56,6 +56,7 @@ from tests.browser.held_site import (
     decide,
     drawer,
     elapse,
+    erase,
     held_ids,
     record,
     release_box,
@@ -76,6 +77,11 @@ FREE_TEXT = "Its arguments can hold free text: read them before releasing."
 WITHHELD = "A text is withheld: no held action is released unless you tick it."
 OFF = "Will not be released."
 ELSEWHERE = "Read the draft where your own system shows it, then give your verdict."
+ERASED = (
+    "Cannot be released: its text was erased before this review, so nobody can read what it "
+    "would do. Confirming the recommendation denies it."
+)
+TEXT_ERASED = "not released: its text was erased before the review"
 NOT_NAMED = "not released: the review did not name it"
 ASKED = "asked for after the decision"
 READ = ("look_up_medications", "released", "with_decision")  # released with the decision
@@ -419,6 +425,65 @@ def test_an_action_asked_for_after_the_decision_is_released_by_its_tick_and_neve
     expect(action_of(done, "Assign queue")).to_contain_text(NOT_NAMED)
     assert blind == [{"final_label": "other", "reviewer": "sandbox-nurse"}]
     assert acted(record(held_server, unseen["id"])) == [("assign_queue", "denied", "not_named")]
+
+
+def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
+    held_console: Page, held_server: str
+) -> None:
+    """The text of both held actions is erased while the decision waits. The card offers no
+    release for either, one a menu and one free text, and says why; confirming names neither,
+    and what the server answered is listed with its reason."""
+    decided = decide(held_server, WRITER, LETTER)
+    erase(held_server, decided["id"])
+    sent = reviews(held_console, decided["id"])
+    held_console.clock.install()
+    open_agent(held_console, WRITER, "review")
+    held = card(held_console, decided["id"])
+    for name in ("Assign queue", "Send reply"):
+        row = action_of(held, name)
+        expect(row).to_contain_text("Arguments erased.")
+        expect(row.locator(".release-erased")).to_have_text(ERASED)
+        expect(row.locator(".release-erased")).to_be_visible()
+    expect(held.get_by_role("checkbox")).to_have_count(0)
+    verdict(held, "chart_note", RELEASE)
+    verdict(held, "reply_draft", WITHHOLD)
+    confirm(held, "Refill").click()
+    expect(held.locator(".undo-bar")).not_to_contain_text("action")
+    elapse(held_console, decided["id"])
+    assert [(s.get("release_actions"), s.get("deny_actions")) for s in sent] == [(None, None)]
+    done = held_console.locator(f'.resolved-item[data-id="{decided["id"]}"]')
+    for name in ("Assign queue", "Send reply"):
+        expect(action_of(done, name).locator(".badge")).to_have_text("Denied")
+        expect(action_of(done, name)).to_contain_text(TEXT_ERASED)
+    assert acted(record(held_server, decided["id"])) == [
+        READ,
+        ("assign_queue", "denied", "text_erased"),
+        ("send_reply", "denied", "text_erased"),
+    ]
+
+
+def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
+    browser: Browser, held_server: str
+) -> None:
+    """The card was drawn while the text was there. The review that names the action is refused,
+    nothing is recorded, and the card says why; read again, it offers no release."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        release_box(held, "Send reply").check()
+        erase(held_server, decided["id"])
+        verdict(held, "chart_note", RELEASE)
+        verdict(held, "reply_draft", RELEASE)
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_contain_text("erased before this review")
+        assert record(held_server, decided["id"])["review_status"] == "pending"
+        show(page, "agents")
+        show(page, "review")
+        again = card(page, decided["id"])
+        expect(action_of(again, "Send reply").locator(".release-erased")).to_have_text(ERASED)
 
 
 def test_a_free_text_action_is_released_only_when_ticked(

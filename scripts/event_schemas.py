@@ -222,6 +222,17 @@ def _pinned(pin: Mapping[str, Any], contract: Contract) -> set[str] | None:
     return {*held, *(key for keys in added for key in keys)}
 
 
+def _added_values(pin: Mapping[str, Any], contract: Contract) -> dict[str, list[Any]]:
+    """The values a mark's pin records as compatible beside those it holds, by their path."""
+    named = "document" if contract.name == _RECORD else "kind"
+    found: dict[str, list[Any]] = {}
+    for entry in pin["compatible"]:
+        if entry.get(named) == contract.name:
+            for path, values in entry.get("values", {}).items():
+                found.setdefault(path, []).extend(values)
+    return found
+
+
 _RECORD = stored_contracts.RECORD
 
 
@@ -268,9 +279,10 @@ def _agrees(contract: Contract, held: Mapping[int, dict[str, Any]]) -> Iterator[
                 yield f"names {sorted(named - keys - unpinned)}, which mark {mark} does not write"
             if unpinned - (named - keys):
                 yield f"lists {sorted(unpinned - (named - keys))} as unpinned, which is not so"
+            added = _added_values(held[mark], contract)
             for path, values in held[mark]["values"].get(contract.name, {}).items():
                 allowed = values_at(payload, path)
-                if allowed != {json.dumps(value) for value in values}:
+                if allowed != {json.dumps(value) for value in [*values, *added.get(path, ())]}:
                     yield f"allows other values of {path} than mark {mark} pins"
 
 

@@ -434,6 +434,7 @@ WIRE_FIELDS: dict[str, dict[str, Any]] = {
             "review_closed",
             "overridden",
             "reviewer_denied",
+            "text_erased",
             "not_named",
         ]
     },

@@ -195,7 +195,7 @@ def skipped(module: ModuleType, word: str) -> list[bool]:
 @pytest.mark.parametrize(
     ("released", "current", "module", "fences", "shares", "always"),
     [
-        (LATEST.mark, ENGINE_SCHEMA.mark, test_older_releases, 4, 2, 0),
+        (LATEST.mark, ENGINE_SCHEMA.mark, test_older_releases, 4, 3, 0),
         (LATEST_REGISTRY_MARK, REGISTRY_SCHEMA.mark, test_older_registry, 1, 1, 1),
     ],
     ids=["engine", "registry"],

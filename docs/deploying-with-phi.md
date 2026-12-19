@@ -560,7 +560,8 @@ erases three things that have no age of their own:
   however young (a review, a rating, a held text or an action's arguments), each with its
   `note.erased`. An action's arguments stay while its decision awaits a review, so that whoever
   releases the action can read what it does, and go at the first run after the review, or at
-  their own age;
+  their own age. An action whose arguments went before its review can no longer be released
+  (`text_erased`): review within the retention period;
 - **improvement datasets**: each sealed copy that holds an input erased since, whole. Its row
   stays, marked `erased`, and nothing can use it, as nothing could since the erasure;
 - **invitation addresses**: the address of an invitation that ended more than 30 days ago, by
@@ -706,7 +707,8 @@ or, as an admin, `POST /api/audit/{id}/erase` with `{"reason": "request"}` (or `
 deletes the decision's sealed input and evidence and erases its notes (a reviewer's, the
 texts it holds for review, its actions' arguments), and chains, with the
 reason and who, `input.erased` when it held a sealed input and one `note.erased` per note. The
-record and the chain stay, and `mendari audit verify --notes` still passes. What the chain itself holds (see
+record and the chain stay, and `mendari audit verify --notes` still passes. An action that still
+waited for its review can then no longer be released (`text_erased`). What the chain itself holds (see
 above) stays: the answer's `still_in_chain` says so, and a decision that keeps nothing else is
 refused (`422`).
 

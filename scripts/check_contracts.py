@@ -56,6 +56,10 @@ BASELINES = {
                 "invitation-address.json",
                 "1a12639572d505171475c97a6986f12b2d975c4da821907640440ea34a6b22d6",
             ),
+            (
+                "erased-actions.json",
+                "ed05d489946a92087162aa51fc0f79577bcead79b4b1e54b6c20db777f34756c",
+            ),
         ),
         compatibility=(
             "http-compatibility-0.6.0.json",

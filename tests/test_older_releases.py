@@ -498,3 +498,49 @@ def test_a_running_server_at_this_trees_mark_keeps_writing_beside_this_tree(
         and after.events > joined.events
         and verified.get("ok") is True
     ), f"{LATEST.version}'s server beside this tree on one database:\n{evidence}"
+
+
+@sharing
+def test_a_release_at_this_trees_mark_reads_an_action_denied_for_its_erased_text(
+    db_target: str, tmp_path: Path
+) -> None:
+    """This tree denies an action whose text was erased before its review for a reason the
+    release does not know (`text_erased`, a value its pin records as compatible). The release's
+    server shows it as it finds it, in the record and to a caller that asks for the action
+    again, exports it and verifies the chain. Its own command verifies it too."""
+    release = installed()
+    with older_server(release, db_target, tmp_path / "server") as server:
+        waiting = server.http.post(DECIDE, json=FOR_REVIEW)
+        assert waiting.status_code == 200, waiting.text
+        made = waiting.json()
+        held = [action for action in made["actions"] if action["disposition"] == "held"]
+        assert made["outcome"] == "HUMAN_REVIEW" and held, made
+        with AuditStore(db_target) as store:
+            texts = releasing(store.get(made["id"]))
+            store.erase_input(made["id"], erased_by="dpo@example.org", reason="request")
+            answer = store.resolve_review(
+                made["id"],
+                final_label=made["recommendation"],
+                reviewer=CURRENT_REVIEWER,
+                texts=texts,
+            )
+        assert {a["reason"] for a in answer["actions"]} == {"text_erased"}
+        shown = server.http.get(f"/api/audit/{made['id']}")
+        assert shown.status_code == 200, shown.text
+        denied = {
+            action["id"]: (action["disposition"], action["reason"])
+            for action in shown.json()["actions"]
+        }
+        assert all(denied[action["id"]] == ("denied", "text_erased") for action in held)
+        for action in held:
+            ask = {key: action[key] for key in ("name", "arguments")}
+            again = server.http.post(ACTIONS, json={"decision_id": made["id"], **ask})
+            assert again.status_code == 200, again.text
+            said = again.json()
+            assert (said["id"], said["reason"]) == (action["id"], "text_erased"), said
+        assert server.http.get("/api/audit/verify").json()["ok"] is True
+    exported = older_command(release, tmp_path / "cli", "audit", "export", "--db", db_target)
+    assert exported.returncode == 0 and "text_erased" in exported.stdout, exported.stderr
+    command = older_command(release, tmp_path / "cli", "audit", "verify", "--db", db_target)
+    assert command.returncode == 0, command.stderr
+    assert verify_with_current(db_target).get("ok") is True

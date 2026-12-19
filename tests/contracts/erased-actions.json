@@ -1,0 +1,212 @@
+[
+  {
+    "fields": [
+      {
+        "after": [
+          {
+            "document": "written_rounds.report",
+            "keys": [
+              "criteria.*.clinician_agreement.kappa.interval.reason",
+              "criteria.*.judge_agreement.kappa.interval.high",
+              "criteria.*.judge_agreement.kappa.interval.low",
+              "criteria.*.judge_agreement.pass_fail_kappa.interval.high",
+              "criteria.*.judge_agreement.pass_fail_kappa.interval.low"
+            ],
+            "reason": "The published 0.5.0 writer and reader already use these fields. A bootstrap interval gives low and high when estimable, or a reason when any draw is undefined. The existing grade calculation and report format are unchanged."
+          },
+          {
+            "document": "store_versions.validation",
+            "keys": [
+              "[].file",
+              "[].kind",
+              "[].place",
+              "[].text"
+            ],
+            "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
+          },
+          {
+            "kind": "action.resolved",
+            "reason": "A held action whose kept text was erased before its review is denied for this reason. No reader of the mark branches on a reason it does not know: the published 0.6.0 reads this one as any denial's, and shows, exports and verifies it as it finds it (tests/test_older_releases.py).",
+            "values": {
+              "reason": [
+                "text_erased"
+              ]
+            }
+          },
+          {
+            "kind": "action.proposed",
+            "reason": "Declared with the reasons both kinds share, and never written on a proposal: only a review gives it, in action.resolved. No reader branches on it.",
+            "values": {
+              "reason": [
+                "text_erased"
+              ]
+            }
+          }
+        ],
+        "before": [
+          {
+            "document": "written_rounds.report",
+            "keys": [
+              "criteria.*.clinician_agreement.kappa.interval.reason",
+              "criteria.*.judge_agreement.kappa.interval.high",
+              "criteria.*.judge_agreement.kappa.interval.low",
+              "criteria.*.judge_agreement.pass_fail_kappa.interval.high",
+              "criteria.*.judge_agreement.pass_fail_kappa.interval.low"
+            ],
+            "reason": "The published 0.5.0 writer and reader already use these fields. A bootstrap interval gives low and high when estimable, or a reason when any draw is undefined. The existing grade calculation and report format are unchanged."
+          },
+          {
+            "document": "store_versions.validation",
+            "keys": [
+              "[].file",
+              "[].kind",
+              "[].place",
+              "[].text"
+            ],
+            "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
+          }
+        ],
+        "path": [
+          "events",
+          "engine",
+          "compatible"
+        ]
+      },
+      {
+        "after": "4f5773a79eb60c34a6de7846077da0f33a3797abfa2607fc08a24e606382837b",
+        "before": "46cb68b7b53e16867f2e86f22bfa8fcbc009a7db42012290e8cd3c9ac482a2d2",
+        "path": [
+          "events",
+          "engine",
+          "pin_sha256"
+        ]
+      }
+    ],
+    "reason": "A held action whose kept text was erased before its review is denied with a new value of `reason`, `text_erased`. The pin records the value as compatible: the key, the kinds and the mark are unchanged, and 0.6.0 reads it as any denial's reason."
+  },
+  {
+    "fields": [
+      {
+        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "claims"
+        ]
+      },
+      {
+        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "hub"
+        ]
+      },
+      {
+        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "memberships"
+        ]
+      },
+      {
+        "after": "5e11807bb0bcad2ea235de57e1a611e4a93d143923a4319678bd79df6a08c838",
+        "before": "7f949fa4a464f8ec6394b929d90fe163f8ff29aa2125c272048517261af53ef2",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "open"
+        ]
+      },
+      {
+        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "registry"
+        ]
+      },
+      {
+        "after": "659ec05c216c8fd9fedce699f6c9ad1bcfa5aeaf0610bc1b99e52001c691e2fa",
+        "before": "26c79c4e1a47d3ae07e3ec87ac2532502a437265eefd41ca9ebb64a122ad4af5",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/review",
+          "smart"
+        ]
+      },
+      {
+        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "claims"
+        ]
+      },
+      {
+        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "hub"
+        ]
+      },
+      {
+        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "memberships"
+        ]
+      },
+      {
+        "after": "df21c7346c14824e7cd4dc63e139b5393902ebadd9f59fe79a434980d1780431",
+        "before": "446bee8fbd96fdaf51def70fdcb1397d49e051c94b052b0c90cf4baf434cc3f1",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "open"
+        ]
+      },
+      {
+        "after": "21c558da4b16ab821fe8cef7442d8331e25b1af76534f451f42261babe1b6b4d",
+        "before": "89664cc5a857d2887d9e93bdab7ca8960d96133bbacfe5d2223525617778f439",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "registry"
+        ]
+      },
+      {
+        "after": "067ba07e865c10eb00a6bac9d1dfa24aa1980167d7a89be04b2d731d54184583",
+        "before": "6bc2310daa5bdea17e5bc631b2372179e02740842d4d9c3c2c99e0fc4de8ea31",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/review/{decision_id}",
+          "smart"
+        ]
+      }
+    ],
+    "reason": "The descriptions alone: the review queue and the review say that an action whose text was erased is never released, and that a review that names one is refused with the 409 the route already gives. No request or response schema changes."
+  }
+]

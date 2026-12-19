@@ -125,6 +125,11 @@ def _payload(schema: Any) -> Any:
             lambda s: _payload(s)["properties"].update(verdict={"type": "string"}),
             "allows other values of verdict than mark 6 pins",
         ),
+        (  # a value the pin records as compatible, not one of those it was released with
+            "common",
+            lambda s: s["$defs"]["action_reason"]["enum"].remove("text_erased"),
+            "allows other values of reason than mark 6 pins",
+        ),
         (
             "registry/key.revoked",
             lambda s: s["properties"].update(store={"const": "engine"}),

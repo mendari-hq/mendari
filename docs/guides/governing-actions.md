@@ -292,6 +292,14 @@ decision, its held actions are resolved with it:
       showed them;
     - every held action, once the reviewer withholds a text the agent wrote: your manifest
       does not say which action uses which text;
+- **an action whose text was erased is never released.** An action's name and arguments can be
+  erased while it waits: on request, at the retention period's age, or with the decision's
+  input. Nobody can then read what the action would do, so confirming the recommendation denies
+  it (`text_erased`), whatever its arguments could hold, and a review that names it in
+  `release_actions` is refused (`409`). If it is still needed, ask the agent for a new decision.
+  Where the text is never kept (PHI mode `hash`, an agent that keeps only hashes), nothing was
+  erased: your reviewer reads the action where your own system shows it, and the rules above
+  apply;
 - a reviewer who agrees with the label and not with an action **refuses that action**: it is
   denied (`reviewer_denied`), and the review is still recorded as a confirmation, never as a
   false override. Leaving an action unnamed is no override either.
@@ -337,11 +345,13 @@ relied on the release has to say more now:
   decision (`source: request`), send its id in `release_actions`. Without it the review
   succeeds and the action is denied: read `actions` in the answer.
 - Once you withhold a text, name every action you still want released.
+- A held action whose `arguments_status` is `erased` in the queue is denied whatever you send:
+  leave it out of `release_actions`.
 - A decision with no text, whose actions all came with the agent's answer and take no free
   text, is reviewed as before.
 
-An id in `deny_actions` or `release_actions` that is no held action of the decision, or one
-in both, refuses the whole review (`409`), and nothing is recorded. Whatever sends the review,
+An id in `deny_actions` or `release_actions` that is no held action of the decision, one in
+both, or one in `release_actions` whose text was erased, refuses the whole review (`409`), and nothing is recorded. Whatever sends the review,
 the console's review screen included, the server holds it to these rules: nothing releases a
 text or a free-text action that its reviewer did not choose to release.
 
@@ -351,7 +361,8 @@ labels wait until every text has its verdict. Each held action has a tick. One w
 can hold free text starts unticked, and withholding a text unticks every action, the
 reviewer's own ticks too: what is released after that is what they ticked after that. An
 action asked for after the decision says so, and its tick names it; one asked for after the
-card was read is not on the card, and no review from that card releases it. A character that
+card was read is not on the card, and no review from that card releases it. An action whose
+text was erased has no tick: its row says that it cannot be released, and why. A character that
 is not seen in an argument (a right-to-left override, a zero-width space) is shown by its code
 point, so the reviewer reads what would be sent. Because a verdict and a release cannot be
 taken back, the console waits five seconds, with Undo, before it sends a review that gives

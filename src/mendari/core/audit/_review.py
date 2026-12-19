@@ -71,9 +71,12 @@ class _Review(_Decisions):
         one a caller asked for after the decision was made (`source: request`: the reviewer
         may never have been shown it), and every held action once a text is withheld (a
         manifest does not say which action uses which text), is released only when
-        `release_actions` names it, and denied otherwise (`not_named`). An id in
-        `deny_actions` or `release_actions` that is no held action of this decision, or one in
-        both, refuses the whole review.
+        `release_actions` names it, and denied otherwise (`not_named`). A held action whose
+        kept name and arguments were erased while it waited (its `note.erased` is among the
+        events read under the lock) is never released: confirming the label denies it
+        (`text_erased`). An id in `deny_actions` or `release_actions` that is no held action of
+        this decision, one in both, or one in `release_actions` whose text was erased, refuses
+        the whole review.
 
         Every refusal comes before anything is written. The answer has `outputs` only when
         texts were held, and `actions` only when actions were."""
@@ -113,6 +116,14 @@ class _Review(_Decisions):
                 raise ReviewError("release_actions names an action this decision does not hold")
             if named & denied:
                 raise ReviewError("an action is named in both release_actions and deny_actions")
+            erased = {action["id"] for action in held if actions.erased(action)}
+            if named & erased:
+                raise ReviewError(
+                    "release_actions names an action whose text was erased before this review "
+                    f"({', '.join(sorted(named & erased))}), so nobody can read what it would "
+                    "release. Leave it out of release_actions: confirming the label then denies "
+                    "it (text_erased). If it is still needed, ask the agent for a new decision"
+                )
             resolved_at = _now()
             resolution = (
                 (
@@ -164,6 +175,7 @@ class _Review(_Decisions):
                     **_resolution(
                         override,
                         denied=action["id"] in denied,
+                        erased=action["id"] in erased,
                         named=action["id"] in named,
                         by_name=withheld or actions.by_name(action),
                     ),
@@ -676,12 +688,14 @@ def _verdicts(decision_id: str, held: Sequence[str], texts: Any) -> dict[str, st
 
 
 def _resolution(
-    override: bool | None, *, denied: bool, named: bool, by_name: bool
+    override: bool | None, *, denied: bool, erased: bool, named: bool, by_name: bool
 ) -> dict[str, str]:
     """How a review resolves one held action. A review that does not confirm the
     recommendation releases nothing (`overridden`; `override` None: there was none to
     confirm), and a reviewer may refuse an action while confirming it (`denied`:
-    `reviewer_denied`). Otherwise the action is released (`confirmed`), unless it is one a
+    `reviewer_denied`). An action whose kept text was erased while it waited is not released
+    either (`erased`: `text_erased`), whatever its arguments could hold: nobody can read what
+    it would let out. Otherwise the action is released (`confirmed`), unless it is one a
     review releases only by name (`by_name`: its arguments can hold free text, it was asked for
     after the decision was made, or a text of the decision is withheld) and this review did
     not name it (`not_named`)."""
@@ -689,6 +703,8 @@ def _resolution(
         return {"disposition": "denied", "reason": "overridden"}
     if denied:
         return {"disposition": "denied", "reason": "reviewer_denied"}
+    if erased:
+        return {"disposition": "denied", "reason": "text_erased"}
     if by_name and not named:
         return {"disposition": "denied", "reason": "not_named"}
     return {"disposition": "released", "reason": "confirmed"}
