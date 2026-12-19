@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
 import subprocess
 import time
 from collections.abc import Mapping
@@ -30,15 +29,35 @@ from tests.support import writer_pin
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "mendari.signed-crossing-rehearsal/1"
 WRITE = "MENDARI_SIGNED_CROSSING"
-# What decides how a store is migrated, recognised, fenced and refused.
+# What decides how a store is migrated, recognised, fenced and refused: the marks with their
+# migrations and catalogs, the hook and the flag that ask for one, the mark each chained row
+# names, and the command that was run. `tests/test_previous_layout.py` reads the code for them,
+# and fails on a file that names one and is neither here nor in `APART`.
 SOURCES = (
+    "src/mendari/cli.py",
+    "src/mendari/core/audit/__init__.py",
+    "src/mendari/core/audit/_base.py",
+    "src/mendari/core/audit/_chain.py",
+    "src/mendari/core/audit/_decisions.py",
     "src/mendari/core/audit/_schema.py",
+    "src/mendari/core/audit/_write.py",
     "src/mendari/core/db.py",
     "src/mendari/core/layout.py",
+    "src/mendari/core/layout_catalog.py",
     "src/mendari/core/layouts.json",
     "src/mendari/core/migration.py",
     "src/mendari/hub/registry.py",
 )
+# The files that name a store's mark, its migration or a row's writer and that the proof does not
+# rest on, with why.
+APART = {
+    "src/mendari/core/audit/_order.py": "reads a chained row's writer to check the trail's order",
+    "src/mendari/core/audit/_review.py": "reads a chained row's writer to tell an old release's",
+    "src/mendari/core/outstanding.py": "reads whether the chain names a writer, for a report",
+    "src/mendari/core/preflight.py": "`migrate --check --json`, which reads and never migrates",
+    "src/mendari/install.py": "the site's own step, which calls `migrate_database`: the site's "
+    "rehearsal runs it (tests/test_upgrade_rehearsal.py)",
+}
 
 
 def path(release: str) -> Path:
@@ -73,6 +92,15 @@ def problem(
     return ""
 
 
+def ran_on(*images: str) -> str:
+    """The one platform Docker runs these images on, in its own words: this Python's machine can
+    be another, or have another name for it."""
+    asked = ("docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}")
+    found = {subprocess.check_output([*asked, image], text=True).strip() for image in images}
+    assert len(found) == 1, f"the images are not of one platform: {sorted(found)}"
+    return found.pop()
+
+
 def _git(*arguments: str) -> str:
     return subprocess.check_output(["git", *arguments], cwd=ROOT, text=True).strip()
 
@@ -92,7 +120,7 @@ def write(
     said = {
         "format": FORMAT,
         "date_utc": time.strftime("%Y-%m-%d", time.gmtime()),
-        "platform": f"linux/{'arm64' if platform.machine() == 'arm64' else 'amd64'}",
+        "platform": ran_on(image, candidate),
         "cosign": cosign["gitVersion"].removeprefix("v"),
         "tag": release["tag"],
         "commit": release["commit"],

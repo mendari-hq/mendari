@@ -405,8 +405,11 @@ MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cachepr
 
 It is bound to both pairs of marks and to the digest of each file that
 migrates, recognises or fences a store (`SOURCES` in
-`tests/support/signed_crossing.py`). Change one and the release needs it made
-again. It names the commit it was made at for information only: the squash
+`tests/support/signed_crossing.py`): the marks, migrations and catalogs, the
+engine's hook and flag, the mark each chained row names, and `cli.py`, whose
+`mendari migrate` was run. `tests/test_previous_layout.py` reads the code for
+those names and fails on a file that is neither bound nor listed as apart with
+a reason. Change a bound file and the release needs the proof made again. It names the commit it was made at for information only: the squash
 merge and the version change make another. The candidate in it is signed by
 nobody, and it says so. Both images signed are rehearsed after publication
 (`MENDARI_REHEARSAL_DIGEST`).
