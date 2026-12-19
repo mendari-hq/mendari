@@ -1577,6 +1577,9 @@
    "tests/test_previous_suite_children.py::test_a_launch_without_a_report_fails_whatever_its_reason",
    "tests/test_previous_suite_children.py::test_a_python_behind_a_shell_is_the_shells_launch",
    "tests/test_previous_suite_children.py::test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not",
+   "tests/test_previous_suite_children.py::test_a_store_a_launched_process_made_for_its_own_child_is_the_parents",
+   "tests/test_previous_suite_children.py::test_a_store_the_tests_own_process_made_for_its_child_is_the_parents",
+   "tests/test_previous_suite_children.py::test_another_environments_python_reports_only_with_the_line_in_its_site_packages",
    "tests/test_previous_suite_children.py::test_coverage_measuring_a_child_is_no_connection_of_the_child",
    "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags0]",
    "tests/test_previous_suite_children.py::test_every_python_of_the_environment_reports_through_its_pth_file[flags1]",
@@ -1588,7 +1591,9 @@
   "cohort": "subprocess",
   "reason": "A fresh interpreter loads the child recorder through its line, and opens no store.",
   "nodes": [
+   "tests/test_previous_suite_children.py::test_a_child_records_each_file_it_creates_once_and_a_sqlite_file_it_makes",
    "tests/test_previous_suite_children.py::test_a_report_is_its_lines_and_a_torn_or_unknown_line_is_refused",
+   "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
   ]
  }

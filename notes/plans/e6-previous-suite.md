@@ -541,8 +541,9 @@ cells and their reruns), and **has not run on GitHub**.
   forkserver), is spare; a spare that opened a store or connected to a database fails the run.
 - **What `verify` accepts.** A launch is accepted by what its processes read: the template (the
   parent's prepared store, or a peer on it), or the release's own layout in a store a child of
-  the same test made itself, or nothing at all (a child that opens no store and connects to no
-  database, shown by its report). A child that read no catalog but connected to a database
+  the same test made itself, or in one a parent of the reading process made for it (`parent`,
+  below), or nothing at all (a child that opens no store and connects to no database, shown by
+  its report). An in-memory database is only ever the process's own that reads it. A child that read no catalog but connected to a database
   outside a store's backend (the release's CLI probes a target with SQLite's or psycopg's own
   connection) is `connected`, and `connected` counts every launch with such a connection. A
   launch the ledger shows started a Python with `-I -S` (the tag's
@@ -555,12 +556,58 @@ cells and their reruns), and **has not run on GitHub**.
   reasons stay as a cross-check: each reason's launches are listed by what they were observed
   to read (`by_reason`).
 
+- **A store a parent made for its child (`parent`).** The tag's benchmarks make a store in one
+  child and hand a copy of it to a later one: `bench_data`'s and `bench_mounted`'s targets copy
+  the seed file byte for byte (`path.open("xb")`), `test_bench_data_grid` makes a database with
+  `CREATE DATABASE ... TEMPLATE` the seed, and the e6 fixture's prepared run copies its own
+  template with SQLite's backup into a file it connects to first. The copy is at the release's
+  own layout and no child made it, so it is accepted only by what its maker was seen to do. The
+  tag's hook does not show it: it counts the opens of the test's own process by catalog, with no
+  path, and the copy is no open; the recorder records nothing for a pytest process of the
+  collector. So the record is new, on both sides. The ledger keeps, by owner and instant, once
+  that owner has launched a child, each file the pytest process creates or empties (Python's
+  `open` audit event, raised before the open, with `O_TRUNC`, or with `O_CREAT` of a file not
+  there yet: an append or a lock on a file already there makes nothing; or a SQLite connection
+  to a file not there yet), each file it reads (an `open` that may read and empties nothing, of
+  a regular file that is no code and outside the interpreter's own folders, or a SQLite
+  connection to a file already there; nothing is opened to tell), and each database it makes
+  (psycopg's `Cursor.execute`, wrapped once psycopg is imported, its statement read for
+  `CREATE DATABASE` and the template it copies). Each child's report holds the same for its own
+  process (`created` and `file_read`, written by hand as the start line is, since an import's
+  own cached bytecode is a creation too), and each open's start and end instants. A read of the
+  release's own layout in a store no child of the test made is accepted only when the store is
+  one the launch's pytest process made during the same owner before the launch, or one a
+  process of the launch above the reader made before the reader began, or one the reader made
+  itself before the open that read it began; and only where that maker also read, by the same
+  instant, a store a child of the same owner had made by then (the open that made it had
+  ended), or, for a database, copied a template a child had made before the copy. A database
+  made with no `TEMPLATE` copies `template1`, which no child makes, and is refused. The tag's
+  copy creates its target (`path.open("xb")`) before it reads the seed, so the read need not
+  come before the creation, only before the reader. A file is matched by its real path, a
+  database by its host and name, whatever port reached it (the tag's grid reads the copy through
+  PgBouncer and proxies of its own). It shows who made the store, when, what the maker read of
+  the owner's children's stores, and from which template a database was copied; it does not
+  follow a file's bytes from the seed to the copy.
+- **Each launch names its program.** The ledger keeps the program a launch ran, as the
+  launch's own PATH and folder find it (by the name it was run by, a link not followed), and a
+  launch with no report is refused naming it.
+
 The tests use stand-in children: real interpreters loading the recorder by the collector's own
 line, opening this tree's stores. One builds a real environment with the line in its `.pth`
 file and runs the observer's own ledger over a stand-in of the tag's hook
 (`tests/test_previous_suite_children.py`), with a multiprocessing spawn, whose resource
 tracker starts first and takes no launch. A Python behind a shell is matched through the
-shell's pid, its parent.
+shell's pid, its parent. A stand-in of the tag's benchmark copies in a real environment, with
+the observer's own ledger: a store a child made, copied by the session and read by a later
+child of the same test, is `parent`; the same copy read during another test, a copy made before
+the test's first launch, a store made outside the session and the copy without the session's
+read of the seed are refused. Synthetic runs refuse a copy whose maker read no store a child of
+the test made, or read it before the child had made it or after the reader began, a reader's
+own copy made after its read, a database copied before its template was made, and one made
+with no `TEMPLATE`; and an append or a lock on a file already there is no creation. A launched Python's
+own copy for its child, a database made on the test server with `TEMPLATE` and read through
+another port, an in-memory database, and another environment's Python with and without the
+collector's line in its site-packages are covered too.
 
 **What one dispatch must show.** Once this is on `main`, start the workflow from the Actions
 page or with
@@ -572,14 +619,113 @@ gh workflow run previous-suite.yml --ref main
 and `verify` must pass. In `verified.json`, `cases.paired.observations` and
 `cases.sqlite.observations` each hold `children` for the two expanded repetitions:
 `launches` 478 and 396 as before (the hook's own count), every launch in `classes` as
-`template`, `own`, `nothing`, `connected`, `site-less` or `own-catalog`, no `missing` or
-`other`, and `spare` only processes that opened nothing. `verify` prints the same to the run's summary. A refusal names
-the owner and what was not shown. The likely ones, which the first dispatch would show: a
-launch the hook counted that started no Python of the tag's environment (another interpreter,
-`-S` without `-I`, a process killed before its interpreter started), a process re-parented before its
-recorder read its parent, or a tag test that looks at what the recorder adds (its `.pth` file,
-`sys.meta_path`, one more open file). Record the run here, as for the passing run, before
+`template`, `own`, `parent`, `nothing`, `connected`, `site-less`, `own-catalog` or `no-python`,
+no `missing` or `other`, and `spare` only processes that opened nothing. `no-python` is the six
+shells on each backend below, and nothing else; a seventh means a launch that reported nothing
+and ran no Python, and is read before the row closes. `verify` prints the same to the run's summary. A refusal names
+the owner and what was not shown. Record the run here, as for the passing run, before
 closing the first half of statement 8's open column.
+
+**The first dispatch.** [Run 50251697094](https://github.com/mendari-hq/mendari/actions/runs/50251697094),
+attempt 1, on 18 December: `prepare` and the four ordinary cells passed; each of the four
+expanded cells refused with the same text, and so did `verify`. Every other launch was accepted
+by its report. Two kinds were refused:
+
+- **A copy at the release's own layout** (SQLite: 11 launches of five owners; paired: one more,
+  `test_bench_data_grid.py::test_every_cell_runs_and_reconciles_on_postgres`). The fixtures
+  `test_bench_data.py::report[0]`, `test_bench_mounted.py::report` and
+  `test_e6_fixture_inventory.py::pair`, and the tests
+  `test_bench_mounted.py::test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned`
+  and `test_refuse_bad_copies_before_use_and_reclaim_each_failed_worker`. In each a child made
+  the seed (its report shows the open find nothing and make it), and another read a copy of it:
+  made by the test's own pytest process (the two tests, and the grid's `CREATE DATABASE`), by
+  the launched script above the reader (the two `report` fixtures), or by the reader itself,
+  with SQLite's backup, and in memory (the e6 fixture's prepared run). The run held no record of
+  who made a copy, so none could be accepted. `parent` above is what closes it, and that
+  dispatch's evidence cannot show it: it was made before the record.
+- **Six launches with no report on each backend**: one of
+  `test_ci_action.py::test_what_cannot_be_checked_fails_and_says_why`, three of
+  `test_deploy.py::test_the_documented_copy_off_the_machine_installs_nothing_it_has_not_checked`
+  and two of `...never_takes_a_rewritten_head`. None started another interpreter. Each is a shell
+  that the tag's hook counts because its text names a Python, and that on that run reached
+  none: the action's `check` step (`bash`) runs `"$MENDARI"` only for an agent folder that
+  exists, and this use names none; the guide's nightly copy (`sh -c`) runs `python3` only when
+  the copy already holds `log-keys.json` and nothing was refused before, and its `mendari` is
+  the test's shell stand-in. The launches of the same tests that did reach `python3` reported,
+  from the tag's own environment, so a line in another interpreter would change nothing. No
+  report can show that a shell ran no Python: that needs every program the shell executed,
+  observed. The kernel's audit of `execve` for the runner's user (auditd, root on the runner)
+  would give each one's executable path, with a count of records lost; this is not built, and
+  the launches stay refused, each named with the program it ran.
+
+So the next dispatch must show every launch of the first kind as `parent` (or `own` or
+`template`), and the six of the second as `no-python` by the exec record below, with no launch
+refused. Statement 8's first part stays open until one does.
+
+### What a launch with no report executed
+
+A launch of which no process reported is accepted only by what the kernel saw every process
+under it execute (`scripts/previous_suite_execs.py`). The expanded jobs fetch bpftrace's own
+static x86_64 build, `v0.27.1` by its SHA-256 (`BPFTRACE_VERSION`, `BPFTRACE_SHA256`; never a
+package of the runner image), check it and its version, and give it to the collector
+(`--execs`). For each session on a template, `previous_suite.py` starts it with `sudo -n` before
+the session and stops it after (SIGINT, which sudo hands on; its `END` then prints its counts),
+and the run's report keeps the record as `execs`; bpftrace's output and what it said are kept
+beside the report (`run-N.execs.txt.gz`, `run-N.execs.err`, sealed with it), and reading a run
+derives its record from that output again, refusing one that differs or whose output is missing
+(`kept`). bpftrace prints a line for each new process
+(`wake_up_new_task`, a thread is none) with the process that made it, for each execution
+(`sched_process_exec`) with the executable the kernel mapped and the path asked for, and for
+each process's end, each process by its pid and its start time in nanoseconds of boot time,
+which is `/proc`'s start time in clock ticks (100 a second) times ten million; and at its end how
+many of each it counted in the kernel. Its `begin` comes before its probes are attached (its
+own documentation), so `start` returns only once a fork, an exec and an exit were printed,
+running a marker (`/bin/true`) until they are, and the record is watched from the latest of the
+first instants of each kind (`watching`); a record with no such instant is not whole. The record keeps the processes the collector's own process
+made and those they made, at any depth, by who made each (a process handed to another parent
+when its own ended stays its maker's).
+
+The rule, which errs to refusal: a launch with no report is `no-python` only when the record
+is whole (it begins, it ends, it holds as many lines of each kind as the kernel counted, and
+every line reads), was watched from before the launch, and holds the launch's process once, by the
+ledger's pid and start tick, having executed something; and when no process under it, at any
+depth, executed a Python, and each ended before the record did. An execution is a Python when
+the kernel's executable or the path asked for is named `python*` or `pypy*` (the executable of
+a `#!` script is its interpreter, and a link is resolved: `.venv/bin/pytest` maps
+`python3.12`), when the path is in a `.venv`, or when either name is empty or cut at the
+record's length. Refused too, as what could have run a Python the record does not name: the
+dynamic loader (`ld-*`, `ld.so`: `ld-linux-x86-64.so.2 /usr/bin/python3` maps the Python
+without executing it), a program from no named file (a memfd, a descriptor executed), and a
+client that has a process the launch did not make start a program (`DELEGATES`: `docker`,
+`podman`, `nerdctl`, `ctr`, `crictl`, `kubectl`, `systemd-run`, `systemctl`, `machinectl`,
+`ssh`, `at`, `batch`). Anything else refuses the launch, saying why. Three limits are stated,
+not closed: what a program that is no Python reads (a `sqlite3` or `psql`) is not observed; a
+Python under another name (a hard link or a copy) or a program that embeds one is not
+recognised by its name; and a process outside what the launch made that acts for it otherwise
+than through a client named there (a daemon it writes to, a helper the kernel starts) is not
+seen.
+
+Stand-in records (`tests/test_previous_suite_children.py`): a shell whose children ran no
+Python is accepted; one whose grandchild ran `python3`, a `#!` script, a `.venv` entry point,
+`pypy3`, an unnamed or a cut executable, the loader, a memfd or a descriptor, `docker`,
+`podman`, `systemd-run` or `ssh` is refused; so are a run with no record, a record cut
+short, one that lost events, a torn or unreadable line, a launch not in the record or that
+executed nothing, a record that began after it or whose probes are first seen after it, one that never shows
+every probe attached, a process under it that outlived the record, and
+a ledger with no start time; a pid used again is told apart by its start time, and two processes
+of one pid in one tick refuse. The observer was run for real in a disposable privileged
+container (Docker Desktop's linuxkit 6.12.76 kernel, arm64, bpftrace 0.27.1's aarch64 build),
+started and stopped by the module's own `start` and `stop` (root in the container, so `sudo -n`
+was a stand-in there): the marker, then `bash -c 'sh -c /bin/true'` then `bash -c "sh -c 'python3 -c pass'"`, and the same shell again
+with the observer killed. Its output, and the script that made it, are kept in
+[e6-trials/exec-observer](e6-trials/exec-observer/),
+and the reader decides it as it must: the first launch `no-python`, the second refused (`python3.12
+ran under it (/usr/local/bin/python3)`: `sh` was `dash`, the kernel's names), the killed record
+refused as cut short; the record is watched from the marker's exit, 127 ms after `begin` and
+before the first launch, and `kept` derives it again from the compressed output. An earlier run
+in the same container ran the observer as a user through `sudo -n` with `use_pty`, as the
+runner does, and the SIGINT reached bpftrace through sudo. The runner's own kernel and the
+x86_64 build are first exercised by the next dispatch.
 
 ### Every skip is reviewed
 
