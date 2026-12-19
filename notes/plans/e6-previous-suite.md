@@ -263,26 +263,19 @@ What is here:
   2026 by `previous_suite_evidence.py prepare` from a clone of the tag, on this Mac with Postgres
   16: on each backend a decision and a publication pass on the normal and proposed templates, and
   the engine is refused, with the layout message, on the nullable and the required column.
-- The [recorded CI inventory](e6-trials/candidate-0.6.0/) for SQLite, from
+- The [recorded CI inventory](e6-trials/candidate-0.6.0/) from
   [run 50474841284](https://github.com/mendari-hq/mendari/actions/runs/50474841284) on the merge
   commit `de042782`, whose tree is the tag's: 28,583 tests selected, 23,086 passed and 5,497
-  skipped, the same results digest on the ordinary stores and on layout 0.
+  skipped on SQLite, 28,352 passed and 231 skipped with Postgres, and on each the same results
+  digest on the ordinary stores and on layout 0. All four reports name one collection. Their
+  `source_sha256` is one for each backend, because the source says whether Postgres was configured.
+  The two Postgres jobs were cancelled at first and run again, whole, in the run's second attempt.
 - The [environment](e6-trials/released-0.6.0/environment.json), whose digest is the one that run
   recorded.
 
 What is not here, and the command that gives it. Each missing file fails a test that names it:
 
-1. **`e6-trials/candidate-0.6.0/postgres-ordinary.json` and `postgres-0.json`.** That run's two
-   Postgres layout jobs were cancelled. Its artifacts are kept for 7 days:
-
-   ```sh
-   gh run rerun 50474841284 --failed
-   gh run download 50474841284 -p 'layout-report-postgres-*' -D /tmp/layout-060
-   ```
-
-   Copy each report's JSON under its name. Its `collection_sha256` and `source_sha256` must be the
-   SQLite reports', and its `commit` `de042782`.
-2. **`e6-trials/released-0.6.0/skips.json`**, the reviewed skips. It needs one raw run of each
+1. **`e6-trials/released-0.6.0/skips.json`**, the reviewed skips. It needs one raw run of each
    backend. Until it exists a dispatch fails each ordinary cell at the missing list, and still
    seals and uploads what the cell ran:
 
@@ -297,8 +290,8 @@ What is not here, and the command that gives it. Each missing file fails a test 
    The cells are the downloaded folders that hold `collection.json` and `run-1.json`. The command
    refuses runs whose results digest is not the one CI recorded. Give it `--reason TEXT` for a
    reason it cannot place. Read the list against 0.5.2's before committing it.
-3. **`e6-trials/released-0.6.0/signed-layout.json`**, the signed image's two restores, once the
-   image is published and its digest filled in (`FILL-0.6.0-ENGINE-INDEX-DIGEST`):
+2. **`e6-trials/released-0.6.0/signed-layout.json`**, the signed image's two restores, once the
+   image is published and its digest is in `scripts/check_provenance.py`:
 
    ```sh
    MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_REPORT=/tmp/signed-060.jsonl uv run --frozen pytest \
@@ -306,7 +299,7 @@ What is not here, and the command that gives it. Each missing file fails a test 
    ```
 
    The line it reports goes under `runs`. `tests/test_previous_layout.py` names the other fields.
-4. **The proof:** dispatch again, with the three above on `main`, and `verify` must pass
+3. **The proof:** dispatch again, with the two above on `main`, and `verify` must pass
    ([what one dispatch must show](#child-processes-observed-from-inside)). Record the run here.
 
 ### Version 0.5.2

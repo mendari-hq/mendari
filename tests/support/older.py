@@ -90,9 +90,9 @@ class Release:
 LATEST = Release(
     version="0.6.0",
     wheel="mendari-0.6.0-py3-none-any.whl",
-    url="FILL-0.6.0-WHEEL-URL",
-    sha256="FILL-0.6.0-WHEEL-SHA256",
-    uploaded="FILL-0.6.0-WHEEL-UPLOADED",
+    url="https://files.pythonhosted.org/packages/eb/e1/a091fac78ff26ca025bac4fecf4437e47265b47e0c3cbdb43c69fa6f2c72/mendari-0.6.0-py3-none-any.whl",
+    sha256="5f86f239cd060d040e437104fc686c677caee0604e8f93b356e85a67a050572f",
+    uploaded="2026-12-19T14:34:32.914609Z",
     mark="mendari-engine/6",
 )
 # The registry store's mark the same release writes, replaced with it, and checked against the

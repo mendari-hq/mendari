@@ -50,7 +50,7 @@ class Baseline:
 # The latest published release alone: the next one, once reviewed, replaces it here.
 BASELINES = {
     "0.6.0": Baseline(
-        index_sha256="FILL-0.6.0-INDEX-SHA256",
+        index_sha256="dc1a1b43df60d4a08e929015bca7cca49db6b47f46078ea09214bc5b5196207a",
         transitions=(),
         compatibility=(
             "http-compatibility-0.6.0.json",

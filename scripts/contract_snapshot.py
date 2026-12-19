@@ -49,7 +49,7 @@ PREDECESSORS = {
         tag_object="219fdd78ce3dc4e3a61e3b5bc6c4bab8fa2ed858",
         commit="05a796d26751cf99997bf296b8240bc7e5f67bcc",
         tree="cb704e4e4395ab51c1ed9d5250a1cec3bc61dc7d",
-        pin_sha256="FILL-0.6.0-PIN-SHA256",
+        pin_sha256="0727c0ba525a550d82820308a11a2c7a37d6566ae675cb8c1be5aa0fbc90a9bb",
     ),
 }
 # The tag must supply its own whole-suite hook. The two-case SQLite adapter is separate.
