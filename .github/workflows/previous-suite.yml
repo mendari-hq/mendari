@@ -98,6 +98,8 @@ jobs:
           git -C "$PREVIOUS" checkout -q --detach "refs/tags/$tag"
           (cd "$PREVIOUS" && uv sync --locked --python "$RELEASED_PYTHON")
           echo "PREVIOUS=$PREVIOUS" >> "$GITHUB_ENV"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (pulls are anonymous without it)
         if: github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -218,6 +220,8 @@ jobs:
       - run: uv sync --locked
       - name: Check out the release with its own locked environment
         run: *release
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (pulls are anonymous without it)
         if: matrix.backend == 'paired' && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -311,6 +315,8 @@ jobs:
         with:
           name: previous-suite-${{ github.run_id }}-${{ github.run_attempt }}-prepare
           path: ${{ runner.temp }}/prepared
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (pulls are anonymous without it)
         if: matrix.backend == 'paired' && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -335,7 +341,13 @@ jobs:
           # between its digest's check and each session's `sudo -n`.
           sudo -n install -o root -g root -m 0755 "$file" /usr/local/sbin/mendari-bpftrace
           echo "${BPFTRACE_SHA256}  /usr/local/sbin/mendari-bpftrace" | sha256sum -c -
-          test "$(sudo -n /usr/local/sbin/mendari-bpftrace --version)" = "bpftrace $BPFTRACE_VERSION"
+          # The file mounts itself before it runs, and at times opens that folder too early
+          # ("open dir error"): asked again then, as `start` does. It must still say this version.
+          for try in 1 2 3 4 5; do
+            if said="$(sudo -n /usr/local/sbin/mendari-bpftrace --version)"; then break; fi
+            sleep 1
+          done
+          test "$said" = "bpftrace $BPFTRACE_VERSION"
           echo "BPFTRACE=/usr/local/sbin/mendari-bpftrace" >> "$GITHUB_ENV"
       - name: Run the released suite once on the proposed layout
         env:
