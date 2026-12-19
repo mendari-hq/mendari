@@ -1,0 +1,185 @@
+{
+  "candidate": {
+    "commit": "8beb2c71c0d9e6b55fbfaa44f30c9431c8ab56a1",
+    "image_digest": "sha256:73d5daa55604fce5813944748cff8d70d4333c5eeda391b28d8adfff7b2c8bec",
+    "signed": false,
+    "source_tree": "050fdf0776f0b15506eb2ed160f8e0cca39393ea",
+    "sources_sha256": {
+      "src/mendari/core/audit/_schema.py": "d8e19000db0baa47442624837dda2b6a0c2c91c9bf622eb75cebd11c9f6ad256",
+      "src/mendari/core/db.py": "c1896cba014bbd295d1fa92d6d6cc7fd602c27bd1e0bd9602bd9817c27827f78",
+      "src/mendari/core/layout.py": "cf7c6f8f706432d2eb1519008f7804e55a83dad5b815838d4acb7f2818495000",
+      "src/mendari/core/layouts.json": "ed9b46233fe7e04c5e99ae0dcfa404dbcc9ce9a50f1c4794baaa1359e14fdbf0",
+      "src/mendari/core/migration.py": "fb1e5c2a4965e09b19ad4e6474e76c2215018baa4d946c7c278e3c84c2cf2c61",
+      "src/mendari/hub/registry.py": "81df4da8d60d646cadce621c1d14e6bb2c0aecb2855d907936842d810cd26742"
+    },
+    "version": "0.5.2"
+  },
+  "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+  "cosign": "3.1.6",
+  "date_utc": "2026-12-19",
+  "format": "mendari.signed-crossing-rehearsal/1",
+  "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+  "platform": "linux/arm64",
+  "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+  "runs": [
+    {
+      "contents_sha256": [
+        "7c44873f297ffc8f7d803fcd808a3358cfc2c44534dfcebfbe6eec4bb3ba399a",
+        "eb56261b254a926941a7aa986dee684c9842eab2da0c55d65dba5c44c406f2ec",
+        "373299b4088735686fbc97d252095b01b3b73f0833a390b8c92e18404bc48e6a"
+      ],
+      "dump_sha256": "378ca3ebd51d2827f231eda0249e4ce222b51ad0f14eda1015b9ae923af2cd5d",
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 3
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        }
+      ],
+      "fenced": {
+        "engine": "WriterFenced",
+        "registry": "recorded"
+      },
+      "layouts": [
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            6,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "refused": [
+        "audit verify",
+        "migrate"
+      ],
+      "revision": 0,
+      "versions": [
+        "0.5.2",
+        "0.5.2",
+        "0.5.2"
+      ]
+    },
+    {
+      "contents_sha256": [
+        "561773ec9739c5eb790bca306ab5d7f05d8e6f396f2586738e35c1fde41e5605",
+        "7b97b7d807f779cc877cecdb537c9ebd2be6405a0c225fa8372cd21ec13cfad1",
+        "a4e8cb365e3316919f3930ce167afe763102edfc1c3028da24accef282350c8d"
+      ],
+      "dump_sha256": "a6c6a56086edd4c8c4740ed9cc1bb2347d207cbf418e476357f684f3ec3afb18",
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 3
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        }
+      ],
+      "fenced": {
+        "engine": "WriterFenced",
+        "registry": "recorded"
+      },
+      "layouts": [
+        [
+          [
+            5,
+            1,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            6,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            1,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "refused": [
+        "audit verify",
+        "migrate"
+      ],
+      "revision": 1,
+      "versions": [
+        "0.5.2",
+        "0.5.2",
+        "0.5.2"
+      ]
+    }
+  ],
+  "tag": "v0.5.2",
+  "writers": {
+    "from": {
+      "engine": "mendari-engine/5",
+      "registry": "mendari-registry/4"
+    },
+    "to": {
+      "engine": "mendari-engine/6",
+      "registry": "mendari-registry/4"
+    }
+  }
+}
