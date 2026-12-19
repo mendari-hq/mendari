@@ -391,6 +391,7 @@ _VARIANTS = {
         "monitor_reported:{day}",
         "registry.log-pin.{sha}.{sha}",
         "log.archive.{sha}.{sha}",
+        "log.archive.{sha}.checks",
     },
     "hub_meta.value": {
         "schema",

@@ -24,6 +24,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.canonical import canonical
 from mendari.core.db import Insert
 from mendari.core.log import s3
+from mendari.core.log.archive_checks import Memory
 from mendari.core.log.archive_stage import DEPLOYMENT, INTERNAL, Cursor
 from mendari.core.log.archive_store import ArchiveRefused, digest, stream_tag
 from mendari.core.log.hosted import Archive
@@ -32,7 +33,11 @@ from mendari.settings import ArchiveSettings
 
 
 @contextmanager
-def session(config: ArchiveSettings, token: str, until: float) -> Iterator[Archive]:
+def session(
+    config: ArchiveSettings, token: str, until: float, store: AuditStore | None = None
+) -> Iterator[Archive]:
+    """`store` keeps what is checked of the archive between runs. Without it, a publication
+    checks the whole history first."""
     if not token or len(token) > 20_000:
         raise MendariError("the hosted log archive needs a fresh runtime identity")
     try:
@@ -46,7 +51,10 @@ def session(config: ArchiveSettings, token: str, until: float) -> Iterator[Archi
             oidc_token=token,
             until=until,
         ) as bucket:
-            yield Archive(bucket, config.root, mapping_key=config.mapping_key, until=until)
+            memory = None if store is None else _memory(store, config)
+            yield Archive(
+                bucket, config.root, mapping_key=config.mapping_key, until=until, memory=memory
+            )
     except s3.ArchiveError:
         raise MendariError("the hosted log archive could not be verified") from None
 
@@ -66,6 +74,11 @@ def _projection(config: ArchiveSettings) -> tuple[str, AESGCM]:
     label = b"mendari.hosted-binding/1\0" + bound
     key = hmac.digest(config.mapping_key, label, "sha256")
     return "log.archive." + digest(label) + ".", AESGCM(key)
+
+
+def _memory(store: AuditStore, config: ArchiveSettings) -> Memory:
+    prefix, box = _projection(config)
+    return Memory(store, prefix + "checks", box)
 
 
 def project(store: AuditStore, config: ArchiveSettings, cursor: Cursor) -> None:

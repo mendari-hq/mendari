@@ -502,6 +502,9 @@ Keep the original public root and the independent mapping key unchanged.
 Supply the same archive settings and a fresh production identity through a
 private pipe to `mendari log rotate-key --archive-token-stdin --db "$DATABASE_URL"`.
 The command must verify the independent history before writing an introduction.
+It reads the checkpoint and what is prepared after it, not the history below. Run
+it only after a scheduled job has answered `"more": false` under `archive`, which
+says that this deployment has checked the archive up to its checkpoint.
 Wait for a successful export containing that introduction and compare the new
 head with a client-held head. Keep the old and new public evidence. If a restore
 requires a new origin, preserve the old prefix and prepare a fresh one under

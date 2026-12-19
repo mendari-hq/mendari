@@ -5,6 +5,13 @@ A conditional create at the previous note's digest elects one successor. Its
 verified note is a signing floor even if publishing the first tile fails.
 Immutable page receipts let a later worker resume. The public checkpoint moves
 last, by comparison with the version the worker actually checked.
+
+Nothing follows a head this deployment has not verified. With a memory
+(`archive_checks.Memory`) a run starts from the newest one it verified, checks
+what came after it, and proves from the stored right edge that the archive still
+holds it. `check` reads the whole history again, a slice a run. Without one, or
+where it cannot be read, or after a fault, the run walks from the first head,
+and publishes nothing until that walk is done.
 """
 
 from __future__ import annotations
@@ -13,7 +20,7 @@ import heapq
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, BinaryIO, TypeVar
 
@@ -21,6 +28,16 @@ from mendari import log_format as fmt
 from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.canonical import canonical
+from mendari.core.log.archive_checks import (
+    READS,
+    START,
+    Checks,
+    Full,
+    Mark,
+    Memory,
+    cursor_digest,
+    now_ms,
+)
 from mendari.core.log.archive_stage import (
     DEPLOYMENT,
     INTERNAL,
@@ -41,14 +58,15 @@ from mendari.core.log.archive_store import (
 )
 from mendari.core.log.heads import Anchor, Trusted
 from mendari.core.log.s3 import ArchiveError, Object
+from mendari.core.log.tiles import edge_from
 from mendari.parallel import parallel_map
 
 _ROOT = "root.json"
 _IDENTITY = "private/identity"
 _CHECKPOINT = "checkpoint"
 _KEYS = "log-keys.json"
-_START = "start"
 _WIDTH = fmt.TILE_WIDTH
+_KEEP_EVERY = 256  # reads of a walk between two writes of how far it came
 _T = TypeVar("_T")
 _U = TypeVar("_U")
 
@@ -77,11 +95,33 @@ class Position:
     cursor: Cursor
 
 
+@dataclass(frozen=True)
+class _Place:
+    """A `Mark` opened: the last whole head walked, and the cursor after the last page."""
+
+    follows: str = START
+    previous: Target | None = None
+    pages: int = 0
+    receipt: str = ""
+    cursor: Cursor = field(default_factory=Cursor)
+
+    def mark(self) -> Mark:
+        return Mark(
+            self.follows,
+            _id(self.previous),
+            "" if self.previous is None else self.previous.path,
+            self.pages,
+            self.receipt,
+            cursor_digest(self.cursor),
+        )
+
+
 @dataclass
 class _Run:
     store: AuditStore
     remaining: int | None
     executor: ThreadPoolExecutor
+    checks: Checks
     checked_suffix: Target | None = None
 
     def check_budget(self) -> None:
@@ -99,7 +139,7 @@ class _PageLimit(Exception):
 
 
 def _id(target: Target | None) -> str:
-    return _START if target is None else digest(target.note.encode())
+    return START if target is None else digest(target.note.encode())
 
 
 def _prepared(previous: Target | None) -> str:
@@ -187,6 +227,7 @@ class Archive:
         mapping_key: bytes,
         until: float | None = None,
         workers: int = 4,
+        memory: Memory | None = None,
     ):
         if root.start != 1 or root.kind != fmt.ENGINE_LOG or len(root.keys) != 1:
             raise ArchiveRefused(fmt.KEYS)
@@ -195,6 +236,8 @@ class Archive:
         self._workers = workers
         self._until = until
         self._verified = False
+        self._memory = memory
+        self.checks = Checks()  # as of the last publication or slice of a full check
         self.committed = Cursor()
         self._committed_time: int | None = None
         self.root = root
@@ -235,6 +278,7 @@ class Archive:
 
     def _list(self, after: str | None, limit: int = 100) -> list[str]:
         self._time()
+        self._records.counted()
         paths = self._bucket.list_heads(after=after, limit=limit)
         self._time()
         return paths
@@ -281,6 +325,17 @@ class Archive:
             raise ArchiveRefused(fmt.KEYS)
         return target
 
+    def _committed(self, head: str) -> tuple[Target, Cursor]:
+        """A completed head by its note's digest, with the cursor its export ends at."""
+        done = self._records.private("private/complete/" + head)
+        if not done:
+            raise ArchiveRefused("missing_receipt")
+        target, cursor = self._target(done["target"]), _cursor(done["cursor"])
+        note = self._records.required(target.path, fmt.MAX_NOTE_BYTES).data
+        if _id(target) != head or cursor.through != target.head.size or digest(note) != head:
+            raise ArchiveRefused(fmt.FORK)
+        return target, cursor
+
     def _position(self) -> Position:
         """Snapshot the outside history. A concurrent advance may require a fresh read."""
         self._identity()
@@ -290,17 +345,9 @@ class Archive:
         previous = None
         cursor = Cursor()
         if check is not None:
-            done = records.private("private/complete/" + digest(check.data))
-            if not done or keys is None:
+            if keys is None:
                 raise ArchiveRefused("missing_receipt")
-            previous = self._target(done["target"])
-            cursor = _cursor(done["cursor"])
-            if (
-                previous.note.encode() != check.data
-                or cursor.through != previous.head.size
-                or records.required(previous.path, fmt.MAX_NOTE_BYTES).data != check.data
-            ):
-                raise ArchiveRefused(fmt.FORK)
+            previous, cursor = self._committed(digest(check.data))
         intent = records.private(_prepared(previous))
         pending = None if intent is None else self._target(intent)
         if pending is not None:
@@ -332,14 +379,22 @@ class Archive:
             return held.pending or held.previous
 
     def anchor(self) -> Anchor:
-        floor = self.floor()
+        """What the next signature extends. With a memory, never a head nobody verified."""
+        with _checked():
+            checks = self._recall()
+            held = self._position()
+            if self._memory is not None and checks.front.head != _id(held.previous):
+                raise ArchiveRefused("unchecked")
+            floor = held.pending or held.previous
         if floor is None:
             return Anchor(self.root)
         return Anchor(self.root, floor.trusted.introductions, floor.note)
 
     def awaiting_publication(self, store: AuditStore) -> bool:
-        """Prioritize a pending export, even a heartbeat at the same tree size."""
+        """Prioritize a pending export, even a heartbeat at the same tree size, and a check that
+        has not reached the checkpoint: nothing is signed after a head nobody verified."""
         with _checked():
+            checks = self._recall()
             held = self._position()
             self.committed = held.cursor
             self._committed_time = held.previous.head.time if held.previous is not None else None
@@ -353,7 +408,11 @@ class Archive:
                 if held.previous is not None:
                     raise ArchiveRefused(fmt.ROLLED_BACK)
                 return False
-            return held.previous is None or latest["note"] != held.previous.note
+            return (
+                held.previous is None
+                or latest["note"] != held.previous.note
+                or (self._memory is not None and checks.front.head != _id(held.previous))
+            )
 
     def binding(self, org: str) -> Binding | None:
         """The caller supplies the administrator's organization from the verified session."""
@@ -391,35 +450,40 @@ class Archive:
         if target is None:
             return number, cursor
         while cursor.through < target.head.size:
-            saved = self._records.private(_progress(target, number + 1))
-            if saved is None:
+            after = self._acknowledged(run, target, cursor, number + 1, live)
+            if after is None:
                 break
-            after = _cursor(saved["cursor"])
-            if (
-                saved["from"] != cursor.through
-                or not cursor.through < after.through <= target.head.size
-            ):
-                raise ArchiveRefused(fmt.FORK)
-            size = target.head.size if live is None else live.through
-            named = {
-                path: (path, checksum, version) for path, checksum, version in saved["objects"]
-            }
-            needed = [named[path] for path in _needed(cursor, after, size, live)]
-            # Only historical receipts can include superseded partials. A
-            # duplicate must never let one version claim hide another.
-            if len(named) != len(saved["objects"]) or (live is None and len(named) != len(needed)):
-                raise ArchiveRefused(fmt.FORK)
-            self._map(self._confirm, needed, run)
-            changed = [
-                (code, stream.bundle)
-                for code, stream in after.streams.items()
-                if stream != cursor.streams.get(code)
-                and (live is None or stream == live.streams[code])
-            ]
-            self._map(lambda item: self._records.mapping(*item), changed, run)
             cursor = after
             number += 1
         return number, cursor
+
+    def _acknowledged(
+        self, run: _Run, target: Target, cursor: Cursor, number: int, live: Cursor | None
+    ) -> Cursor | None:
+        """One page by its receipt, or nothing where the receipt is missing."""
+        saved = self._records.private(_progress(target, number))
+        if saved is None:
+            return None
+        after = _cursor(saved["cursor"])
+        if saved["from"] != cursor.through or not cursor.through < after.through <= (
+            target.head.size
+        ):
+            raise ArchiveRefused(fmt.FORK)
+        size = target.head.size if live is None else live.through
+        named = {path: (path, checksum, version) for path, checksum, version in saved["objects"]}
+        needed = [named[path] for path in _needed(cursor, after, size, live)]
+        # Only historical receipts can include superseded partials. A
+        # duplicate must never let one version claim hide another.
+        if len(named) != len(saved["objects"]) or (live is None and len(named) != len(needed)):
+            raise ArchiveRefused(fmt.FORK)
+        self._map(self._confirm, needed, run)
+        changed = [
+            (code, stream.bundle)
+            for code, stream in after.streams.items()
+            if stream != cursor.streams.get(code) and (live is None or stream == live.streams[code])
+        ]
+        self._map(lambda item: self._records.mapping(*item), changed, run)
+        return after
 
     def _stage(
         self,
@@ -514,26 +578,177 @@ class Archive:
         if cursor != expected:
             raise ArchiveRefused(fmt.FORK)
 
-    def _predecessor(self, run: _Run, held: Position) -> None:
-        """Check the entire recoverable prefix, even before a same-size heartbeat."""
-        if held.previous is None:
-            return
-        cursor = Cursor()
-        previous = None
-        for target in self._targets(held.previous):
-            number = 0
-            while cursor.through < target.head.size:
-                number, cursor = self._resume(run, target, cursor, number, live=held.cursor)
-                if cursor.through < target.head.size:
-                    number += 1
+    # -- what is verified, and how far the full check came ------------------------------------
+
+    def _recall(self) -> Checks:
+        """Read before the archive's position: the checkpoint is then never behind it."""
+        self.checks = Checks() if self._memory is None else self._memory.load()
+        return self.checks
+
+    def _keep(self, run: _Run) -> None:
+        self.checks = run.checks
+        if self._memory is not None:
+            self._memory.remember(run.checks)
+
+    def _open(self, mark: Mark, held: Position) -> _Place:
+        """Where a walk stopped. The mark names what to read again and its digests hold it: one
+        the archive does not bear out is no place to start from, and the walk begins anew."""
+        if held.previous is not None and mark.head == _id(held.previous) and not mark.pages:
+            place = _Place(mark.follows, held.previous, 0, mark.receipt, held.cursor)
+            return place if place.mark() == mark else _Place()
+        try:
+            with _checked():
+                previous = None
+                if mark.head != START:
+                    intent = self._records.private(f"private/next/{mark.follows}")
+                    previous = self._target(intent or {})
+                read = self._records.private(mark.receipt) if mark.receipt else None
+                cursor = Cursor() if read is None else _cursor(read["cursor"])
+                place = _Place(mark.follows, previous, mark.pages, mark.receipt, cursor)
+        except ArchiveRefused:
+            return _Place()
+        return place if place.mark() == mark else _Place()
+
+    def _walk(
+        self,
+        run: _Run,
+        place: _Place,
+        upto: Target,
+        live: Cursor,
+        keep: Callable[[_Place, bool], None],
+        reads: int | None = None,
+    ) -> _Place:
+        """Check every head after `place`, each with its pages, until the export of `upto` is
+        covered or about `reads` objects were read. At least one page or head is."""
+        first = kept = self._records.reads
+
+        def stepped(now: _Place) -> bool:
+            nonlocal kept
+            read = self._records.reads
+            over = reads is not None and read - first >= reads
+            due = over or now.previous == upto or read - kept >= _KEEP_EVERY
+            keep(now, due)
+            kept = read if due else kept
+            return over
+
+        for target in self._targets(upto, place.previous):
+            while place.cursor.through < target.head.size:
+                number = place.pages + 1
+                after = self._acknowledged(run, target, place.cursor, number, live)
+                if after is None:
                     page, known = self._stage(
-                        run, previous, target, cursor, number, live=held.cursor
+                        run, place.previous, target, place.cursor, number, live=live
                     )
                     assert page is not None and known is not None
-                    cursor = self._page(run, page, cursor, number, known)
-            previous = target
-        if cursor != held.cursor:
+                    after = self._page(run, page, place.cursor, number, known)
+                receipt = _progress(target, number)
+                place = replace(place, pages=number, receipt=receipt, cursor=after)
+                if stepped(place):
+                    return place
+            place = _Place(_id(place.previous), target, 0, place.receipt, place.cursor)
+            if target == upto and place.cursor != live:
+                raise ArchiveRefused(fmt.FORK)
+            if stepped(place):
+                return place
+        return place
+
+    def _front(self, run: _Run, held: Position, place: _Place | None) -> _Place:
+        """Bring what is verified up to the checkpoint, before anything is built on it.
+
+        A run that published left it there. One whose last write was lost checks one head more.
+        With nothing remembered this is a full check, which takes as many runs as it needs.
+        """
+        front = run.checks.front
+        newest = "" if held.previous is None else held.previous.path
+        if front.path > newest:
+            # A head verified once is there no more. Only a memory outside the archive can tell.
+            raise ArchiveRefused(fmt.ROLLED_BACK)
+        if front.path == newest and front.head != _id(held.previous):
             raise ArchiveRefused(fmt.FORK)
+        if place is None:
+            place = self._open(front, held)
+        if held.previous is None or place.previous == held.previous:
+            return place
+        if place == _Place():
+            run.checks = replace(run.checks, since=now_ms())
+
+        def keep(now: _Place, due: bool) -> None:
+            run.checks = replace(run.checks, front=now.mark())
+            if now.previous == held.previous and run.checks.since is not None:
+                full = Full(run.checks.since, now_ms(), now.cursor.through)
+                run.checks = replace(run.checks, since=None, full=full)
+            if due:
+                self._keep(run)
+
+        return self._walk(run, place, held.previous, held.cursor, keep)
+
+    def _edge(self, run: _Run, held: Position) -> None:
+        """The partial tiles at the checkpoint's right edge give its signed root.
+
+        The next head's proof and its first new tile both rest on them, so a run reads these, at
+        most one a level, and not the full tiles below them.
+        """
+        if held.previous is None:
+            return
+        head = held.previous.head
+        paths: list[str] = []
+        level, count = 0, head.size
+        while count:
+            number, width = divmod(count, _WIDTH)
+            paths.append(fmt.tile_path(level, number, width) if width else "")
+            level, count = level + 1, count // _WIDTH
+        edge = self._map(
+            lambda path: self._records.required(path, MAX_TILE).data if path else b"", paths, run
+        )
+        if edge_from(head.size, edge).root() != head.root:
+            raise ArchiveRefused(fmt.TILES)
+
+    def check(self, store: AuditStore, *, reads: int = READS) -> Checks:
+        """The next slice of the full check, which reads every object of the committed export
+        again. It begins when the last one is a week old, and resumes where a run stopped.
+
+        It finds what publication no longer reads: a fault in the history below the checkpoint.
+        Then nothing is verified any more. The next run starts over, and publishes nothing until
+        a check from the first head has passed.
+        """
+        with _checked(), ThreadPoolExecutor(max_workers=self._workers) as executor:
+            run = _Run(store, None, executor, self._recall())
+            try:
+                held = self._position()
+                if held.previous is None or run.checks.front.head != _id(held.previous):
+                    return self.checks
+                if run.checks.sweep is None:
+                    if not run.checks.due(now_ms()):
+                        return self.checks
+                    run.checks = replace(
+                        run.checks, sweep=Mark(), upto=_id(held.previous), began=now_ms()
+                    )
+                try:
+                    with _checked():
+                        self._slice(run, held, reads)
+                except ArchiveRefused:
+                    self.checks = run.checks.doubted()
+                    if self._memory is not None:
+                        self._memory.doubt(self.checks)
+                    raise
+            except ArchiveError as error:
+                if str(error) != "archive_deadline":
+                    raise
+            return self.checks
+
+    def _slice(self, run: _Run, held: Position, reads: int) -> None:
+        upto, live = self._committed(run.checks.upto)
+        assert run.checks.sweep is not None
+
+        def keep(now: _Place, due: bool) -> None:
+            run.checks = replace(run.checks, sweep=now.mark())
+            if now.previous == upto:
+                full = Full(run.checks.began, now_ms(), now.cursor.through)
+                run.checks = replace(run.checks, sweep=None, upto="", began=0, full=full)
+            if due:
+                self._keep(run)
+
+        self._walk(run, self._open(run.checks.sweep, held), upto, live, keep, reads)
 
     def _bundle(
         self, code: str, before: Cursor, page: Page, known: Cursor | None
@@ -605,10 +820,11 @@ class Archive:
         self, run: _Run, held: Position, target: Target, cursor: Cursor, pages: int
     ) -> None:
         records = self._records
-        # Read back the predecessor and all newly staged evidence before making
-        # the head public. Together they cover the new export and the old one
-        # that must remain usable if any of the following writes is interrupted.
-        self._predecessor(run, held)
+        # Read back the predecessor's right edge and all newly staged evidence
+        # before making the head public. The rest of the predecessor was checked
+        # when it was published or by the walk before this one, and is again by
+        # the full check.
+        self._edge(run, held)
         if not pages:
             # A heartbeat has no durable page of its own. Charging it before
             # repairs would starve a one-page invocation on every retry.
@@ -638,7 +854,8 @@ class Archive:
         heads = 0
         size, time = self.committed.through, self._committed_time
         with _checked(), ThreadPoolExecutor(max_workers=self._workers) as executor:
-            run = _Run(store, max_pages, executor)
+            run = _Run(store, max_pages, executor, self._recall())
+            place: _Place | None = None
             try:
                 while True:
                     held = self._position()
@@ -646,13 +863,14 @@ class Archive:
                     size = held.cursor.through
                     time = held.previous.head.time if held.previous is not None else None
                     self._committed_time = time
+                    place = self._front(run, held, place)
                     number, cursor = self._resume(run, held.pending, held.cursor)
                     pending = held.pending
                     while True:
                         page, known = self._stage(run, held.previous, pending, cursor, number + 1)
                         if page is None:
                             if not heads:
-                                self._predecessor(run, held)
+                                self._edge(run, held)
                             self._time()
                             return Published(heads, False, size, time)
                         if pending is None:
@@ -671,6 +889,10 @@ class Archive:
                             size, time = pending.head.size, pending.head.time
                             self._committed_time = time
                             heads += 1
+                            receipt = _progress(pending, number) if number else place.receipt
+                            place = _Place(_id(held.previous), pending, 0, receipt, cursor)
+                            run.checks = replace(run.checks, front=place.mark())
+                            self._keep(run)
                             break
             except _PageLimit:
                 return Published(heads, True, size, time)
@@ -679,10 +901,10 @@ class Archive:
                     raise
                 return Published(heads, True, size, time)
 
-    def _targets(self, latest: Target) -> Iterator[Target]:
-        """Recover the immutable notes in order. Detect missing intermediate heads."""
-        previous: Target | None = None
-        after = None
+    def _targets(self, latest: Target, previous: Target | None = None) -> Iterator[Target]:
+        """Recover the immutable notes after `previous` in order. Detect missing intermediate
+        heads."""
+        after = None if previous is None else previous.path
         while True:
             paths = self._list(after)
             if not paths:

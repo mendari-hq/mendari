@@ -34,7 +34,10 @@ role ARNs, bundle IDs and credentials out of this repository.
    [object-lock.json](object-lock.json) for the fixed COMPLIANCE default. Use SSE-S3. Keep
    lifecycle, replication, access points and alternate writers off. Confirm there are no
    preexisting versions or delete markers. Separate custody of the bucket and its policy from
-   the production project and its administrators.
+   the production project and its administrators. Open the account on the AWS Paid plan: the
+   [Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html)
+   ends by closing the account, which deletes locked versions too. Keep database backups in
+   another bucket, with [a lifecycle rule of their own](../../docs/operations/log-export.md#the-account-and-a-bucket-for-backups).
 2. In **each** account, register the [Vercel team issuer](https://vercel.com/docs/oidc/aws)
    `https://oidc.vercel.com/<TEAM_SLUG>` with audience `https://vercel.com/<TEAM_SLUG>`.
    The trust policies require the exact production subject. The team, project and environment

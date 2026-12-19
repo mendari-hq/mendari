@@ -6,6 +6,25 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **The hosted log archive's runs no longer grow with its history.** Every run of
+  the S3 export read the whole archive again, so its requests rose by 4 to 8 for
+  each head ever published, and a run would have passed its time limit after a few
+  months. A run now starts from the newest head this deployment verified, kept
+  sealed in its own database, and reads what is new: 61 to 69 objects at 100 past
+  heads and at 2,000. The whole archive is still read again, about 2,048 objects a
+  run, in a check that begins every seven days and resumes where the last run
+  stopped. The job's answer (`archive.full_check`) and the operator's checks say how
+  old the last complete one is, and ask for attention past 30 days. A fault below
+  the checkpoint is therefore found by that check, not by the next run; it stops
+  signing and publishing until a check from the first head passes. The first run on
+  an existing archive, or after the database lost the row, makes that check first
+  and signs nothing until it ends, over several runs if it must. An archive put back
+  to an earlier state is now refused. `mendari log rotate-key` works as before: run
+  it once the export has caught up. No table, event or writer mark changes:
+  [the full check](docs/operations/log-export.md#the-full-check).
+
 ## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A

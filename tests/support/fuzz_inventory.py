@@ -243,6 +243,7 @@ OWN: tuple[str, ...] = (
     # introductions `log_format.py` reads
     "core/log/__init__.py",
     "core/log/archive_stage.py",  # checked database rows under an exact signed head
+    "core/log/archive_checks.py",  # its own sealed row, read only after authentication
     "core/log/archive_session.py",  # encrypted local projection read only after authentication
     "core/log/hosted.py",  # private progress authenticated by archive_store before decoding
     "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
