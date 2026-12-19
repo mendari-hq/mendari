@@ -881,7 +881,12 @@ One change: splitting it would give one mark two meanings.
 **Results (18 December 2026).** Everything above is done except the mutation run and the coverage
 floors, which CI's jobs run, the release commit and publishing.
 - **Rehearsed for real** on this Mac's Docker, `linux/arm64`: the published 0.5.2 image by digest
-  to a local build of this tree (`tests/test_upgrade_rehearsal.py`). Cosign 3.1.6 verified the
+  to a local build of this tree. All eight cases of `tests/test_upgrade_rehearsal.py` and
+  `tests/test_site_e2e.py` passed in one command: 14 refusals and lost replies, 14 cuts, the
+  restore with both erasures found and made again, and the forward repair. The services were down
+  40 seconds for the upgrade (its start refused and made again), 51 for the restore and 4 for the
+  repair, on a site of a few dozen events: these are not figures for a real one. Each scan found
+  only `legacy` and `same`. Cosign 3.1.6 verified the
   signature and the provenance of 0.5.2's index. It ran from Sigstore's own image by digest, since
   it is not installed here. The candidate is signed by nobody: both images signed is step 10
   below.
