@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Batch 0's measuring tools for `mendari-engine/6` (notes/plans/e6-engine-6.md).
+"""Batch 0's measuring tools for `mendari-engine/6` (notes/plans/e6-engine-6.md), at `/6`.
 
-It times three things and holds each to a limit written before any was measured (`LIMITS`, the
-plan's own table): the processor time a decision would spend to capture its replay member; what
-readers fetch and how long sessions hold the chain's lock on records of both shapes; and the two
-queue indexes at a million events, with decisions a second beside them (`scripts/bench_chain.py`):
-automated ones, which write no entry of either index, and ones that wait, which write both.
+It times two things and holds each to a limit written before any was measured (`LIMITS`, the
+plan's own table): the processor time a decision spends to capture its replay member; and what
+readers fetch and how long sessions hold the chain's lock on records of both shapes. Batch 0 also
+timed the two queue indexes against a store without them, and decisions a second beside them.
+`/6` has no layout without them for its writer to write, so those two stages are retired: their
+figures, and the owner's decision on them, are the plan's (batch 0, "The run").
 
-**The mark stays `mendari-engine/5`.** A `/6`-shaped record is made here alone (`shaped`), in a
-database this tool made and drops. No writer of the product stores one.
+**Both shapes are written by this release's writer** (`shaped`): a `/6` record (record /2) with
+the decision's member passed as the writer's own `replay`, and a record as `/5` wrote it (record
+/1), as a store migrated to `/6` still holds its earlier rows.
 
 The rows are the demo's decisions, made once by the real engine, then copied with new ids,
 organizations and times and written by the store's own `_prepared` and `_write`, many to a
@@ -25,7 +27,6 @@ import random
 import shutil
 import signal
 import sqlite3
-import string
 import subprocess
 import sys
 import tempfile
@@ -39,13 +40,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
-from urllib.parse import urlsplit
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import db, tenancy
 from mendari.core import replay_wire as wire
 from mendari.core.actions import Proposed
-from mendari.core.audit import Answering
+from mendari.core.audit import Answering, _decisions
 from mendari.core.audit._base import _sha_of_canonical
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
@@ -71,16 +71,14 @@ from tests.support.bench_data_engine import HOT, PRIORITIES, owner
 from tests.support.bench_data_fixture import _storage
 from tests.support.bench_scale_limits import Guard, Limits
 from tests.support.child_env import measured
-from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes, settle
-from tests.support.released import execute, postgres
+from tests.support.queue_layout import settle
+from tests.support.released import postgres
 
 FORMAT = "mendari-bench-engine-six/1"
 FIVE, SIX = "five", "six"
-PLAIN, INDEXED = "plain", "indexed"
-STAGES = ("capture", "reads", "indexes", "rates")
+STAGES = ("capture", "reads")
 READS = ("page", "stats", "summary", "workflow", "workflow_last", "verify")
 LOCKS = ("review", "ask", "start", "outcome", "erasure")
-CHAIN_BASELINE = ROOT / "tests/baselines/bench_chain.json"
 WORKER = "from tests.support.engine_six_bench import _worker; _worker()"
 DEMO = ROOT / "agents/portal-message-agent"
 PHI = PhiPolicy(mode="encrypt", key=bytes(range(32)), hash_key=bytes(range(32, 64)))
@@ -89,7 +87,8 @@ PAGE = 500  # the queue's longest page
 BATCH = 50  # decisions to a statement: under `db.LOCK_WRITE_BYTES`, and 500 events
 DAYS = 28  # the decisions' span, inside the summary's 30 days
 
-# The plan's table, and each figure's reason: notes/plans/e6-engine-6.md, batch 0.
+# The plan's table, and each figure's reason: notes/plans/e6-engine-6.md, batch 0. Its rows
+# `indexes.*` and `rates.*` were the retired stages'.
 LIMITS: Mapping[str, float] = {
     "capture.demo.p50_ms": 0.25,
     "capture.demo.p95_ms": 0.5,
@@ -114,12 +113,6 @@ LIMITS: Mapping[str, float] = {
     "locks.rise_p50_ms": 0.2,
     "locks.rise_p95": 0.2,
     "locks.rise_p95_ms": 1,
-    "indexes.build_s": 120,
-    "indexes.bytes_per_pending": 400,
-    "indexes.page.p95_ms": 500,
-    "indexes.page.rise_p50_ms": 25,
-    "rates.fall": 0.05,
-    "rates.waiting_fall": 0.05,
 }
 
 # What the machine must be before a run, and what the run may take of it.
@@ -135,31 +128,21 @@ WORKER_LIMITS = Limits(
 @dataclass(frozen=True)
 class Sizes:
     reads: int  # events in the stores whose reads and locks are timed
-    indexes: int  # events in the stores whose indexes are
     rounds: int  # samples of each read on each store, but `verify`
     verify_rounds: int
     locks: int  # samples of each locked session on each store
-    inserts: int  # pending decisions recorded, one at a time, on each store
-    builds: int
     capture: int
     largest: int
-    chain_runs: int  # runs of each layout
-    chain_seconds: float
-    chain_delays: tuple[float, ...] = (0.0, 1.0, 5.0)
 
 
 REAL = Sizes(
-    reads=100_000, indexes=1_000_000, rounds=40, verify_rounds=4, locks=200, inserts=400,
-    builds=3, capture=2_000, largest=40, chain_runs=6, chain_seconds=8.0,
+    reads=100_000, rounds=40, verify_rounds=4, locks=200, capture=2_000, largest=40
 )  # fmt: skip
 
 
 def smoke(events: int) -> Sizes:
     """Every stage, too small and too few to say anything of cost."""
-    return Sizes(
-        reads=events, indexes=events, rounds=3, verify_rounds=1, locks=5, inserts=5,
-        builds=1, capture=30, largest=2, chain_runs=1, chain_seconds=0.5, chain_delays=(0.0,),
-    )  # fmt: skip
+    return Sizes(reads=events, rounds=3, verify_rounds=1, locks=5, capture=30, largest=2)
 
 
 def turns(arms: tuple[str, str], rounds: int) -> Iterator[tuple[str, str]]:
@@ -438,26 +421,23 @@ def _traffic(made: Templates, rng: random.Random, base: datetime, step: timedelt
 
 
 @contextmanager
-def shaped(arm: str) -> Iterator[dict[str, bytes]]:
-    """While it is open, `DecisionResult.to_record` gives a `/6`-shaped record for each decision
-    whose member the caller puts in the dictionary, and only in the arm that asks for it."""
-    members: dict[str, bytes] = {}
-    original = DecisionResult.to_record
-
-    def to_record(result: DecisionResult) -> JSON:
-        return embedded(original(result), members[result.id])
-
+def shaped(arm: str) -> Iterator[None]:
+    """While it is open, `_write` writes each record as the arm names: in `six`, as this
+    release's writer does, the decision's member its `replay` (record /2); in `five`, as `/5`
+    wrote it (record /1), as a store migrated to `/6` still holds its earlier rows: the writer
+    adds neither key."""
     if arm == SIX:
-        with patch.object(DecisionResult, "to_record", to_record):
-            yield members
+        yield
     elif arm == FIVE:
-        yield members
+        with patch.object(_decisions, "_with_member", lambda record, _: record):
+            yield
     else:
         raise ValueError("the record is of one shape or the other")
 
 
 def _write(store: AuditStore, batch: Sequence[tuple[str, Template]]) -> int:
-    """Record decisions as the store does, many to a statement. How many events they chain."""
+    """Record decisions as the store does, many to a statement, each with its member as the
+    writer's `replay`. How many events they chain."""
     prepared = []
     for org, template in batch:
         with tenancy.acting_for(org):
@@ -467,6 +447,7 @@ def _write(store: AuditStore, batch: Sequence[tuple[str, Template]]) -> int:
                     template.inputs,
                     store_input="full",
                     answer=Answering(bytes(32)),
+                    replay=template.member,
                 )
             )
     epoch = store._unremembered_epoch()
@@ -486,14 +467,12 @@ def fill(target: str, arm: str, made: Templates, events: int, base: str, seed: i
         made, rng, datetime.fromisoformat(base), timedelta(days=DAYS) / max(1, events)
     )
     chained = decisions = 0
-    with AuditStore(target, phi=PHI) as store, shaped(arm) as members:
+    with AuditStore(target, phi=PHI) as store, shaped(arm):
         with store._db.snapshot() as session:
             if session.one("SELECT 1 AS n FROM decisions LIMIT 1"):
                 raise ValueError("only an empty database is filled")
         while chained < events:
             batch = [next(traffic) for _ in range(BATCH)]
-            members.clear()
-            members.update({t.result.id: t.member for _, t in batch})
             chained += _write(store, batch)
             decisions += len(batch)
         with store._db.snapshot() as session:
@@ -749,188 +728,7 @@ def compare_shapes(five: str, six: str, sizes: Sizes) -> JSON:
     return made
 
 
-# -- the indexes ------------------------------------------------------------------------------
-
-
-def _index_bytes(target: str, name: str) -> int:
-    if postgres(target):
-        import psycopg
-
-        with psycopg.connect(target) as served:
-            row = served.execute("SELECT pg_relation_size(%s::regclass)", (name,)).fetchone()
-    else:
-        with closing(sqlite3.connect(target)) as local:
-            row = local.execute("SELECT SUM(pgsize) FROM dbstat WHERE name = ?", (name,)).fetchone()
-    assert row is not None and row[0]
-    return int(row[0])
-
-
-def build_indexes(target: str, rounds: int) -> JSON:
-    """Build both, several times, each first in turn. The last pair stays, with its layout."""
-    statements = dict(zip((OWNER, AGENT), indexes(target), strict=True))
-    built: list[dict[str, float]] = []
-    for n, order in enumerate(turns((OWNER, AGENT), rounds)):
-        if n:
-            execute(target, *(f"DROP INDEX {name}" for name in order))
-        settle(target)
-        built.append({})
-        for name in order:
-            start = time.perf_counter()
-            execute(target, statements[name])
-            built[-1][name] = time.perf_counter() - start
-    size = {name: _index_bytes(target, name) for name in (OWNER, AGENT)}
-    execute(target, MARKER)
-    return {"each_s": built, "build_s": [sum(each.values()) for each in built], "bytes": size}
-
-
-def _page(store: AuditStore) -> list[JSON]:
-    with tenancy.acting_for(HOT):
-        return store.query(review_status="pending", limit=PAGE)
-
-
-def compare_indexes(plain: str, indexed: str, made: Templates, sizes: Sizes, base: str) -> JSON:
-    """Two stores of the same rows, the second given the indexes: the page and the insert."""
-    found = build_indexes(indexed, sizes.builds)
-    for target in (plain, indexed):
-        settle(target)
-    arms = (PLAIN, INDEXED)
-    rng = random.Random(6)
-    at = datetime.fromisoformat(base) + timedelta(days=DAYS, hours=1)
-    with AuditStore(plain, phi=PHI) as first, AuditStore(indexed, phi=PHI) as second:
-        stores = {PLAIN: first, INDEXED: second}
-        if [store._db.layout_revision for store in stores.values()] != [0, 1]:
-            raise ValueError("not the layouts to compare")
-        (pending,) = first._db.select(
-            db.Read("SELECT COUNT(*) AS n FROM decisions WHERE review_status = 'pending'")
-        )
-        same = _page(first) == _page(second)  # and warms both
-        pages: dict[str, list[float]] = {arm: [] for arm in arms}
-        for order in turns(arms, sizes.rounds):
-            for arm in order:
-                pages[arm].append(_elapsed_ms(lambda arm=arm: _page(stores[arm])))  # type: ignore[misc]
-        held: dict[str, list[float]] = {arm: [] for arm in arms}
-        whole: dict[str, list[float]] = {arm: [] for arm in arms}
-        with shaped(SIX) as members:
-            for n, order in enumerate(turns(arms, sizes.inserts)):
-                root = made.waiting[n % len(made.waiting)][0]
-                new = _copy(root, rng, at=at + n * timedelta(seconds=1))
-                members[new.result.id] = new.member
-                for arm in order:
-                    store = stores[arm]
-                    with tenancy.acting_for(owner(n, 0)):
-                        start = time.perf_counter_ns()
-                        held[arm].append(
-                            _held_ms(
-                                lambda store=store, new=new: store.record(  # type: ignore[misc]
-                                    new.result, new.inputs, store_input="full"
-                                )
-                            )
-                        )
-                        whole[arm].append((time.perf_counter_ns() - start) / 1_000_000)
-        same = same and _page(first) == _page(second)
-        storage = {
-            arm: _storage(stores[arm], t) for arm, t in zip(arms, (plain, indexed), strict=True)
-        }
-    return {
-        **found,
-        "pending": int(pending["n"]),
-        "bytes_per_pending": sum(found["bytes"].values()) / int(pending["n"]),
-        "page": {**{arm: latencies(pages[arm]) for arm in arms}, "same": same},
-        "insert": {arm: latencies(held[arm]) for arm in arms},
-        "insert_whole": {arm: latencies(whole[arm]) for arm in arms},
-        "storage": storage,
-    }
-
-
-def longest_ids(target: str, made: Templates) -> JSON:
-    """Postgres refuses an index entry past a third of a page. The longest agent id the `/5`
-    catalog takes, beside the longest organization, must fit the two queue indexes too. Random
-    letters, so that nothing compresses."""
-    import psycopg
-
-    rng = random.Random(41)
-    letters = "".join(rng.choices(string.ascii_lowercase + string.digits, k=8_192))
-    org = "o" + letters[-(tenancy.MAX_ORG_BYTES - 1) :]
-    root = made.waiting[0][0]
-
-    def recorded(store: AuditStore, length: int) -> bool:
-        new = _copy(root, rng, at=datetime.now(UTC), agent_id="a/" + letters[: length - 2])
-        members[new.result.id] = new.member
-        try:
-            with tenancy.acting_for(org):
-                store.record(new.result, new.inputs, store_input="full")
-        except psycopg.errors.ProgramLimitExceeded:
-            return False
-        return True
-
-    with shaped(SIX) as members:
-        with AuditStore(target, phi=PHI) as store:
-            low, high = 3, len(letters)
-            if not recorded(store, low) or recorded(store, high):
-                raise ValueError("no bound to find")
-            while high - low > 1:
-                middle = (low + high) // 2
-                low, high = (middle, high) if recorded(store, middle) else (low, middle)
-        # The rows the search left hold the longest ids, so each build meets them too.
-        try:
-            execute(target, "BEGIN", *indexes(target), MARKER, "COMMIT")
-        except psycopg.errors.ProgramLimitExceeded:
-            inserted = found = False
-        else:
-            with AuditStore(target, phi=PHI) as store:
-                inserted = recorded(store, low)
-                agent_id = "a/" + letters[: low - 2]
-                with tenancy.acting_for(org):
-                    rows = store.query(review_status="pending", agent_id=agent_id, limit=PAGE)
-                found = len(rows) == 2 and all(row["agent_id"] == agent_id for row in rows)
-    return {
-        "inserted": inserted and found,
-        "found": found,
-        "agent_chars": low,
-        "organization_bytes": len(org.encode()),
-        "decision_id_chars": 36,
-    }
-
-
 # -- holding the figures to their limits --------------------------------------------------------
-
-
-def _name(row: Mapping[str, Any], callers: str) -> str:
-    return f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc, {callers}"
-
-
-def falls(plain: JSON, after: JSON, kept: JSON, *, waiting: bool = False) -> list[JSON]:
-    """How far decisions a second fell with the indexes, and how far they may (None: reported
-    only). At 0 ms with 8 and 28 callers: 5%, or the plain runs' own spread where it is wider.
-    At 1 and 5 ms: the figure's own tolerance in the kept baseline, which is of automated
-    decisions. `waiting`: these are of decisions that wait for a person, under their own limit."""
-    limit = "rates.waiting_fall" if waiting else "rates.fall"
-    own = {
-        _name(row, callers): got.get("tolerance")
-        for row in kept["rows"]
-        for callers, got in row["callers"].items()
-    }
-    lines = []
-    for before, now in zip(plain["rows"], after["rows"], strict=True):
-        for callers, was in before["callers"].items():
-            name = _name(before, callers)
-            allowed = None if waiting else own.get(name)
-            if not before["delay_ms"]:
-                runs = was["decisions_per_s_runs"]
-                wide = (max(runs) - min(runs)) / was["decisions_per_s"]
-                allowed = max(LIMITS[limit], wide) if callers in ("8", "28") else None
-            rate = now["callers"][callers]["decisions_per_s"]
-            lines.append(
-                {
-                    "figure": f"waiting, {name}" if waiting else name,
-                    "limit": limit,
-                    "plain": was["decisions_per_s"],
-                    "indexed": rate,
-                    "fall": 1 - rate / was["decisions_per_s"],
-                    "allowed": allowed,
-                }
-            )
-    return lines
 
 
 def judge(report: JSON, stages: Sequence[str] = STAGES) -> list[JSON]:
@@ -991,22 +789,6 @@ def judge(report: JSON, stages: Sequence[str] = STAGES) -> list[JSON]:
         for op in LOCKS:
             got = taken["locks"][op]
             lock(f"{backend} {op} lock", got[FIVE], got[SIX])
-    for backend in BACKENDS if "indexes" in stages else ():
-        got = report["indexes"][backend]
-        at_most(f"{backend} index builds", max(got["build_s"]), "indexes.build_s")
-        at_most(f"{backend} index size", got["bytes_per_pending"], "indexes.bytes_per_pending")
-        page = got["page"]
-        rise = round(page[INDEXED]["p50_ms"] - page[PLAIN]["p50_ms"], 6)
-        at_most(f"{backend} 500-row page p50 rise", rise, "indexes.page.rise_p50_ms")
-        at_most(f"{backend} 500-row page p95", page[INDEXED]["p95_ms"], "indexes.page.p95_ms")
-        held(f"{backend} 500-row page content", int(page["same"] is not True), 0)
-        lock(f"{backend} pending insert", got["insert"][PLAIN], got["insert"][INDEXED])
-        if backend == "postgres":
-            held("postgres longest ids", int(got["longest_ids"]["inserted"] is not True), 0)
-    for kind in ("automated", "waiting") if "rates" in stages else ():
-        for line in report["rates"][kind]:
-            if line["allowed"] is not None:
-                held(f"rates {line['figure']}", line["fall"], line["allowed"], line["limit"])
     return lines
 
 
@@ -1057,25 +839,20 @@ def _worker() -> None:
     """One job in a fresh process, on databases of this run alone."""
     sys.addaudithook(local_only)
     request = json.load(sys.stdin)
-    sizes = Sizes(**{**request["sizes"], "chain_delays": tuple(request["sizes"]["chain_delays"])})
+    sizes = Sizes(**request["sizes"])
     job, targets, base = request["job"], request["targets"], request["base"]
     try:
         if job == "capture":
             result = measure_capture(sizes)
         elif job == "shapes":
             result = compare_shapes(targets[0], targets[1], sizes)
-        else:
+        elif job == "fill":
             made = templates(run=max(5, min(200, sizes.reads // 40)))
-            if job == "fill":
-                start = time.perf_counter()
-                result = fill(targets[0], request["arm"], made, request["events"], base)
-                result["fill_s"] = time.perf_counter() - start
-            elif job == "indexes":
-                result = compare_indexes(targets[0], targets[1], made, sizes, base)
-            elif job == "longest":
-                result = longest_ids(targets[0], made)
-            else:
-                raise ValueError("unknown job")
+            start = time.perf_counter()
+            result = fill(targets[0], request["arm"], made, request["events"], base)
+            result["fill_s"] = time.perf_counter() - start
+        else:
+            raise ValueError("unknown job")
         result["peak_rss_bytes"] = peak_bytes()
     except Exception:
         # Synthetic rows only. The random password of a disposable server is in no message.
@@ -1098,22 +875,6 @@ class _Seldom:
         if not self.working or self.last is None or time.monotonic() - self.at >= USAGE_SECONDS:
             self.last, self.at = self.usage(), time.monotonic()
         return self.last
-
-
-def _queues(taken: Mapping[str, Sequence[JSON]], *, waiting: bool) -> dict[str, list[list[JSON]]]:
-    """What each arm's runs left in the queue, once every one is known to be what was asked for:
-    the indexes in the arm that names them alone, holding every decision that waits."""
-    for arm, runs in taken.items():
-        for one in runs:
-            if (one["queue_indexes"], one["waiting"]) != (arm == INDEXED, waiting):
-                raise ValueError("bench_chain measured not the decisions or the layout asked for")
-            for row in one["rows"] if arm == INDEXED else ():
-                if any(row["queue"][name] != row["queue"]["pending"] for name in (OWNER, AGENT)):
-                    raise ValueError("an index does not hold every decision that waits")
-    return {
-        arm: [[row["queue"] for row in one["rows"] if "queue" in row] for one in runs]
-        for arm, runs in taken.items()
-    }
 
 
 @dataclass
@@ -1195,87 +956,17 @@ class _Run:
             found = {"filled": filled, **self.job("shapes", *targets)}
             return found
 
-    def indexes(self, backend: str) -> JSON:
-        with self.databases(backend, autovacuum=False) as made:
-            plain = made("seed")
-            filled = self.job("fill", plain, arm=SIX, events=self.sizes.indexes)
-            indexed = made("queue")  # a copy of the seed, whose writer has exited
-            found = {"filled": filled, **self.job("indexes", plain, indexed)}
-            made.release("queue")
-            if backend == "postgres":
-                found["longest_ids"] = self.job("longest", made("rebuild"))
-                made.release("rebuild")
-            return found
-
-    def chain(
-        self, url: str, delays: Sequence[float], template: str | None = None
-    ) -> dict[str, list[JSON]]:
-        """`scripts/bench_chain.py` itself, plain and indexed in turn, one run at a time: of
-        automated decisions on new databases, or of ones that wait on copies of `template`."""
-        taken: dict[str, list[JSON]] = {PLAIN: [], INDEXED: []}
-        kind = "waiting" if template else "automated"
-        for order in turns((PLAIN, INDEXED), self.sizes.chain_runs):
-            for arm in order:
-                print(f"{datetime.now():%H:%M:%S} {kind} {arm}", file=sys.stderr, flush=True)
-                out = self.guard.root / f"chain-{kind}-{arm}-{len(taken[arm])}.json"
-                self.watched(
-                    [
-                        sys.executable,
-                        str(ROOT / "scripts/bench_chain.py"),
-                        f"--delays={','.join(f'{d:g}' for d in delays)}",
-                        f"--seconds={self.sizes.chain_seconds}",
-                        f"--json={out}",
-                        *(["--waiting", f"--template={template}"] if template else []),
-                        *(["--queue-indexes"] if arm == INDEXED else []),
-                    ],
-                    env={**self.env(), "MENDARI_TEST_DATABASE_URL": url},
-                    request=b"",
-                )
-                taken[arm].append(json.loads(out.read_bytes()))
-        return taken
-
-    def rates(self) -> JSON:
-        """Decisions a second on both layouts. Automated ones, on new databases, write no entry
-        of either index: they show only that the indexes cost such a decision nothing. Ones that
-        wait for a person write both, on copies of a store of the index stage's size."""
-        from scripts import bench_chain
-
-        kept = json.loads(CHAIN_BASELINE.read_bytes())
-        with self.databases("postgres") as made:
-            automated = self.chain(made("seed"), self.sizes.chain_delays)
-        with self.databases("postgres", autovacuum=False) as made:
-            seed = made("seed")
-            filled = self.job("fill", seed, arm=SIX, events=self.sizes.indexes)
-            settle(seed)
-            name = urlsplit(seed).path.removeprefix("/")
-            waiting = self.chain(made("rebuild"), (0.0,), template=name)
-        found: JSON = {"filled": filled, "queues": {}}
-        for kind, taken in (("automated", automated), ("waiting", waiting)):
-            found["queues"][kind] = _queues(taken, waiting=kind == "waiting")
-            found[kind] = falls(
-                bench_chain.merge(taken[PLAIN]),
-                bench_chain.merge(taken[INDEXED]),
-                kept,
-                waiting=kind == "waiting",
-            )
-        return found
-
 
 def _stages(run: _Run, stages: Sequence[str]) -> Iterator[tuple[str, Any, bool]]:
     """Each of these stages in the plan's order, what it found so far, and whether that is all."""
     if "capture" in stages:
         yield "capture", run.job("capture"), True
-    for stage, measure in (("reads", run.reads), ("indexes", run.indexes)):
-        found = {}
-        for backend in BACKENDS if stage in stages else ():
-            if run.evidence:
-                _quiet(f"{stage}, {backend}")
-            found[backend] = measure(backend)
-            yield stage, dict(found), len(found) == len(BACKENDS)
-    if "rates" in stages:
+    found = {}
+    for backend in BACKENDS if "reads" in stages else ():
         if run.evidence:
-            _quiet("rates")
-        yield "rates", run.rates(), True
+            _quiet(f"reads, {backend}")
+        found[backend] = run.reads(backend)
+        yield "reads", dict(found), len(found) == len(BACKENDS)
 
 
 def _show(lines: Sequence[JSON]) -> None:

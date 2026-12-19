@@ -22,10 +22,12 @@ from tests.support.released import catalog, contents, execute
 pytestmark = pytest.mark.older
 
 
-def test_the_release_made_the_layout_this_tree_recognizes(db_target: str, tmp_path: Path) -> None:
-    """A database of both stores, made by the release's wheel and served by it: this tree names its
-    layout, finds nothing to migrate and changes nothing, asked and told; and the release's own
-    `mendari migrate`, run on it afterwards, finds nothing to do either."""
+def test_the_release_made_the_layout_this_tree_migrates(db_target: str, tmp_path: Path) -> None:
+    """A database of both stores, made by the release's wheel and served by it: this tree names
+    its layout and finds the engine due for this mark and the registry current, and the check
+    changes nothing. Read only, both chains verify. The named step migrates the engine alone,
+    and the release's own `mendari migrate`, run on it afterwards, refuses the newer mark and
+    changes nothing."""
     wheel = install(LATEST)
     path = wheel.folder / wheel.release.wheel
     assert hashlib.sha256(path.read_bytes()).hexdigest() == wheel.release.sha256
@@ -37,17 +39,32 @@ def test_the_release_made_the_layout_this_tree_recognizes(db_target: str, tmp_pa
         assert published.ok and published.result["ok"]
     before = catalog(db_target), contents(db_target)
     states = migrate_database(db_target, check=True)
-    current = (ENGINE_SCHEMA.version, REGISTRY_SCHEMA.version)
-    assert [(s.found, s.layout, s.due) for s in states] == [(mark, 0, False) for mark in current]
+    assert [(s.name, s.found, s.layout, s.due) for s in states] == [
+        ("mendari-engine", ENGINE_SCHEMA.version - 1, 0, True),
+        ("mendari-registry", REGISTRY_SCHEMA.version, 0, False),
+    ]
+    assert (catalog(db_target), contents(db_target)) == before
     with (
         AuditStore(db_target, read_only=True) as audit,
         RegistryStore(db_target, read_only=True) as hub,
     ):
         assert audit.verify()["ok"] and hub.verify()["ok"]
-    assert not any(s.migrated for s in migrate_database(db_target))
-    ran = older_command(wheel, tmp_path / "again", "migrate", "--db", db_target)
-    assert ran.returncode == 0, ran.stderr
     assert (catalog(db_target), contents(db_target)) == before
+    assert [s.migrated for s in migrate_database(db_target)] == [True, False]
+    after = catalog(db_target), contents(db_target)
+    assert [(s.found, s.layout, s.due) for s in migrate_database(db_target, check=True)] == [
+        (ENGINE_SCHEMA.version, 0, False),
+        (REGISTRY_SCHEMA.version, 0, False),
+    ]
+    with (
+        AuditStore(db_target, read_only=True) as audit,
+        RegistryStore(db_target, read_only=True) as hub,
+    ):
+        assert audit.verify()["ok"] and hub.verify()["ok"]
+    ran = older_command(wheel, tmp_path / "again", "migrate", "--db", db_target)
+    assert ran.returncode != 0
+    assert f"/{ENGINE_SCHEMA.version}" in ran.stderr + ran.stdout, ran.stderr
+    assert (catalog(db_target), contents(db_target)) == after
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["inert", "required"])

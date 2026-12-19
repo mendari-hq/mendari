@@ -108,7 +108,7 @@ def _payload(schema: Any) -> Any:
         (
             "engine/input.read",
             lambda s: _payload(s)["properties"].update(note={"type": "string"}),
-            "names ['note'], which mark 5 does not write",
+            "names ['note'], which mark 6 does not write",
         ),
         (
             "engine/decision.created.r1",
@@ -118,12 +118,12 @@ def _payload(schema: Any) -> Any:
         (
             "engine/output.resolved",
             lambda s: _payload(s)["properties"]["verdict"]["enum"].append("kept"),
-            "allows other values of verdict than mark 5 pins",
+            "allows other values of verdict than mark 6 pins",
         ),
         (
             "engine/output.resolved",
             lambda s: _payload(s)["properties"].update(verdict={"type": "string"}),
-            "allows other values of verdict than mark 5 pins",
+            "allows other values of verdict than mark 6 pins",
         ),
         (
             "registry/key.revoked",
@@ -542,6 +542,7 @@ def test_a_revision_is_not_taken_for_another(contract: Contract) -> None:
 def test_the_revised_kinds_are_these() -> None:
     assert {(c.store, c.name) for c in REVISED} == {
         ("engine", "decision.created"),
+        ("engine", "decisions.record"),
         ("registry", "agent.published"),
         ("registry", "agent.yanked"),
         ("registry", "report.shared"),
@@ -560,8 +561,13 @@ def test_a_mark_chains_no_kind_of_a_later_one() -> None:
 # -- the stored record -------------------------------------------------------------------------
 
 
-def records() -> list[Any]:
-    return [document for _, name, _, document in vectors() if name == RECORD]
+def records(mark: int | None = None) -> list[Any]:
+    """The record vectors: every mark's, or one mark's."""
+    return [
+        document
+        for _, name, wrote, document in vectors()
+        if name == RECORD and mark in (None, wrote)
+    ]
 
 
 def test_the_record_s_variants_are_among_the_vectors() -> None:
@@ -582,14 +588,22 @@ def test_the_record_s_variants_are_among_the_vectors() -> None:
 
 def test_a_record_that_names_a_format_is_another_revision() -> None:
     """`mendari.decision-record/1` is the record that names none (ADR-0040): one that does is
-    not read as it, whatever it names."""
-    for record in records():
+    not read as it, whatever it names. `/2` (mendari-engine/6) names itself, and keeps its
+    replay member: one that names another format, or none, or has no member, is not it."""
+    for record in records(5):
         for said in ("mendari.decision-record/1", "mendari.decision-record/2", None):
+            assert broken("engine", RECORD, {**record, "record_format": said}, mark=5)
+    current = records(CURRENT["engine"])
+    assert current
+    for record in current:
+        for said in ("mendari.decision-record/1", "mendari.decision-record/3", None):
             assert broken("engine", RECORD, {**record, "record_format": said})
+        for key in ("record_format", "policy_replay"):
+            assert broken("engine", RECORD, {k: v for k, v in record.items() if k != key})
 
 
 def test_a_record_holds_no_evidence_where_it_keeps_no_input() -> None:
-    record = next(r for r in records() if r["input"] is None and r["answers"])
+    record = next(r for r in records(CURRENT["engine"]) if r["input"] is None and r["answers"])
     question = next(iter(record["answers"]))
     changed = put(record, ("answers", question, "evidence"), ["a synthetic quote"])
     assert broken("engine", RECORD, changed) == [f"answers.{question}.evidence: maxItems"]
@@ -597,14 +611,15 @@ def test_a_record_holds_no_evidence_where_it_keeps_no_input() -> None:
 
 
 def test_a_record_s_outcome_agrees_with_its_texts_and_its_shadow() -> None:
-    held = next(r for r in records() if "written" in r and r["outcome"] == "HUMAN_REVIEW")
+    current = records(CURRENT["engine"])
+    held = next(r for r in current if "written" in r and r["outcome"] == "HUMAN_REVIEW")
     assert broken("engine", RECORD, {**held, "outcome": "AUTO"})
-    shadow = next(r for r in records() if "shadow" in r)
+    shadow = next(r for r in current if "shadow" in r)
     assert broken("engine", RECORD, {**shadow, "outcome": "AUTO"})
 
 
 def test_a_workflow_run_s_list_is_a_list_of_ids_and_states() -> None:
-    record = next(r for r in records() if "workflow_run" in r)
+    record = next(r for r in records(CURRENT["engine"]) if "workflow_run" in r)
     upstream = record["workflow_run"]["upstream"]
     for other in ([one["id"] for one in upstream], upstream[0], [{**upstream[0], "note": "x"}]):
         assert broken("engine", RECORD, put(record, ("workflow_run", "upstream"), other))
@@ -615,7 +630,7 @@ def test_a_list_of_one_type_may_say_what_its_fields_could_not_read() -> None:
     held = stored_contracts.contract("engine", RECORD, CURRENT["engine"])
     assert held is not None
     record = next(
-        r for r in records()
+        r for r in records(CURRENT["engine"])
         if any("sources" not in kept and kept["fields"]
                for kept in (r["data_coverage"] or {"lists": {}})["lists"].values())
     )  # fmt: skip

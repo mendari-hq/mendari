@@ -17,6 +17,7 @@ import pytest
 
 from mendari import Agent, AuditStore, Decision, load_agent, settings
 from mendari.core import db as db_module
+from mendari.core import replay_capture, replay_wire
 from mendari.core import written as written_store
 from mendari.core.agent_store import AgentStore
 from mendari.core.db import SqliteSession
@@ -82,20 +83,50 @@ def test_a_record_of_the_largest_body_and_texts_is_within_its_bound(
     made = replace(Decision(triage_agent)(inputs), outcome=Outcome.HUMAN_REVIEW)
     texts = {f"text_{k}": "\U0001f48a" * MAX_OUTPUT_CHARS for k in range(MAX_OUTPUTS)}
 
-    def written(outputs: dict[str, str], name: str) -> int:
+    # The largest replay member capture makes, at the format's limits (`engine_six_bench`: 128
+    # questions of 128 labels, 512 rules), sent as `Decision._record` sends one (ADR-0040;
+    # notes/plans/e6-engine-6.md, section 5). Its reader refuses one past `MAX_BYTES` (capture
+    # then keeps the omission `bounds`, `size`), so what a member adds is held to its bytes and
+    # the keys around them: `REPLAY_MEMBER_BYTES`, 1 MiB and 1 KiB.
+    member = _largest_member()
+    assert 800_000 < len(member.data) <= replay_wire.MAX_BYTES and member.cause is None
+
+    def written(outputs: dict[str, str], name: str, replay: Any = None) -> int:
         with AuditStore(str(tmp_path / f"{name}.db"), phi=MODES["encrypt"]) as store:
             result = replace(made, outputs=outputs)
-            (sent,) = sent_by(lambda: store.record(result, inputs), monkeypatch)
+            (sent,) = sent_by(lambda: store.record(result, inputs, replay=replay), monkeypatch)
         return sent
 
-    largest, bare = written(texts, "texts"), written({}, "bare")
+    largest, bare = written(texts, "texts", member), written({}, "bare")
+    texts_only = written(texts, "texts-only")
     bound = bound_of(RECORD)
-    print(f"record: {largest:,} bytes, its texts {largest - bare:,}, its bound {bound:,}")
+    print(f"record: {largest:,} bytes, its texts {texts_only - bare:,}, its bound {bound:,}")
     assert largest > db_module.LOCK_WRITE_BYTES  # held to its own bound, not the default
     assert largest <= bound, (largest, bound)
-    assert largest - bare <= db_module.RECORD_BESIDE_INPUT_BYTES - 256 * 1024
+    assert texts_only - bare <= db_module.RECORD_BESIDE_INPUT_BYTES - 256 * 1024
+    assert largest - texts_only <= len(member.data) + 1024
+    assert db_module.REPLAY_MEMBER_BYTES == replay_wire.MAX_BYTES + 1024
     assert bare <= limit * db_module.SEALED_EXPANSION + 64 * 1024
     assert not db_module.BYTES_OVER
+
+
+def _largest_member() -> replay_capture.Kept:
+    """The member of the largest decision `engine_six_bench` makes at the format's limits, as
+    capture makes it for a record (`replay_capture.recorded`): real keys, read by its reader."""
+    from tests.support.engine_six_bench import capture_cases
+
+    ((agent, result),) = capture_cases(demo=1, largest=1)["largest"]
+    return replay_capture.recorded(agent, result)
+
+
+def test_the_member_s_bytes_are_a_record_s_own_and_no_re_sealed_value_s() -> None:
+    """A record's bound holds its member (`REPLAY_MEMBER_BYTES`, 1 MiB and 1 KiB for its two
+    keys); a key rotation's part re-seals a kept input, which holds none."""
+    assert db_module.REPLAY_MEMBER_BYTES == 1024 * 1024 + 1024
+    body = settings.max_body_bytes() * db_module.SEALED_EXPANSION
+    beside = db_module.RECORD_BESIDE_INPUT_BYTES
+    assert db_module._record_bytes() == body + beside + db_module.REPLAY_MEMBER_BYTES
+    assert db_module._reseal_bytes() == body + beside + db_module.RESEAL_SPARE_BYTES
 
 
 def largest_dataset(limit: int) -> bytes:
@@ -238,7 +269,7 @@ def test_a_rotation_re_seals_a_value_past_the_write_bound_alone_within_its_bound
     db_target = str(tmp_path / "rotated.db")
     for site in (INPUTS, DATASETS):
         assert db_module.LOCK_EXEMPTIONS[site].statements == 1
-        assert bound_of(site) == db_module._record_bytes() + db_module.RESEAL_SPARE_BYTES
+        assert bound_of(site) == db_module._reseal_bytes()  # as before: no replay member
     old = PhiPolicy(mode="encrypt", key=OLD, hash_key=INPUT_HASH_KEY)
     with AuditStore(db_target, phi=old) as store:
         made = Decision(triage_agent, store=store)(message("a" * 850_000))

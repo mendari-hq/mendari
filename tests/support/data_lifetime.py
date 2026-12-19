@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Resolve reviewed content rules against /5 and /4, independently of schema generation."""
+"""Resolve reviewed content rules against /6 and /4, independently of schema generation."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from tests.support import data_inventory
 
 TESTS = Path(__file__).resolve().parents[1]
 CONTRACTS = TESTS / "contracts"
-LAYOUTS = {"engine": "mendari-engine/5", "registry": "mendari-registry/4"}
+LAYOUTS = {"engine": "mendari-engine/6", "registry": "mendari-registry/4"}
 EVENTS = {"engine": "audit_events.payload", "registry": "hub_events.payload"}
 Key = tuple[str, str]
 Catalog = dict[Key, str]
@@ -244,33 +244,26 @@ WHERE t.type IN ('table', 'view') AND t.name NOT GLOB 'sqlite_*'
 """
 
 
-def _reviewed_queue(reader: Reader, *, registry: bool) -> bool:
-    """Only the exact pair of additive indexes may reuse the original content rules.
+def _reviewed_queue(reader: Reader) -> bool:
+    """The engine's content rules are reviewed for its mark's catalog, whose two queue indexes
+    have no fields of their own: each must be there, exactly as the mark defines it.
 
-    Compare the complete catalog in the same snapshot that supplies the columns and
-    bodies to the inspector. A marker, two matching names or a previous open cannot
-    establish that the definitions still agree.
+    Read the catalog in the same snapshot that supplies the columns and bodies to the
+    inspector. Two matching names or a previous open cannot establish that the definitions
+    still agree. A column, table or view is the inspector's to name.
     """
     from mendari.core import layout, layout_catalog
     from tests.support import queue_layout
 
-    known = layout.manifests()
-    original = known[reader.kind, LAYOUTS["engine"], 0].objects
-    queue = known[reader.kind, LAYOUTS["engine"], 1].objects
-    if not original.items() <= queue.items() or queue.keys() - original.keys() != {
-        f"index decisions.{queue_layout.OWNER}",
-        f"index decisions.{queue_layout.AGENT}",
-    }:
-        return False
-    expected = dict(queue)
-    if registry:
-        expected.update(known[reader.kind, LAYOUTS["registry"], 0].objects)
+    pair = {f"index decisions.{queue_layout.OWNER}", f"index decisions.{queue_layout.AGENT}"}
+    defined = layout.manifests()[reader.kind, LAYOUTS["engine"], 0].objects
     query = (
         layout_catalog.SQLITE_CATALOG
         if reader.kind == "sqlite"
         else layout_catalog.POSTGRES_CATALOG
     )
-    return layout_catalog.census(reader.kind, reader.rows(query)) == expected
+    found = layout_catalog.census(reader.kind, reader.rows(query))
+    return pair <= defined.keys() and all(found.get(name) == defined[name] for name in pair)
 
 
 def fields(reader: Reader) -> Catalog:
@@ -296,14 +289,12 @@ def fields(reader: Reader) -> Catalog:
                     f"SELECT {key} AS name, value FROM {table} WHERE {key} IN ('schema', 'layout')"
                 )
             }
-            revision = metadata.get("layout", "0")
-            if metadata.get("schema") != LAYOUTS[store] or not (
-                revision == "0"
-                or (
-                    store == "engine"
-                    and revision == "1"
-                    and _reviewed_queue(reader, registry=("hub_meta", "key") in found)
-                )
+            # The mark's migration deletes the layout row: a store that names one is not the
+            # mark's only layout, the one reviewed here.
+            if (
+                metadata.get("schema") != LAYOUTS[store]
+                or "layout" in metadata
+                or (store == "engine" and not _reviewed_queue(reader))
             ):
                 raise ValueError(f"unreviewed layout in {table}")
     return found

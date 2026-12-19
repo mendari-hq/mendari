@@ -266,11 +266,13 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     candidate: dict[str, Any] = snapshot.candidate(documents)
     saved = check.release(VERSION)
     changes = check.transitions(VERSION)
-    for store, mark, kinds in (
-        ("engine", ENGINE_SCHEMA.mark, 65),
-        ("registry", REGISTRY_SCHEMA.mark, 29),
+    for store, released, mark, kinds in (
+        ("engine", "mendari-engine/5", ENGINE_SCHEMA.mark, 65),
+        ("registry", REGISTRY_SCHEMA.mark, REGISTRY_SCHEMA.mark, 29),
     ):
-        assert saved["events"][store]["mark"] == candidate["events"][store]["mark"] == mark
+        # The engine's mark rose to /6 (`engine-6-record.json`, a reviewed difference).
+        assert saved["events"][store]["mark"] == released
+        assert candidate["events"][store]["mark"] == mark
         assert len(saved["events"][store]["kinds"]) == kinds
     report, findings = candidate["events"]["engine"]["compatible"]
     assert report["document"] == "written_rounds.report" and len(report["keys"]) == 5

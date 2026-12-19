@@ -22,7 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from mendari import __version__, notices
-from mendari.core import tenancy
+from mendari.core import telemetry, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.checkpoint import key_id
@@ -122,6 +122,11 @@ def health_details_for(
             # refused, under `invalid`).
             "agent_warnings": health_agent_warnings,
             "storage": store.backend,
+            # The operator's checks only (`system._replay`; a count over every organization's
+            # decisions, never on `/api/health`): since this process started, the decisions it
+            # recorded, those whose record keeps no replay member by cause and their share, and
+            # those whose member is kept in a record a reader cannot hold whole (`envelope`).
+            **({"replay_members": telemetry.replay_tally()} if operator else {}),
             # Calendar days and displayed times use this zone; stored timestamps are UTC.
             "timezone": timezone,
             "fhir_validation": validation,

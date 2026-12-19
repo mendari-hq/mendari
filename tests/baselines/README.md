@@ -46,6 +46,22 @@ the whole suite and read the diff: the figures should be the same under the new 
 follow the machine, so CI holds its runners to a runner's own baseline, `bench_chain_ci.json`.
 The round trips are the same on any machine, and both files hold them exactly.
 
+**Three opening rows raised with `mendari-engine/6`** (batch 5, notes/plans/e6-engine-6.md).
+Each is the catalog an open reads under the lock, one row for each object of both stores in the
+schema, and each was measured on main (`1bdee3fe`) and on this branch, test by test, on
+Mendari's Postgres 16 test server (`MENDARI_LOCK_RATCHET=update`, the test alone):
+
+- `_Base.__init__ [open]`, 316 to 317: `test_layout_hook.py::test_a_catalog_this_release_makes_itself_is_told_from_any_other[zero-postgres]`
+  read 315 rows on main and 317 here, the two queue indexes `/6` makes in its revision 0.
+- `RegistryStore.__init__ [open: schema]`, 303 to 305: `test_registry_migration.py::test_migrating_a_registry_beside_an_engine_preserves_the_signed_engine_log[postgres]`,
+  303 and 305: the registry's open reads the engine's catalog beside it, which holds the same
+  two indexes.
+- `_Base.__init__ [open: schema]`, 297 to 314: `test_layout_bridge.py::test_mounted_stores_have_distinct_layouts_and_share_the_rate_table[postgres-4-5]`
+  opened its `/5` engine without migrating it on main (1 row), and migrates it to `/6` here: it
+  reads the catalog it found, `/5`'s and the registry's at `/4`, 314 objects
+  (`tests/test_queue_layout_postgres.py` counts them), the most a migrating open has found. 297
+  was the most of a migration to `/5`, from an older mark with fewer objects.
+
 **The bench is metered since E3's batch 1, its two baselines not yet.** From batch 1 the
 bench's agent service reports each call's usage (`tests/support/metered.py`), so every
 decision's record also upserts its priced row of `usage_ledger` (one hot row a setting: today,

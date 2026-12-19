@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Every actual /5 and /4 field needs a disposition, even when evidence is missing."""
+"""Every actual /6 and /4 field needs a disposition, even when evidence is missing."""
 
 from __future__ import annotations
 
@@ -36,10 +36,9 @@ def test_each_catalog_matches_the_inventory_in_both_directions(
     rules = lifetime.checked(lifetime.read())
     lifetime.compare(rules, order, actual)
     if "engine" in order:
-        # The new queue indexes have no fields of their own. The marker alone must
-        # never authorize a missing index or one with the wrong predicate.
-        queue_layout.prepare(db_target)
-        assert lifetime.catalog(db_target) == actual
+        # The queue indexes have no fields of their own, but the content rules are reviewed
+        # for the mark's catalog: a missing index, one with the wrong predicate or a layout
+        # row (the mark's migration deletes it) is refused.
         execute(db_target, f"DROP INDEX {queue_layout.AGENT}")
         with pytest.raises(ValueError, match="unreviewed layout"):
             lifetime.catalog(db_target)
@@ -49,7 +48,7 @@ def test_each_catalog_matches_the_inventory_in_both_directions(
             lifetime.catalog(db_target)
         execute(db_target, f"DROP INDEX {queue_layout.AGENT}", queue_layout.indexes(db_target)[1])
         assert lifetime.catalog(db_target) == actual
-        execute(db_target, "UPDATE settings SET value='2' WHERE name='layout'")
+        execute(db_target, queue_layout.MARKER)
         with pytest.raises(ValueError, match="unreviewed layout"):
             lifetime.catalog(db_target)
     if len(order) == 2:
@@ -174,11 +173,11 @@ def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -
     assert len(paths["audit_events.payload"]) == 65
     assert len(paths["hub_events.payload"]) == 29
     assert len(paths) - 2 == 21
-    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1477
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1582
 
 
 def test_every_compatible_grading_path_is_required_in_the_reviewed_inventory() -> None:
-    pin = lifetime.parse((lifetime.TESTS / "pins/mendari-engine-5.json").read_bytes())
+    pin = lifetime.parse((lifetime.TESTS / "pins/mendari-engine-6.json").read_bytes())
     field = "written_rounds.report"
     extra = {
         key

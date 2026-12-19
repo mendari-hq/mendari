@@ -19,7 +19,7 @@ from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests.conftest import postgres_target
-from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes, prepare
+from tests.support.queue_layout import AGENT, MARKER, OWNER, five, indexes
 from tests.support.released import BASELINES, catalog, contents, execute, postgres
 
 
@@ -59,6 +59,9 @@ def test_the_installed_manifests_are_immutable_and_exhaustive() -> None:
 def test_recognition_keeps_an_explicit_queue_layout_without_creating_it(
     db_target: str, first: str
 ) -> None:
+    """The explicit queue layout is `/5`'s revision 1, as a site of 0.5.2 has it. This release
+    reads it as that, exactly, and makes nothing: opens, the preflight and `--check` leave it as it
+    was, and the plan is the named step to `/6`, whose revision 0 holds the same indexes."""
     from mendari.core import layout
 
     backend = "postgres" if postgres(db_target) else "sqlite"
@@ -73,46 +76,69 @@ def test_recognition_keeps_an_explicit_queue_layout_without_creating_it(
     expected = preflight.SETS["both" if first == "registry" else "engine"]
     initial = preflight.inspect_database(db_target, expected=expected).fields()
     assert initial["ready"] and initial["stores"][0]["observed"]["layout"] == 0
-    prepare(db_target)
+    five(db_target, 1)
     after = preflight.inspect_database(db_target, expected=expected)
     assert after.fields(expected_plan=initial["plan_sha256"])["blockers"] == ["stale_plan"]
-    assert after.fields()["ready"] and not after.fields()["drain_required"]
+    assert after.fields()["ok"] and after.fields()["drain_required"]
     if first == "engine":
         RegistryStore(db_target).close()  # first creation beside an expanded, verified peer
     expected = preflight.SETS["both"]
     before = catalog(db_target), contents(db_target)
     report = preflight.inspect_database(db_target, expected=expected)
-    assert report.fields()["ready"]
+    assert report.fields()["ok"] and not report.fields()["ready"]
     assert not report.fields()["activation_allowed"]
     engine, registry = report.fields()["stores"]
-    for obj in (engine, registry):
-        assert obj["action"] == "keep" and not obj["drain_required"]
-        assert obj["observed"] == obj["target"]
-    assert engine["target"]["layout"] == 1 and registry["target"]["layout"] == 0
+    assert registry["action"] == "keep" and not registry["drain_required"]
+    assert registry["observed"] == registry["target"] and registry["target"]["layout"] == 0
+    assert engine["action"] == "migrate" and engine["drain_required"]
+    known = layout.manifests()
+    assert engine["observed"] == {
+        "writer": "mendari-engine/5",
+        "layout": 1,
+        "digest": known[backend, "mendari-engine/5", 1].digest,
+    }
+    assert engine["target"] == {
+        "writer": ENGINE_SCHEMA.mark,
+        "layout": 0,
+        "digest": known[backend, ENGINE_SCHEMA.mark, 0].digest,
+    }
+    # `/6` less its fence is `/5` revision 1: the step adds no object, it raises the mark.
+    assert not engine["missing"] and engine["unexpected_count"] == 0
     plan = report.paired(
         deployment_id="synthetic-site",
         predecessor="sha256:" + "a" * 64,
         candidate="sha256:" + "b" * 64,
     )
-    assert all(store.before == store.after for store in plan.stores)
-    assert engine["target"]["digest"] == layout.manifests()[backend, ENGINE_SCHEMA.mark, 1].digest
+    assert [store.before == store.after for store in plan.stores] == [False, True]
     for reading in (False, True):
-        with AuditStore(db_target, read_only=reading, migrate=not reading) as store:
+        with AuditStore(db_target, read_only=reading) as store:
             assert store._db.layout_revision == 1
             assert store.verify()["ok"] and store.migrated is None
         with RegistryStore(db_target, read_only=reading) as peer:
             assert peer._db.layout_revision == 0
             assert peer.verify()["ok"]
     states = migrate_database(db_target, check=True)
-    assert states[0].layout == 1 and not states[0].due
-    assert not any(s.migrated for s in migrate_database(db_target))
+    assert states[0].layout == 1 and states[0].due
     assert (catalog(db_target), contents(db_target)) == before
 
 
 def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
     db_target: str,
 ) -> None:
+    """At `/6` the indexes are revision 0's, and neither one less nor a marker of revision 1 makes
+    another layout of it. At `/5`, where they were a revision of their own, the indexes without
+    the marker, or the marker without both, are refused as they always were."""
     AuditStore(db_target).close()
+    execute(db_target, f"DROP INDEX {AGENT}")
+    opens: list[dict[str, Any]] = [{}, {"migrate": True}, {"read_only": True}]
+    for told in opens:
+        with pytest.raises(MendariError, match=f"missing.*{AGENT}"):
+            AuditStore(db_target, **told).close()
+    execute(db_target, indexes(db_target)[1], MARKER)
+    with pytest.raises(MendariError, match="unknown"):
+        AuditStore(db_target, migrate=True).close()
+    execute(db_target, "DELETE FROM settings WHERE name = 'layout'")
+    five(db_target, 0)
     execute(db_target, *indexes(db_target))
     with pytest.raises(MendariError, match="unexpected"):
         AuditStore(db_target).close()
@@ -140,10 +166,13 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
 
 
 def test_a_separate_serving_schema_cannot_inherit_the_direct_targets_indexes() -> None:
+    """A `/5` direct schema at revision 1 and a serving one at revision 0: the serving schema does
+    not hold what the direct one does, whichever is which."""
     with postgres_target() as direct, postgres_target() as served:
         AuditStore(direct).close()
         AuditStore(served).close()
-        prepare(direct)
+        five(direct, 1)
+        five(served, 0)
         with pytest.raises(MendariError, match="layout"):
             AuditStore(served, migrate_url=direct).close()
         with pytest.raises(MendariError, match="layout"):

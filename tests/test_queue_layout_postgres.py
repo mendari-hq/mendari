@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Test-only Postgres queue projections and real prepared-layout plans."""
+"""Postgres queue projections and real plans of the queue's indexes, which `/6` makes in its
+revision 0 and `/5` had only at its layout revision 1. A store of `/5` reaches them by the named
+step (`queue_layout.five` takes one this release made back there)."""
 
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from mendari.core import db, preflight, tenancy
 from mendari.core.spec import is_agent_id
 from mendari.hub.registry import RegistryStore
 from tests.conftest import POSTGRES_URL
-from tests.support.queue_layout import AGENT, OWNER, prepare
+from tests.support.queue_layout import AGENT, OWNER, five
 from tests.support.released import execute
 from tests.support.round_trips import OPEN, SNAPSHOT, RoundTrips
 from tests.test_round_trips import schema_url as schema_url
@@ -32,13 +34,17 @@ def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def test_an_agent_that_fit_the_published_queue_can_still_be_written(schema_url: str) -> None:
-    """Avoid enlarging a valid existing B-tree entry past Postgres's per-item bound."""
+    """Avoid enlarging a valid existing B-tree entry past Postgres's per-item bound: a row `/5`
+    took, with the longest organization and an agent id past 2,000 characters, is indexed by the
+    step to `/6`, and one more is written there."""
     rng = random.Random(41)
     chars = string.ascii_lowercase + string.digits
     prefix = "a/" + "".join(rng.choices(chars, k=2540))
-    owner = "b" + "".join(rng.choices(chars, k=250))
+    owner = "b" + "".join(rng.choices(chars, k=tenancy.MAX_ORG_BYTES - 1))
     labels = [prefix + suffix for suffix in ("-a", "-b")]
-    assert all(is_agent_id(agent) for agent in labels)
+    # The longest organization a row may name, and an agent id past 2,000 characters.
+    assert len(owner.encode()) == tenancy.MAX_ORG_BYTES and tenancy.fits(owner)
+    assert all(is_agent_id(agent) and len(agent) > 2_000 for agent in labels)
 
     def add(store: AuditStore, n: int) -> None:
         with store._db.session(exclusive=False) as session:
@@ -56,8 +62,10 @@ def test_an_agent_that_fit_the_published_queue_can_still_be_written(schema_url: 
 
     with AuditStore(schema_url) as store:
         add(store, 0)
-    prepare(schema_url)
+    five(schema_url, 0)
+    AuditStore(schema_url, migrate=True).close()
     with AuditStore(schema_url) as store, tenancy.acting_for(owner):
+        assert store._db.holds(f"index decisions.{OWNER}", f"index decisions.{AGENT}")
         add(store, 1)
         for agent in labels:
             assert [
@@ -70,15 +78,14 @@ def test_an_agent_that_fit_the_published_queue_can_still_be_written(schema_url: 
         assert store.query(review_status="pending", agent_id=prefix + "-missing") == []
 
 
-@pytest.mark.parametrize("revision", [0, 1])
 def test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn(
-    schema_url: str, trips: RoundTrips, revision: int
+    schema_url: str, trips: RoundTrips
 ) -> None:
+    """One catalog row for each object of both stores: `/5`'s 314, and the queue's two indexes,
+    which `/6` makes in its one revision."""
     served = schema_url + "&application_name=serving_trial"
     AuditStore(schema_url).close()
     RegistryStore(schema_url).close()
-    if revision:
-        prepare(schema_url)
     for opener in (AuditStore, RegistryStore):
         with trips.measure() as measured, opener(served, migrate_url=schema_url):
             pass
@@ -86,7 +93,7 @@ def test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn(
         (serving,) = (s for s in measured.sessions if s.kind == SNAPSHOT)
         assert not serving.exclusive and serving.round_trips == 1
         assert held.exclusive and held.statements == 0 and held.round_trips == 2
-        assert serving.opening_rows == held.rows_under_lock == 314 + 2 * revision
+        assert serving.opening_rows == held.rows_under_lock == 314 + 2
 
 
 def test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row(
@@ -97,6 +104,7 @@ def test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row(
     if re.fullmatch("round_trips_[a-f0-9]{12}", name):
         direct = re.sub(r"/[^/?]+(\?|$)", f"/{name}\\1", POSTGRES_URL, count=1)
     AuditStore(direct).close()
+    five(direct, 0)
     # The common agent is also the only one in thousands of unrelated rows.
     execute(
         direct,
@@ -124,20 +132,22 @@ def test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row(
         with tenancy.acting_for(org):
             return store.query(agent_id=agent, review_status="pending", limit=50, offset=offset)
 
+    pending = (f"index decisions.{OWNER}", f"index decisions.{AGENT}")
     with AuditStore(target, migrate_url=direct) as existing:
+        assert not existing._db.holds(*pending)  # `/5`, read and not written
         original = {cell: read(existing, *cell) for cell in cells}
         assert len(original["small", "trial/common", 0]) == 50
         assert original["empty", "trial/common", 0] == []
-        prepare(direct)
+        AuditStore(target, migrate_url=direct, migrate=True).close()  # the named step to `/6`
         execute(direct, "ANALYZE decisions")
-        # A process that saw layout zero can finish, without needing the new indexes.
-        assert existing._db.layout_revision == 0
+        # A process that read the store before the step can finish, without the new indexes.
+        assert not existing._db.holds(*pending)
         assert read(existing, "small", "trial/common", 0) == original["small", "trial/common", 0]
     report = preflight.inspect_database(
         target, expected=preflight.SETS["engine"], migrate_url=direct
     )
     assert report.fields()["ready"]
-    assert report.fields()["stores"][0]["observed"]["layout"] == 1
+    assert report.fields()["stores"][0]["observed"]["layout"] == 0
     statements: list[tuple[str, Sequence[Any]]] = []
     all_rows = db.PostgresSession.all
 
@@ -148,7 +158,7 @@ def test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row(
         return all_rows(self, sql, params)
 
     with AuditStore(target, migrate_url=direct) as store:
-        assert store._db.layout_revision == 1
+        assert store._db.layout_revision == 0 and store._db.holds(*pending)
         for cell in cells:
             statements.clear()
             with monkeypatch.context() as observed:

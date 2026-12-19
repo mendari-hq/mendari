@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
 from mendari.core import ids as mendari_ids
+from mendari.core import replay_capture
 from mendari.core.audit import _rotation
 from mendari.core.phi import PhiPolicy, key_id, phi_policy, token_key
 from mendari.errors import AuthError, MendariError
@@ -687,9 +688,11 @@ def test_an_epoch_is_chained_even_when_the_first_record_under_its_key_fails(
     # Its id taken by another record: refused, and all of it rolls back, its epoch included.
     with pytest.raises(sqlite3.IntegrityError):
         two.record(replace(decided, latency_ms=decided.latency_ms + 1), message("refill please"))
-    # The same decision again is answered as recorded (ADR-0033): a try that met it, which
-    # rolls back as well.
-    two.record(decided, message("refill please"))
+    # The same decision again, with the replay member its record keeps (as `Decision._record`
+    # sends it), is answered as recorded (ADR-0033): a try that met it, which rolls back as well.
+    two.record(
+        decided, message("refill please"), replay=replay_capture.recorded(triage_agent, decided)
+    )
     assert [e["key_id"] for e in chained(two, "input_hash.epoch")] == [key_id(first)]
     Decision(triage_agent, store=two)(message("refill again"))
     assert [e["key_id"] for e in chained(two, "input_hash.epoch")] == [

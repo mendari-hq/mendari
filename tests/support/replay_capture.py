@@ -19,11 +19,15 @@ class Attempt:
     ids: tuple[str, ...] = field(repr=False)
     member: bytes = field(repr=False)
     salt: bytes = field(repr=False)
+    # What the writer sent the store for this try: the member its record keeps.
+    sent: bytes | None = field(repr=False, default=None)
 
 
 @contextmanager
 def attempts(engine: Decision) -> Iterator[list[Attempt]]:
-    """Observe only the store boundary. Never patch policy, provenance or the rebuild."""
+    """Observe only the store boundary. Never patch policy, provenance or the rebuild. Each try
+    is seen with the member the attempt projects (`from_attempt`) and the one the writer sent
+    the store with it (`replay`), which must be the same."""
     assert engine.store is not None
     original = engine.store.record
     seen: list[Attempt] = []
@@ -31,7 +35,12 @@ def attempts(engine: Decision) -> Iterator[list[Attempt]]:
     def record(result: DecisionResult, *args: Any, **kwargs: Any) -> str:
         data = from_attempt(engine.agent, result)
         seen.append(
-            Attempt((result.id, *(a.id for a in result.actions or ())), data, kwargs["answer"].salt)
+            Attempt(
+                (result.id, *(a.id for a in result.actions or ())),
+                data,
+                kwargs["answer"].salt,
+                kwargs.get("replay"),
+            )
         )
         return original(result, *args, **kwargs)
 

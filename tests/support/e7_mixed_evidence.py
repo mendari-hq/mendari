@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from starlette.testclient import httpx
 
 from mendari import Agent, AuditStore, log_format
-from mendari.core import clock, idempotency, tenancy
+from mendari.core import clock, idempotency, replay, replay_wire, tenancy
+from mendari.core.audit._base import STORE_ONLY
 from mendari.core.canonical import canonical
 from mendari.core.db import Session
 from mendari.core.log import ENGINE, REGISTRY, Layout
@@ -169,7 +170,7 @@ class Effects:
             # Undo only the queue's presentation of the committed decision. Neither the
             # response's nested record nor its top-level columns can vouch for the other.
             row = {k: v for k, v in item.items() if k not in _QUEUE_FIELDS}
-            row["record"] = canonical({**record, "input": None})
+            row["record"] = self.stored_record(item["id"], {**record, "input": None})
             if row["after_ids"] is not None:
                 row["after_ids"] = canonical(row["after_ids"])
             require(_row_digest(row) == self.rows["decisions", item["id"]], "wrong queue decision")
@@ -180,6 +181,18 @@ class Effects:
                     == arguments[item["id"], action["id"]],
                     "wrong queue arguments",
                 )
+
+    def stored_record(self, subject: str, record: JSON) -> str:
+        """The row's record, from one the queue served: what only the store reads (`STORE_ONLY`,
+        ADR-0040) is never served, and only the row's own bytes give it back. The digest the
+        caller compares then vouches for the rest, served, and for those keys, kept."""
+        require(not set(STORE_ONLY) & record.keys(), "store-only record keys served")
+        with self.store._db.snapshot() as db:
+            row = db.one("SELECT record FROM decisions WHERE id = ?", (subject,))
+        if row is None:
+            raise ValueError("missing mixed effect")
+        kept = json.loads(row["record"])
+        return canonical({**record, **{key: kept[key] for key in STORE_ONLY}})
 
     def organization(self, org: str, made: JSON) -> None:
         (event,) = self.take("organization.created")
@@ -226,6 +239,14 @@ class Effects:
             and self.store.phi.decrypt(subject, kept["ciphertext"]) == inputs
             and digest(row["record"].encode()) == payload["record_sha256"],
             "wrong committed mixed decision",
+        )
+        # The record is `/2` (ADR-0040): the answer's, but for the store's own `input`, its
+        # format and the replay member of the attempt that committed, which must replay to it.
+        require(
+            record.pop("record_format") == replay_wire.RECORD
+            and record.pop("policy_replay")["format"] == replay_wire.FORMAT
+            and replay.document(row["record"].encode()).status == "same",
+            "wrong mixed replay member",
         )
         body = reply.json()
         receipt = body.pop("receipt")

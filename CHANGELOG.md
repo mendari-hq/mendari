@@ -8,6 +8,26 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A
+  record is now `mendari.decision-record/2`: beside what it kept before, it holds
+  `policy_replay`, the facts the policy read and the steps it took, as ordinals, codes,
+  digests and numbers (no input text, and no identifier but the agent's digest), or an
+  omission that says why there is none: `no_basis` for a record written with no capture,
+  `bounds` where capture could not make one (past the format's limits, an interpreter whose
+  arithmetic the reader has no profile for, facts that do not agree, or a defect). The
+  member keeps every score to all 64 bits, where the record shows six decimals, and no
+  erasure removes it: see [what a member reveals](docs/spec/replay.md#what-a-member-reveals).
+  The engine's writer mark rises to `mendari-engine/6`, and `mendari migrate` (or the
+  site's `migrate`) takes a `/5` store there at either of its layouts: both end with the
+  same catalog, the two pending-review queue indexes included, and the layout row
+  deleted. Rows, events, hashes and log leaves already written are not changed. A
+  running `/5` engine is fenced once its store migrates, and 0.5.2 refuses a `/6` store:
+  the way back to it is only a restore of the backup taken before the upgrade, never a
+  lower mark. The operator's checks (`replay`) count, for each instance since it started,
+  the decisions recorded with no member, by cause, and those kept in a record a reader
+  cannot hold whole; the engine logs each cause, and never a decision. Records written
+  before `/6` keep no member and are read as before.
+
 - **A SQLite server finishes what an erasure's log truncation could not.**
   Every erasure tries to truncate the write-ahead log at once, without waiting,
   and a reader's snapshot can keep that from completing. A SQLite server now

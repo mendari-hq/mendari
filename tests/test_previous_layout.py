@@ -14,23 +14,38 @@ from scripts import check_contracts, check_layout_suite, check_provenance
 from scripts import check_previous_layout as qualification
 from scripts import previous_suite as collector
 
+import mendari
 from tests import test_previous_suite as sample
 from tests.support import layout_hook, writer_pin
 from tests.support.e6_fixture_inventory import AUDIT, MEMORY, REGISTRY
 from tests.support.previous_suite import digest
 
 
+def _unproven(release: dict[str, Any], marks: dict[str, str], version: str) -> bool:
+    """Whether a tree writing `marks` at `version` lacks the proof its release needs: the saved
+    rehearsal is the release's, at the release's own marks, and stands for no other. A tree past
+    the release keeps its version (`mendari.__version__`) until its own release commit
+    (`notes/plans/e6-engine-6.md`, section 8), and that commit, with new marks, needs the signed
+    migration, refusal and restore rehearsal (batch 7)."""
+    return marks != release["writers"] and version != release["version"]
+
+
 def test_the_signed_return_is_bound_to_the_release_and_current_writer_marks() -> None:
-    """A same-mark rehearsal cannot be carried forward as proof of a signed migration."""
+    """A same-mark rehearsal cannot be carried forward as proof of a signed migration: a release
+    of new writer marks is refused without one, and the release's own proof is bound to it."""
     root = qualification.ROOT
     release = collector.release()
     path = root / "notes/plans/e6-trials" / f"released-{release['version']}" / "signed-layout.json"
     evidence = check_contracts.read(path)
     assert evidence["format"] == "mendari.signed-layout-rehearsal/1"
     assert evidence["tag"] == release["tag"] and evidence["commit"] == release["commit"]
-    assert release["writers"] == writer_pin.marks(), (
+    assert not _unproven(release, writer_pin.marks(), mendari.__version__), (
         "New writer marks require the signed migration, refusal and restore rehearsal."
     )
+    newer = {**release["writers"], "engine": "mendari-engine/99"}
+    assert _unproven(release, newer, "99.0.0")
+    assert not _unproven(release, newer, release["version"])
+    assert not _unproven(release, release["writers"], "99.0.0")
     engine, registry = (
         int(release["writers"][name].split("/")[1]) for name in ("engine", "registry")
     )

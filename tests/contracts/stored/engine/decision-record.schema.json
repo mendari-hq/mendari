@@ -1,20 +1,17 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "urn:mendari:stored:engine:decision-record:1",
- "title": "A stored decision, mendari.decision-record/1",
- "description": "The record says no format of its own: one that names record_format is another revision, and is refused here.",
+ "$id": "urn:mendari:stored:engine:decision-record:2",
+ "title": "A stored decision, mendari.decision-record/2",
+ "description": "From mendari-engine/6: the record names its format, record_format, and keeps its decision's replay member whole as policy_replay (mendari.policy-replay/1: the facts and the outcome of the policy, by position, or an omission and its code). A record that names no format is revision 1, and is refused here.",
  "x-mendari": {
   "store": "engine",
   "document": "decisions.record",
-  "revision": 1,
+  "revision": 2,
   "marks": [
-   2,
-   3,
-   4,
-   5
+   6
   ],
   "unpinned": {
-   "reason": "A list of one type is measured by the code that measures a list of several (standards/data_coverage.py, _source), so its fields can say what they followed and could not read. No test has it write these.",
+   "reason": "A list of one type is measured by the code that measures a list of several (standards/data_coverage.py, _source), so its fields can say what they followed and could not read. No test has it write these. A member's upstream entry takes a prefix (replay_wire.Upstream), which capture does not write yet.",
    "keys": [
     "data_coverage.lists.*.fields.*.follow",
     "data_coverage.lists.*.fields.*.follow.path",
@@ -25,7 +22,8 @@
     "data_coverage.lists.*.fields.*.unreadable",
     "data_coverage.lists.*.fields.*.unreadable.*",
     "data_coverage.lists.*.sources.*.fields.*.unread_formats",
-    "data_coverage.lists.*.sources.*.fields.*.unread_formats.*"
+    "data_coverage.lists.*.sources.*.fields.*.unread_formats.*",
+    "policy_replay.facts.upstream[].prefix"
    ]
   }
  },
@@ -48,10 +46,12 @@
   "input_issues",
   "latency_ms",
   "outcome",
+  "policy_replay",
   "primary",
   "priority",
   "reasons",
   "recommendation",
+  "record_format",
   "rule",
   "site_codes",
   "usage"
@@ -381,6 +381,1079 @@
      }
     }
    }
+  },
+  "record_format": {
+   "const": "mendari.decision-record/2"
+  },
+  "policy_replay": {
+   "anyOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "agent_digest",
+      "arithmetic",
+      "bindings",
+      "branch",
+      "engine",
+      "facts",
+      "format",
+      "observed",
+      "policy",
+      "spec"
+     ],
+     "properties": {
+      "format": {
+       "const": "mendari.policy-replay/1"
+      },
+      "policy": {
+       "const": "mendari.policy/1"
+      },
+      "engine": {
+       "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+((a|b|rc)[0-9]+)?$",
+       "type": "string"
+      },
+      "arithmetic": {
+       "enum": [
+        "compensated64/1",
+        "left64/1"
+       ]
+      },
+      "spec": {
+       "const": "0.4"
+      },
+      "agent_digest": {
+       "pattern": "^sha256:[a-f0-9]{64}$",
+       "type": "string"
+      },
+      "branch": {
+       "enum": [
+        "policy",
+        "refused",
+        "unreadable"
+       ]
+      },
+      "facts": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "after",
+        "declares_actions",
+        "evaluation",
+        "fallback",
+        "limits",
+        "outputs",
+        "priority",
+        "rejections",
+        "shadow",
+        "unreadable",
+        "upstream"
+       ],
+       "properties": {
+        "shadow": {
+         "type": "boolean"
+        },
+        "priority": {
+         "enum": [
+          "asap",
+          "routine",
+          "stat",
+          "urgent"
+         ]
+        },
+        "fallback": {
+         "type": "boolean"
+        },
+        "rejections": {
+         "maximum": 100000,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "unreadable": {
+         "maximum": 100000,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "limits": {
+         "items": {
+          "maximum": 16383,
+          "minimum": 0,
+          "type": "integer"
+         },
+         "type": "array"
+        },
+        "upstream": {
+         "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "position",
+           "state",
+           "version"
+          ],
+          "properties": {
+           "position": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+           },
+           "prefix": {
+            "anyOf": [
+             {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "state": {
+            "enum": [
+             "blocked",
+             "settled",
+             "waits"
+            ]
+           },
+           "version": {
+            "enum": [
+             "other",
+             "same"
+            ]
+           }
+          }
+         },
+         "maxItems": 199,
+         "type": "array"
+        },
+        "after": {
+         "items": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+         },
+         "maxItems": 16,
+         "type": "array"
+        },
+        "declares_actions": {
+         "type": "boolean"
+        },
+        "outputs": {
+         "items": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+         },
+         "maxItems": 8,
+         "type": "array"
+        },
+        "evaluation": {
+         "anyOf": [
+          {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "answers",
+            "auto",
+            "canned",
+            "caps",
+            "failures",
+            "governance",
+            "holds",
+            "labels",
+            "origin",
+            "primary",
+            "proposals",
+            "questions",
+            "quota",
+            "review",
+            "risk",
+            "rules",
+            "translated",
+            "variants"
+           ],
+           "properties": {
+            "primary": {
+             "maximum": 255,
+             "minimum": 0,
+             "type": "integer"
+            },
+            "risk": {
+             "maximum": 4,
+             "minimum": 0,
+             "type": "integer"
+            },
+            "questions": {
+             "items": {
+              "maximum": 255,
+              "minimum": 2,
+              "type": "integer"
+             },
+             "maxItems": 256,
+             "minItems": 1,
+             "type": "array"
+            },
+            "labels": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "allow_auto",
+               "label",
+               "threshold"
+              ],
+              "properties": {
+               "label": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "allow_auto": {
+                "type": "boolean"
+               },
+               "threshold": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               }
+              }
+             },
+             "type": "array"
+            },
+            "review": {
+             "pattern": "^[a-f0-9]{16}$",
+             "type": "string"
+            },
+            "auto": {
+             "pattern": "^[a-f0-9]{16}$",
+             "type": "string"
+            },
+            "rules": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "labels",
+               "mass",
+               "max_score",
+               "min_confidence",
+               "min_probability",
+               "min_score",
+               "order",
+               "outcome",
+               "priority",
+               "question",
+               "recommendation"
+              ],
+              "properties": {
+               "question": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "labels": {
+                "items": {
+                 "maximum": 255,
+                 "minimum": 0,
+                 "type": "integer"
+                },
+                "type": "array"
+               },
+               "min_confidence": {
+                "pattern": "^[a-f0-9]{16}$",
+                "type": "string"
+               },
+               "min_probability": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "min_score": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "max_score": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "order": {
+                "items": {
+                 "maximum": 255,
+                 "minimum": 0,
+                 "type": "integer"
+                },
+                "type": "array"
+               },
+               "mass": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "outcome": {
+                "enum": [
+                 "ABSTAIN",
+                 "AUTO",
+                 "BLOCK",
+                 "HUMAN_REVIEW"
+                ]
+               },
+               "recommendation": {
+                "anyOf": [
+                 {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "priority": {
+                "anyOf": [
+                 {
+                  "enum": [
+                   "asap",
+                   "routine",
+                   "stat",
+                   "urgent"
+                  ]
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               }
+              }
+             },
+             "maxItems": 512,
+             "type": "array"
+            },
+            "answers": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "confidence",
+               "label",
+               "probabilities",
+               "question",
+               "score"
+              ],
+              "properties": {
+               "question": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "label": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "confidence": {
+                "pattern": "^[a-f0-9]{16}$",
+                "type": "string"
+               },
+               "score": {
+                "anyOf": [
+                 {
+                  "pattern": "^[a-f0-9]{16}$",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "probabilities": {
+                "items": {
+                 "type": "object",
+                 "additionalProperties": false,
+                 "required": [
+                  "label",
+                  "p"
+                 ],
+                 "properties": {
+                  "label": {
+                   "maximum": 255,
+                   "minimum": 0,
+                   "type": "integer"
+                  },
+                  "p": {
+                   "pattern": "^[a-f0-9]{16}$",
+                   "type": "string"
+                  }
+                 }
+                },
+                "type": "array"
+               }
+              }
+             },
+             "type": "array"
+            },
+            "failures": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "category",
+               "question"
+              ],
+              "properties": {
+               "question": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "category": {
+                "enum": [
+                 "invalid",
+                 "other",
+                 "quota",
+                 "timeout",
+                 "unavailable"
+                ]
+               }
+              }
+             },
+             "type": "array"
+            },
+            "variants": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "allowed",
+               "running",
+               "slot"
+              ],
+              "properties": {
+               "slot": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "allowed": {
+                "items": {
+                 "maximum": 16383,
+                 "minimum": 0,
+                 "type": "integer"
+                },
+                "type": "array"
+               },
+               "running": {
+                "maximum": 16383,
+                "minimum": 0,
+                "type": "integer"
+               }
+              }
+             },
+             "maxItems": 256,
+             "type": "array"
+            },
+            "governance": {
+             "anyOf": [
+              {
+               "type": "object",
+               "additionalProperties": false,
+               "required": [
+                "allow_auto",
+                "source"
+               ],
+               "properties": {
+                "source": {
+                 "enum": [
+                  "external",
+                  "fixed",
+                  "stored"
+                 ]
+                },
+                "allow_auto": {
+                 "type": "boolean"
+                }
+               }
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "holds": {
+             "items": {
+              "enum": [
+               "operator",
+               "unavailable"
+              ]
+             },
+             "type": "array"
+            },
+            "origin": {
+             "items": {
+              "enum": [
+               "unapproved",
+               "unavailable",
+               "unknown",
+               "untrusted",
+               "withdrawn"
+              ]
+             },
+             "type": "array"
+            },
+            "quota": {
+             "type": "boolean"
+            },
+            "translated": {
+             "items": {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+             },
+             "type": "array"
+            },
+            "canned": {
+             "type": "boolean"
+            },
+            "caps": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "group",
+               "kind"
+              ],
+              "properties": {
+               "kind": {
+                "enum": [
+                 "calibration",
+                 "check",
+                 "repeat"
+                ]
+               },
+               "group": {
+                "maximum": 16383,
+                "minimum": 0,
+                "type": "integer"
+               }
+              }
+             },
+             "maxItems": 2048,
+             "type": "array"
+            },
+            "proposals": {
+             "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "action",
+               "allow_auto",
+               "disputed",
+               "effect",
+               "free_text",
+               "refusal"
+              ],
+              "properties": {
+               "action": {
+                "anyOf": [
+                 {
+                  "maximum": 15,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "effect": {
+                "anyOf": [
+                 {
+                  "enum": [
+                   "contact",
+                   "draft",
+                   "order",
+                   "read",
+                   "write"
+                  ]
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "allow_auto": {
+                "type": "boolean"
+               },
+               "refusal": {
+                "anyOf": [
+                 {
+                  "enum": [
+                   "composite_member",
+                   "invalid_arguments",
+                   "undeclared"
+                  ]
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "disputed": {
+                "type": "boolean"
+               },
+               "free_text": {
+                "type": "boolean"
+               }
+              }
+             },
+             "maxItems": 512,
+             "type": "array"
+            }
+           }
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       }
+      },
+      "observed": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "actions",
+        "fallback",
+        "held_from",
+        "outcome",
+        "outputs",
+        "priority",
+        "reasons",
+        "recommendation",
+        "review",
+        "rule"
+       ],
+       "properties": {
+        "outcome": {
+         "enum": [
+          "ABSTAIN",
+          "AUTO",
+          "BLOCK",
+          "HUMAN_REVIEW"
+         ]
+        },
+        "recommendation": {
+         "anyOf": [
+          {
+           "maximum": 255,
+           "minimum": 0,
+           "type": "integer"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "priority": {
+         "enum": [
+          "asap",
+          "routine",
+          "stat",
+          "urgent"
+         ]
+        },
+        "rule": {
+         "anyOf": [
+          {
+           "maximum": 16383,
+           "minimum": 0,
+           "type": "integer"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "fallback": {
+         "type": "boolean"
+        },
+        "held_from": {
+         "anyOf": [
+          {
+           "enum": [
+            "ABSTAIN",
+            "AUTO",
+            "BLOCK",
+            "HUMAN_REVIEW"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "review": {
+         "enum": [
+          "not_required",
+          "pending"
+         ]
+        },
+        "reasons": {
+         "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "at",
+           "code"
+          ],
+          "properties": {
+           "code": {
+            "enum": [
+             "absent",
+             "action_composite",
+             "action_disabled",
+             "action_effect",
+             "action_free_text",
+             "action_invalid",
+             "action_undeclared",
+             "auto",
+             "below_review",
+             "calibration_cap",
+             "canned",
+             "canned_block",
+             "check_cap",
+             "governance",
+             "hold",
+             "label",
+             "limit",
+             "limited_block",
+             "provider",
+             "recommendation",
+             "refused",
+             "repeat_cap",
+             "review",
+             "risk",
+             "rule",
+             "translated",
+             "translated_block",
+             "unapproved_block",
+             "unreadable",
+             "variant",
+             "workflow_blocked",
+             "workflow_blocked_more",
+             "workflow_other",
+             "workflow_other_more",
+             "workflow_waits",
+             "workflow_waits_more"
+            ]
+           },
+           "at": {
+            "anyOf": [
+             {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "changed": {
+            "type": "boolean"
+           },
+           "causes": {
+            "items": {
+             "enum": [
+              "operator",
+              "origin_unapproved",
+              "origin_unavailable",
+              "origin_unknown",
+              "origin_untrusted",
+              "origin_withdrawn",
+              "quota",
+              "shadow",
+              "unavailable"
+             ]
+            },
+            "maxItems": 9,
+            "type": "array"
+           }
+          }
+         },
+         "maxItems": 4096,
+         "type": "array"
+        },
+        "outputs": {
+         "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "output",
+           "state"
+          ],
+          "properties": {
+           "output": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+           },
+           "state": {
+            "enum": [
+             "held",
+             "not_released"
+            ]
+           }
+          }
+         },
+         "maxItems": 8,
+         "type": "array"
+        },
+        "actions": {
+         "anyOf": [
+          {
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "check",
+             "disposition",
+             "position",
+             "reason"
+            ],
+            "properties": {
+             "position": {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+             },
+             "disposition": {
+              "enum": [
+               "blocked",
+               "denied",
+               "held",
+               "released"
+              ]
+             },
+             "reason": {
+              "enum": [
+               "agent_changed",
+               "automated",
+               "awaiting_review",
+               "composite_member",
+               "confirmed",
+               "decision_blocked",
+               "earlier_refusal",
+               "invalid_arguments",
+               "no_recommendation",
+               "no_reviewer",
+               "not_automated",
+               "not_named",
+               "overridden",
+               "review_closed",
+               "reviewer_denied",
+               "undeclared",
+               "with_decision"
+              ]
+             },
+             "check": {
+              "anyOf": [
+               {
+                "enum": [
+                 "offline",
+                 "online"
+                ]
+               },
+               {
+                "type": "null"
+               }
+              ]
+             }
+            }
+           },
+           "maxItems": 512,
+           "type": "array"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       }
+      },
+      "bindings": {
+       "anyOf": [
+        {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "outputs",
+          "questions"
+         ],
+         "properties": {
+          "questions": {
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "labels",
+             "question"
+            ],
+            "properties": {
+             "question": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+             },
+             "labels": {
+              "items": {
+               "maximum": 255,
+               "minimum": 0,
+               "type": "integer"
+              },
+              "maxItems": 255,
+              "type": "array"
+             }
+            }
+           },
+           "maxItems": 256,
+           "type": "array"
+          },
+          "outputs": {
+           "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+           },
+           "maxItems": 8,
+           "type": "array"
+          }
+         }
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "allOf": [
+      {
+       "$comment": "An agent that declares actions has each action's disposition observed: a list, never null.",
+       "if": {
+        "properties": {
+         "facts": {
+          "properties": {
+           "declares_actions": {
+            "const": true
+           }
+          }
+         }
+        }
+       },
+       "then": {
+        "properties": {
+         "observed": {
+          "properties": {
+           "actions": {
+            "type": "array"
+           }
+          }
+         }
+        }
+       }
+      },
+      {
+       "$comment": "So does one whose answer proposed an action, declared or not.",
+       "if": {
+        "properties": {
+         "facts": {
+          "properties": {
+           "evaluation": {
+            "type": "object",
+            "required": [
+             "proposals"
+            ],
+            "properties": {
+             "proposals": {
+              "minItems": 1
+             }
+            }
+           }
+          }
+         }
+        }
+       },
+       "then": {
+        "properties": {
+         "observed": {
+          "properties": {
+           "actions": {
+            "type": "array"
+           }
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "branch",
+      "code",
+      "format"
+     ],
+     "properties": {
+      "format": {
+       "const": "mendari.policy-replay/1"
+      },
+      "branch": {
+       "const": "unavailable"
+      },
+      "code": {
+       "enum": [
+        "bounds",
+        "no_basis"
+       ]
+      }
+     }
+    }
+   ]
   }
  },
  "allOf": [

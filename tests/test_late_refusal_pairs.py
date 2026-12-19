@@ -407,9 +407,11 @@ def _recorded(
     """What `run_found` recorded of one arm's run, from the overload part over stand-ins. On
     `main` no server writes its log by turns, so no run of an arm is made here: the windows are
     the experiment's own (`late_refusal_runs`), and what each server said of its log is given."""
-    found, asked, _ = _overload(monkeypatch, tmp_path, move_callers=True)
+    found, asked, offers = _overload(monkeypatch, tmp_path, move_callers=True)
     windows = {**found.pop("late_refusal_runs"), "rule": first.RULE}
-    began = float(asked["moved_at"]) - job.MOVE_S
+    # The stream's own start: `moved_at` less 30 is not always that in floating point.
+    (_, (began, _)) = offers[3]
+    assert asked["moved_at"] == began + job.MOVE_S
     if answers is None:
         answers = [refusal(began + 0.1, 0.2), Answer("o", began, began, 0.01, 200, decision="lost")]
     return trial.run_found(windows, found, answers, arm, began, [log]), found, began

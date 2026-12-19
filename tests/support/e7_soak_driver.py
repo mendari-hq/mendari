@@ -452,7 +452,7 @@ class Lane:
         http._check_page(bare, gone, False)
         for item in bare:
             row = {k: v for k, v in item.items() if k not in _QUEUE_FIELDS}
-            row["record"] = canonical(item["record"])
+            row["record"] = effects.stored_record(item["id"], item["record"])
             if row["after_ids"] is not None:
                 row["after_ids"] = canonical(row["after_ids"])
             require(

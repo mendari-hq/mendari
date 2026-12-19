@@ -43,15 +43,6 @@
           "engine",
           "compatible"
         ]
-      },
-      {
-        "after": "64c4978bc12df81dd4830bd5d5949f81cfa878968d6cf4b09caa6c67532db2bc",
-        "before": "9a9b2b07b10a4b6797b39faa3867977b3dc2853d6a578841ed43e438b00a54cc",
-        "path": [
-          "events",
-          "engine",
-          "pin_sha256"
-        ]
       }
     ],
     "reason": "The engine /5 pin records that a version's findings have a kind, a file, a place and a text, as 0.5.0 and 0.5.2 already write and read them. What the engine writes did not change."

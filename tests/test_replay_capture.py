@@ -57,14 +57,20 @@ def paired(store: AuditStore, result: DecisionResult, member: bytes) -> replay_w
     assert json.loads(row["payload"])["answer_sha256"] == expected
     stored = row["record"].encode()
     assert hashlib.sha256(stored).hexdigest() == json.loads(row["payload"])["record_sha256"]
-    assert replay.document(stored).status == "legacy"
-    assert "policy_replay" not in result.to_dict() and b"policy_replay" not in stored
-    trial = dict(
-        json.loads(stored), record_format=replay_wire.RECORD, policy_replay=json.loads(member)
-    )
-    report = replay.document(canonical(trial).encode(), candidate=True)
+    # The record the store keeps is `/2`: the member of the attempt that committed, byte for byte
+    # (batch 4 of notes/plans/e6-engine-6.md), and nothing else that the answer did not have.
+    kept = json.loads(stored)
+    assert kept["record_format"] == replay_wire.RECORD
+    assert canonical(kept["policy_replay"]).encode() == member
+    assert "policy_replay" not in result.to_dict()
+    # The record's `input` was always the store's own (kept, or null).
+    added = {"input", "policy_replay", "record_format"}
+    assert kept.keys() - result.to_record().keys() == added
+    report = replay.document(stored, candidate=True)
     assert report.exit_code == 0 and report.status == report.candidate
     assert not report.authenticated
+    (scanned,) = [row for row in _scanned(store) if row.decision == result.id]
+    assert scanned.report.authenticated and scanned.report.status == report.status
     read = replay_wire.read(member)
     assert read.observed.review == row["review_status"]
     proposed = [json.loads(e["payload"]) for e in events if e["event"] == "action.proposed"]
@@ -75,6 +81,13 @@ def paired(store: AuditStore, result: DecisionResult, member: bytes) -> replay_w
     held = [json.loads(e["payload"])["output"] for e in events if e["event"] == "output.held"]
     assert held == sorted(result.drafts())
     return read
+
+
+def _scanned(store: AuditStore) -> list[Any]:
+    """Each decision the store holds, as `mendari audit replay` reads it from the database."""
+    rows: list[Any] = []
+    store.replay_scan(org=None, all_orgs=True, emit=rows.append)
+    return rows
 
 
 @pytest.mark.parametrize("mode", list(MODES))
@@ -219,6 +232,9 @@ def test_one_or_two_approval_replacements_then_the_rebuild_limit(
 def test_commit_response_lost_then_hold_keeps_the_original_member(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The members only: the reply is lost after `store.record` returned (and counted), a path
+    the real writer cannot take, so this harness counts the decision twice and is no measure of
+    the tally (`tests/test_replay_writer.py` holds that)."""
     with AuditStore(db_target) as store:
         engine = served(store, load_agent(writing(tmp_path)))
         record = store.record

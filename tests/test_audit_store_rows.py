@@ -17,8 +17,10 @@ the same bytes at each run.
 
 Every table's rows, the chain's included, are held equal to what the tree before the batch wrote
 (`tests/fixtures/audit_store_rows/`, written by that tree with `MENDARI_AUDIT_ROWS=update`): the
-reference is today's path's own output, kept in the tests. `verify` passes after it. SQLite and
-Postgres, each against its own reference (a value's type is its database's)."""
+reference is today's path's own output, kept in the tests. Written at `mendari-engine/5`, it is
+held to the rows `/6` writes but for what `/6` changes, each difference checked
+(`tests/support/rows_at_six.py`). `verify` passes after it. SQLite and Postgres, each against its
+own reference (a value's type is its database's)."""
 
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from mendari.errors import (
 )
 from mendari.providers.base import Metered
 from tests.conftest import ROOT, message
+from tests.support import rows_at_six
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
 REFERENCE = ROOT / "tests" / "fixtures" / "audit_store_rows"
@@ -655,10 +658,93 @@ def test_every_site_writes_what_it_wrote_before_batch_4(
             scenario(target, fixed)
             found = dump(target)
     reference = REFERENCE / f"{kind}.json"
-    if os.environ.get("MENDARI_AUDIT_ROWS") == "update":
-        reference.parent.mkdir(parents=True, exist_ok=True)
-        reference.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # A `/5` writer wrote the reference; this release writes `/6` and never writes it again.
+    assert os.environ.get("MENDARI_AUDIT_ROWS") != "update", (
+        "the reference stays as the /5 writer wrote it"
+    )
     expected = json.loads(reference.read_text(encoding="utf-8"))
-    assert sorted(found) == sorted(expected)
-    for table in expected:
-        assert found[table] == expected[table], table
+    # Written at `/5`: every byte the same, but for what `/6` changes (`rows_at_six`).
+    rows_at_six.compare(found, expected)
+
+
+def _chained(events: list[tuple[str, dict[str, Any]]], writer: int, hasher: Any) -> list[str]:
+    """`events` (`(decision_id, payload)`) chained from GENESIS by `hasher`, as rows' text."""
+    prev, rows = "0" * 64, []
+    for seq, (subject, payload) in enumerate(events, start=1):
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        digest = hasher(prev, subject, "decision.recorded", body, START.isoformat())
+        rows.append(
+            json.dumps(
+                {
+                    "seq": seq,
+                    "decision_id": subject,
+                    "event": "decision.recorded",
+                    "payload": body,
+                    "created_at": START.isoformat(),
+                    "prev_hash": prev,
+                    "hash": digest,
+                    "writer": writer,
+                },
+                sort_keys=True,
+            )
+        )
+        prev = digest
+    return rows
+
+
+def _rows_both_ways(hasher: Any) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """A decision with its record and an event after it, as `/5` wrote them with the chain's own
+    hash, and as `/6` writes them with `hasher`."""
+    from mendari.core.audit._base import _canonical
+    from mendari.core.audit._chain import _chain_hash
+
+    before = _canonical({"agent": {"id": "mendari-test/mini"}, "outcome": "AUTO"})
+    now = _canonical(
+        {
+            **json.loads(before),
+            "policy_replay": {"format": rows_at_six.MEMBER_FORMAT},
+            "record_format": rows_at_six.RECORD_FORMAT,
+        }
+    )
+
+    def rows(record: str, writer: int, chain: Any) -> dict[str, list[str]]:
+        digest = rows_at_six._digest(record)
+        return {
+            "decisions": [json.dumps({"id": "d1", "record": record}, sort_keys=True)],
+            "audit_events": _chained(
+                [("d1", {"org": "o", "record_sha256": digest}), ("d1", {"org": "o"})],
+                writer,
+                chain,
+            ),
+        }
+
+    return rows(now, 6, hasher), rows(before, 5, _chain_hash)
+
+
+def test_the_rows_at_six_hold_each_event_hash_to_the_one_five_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chain's hashes are compared with the reference's, recomputed from the settled rows:
+    a change to what the chain hashes, or to its links, fails though the chain verifies."""
+    from mendari.core.audit._chain import _chain_hash
+
+    found, expected = _rows_both_ways(_chain_hash)
+    rows_at_six.compare(found, expected)
+
+    def other(prev: str, subject: str, event: str, payload: str, created_at: str) -> str:
+        return _chain_hash(prev, subject, event, payload, created_at + "+writer")
+
+    # The chain hashes something else, consistently: it still verifies against itself.
+    monkeypatch.setattr(rows_at_six, "_chain_hash", other, raising=False)
+    found, expected = _rows_both_ways(other)
+    with pytest.raises(AssertionError):
+        rows_at_six.compare(found, expected)
+    monkeypatch.undo()
+
+    # A link the reference does not hold.
+    found, expected = _rows_both_ways(_chain_hash)
+    events = [json.loads(row) for row in found["audit_events"]]
+    events[1]["prev_hash"] = "1" * 64
+    found["audit_events"] = [json.dumps(row, sort_keys=True) for row in events]
+    with pytest.raises(AssertionError):
+        rows_at_six.compare(found, expected)

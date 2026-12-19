@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """`mendari audit replay --db`: a read-only, organization-scoped scan of a store's decisions
-(ADR-0040, section 1), on SQLite and Postgres. Today's `/5` records are all `legacy`: the scan
-gives the exact denominator and exits 2. Every row's bytes are tied to `record_sha256` and a
+(ADR-0040, section 1), on SQLite and Postgres. Records an earlier release kept (`/5` and before,
+written here through `_legacy`) are all `legacy`: the scan gives the exact denominator and exits
+2. Every row's bytes are tied to `record_sha256` and a
 verified chain prefix before the reader sees them; nothing is written, and nothing of a record's
 content reaches the output."""
 
@@ -32,6 +33,7 @@ from mendari.core.canonical import canonical
 from mendari.errors import StoreBusy
 from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, ROOT, releasing
+from tests.support import stored_contracts
 from tests.support.released import catalog, downgrade, execute, postgres
 from tests.support.replay_store import created as _created
 from tests.support.replay_store import keep
@@ -52,12 +54,18 @@ def cases() -> list[dict[str, Any]]:
     return [record["input"] for record in records]
 
 
+def _legacy() -> Any:
+    """Records kept as a release before `mendari-engine/6` kept them: no member and no tag
+    (`_with_member` is where the writer adds both)."""
+    return stored_contracts.earlier_records()
+
+
 def _decide(target: str, inputs: list[dict[str, Any]], org: str | None = None) -> list[str]:
-    """Record a demo decision for each input in `org` (None: the default organization), and
-    return their ids in order."""
+    """Record a demo decision for each input in `org` (None: the default organization), as an
+    earlier release kept it (`_legacy`), and return their ids in order."""
     agent = load_agent(DEMO_AGENT_DIR)
     made = []
-    with AuditStore(target) as store, tenancy.acting_for(org):
+    with AuditStore(target) as store, tenancy.acting_for(org), _legacy():
         for one in inputs:
             result = Decision(agent)(one)
             store.record(result, one)
@@ -109,7 +117,7 @@ def _replayable(
         result = Decision(agent, origin_cap=False).decide(
             one, shadow=shadow, rejected=("synthetic",) if refused else ()
         )
-        with AuditStore(target) as store, tenancy.acting_for(org):
+        with AuditStore(target) as store, tenancy.acting_for(org), _legacy():
             store.record(result, one, store_input="hash" if hash_only else "full")
         member = json.loads(replay_capture.from_attempt(agent, result))
         records[result.id] = canonical(

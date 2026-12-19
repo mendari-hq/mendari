@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Reproducible SQL and ordered results for one disposable, closed queue copy."""
+"""Reproducible SQL and ordered results for one disposable, closed queue copy. The trial compares
+`/5` at its two layout revisions, as the seed it reads was made: this release reads both without
+migrating them."""
 
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import pytest
 
 from mendari import AuditStore
 from tests.support import queue_layout_trial as trial
-from tests.support.queue_layout import AGENT, INDEXES, OWNER, prepare
+from tests.support.queue_layout import AGENT, INDEXES, OWNER, five, prepare
 from tests.support.released import execute
 from tests.test_queue_pages import HOT, PRIMARY, add
 
@@ -20,6 +22,7 @@ def test_pages_bind_complete_rows_exact_statements_and_the_executed_plan(tmp_pat
     path = tmp_path / "sample.db"
     with AuditStore(path) as store:
         add(store, 0, 1024)
+    five(str(path), 0)
     for agent, index in ((None, OWNER), (PRIMARY, AGENT)):
         page = trial.Page(HOT, agent, 7, 9)
         with AuditStore(path, read_only=True) as store:

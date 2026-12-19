@@ -27,7 +27,9 @@ from tests.support import layout_hook, writer_pin  # noqa: E402
 from tests.support.previous_suite import digest  # noqa: E402
 
 BACKENDS = ("sqlite", "postgres")
-MODES = ("ordinary", "0", "1")
+# `mendari-engine/6` has only layout revision 0, the queue's two indexes in it (ADR-0040). The
+# hook's revision 1 is the `/5` catalog this release migrates from, which its suite does not run on.
+MODES = ("ordinary", "0")
 POOLER_CASE = (
     "tests/test_migration_preflight.py::"
     "test_a_pooler_and_direct_connection_can_prove_the_same_live_target[pooler]"
@@ -124,6 +126,7 @@ def check_coverage(
         for store in layout_hook.HELD:
             if not evidence["opens"].get(f"{kind} {store} template"):
                 raise ValueError(f"missing template open for {kind} {store}")
+            # Mode "1" is now only 0.5.2's own run on its revision 1 (check_previous_layout.py).
             wanted = "1" if mode == "1" and store == "engine" else None
             if template["stores"][f"{store}-{kind}"]["layout"] != wanted:
                 raise ValueError(f"wrong layout for {kind} {store}")
@@ -162,7 +165,7 @@ def check_command_stores(evidence: Document) -> None:
 
 
 def capture(backend: str, mode: str, workers: int) -> Document:
-    """Only the current checkout and the two predefined, inert catalog revisions."""
+    """Only the current checkout and this release's own catalog revision."""
     from mendari import __version__
 
     if workers < 1 or _git("status", "--porcelain"):
@@ -256,16 +259,10 @@ def compare(folder: Path, commit: str) -> list[Document]:
         for key in ("source_sha256", "results_sha256", "passed", "skipped"):
             if len({r[key] for r in rows}) != 1:
                 raise ValueError(f"{backend} runs disagree on {key}")
-        base, queue = (row["layout"] for row in rows[1:])
-        if base["template_sha256"] == queue["template_sha256"]:
-            raise ValueError("the same template was used for both layouts")
-        for key in ("assignments_sha256", "declarations_sha256", "cohorts"):
-            if base[key] != queue[key]:
-                raise ValueError(f"{backend} layouts disagree on {key}")
         verified.extend(rows)
     for key in ("collection_sha256", "selected"):
         if len({r[key] for r in verified}) != 1:
-            raise ValueError(f"the six runs disagree on {key}")
+            raise ValueError(f"the four runs disagree on {key}")
     return verified
 
 

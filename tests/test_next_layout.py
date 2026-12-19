@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mendari import AuditStore
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.layout import LayoutError
 from mendari.hub.registry import RegistryStore
 from tests.support import next_layout
@@ -39,7 +40,9 @@ def test_the_template_reaches_a_private_database_with_its_actual_catalog(
     [
         "DROP TRIGGER audit_events_writer",
         "ALTER TABLE decisions ADD COLUMN opaque TEXT DEFAULT 'changed'",
-        "UPDATE settings SET value='mendari-engine/6' WHERE name='schema'",
+        # A mark past this release's, which nothing knows.
+        f"UPDATE settings SET value='{ENGINE_SCHEMA.name}/{ENGINE_SCHEMA.version + 1}' "
+        "WHERE name='schema'",
         "INSERT INTO settings(name, value) VALUES('layout','unknown')",
     ],
 )

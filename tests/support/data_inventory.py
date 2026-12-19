@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 TESTS = Path(__file__).resolve().parents[1]
-MARKS = {"engine": 5, "registry": 4}
+MARKS = {"engine": 6, "registry": 4}
 GROUPS = {"content", "identity", "scalar", "number"}
 TYPES = {
     "text": "TEXT",

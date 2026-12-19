@@ -3,12 +3,13 @@
 (statement 7 of docs/engineering-standard.md: a decision can be replayed from its record alone;
 ADR-0040, notes/plans/e6-replay-trial.md).
 
-Persisting the replay inputs on the final decision path is a schema change, still to be made.
-This file keeps it achievable: it lists, by introspection, every input a decision's outcome is
-decided from: `apply_policy`'s parameters, the manifest fields its `PolicyView` carries, what
-`_policed` folds into them on the live path, each kind of cap a provider finds, and
-`pre_policy`'s parameters (the outcome of an input that was refused or could not be read). It
-records decisions through a real store that exercise each, and reads back what is stored.
+The replay inputs are persisted on the final decision path since `mendari-engine/6`: the record
+keeps the replay member of the attempt that committed. This file holds it so: it lists, by
+introspection, every input a decision's outcome is decided from: `apply_policy`'s parameters,
+the manifest fields its `PolicyView` carries, what `_policed` folds into them on the live path,
+each kind of cap a provider finds, and `pre_policy`'s parameters (the outcome of an input that
+was refused or could not be read). It records decisions through a real store that exercise
+each, and reads back what is stored.
 
 Every input has a reader of the stored record alone, and is persisted when that reader gives it
 back on every decision recorded here that the input applies to: exactly what the policy was
@@ -58,35 +59,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STANDARD = ROOT / "docs" / "engineering-standard.md"
 
 # The inputs the stored record does not yet carry, and why. Only shrinks: remove an entry when
-# its input is persisted (this file then says so), and never add one but for a new input.
-NOT_YET_PERSISTED: dict[str, str] = {
-    "answers": "kept rounded to 6 places (Answer.to_dict), not as the exact binary64 compared",
-    "variants": "only a slot that answered names its variant (answers[*].provider)",
-    "hold": "only in the reasons' words: the operator's hold, the quota and shadow mode",
-    "blocks_to_person": "why nobody vouches for an agent from a registry is only in the reasons",
-    "site_code": "the record keeps the site code map's stamp (site_codes), not the sets translated",
-    "not_offered": "the record keeps the EHR declaration's stamp, not the lists read without one",
-    "canned": "that the answers were canned is only in the reasons' words",
-    "caps": "the caps a provider found (Signals) are only in the reasons' words",
-    "actions": "not in the record; an action.proposed event keeps no allow_auto or disputed",
-    "policy.thresholds": "the manifest is named by its digest only, not kept in the record",
-    "policy.rules": "the manifest is named by its digest only, not kept in the record",
-    "policy.labels": "the manifest is named by its digest only, not kept in the record",
-    "policy.automation_requires": "the manifest is named by its digest only, not kept",
-    "policy.default_priority": "the record keeps the decided priority, not the policy's default",
-    "policy.fallback": "the record names it only when the outcome falls back (ABSTAIN, BLOCK)",
-    "risk.level": "the manifest is named by its digest only, not kept in the record",
-    "checked": "the proposals as checked are not in the record; their events lack allow_auto",
-    "hold_read": "the hold read from the store is only in the reasons' words",
-    "origin_holds": "why nobody vouches for the agent is only in the reasons' words",
-    "over_quota": "that the organization's quota was used up is only in the reasons' words",
-    "caps.calibration": "the version cap (calibration against the service version) is in reasons",
-    "caps.repeat": "the repeated runs' second signal is only in the reasons' words",
-    "caps.check": "the second model's signal is only in the reasons' words",
-    "pre_policy.problems": "why the input was refused is only in the reasons' words",
-    "pre_policy.unread_reasons": "what could not be read is only in the reasons' words",
-    "pre_policy.not_offered": "the record keeps the EHR declaration's stamp, not the lists",
-}
+# its input is persisted (this file then says so), and never add one but for a new input. Empty
+# since the first writer of `mendari-engine/6` keeps the replay member in the record (ADR-0040).
+NOT_YET_PERSISTED: dict[str, str] = {}
 # The fields of the replay member (`replay_wire.Facts`; `evaluation.` for
 # `replay_wire.Evaluation`) that carry each input with no exact reader in `READ`. The input is
 # persisted once every record here holds a member that replays its decision (`replay.document`
@@ -585,7 +560,8 @@ def test_the_cases_give_what_is_not_yet_persisted(recorded: list[Recorded]) -> N
 
 
 def test_a_detached_projection_carries_every_missing_input(recorded: list[Recorded]) -> None:
-    """Apply the existing ratchet to a second, in-memory copy only. The originals stay /5."""
+    """Apply the existing ratchet to a second, in-memory copy, made from each decision's own
+    facts: the copy and the record the store kept (/2, from mendari-engine/6) carry one member."""
     projected = []
     for item in recorded:
         policy = item.policed or {}
@@ -600,7 +576,8 @@ def test_a_detached_projection_carries_every_missing_input(recorded: list[Record
         data = capture(_agent(), item.result, basis=basis, checked=policy.get("checked", ()))
         assert from_attempt(_agent(), item.result) == data
         assert not any(word in data for word in (b"SYNTHETIC-", b"synthetic", b"loinc", b"refill"))
-        assert _member(item) is None
+        assert _member(item) is not None
+        assert canonical(item.record["policy_replay"]).encode() == data
         trial = dict(item.record, record_format=replay_wire.RECORD, policy_replay=json.loads(data))
         document = canonical(trial)
         report = replay.document(document.encode(), candidate=True)

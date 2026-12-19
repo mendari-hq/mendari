@@ -420,21 +420,22 @@ def record(
     if installed == target:
         if (
             draining
-            or action == "prepare"
+            or action in {"prepare", "renew"}
             or seen != after
             or values.get("MENDARI_IMAGE_PREVIOUS") != source
         ):
             raise Refused("the recorded image switch does not match this upgrade")
     elif installed != source or action == "finish":
         raise Refused("the installed image differs from the upgrade record")
-    writing = action in {"drain", "prepare"}
+    writing = action in {"drain", "prepare", "renew"}
     checksum = "-" if draining else digest(BACKUPS / backup, saving=writing)
     contents = b""
-    if writing:
-        if seen != before:
-            raise Refused("the database changed before the upgrade backup")
+    if writing and seen != before:
+        raise Refused("the database changed before the upgrade backup")
+    if writing and action != "renew":
         prior = prior_note(save=True)
     else:
+        # A renewal keeps the prior note of the record it replaces.
         contents = read_record(NOTE if action == "verify" else PENDING)
         tail = re.search(rb"\nprior=(-|[a-f0-9]{64})\n\Z", contents)
         if not tail:
@@ -442,9 +443,9 @@ def record(
         prior = tail[1].decode("ascii")
     # Format 2 was only ever published for a change of mark. It cannot
     # attest to a stopped backup on a same-mark retry cutover.
-    legacy = not writing and before != after and b"\nformat=2\n" in contents
+    legacy = before != after and b"\nformat=2\n" in contents
 
-    def evidence(name: str, sha256: str) -> bytes:
+    def evidence(name: str, sha256: str, legacy: bool = legacy and not writing) -> bytes:
         versions = ""
         if not legacy:
             versions = f"from_version={source_version}\nto_version={target_version}\n"
@@ -457,7 +458,35 @@ def record(
             f"engine_log={engine_log}\nregistry_log={registry_log}\n{versions}prior={prior}\n"
         ).encode("ascii")
 
+    def renewal_of(record: bytes) -> str | None:
+        """The backup a record of this same upgrade names, verified, if not this one."""
+        found = re.search(rb"\nbackup=(mendari-[0-9]{8}T[0-9]{6}Z\.dump)\n", record)
+        if before == after or not found or found[1].decode("ascii") == backup:
+            return None
+        name = found[1].decode("ascii")
+        try:
+            sha256 = digest(BACKUPS / name, saving=False)
+        except (OSError, Refused):
+            return None
+        return (
+            name
+            if record in (evidence(name, sha256, False), evidence(name, sha256, True))
+            else None
+        )
+
     expected = evidence(backup, checksum)
+    if action == "renew":
+        # A resume that finds the old marks never reuses a backup: anything may have written
+        # since. The record it replaces must still verify against its own backup, which stays.
+        if not renewal_of(contents) or read_record(NOTE) != contents:
+            raise Refused("the pending upgrade record differs from its backup or note")
+        sync(SITE / ".env")
+        sync(SITE)
+        # The note first: a cut before the pending record is replaced leaves the old one,
+        # and the next resume renews again.
+        publish(NOTE, expected, replace=True)
+        publish(PENDING, expected, replace=True)
+        return
     if writing:
         # A retry cut fences every ordinary start *before* the first stop.
         # Only the same operation may advance it to a pinned stopped dump.
@@ -484,12 +513,17 @@ def record(
         return
     if not NOTE.exists() or read_record(NOTE) != expected:
         # Publication always precedes migration. Once a store advances, a
-        # missing note cannot be explained by this interruption.
+        # missing note cannot be explained by this interruption. Nor can a
+        # renewal cut before it replaced the pending record (the note first).
+        try:
+            renewal = renewal_of(read_record(NOTE))
+        except (OSError, Refused):
+            renewal = None
         if (
             action not in {"resume", "check"}
             or installed != source
             or seen != before
-            or prior_note(save=False) != prior
+            or (not renewal and prior_note(save=False) != prior)
         ):
             raise Refused("the upgrade note is missing or differs from the pending operation")
         if action == "resume":
@@ -509,7 +543,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "probe":
             probe(*sys.argv[2:])
-        elif sys.argv[1] in {"drain", "prepare", "check", "resume", "verify", "finish"}:
+        elif sys.argv[1] in {"drain", "prepare", "renew", "check", "resume", "verify", "finish"}:
             record(*sys.argv[1:])
             print("site-record/1", sys.argv[1])
         else:

@@ -2050,7 +2050,11 @@ if "jobs swap " in command:
     pending = SITE / "backups" / ".restore-pending"
     state["intent_at_swap"] = pending.read_text() if pending.exists() else None
 for rule in state["rules"]:
-    if rule["when"] in command and rule.get("image", image) == image:
+    # "after": the rule holds only once an earlier call's command held these words.
+    earlier = rule.get("after") is None or any(
+        rule["after"] in call["line"] for call in state["calls"][:-1]
+    )
+    if rule["when"] in command and rule.get("image", image) == image and earlier:
         if rule.get("committed"):
             LOST = True
             break
@@ -2258,11 +2262,14 @@ elif ARGS[0] == "run":
     if "/site/upgrade.py" in ARGS:  # Run the real record writer and verifier, offline.
         STATE.write_text(json.dumps(state))
         args = ARGS[ARGS.index("/site/upgrade.py") + 1 :]
-        if state.get("cut_publication") and args[0] == "prepare":
+        cut = {"prepare": ".upgrade", "renew": ".upgrade-pending"}.get(args[0])
+        if state.get("cut_publication") and args[0] == "prepare" or (
+            state.get("cut_renewal") and args[0] == "renew"
+        ):
             import runpy
             replace = os.replace
             def interrupted(source, dest):
-                if Path(dest).name == ".upgrade":
+                if Path(dest).name == cut:
                     os._exit(91)
                 replace(source, dest)
             os.replace = interrupted
