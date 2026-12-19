@@ -2,6 +2,8 @@
 # Follow docs/operations/upgrades.md for the verified backup, registry
 # signing checks and preflight. Moving between 0.5.0 and 0.5.1 requires
 # the same drain even when the engine is the only store and stays at /5.
+# From 0.5.2 to 0.6.0 the engine's mark rises from /5 to /6: 0.5.2 cannot
+# open the database again, and going back is a restore of the backup of step 2.
 # Use the new image digest. Check the cluster and namespace before starting.
 #
 # 1. Stop new requests, automatic retries and schedules. Prevent scaling or
@@ -60,8 +62,9 @@ spec:
           # Every store the database holds (the engine's, and the registry's where its tables
           # are), each in one transaction under its own lock, and a line a store of what it did.
           command: ["sh", "-c", "mendari migrate --db \"$DATABASE_URL\""]
-          # The engine's settings: the migration to mendari-engine/5 fixes the log's name from
-          # MENDARI_PUBLIC_URL (docs/operations/upgrades.md).
+          # The engine's settings. A store older than mendari-engine/5 gets its log's name in this
+          # migration, from MENDARI_LOG_ORIGIN or MENDARI_PUBLIC_URL
+          # (docs/operations/upgrades.md). A /5 store keeps the name it has.
           envFrom:
             - configMapRef: {name: mendari-config}
             - secretRef: {name: mendari-secrets}

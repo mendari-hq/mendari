@@ -2,7 +2,8 @@
 
 Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Two verifiers, in Python
 (`mendari/log_format.py`) and in TypeScript (`verifiers/log/`), and the test vectors (§13) are
-built, and the engine's log (`mendari-engine/5`) shipped in 0.5.0.
+built, and the engine's log shipped in 0.5.0 (`mendari-engine/5`). `mendari-engine/6` writes the
+same log: its migration changes no leaf, head or name.
 The registry log uses `mendari-registry/4` in 0.5.1. This page is
 normative: a second implementer builds from it alone. Where it and the record disagree, this page
 is the one to fix.

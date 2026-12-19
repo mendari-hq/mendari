@@ -57,7 +57,8 @@ stops writers and saves a verified dump and `backups/.upgrade` before switching.
 Copy both off the machine and keep the exact images available locally.
 
 Going back across this change requires the original stopped backup and loses
-subsequent work. A signed registry or uncertain signing history requires forward
+subsequent work. So does going back from 0.6.0 to 0.5.2, whose engine marks differ
+(`/6` and `/5`). What was erased since the backup comes back with it. A signed registry or uncertain signing history requires forward
 repair. After an interruption, keep writers stopped and follow
 [the upgrade guide](../../docs/guides/install-at-your-site.md#upgrades).
 Use `./mendari-site upgrade --resume` for an unfinished upgrade and

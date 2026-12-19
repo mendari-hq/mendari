@@ -856,6 +856,57 @@ One change: splitting it would give one mark two meanings.
 - CI refuses **every** policy difference. Build A40's changelog-entry parser with the first
   policy revision that needs it.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
+- **What batch 6 did, 2026-12-18:**
+  - **The writer** (`scripts/replay_corpus_writer.py`) runs in an environment that holds one
+    wheel and the locked dependencies, each by the lock's hash. It refuses to run from a source
+    tree. The wheel's own engine decides each case into a SQLite file in `hash` mode, with fixed
+    ids, time and latency, and each record is read from its row, matched with the digest its
+    event chained. The store must verify, and its own scan must replay every record but the two
+    omissions.
+  - **The set:** 693 records for each profile, 1,386 in all: the demo's 600 cases, the trial's 4
+    under each of two seeds, and 85 fixtures. 1,374 replay `same`, 8 `no_policy`, 4
+    `unavailable`. The files are 4.9 MB; they were 2.5 MB of projected members.
+  - **What the fixtures hold:** every reason code, stop cause, cap, effect, refusal, failure
+    category, risk level and omission code the member's format has, read from the format's own
+    lists by the test. Each stop is in some record the only one, and others sit at a threshold's
+    edge or hold several at once. The script names each fixture's outcome and codes, from the
+    specification, and refuses a wheel that decided one otherwise.
+  - **What that proves:** 34 edits that loosen one condition of the policy each fail on a named
+    fixture (`LOOSER` in the test). The review found the first 9 fixtures let five such edits
+    pass. The set is a sample all the same: a change only a combination outside it would meet
+    passes, and so does a reason reworded with its code unchanged. Two parts of the format are
+    not in it, since neither changes how a decision is judged: a risk approval read again while
+    the decision was recorded (`stored`), and a decision made again under a stop that moved. No
+    stop can be added to `0.6.0/` once it is released.
+  - **`--check`:** index, files and inventory, privacy, each set against its expected results,
+    the frozen sets against the previous release tag, and every record replayed two ways: whole,
+    and its member through the installed command. A change to what the policy decides on any of these records fails.
+  - **The previous tag** is read from git. v0.5.2 froze a legacy set named `0.5.1/`, which `main`
+    replaced by `0.5.2/` when the pin moved. That one set of that one tag is listed as retired,
+    with its reason. So the rule first holds a set at the tag of 0.6.0. Until then the
+    observation and the pinned index hold `0.5.2/`, which this batch leaves unchanged.
+  - **For batch 7:** update the version, build the wheel, then
+    `replay_corpus.py --make 0.6.0 --wheel W --sha256 D --python 3.11 --python 3.12`. It replaces
+    `candidate/` with the frozen `0.6.0/` and prints the index's digest for `INDEX_SHA256`.
+    Nothing else of the corpus, its README, its tests or CI needs an edit: CI's
+    `--compare current` is then that set, until a change to the records calls for a new
+    `candidate/`. If the release commit changes after that, run it again with the new wheel: it
+    is refused only once the tag `v0.6.0` exists, or in a clone with no release tags.
+  - **For batch 8:** `replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11
+    --python 3.12 --python 3.13`, with the published wheel. Another digest is refused before
+    anything is installed, and one other byte fails.
+  - **Rehearsed** in a scratch clone at version 0.6.0: made, made again to the same bytes,
+    checked, then refused past a tag `v0.6.0`; then a new `candidate/` made beside the frozen
+    `0.6.0/`, checked and compared. The test file passed in both states (87 passed). In an
+    earlier copy a wheel with one reason's wording changed was refused (`not what the wheel
+    writes`).
+  - **Proof:** `--compare candidate` with 3.11, 3.12 and 3.13 gives the same 8 files on macOS
+    arm64 (29 s) and on Linux x86-64. `--check` passes on 3.11 and 3.13 under seeds 0 and 2.
+  - **CI's `policy-replay`** builds the wheel and compares on each Python's seed 0 job, and
+    fetches the tags. On this Mac the check takes 6 s, and the corpus's test file 43 s of the
+    job's tests.
+  - **Not changed:** `mendari audit replay --records` reads one member a line, as its page says,
+    so the check gives it the records' members.
 
 ### Batch 7. Site rehearsal, gates and release
 - **The signed return's proof** (`tests/test_previous_layout.py`, which refuses the release
@@ -877,6 +928,130 @@ One change: splitting it would give one mark two meanings.
 - **Release commit:** the version becomes 0.6.0, and the corpus is made again from that
   commit's wheel and moved to `tests/vectors/replay/0.6.0/`, frozen. Nothing else changes.
 - **Publish** 0.6.0, then rehearse both signed images by digest. No production deployment.
+
+**Results (18 December 2026).** Everything above is done except the mutation run and the coverage
+floors, which CI's jobs run, the release commit and publishing.
+- **Rehearsed for real** on this Mac's Docker, `linux/arm64`: the published 0.5.2 image by digest
+  to a local build of this tree. All eight cases of `tests/test_upgrade_rehearsal.py` and
+  `tests/test_site_e2e.py` passed in one command: 14 refusals and lost replies, 14 cuts, the
+  restore with both erasures found and made again, and the forward repair. The services were down
+  40 seconds for the upgrade (its start refused and made again), 51 for the restore and 4 for the
+  repair, on a site of a few dozen events: these are not figures for a real one. Each scan found
+  only `legacy` and `same`. Cosign 3.1.6 verified the
+  signature and the provenance of 0.5.2's index. It ran from Sigstore's own image by digest, since
+  it is not installed here. The candidate is signed by nobody: both images signed is step 10
+  below.
+- **Rehearsed again after the review,** the upgrade's file alone, its eight cases passing: 16
+  refusals and lost replies. The two added are the last guard of section 6's first table, which
+  only stand-in images had met: a mark that moved as the image was recorded, and a client connected after the
+  check before the migration. Both leave the image recorded, the upgrade pending and its backup
+  kept.
+- **The upgrade did what section 6 says at each stop.** The way back had two faults, fixed test
+  first:
+  - The export that a restore has the operator read named an erased note's decision and not the
+    note, so `mendari notes erase --id` had no id to take. `note.erased` is now exported with its
+    `note_id` (`tests/test_notes.py`).
+  - Section 6 says the old dump keeps erased data until it expires, and the upgrade's own backup
+    never expires by age (`prune` in `deploy/site/jobs.sh` keeps it until another stopped upgrade
+    backup). The script said neither that nor, before it asked, that erased data comes back. It
+    now says both (`tests/test_deploy.py`), as do the guides.
+- **The signed return's proof cannot name the release commit.** The squash merge and the version
+  change both make another commit. So it is bound to what migrates, recognises and fences a store
+  (the `SOURCES` of `tests/support/signed_crossing.py`, by digest) and to both pairs of marks, and
+  records the commit it was made at. `tests/test_previous_layout.py` refuses the release's version
+  without it, or once one of those files has changed. The first list left out the engine's hook,
+  the mark its rows name and the command that was run. The test now reads the code for what the
+  list must hold, and the proof was made again.
+- **"Nothing else changes" in the release commit is wrong.** A trial with the version set to 0.6.0
+  in a scratch clone, over the 2,890 tests of the files that read the version, a release or the
+  changelog, failed ten. Two lacked the proof above, which was not saved yet, and three the corpus.
+  The other five are steps 3 to 5 below. After the review steps 1 to 6 were done in a scratch
+  clone of this branch with batch 6's and `main`, and the tests of every file that names a version,
+  a release, the changelog or a compose file gave 4,307 passed and 442 skipped at 0.6.0.
+  `check_contracts.py` passed. The whole suite at 0.6.0 is step 7's.
+
+#### What remains, in order
+
+Taken from `.github/workflows/release.yml`, `scripts/check_release.py`, `CONTRIBUTING.md`,
+[Verifying a release](../../docs/operations/verifying-a-release.md),
+[the contracts' README](../../tests/contracts/README.md) and the trial above.
+
+Before the release commit:
+
+0. Merge batches 6 and 7 with CI green, the jobs `mutation`, `coverage`, `older-releases`,
+   `postgres-hosted`, `policy-replay` and `log-verifiers` included. Confirm that production is
+   still held where it is: a merge deploys the Hub, not the engine.
+   If a merge changed a file in `SOURCES` (`tests/support/signed_crossing.py`; `cli.py` is one),
+   write the proof again from a clean checkout:
+   `MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider
+   tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark`.
+
+The release commit:
+
+1. The version, in each place `check_release.py version` compares: `pyproject.toml`,
+   `src/mendari/__init__.py`, `uv.lock` and the `mendari-engine:` tags of `docker-compose.yml`.
+   In `uv.lock` only the version line of `mendari` changes: write it by hand or with CI's uv
+   (0.13.6), then run `uv sync --locked`. An older uv, such as this Mac's 0.9.2, rewrites other
+   lines of the file.
+2. `CHANGELOG.md`: `## Unreleased` takes the name `## 0.6.0`, the newest section.
+3. The documents that name the release to use: the six `mendari-hq/mendari@v…` of
+   `docs/guides/evaluate-in-ci.md` (two tests of `tests/test_ci_scaffold.py` hold them), the
+   status line of `README.md`, the image of `deploy/README.md` and of
+   `docs/guides/install-at-your-site.md`. In `docs/operations/upgrades.md` the baseline stays
+   0.5.2 until batch 8.
+4. `tests/test_terminology.py`: a `"0.6.0"` entry in `PINNED`, with the fingerprints its failure
+   prints, once the diff of the fixed resources shows the version alone.
+5. The reviewed differences from 0.5.2 (`scripts/check_contracts.py`, `BASELINES`): the stored
+   record names the version, so `tests/contracts/engine-6-record.json` and its pinned digest
+   change, and the registry's publication row changes as it did for 0.5.2, in a file of its own
+   (`publication-0.6.0.json`; commit `69f226b9` made the last one).
+   `uv run --frozen python scripts/check_contracts.py` must pass.
+6. The corpus, made again from this commit's wheel and moved to `tests/vectors/replay/0.6.0/`,
+   frozen, with its `INDEX_SHA256` (batch 6's command and README).
+7. `uv run python scripts/check_release.py version v0.6.0`, the whole suite, and CI green on the
+   merged commit.
+
+Publication, by hand, each step the owner's to start or approve:
+
+8. Tag the release commit `v0.6.0` (annotated) and push the tag, which starts nothing. Run
+   `release` from the tag with publish off and read it.
+9. Run it again from the tag with publish on, target `pypi`. Approve the environment `ghcr` first
+   (the images are pushed, signed and attested), then `pypi`. `verify-release` ends the run. If a
+   job fails, use **Re-run failed jobs**, within seven days, never **Re-run all jobs** once a
+   publishing job has passed.
+10. From `verify-release`, write down the engine image's index digest. On the checkout of the tag,
+    with cosign and Docker, rehearse both signed images:
+    `MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest
+    tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider`. Do this before the pin moves.
+    Check the release from a clean clone too: `python3 scripts/verify_release.py --version 0.6.0
+    --require-signatures --expected-commit <sha>`.
+11. Write the digest into the deployment examples that name one. No production deployment: it is
+    the owner's, with a verified backup, after this.
+12. Batch 8, before other work merges: until the pin moves, a change on `main` to a file in
+    `SOURCES` needs the proof of step 0 again. Moving the pin to 0.6.0 makes the marks equal again, so
+    `tests/test_upgrade_rehearsal.py`, `tests/test_older_digest.py`,
+    `tests/test_layout_releases.py` and `tests/test_retry_predecessor.py` are rewritten with it,
+    and 0.6.0 needs its own `released-0.6.0/` evidence.
+
+**TestPyPI is left out above, and is the owner's to add.** The head of `release.yml` asks for a
+rehearsal there first, from a pre-release tag. Only 0.1.0 had one (`v0.1.0rc1`). Every release
+since went from step 8 to step 9. If it is wanted, there are two ways:
+
+- **From the release's own tag,** between steps 8 and 9: run `release` from `v0.6.0` with publish
+  on, target `testpypi`, and approve the environment `testpypi`. It needs no other commit. This is
+  read from the workflow and was never run from a release's tag. TestPyPI keeps that 0.6.0 for
+  good, so a 0.6.0 made again from another commit could not be rehearsed there a second time.
+- **From a pre-release tag,** after step 6 and before step 7's merge, so that what it finds can
+  still change the release commit. The run's first job is the whole suite at the tag, so the
+  version must be `0.6.0rc1` everywhere the tests look. On a branch made from the release commit
+  and never merged, as for `v0.1.0rc1`: step 1 and the six lines of `evaluate-in-ci.md` at
+  `0.6.0rc1`, a `"0.6.0rc1"` entry in `PINNED`, step 5's two files at `0.6.0rc1`, and step 6's
+  set. `CHANGELOG.md` keeps `## 0.6.0`. Then check `check_release.py version v0.6.0rc1`, tag that
+  commit, push the tag and run `release` from it with target `testpypi`.
+  **This cannot be done today:** `scripts/replay_corpus.py` (batch 6) takes versions of three
+  numbers only, so it refuses the wheel of a pre-release. With that one pattern
+  widened in a scratch clone, the rest of this recipe held: the same files gave 4,298 passed and
+  442 skipped at `0.6.0rc1`.
 
 ### Batch 8. Close requirement 7
 - Make the corpus again from the **published** wheel, by digest, and require the same bytes
@@ -913,7 +1088,7 @@ One change: splitting it would give one mark two meanings.
 | Predecessor's suite on the expanded catalog | Met for `/5` revision 1 (the queue indexes), in-process opens checked; child processes without reports accepted by declared reason (run 50170957509, `e6-previous-suite.md`, "The passing run") |
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
-| Corpus of an emitting release | Batch 6 makes it, 7 freezes it, 8 checks it |
+| Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
 | Stored decisions compared across releases | Batch 8 |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |

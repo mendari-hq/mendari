@@ -110,8 +110,10 @@ store, migration or restore, and used a local candidate image.
 
 ### Earlier local candidate
 
-[`tests/test_upgrade_rehearsal.py`](../../tests/test_upgrade_rehearsal.py) runs the
-wrapper with Docker from the published images to this tree's build and back.
+`tests/test_upgrade_rehearsal.py`, as it stands up to the tag `v0.5.2`, ran the
+wrapper with Docker from the published images to the tree's build and back.
+Since the raise to `/6` it rehearses that instead
+([the plan](e6-engine-6.md), batch 7).
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14
 (US Eastern), one arm64 Mac under other load, synthetic work, all five tests
 passed in 18.6 minutes. The rehearsal now starts from the sole published

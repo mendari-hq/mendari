@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
+import os
+import platform
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -16,36 +19,21 @@ from scripts import previous_suite as collector
 
 import mendari
 from tests import test_previous_suite as sample
-from tests.support import layout_hook, writer_pin
+from tests.support import layout_hook, signed_crossing, writer_pin
 from tests.support.e6_fixture_inventory import AUDIT, MEMORY, REGISTRY
 from tests.support.previous_suite import digest
 
 
-def _unproven(release: dict[str, Any], marks: dict[str, str], version: str) -> bool:
-    """Whether a tree writing `marks` at `version` lacks the proof its release needs: the saved
-    rehearsal is the release's, at the release's own marks, and stands for no other. A tree past
-    the release keeps its version (`mendari.__version__`) until its own release commit
-    (`notes/plans/e6-engine-6.md`, section 8), and that commit, with new marks, needs the signed
-    migration, refusal and restore rehearsal (batch 7)."""
-    return marks != release["writers"] and version != release["version"]
-
-
 def test_the_signed_return_is_bound_to_the_release_and_current_writer_marks() -> None:
-    """A same-mark rehearsal cannot be carried forward as proof of a signed migration: a release
-    of new writer marks is refused without one, and the release's own proof is bound to it."""
+    """The release's own proof, at its own marks, is bound to it, and stands for no other: a
+    same-mark rehearsal is never carried forward as proof of a signed migration, which the next
+    test holds."""
     root = qualification.ROOT
     release = collector.release()
     path = root / "notes/plans/e6-trials" / f"released-{release['version']}" / "signed-layout.json"
     evidence = check_contracts.read(path)
     assert evidence["format"] == "mendari.signed-layout-rehearsal/1"
     assert evidence["tag"] == release["tag"] and evidence["commit"] == release["commit"]
-    assert not _unproven(release, writer_pin.marks(), mendari.__version__), (
-        "New writer marks require the signed migration, refusal and restore rehearsal."
-    )
-    newer = {**release["writers"], "engine": "mendari-engine/99"}
-    assert _unproven(release, newer, "99.0.0")
-    assert not _unproven(release, newer, release["version"])
-    assert not _unproven(release, release["writers"], "99.0.0")
     engine, registry = (
         int(release["writers"][name].split("/")[1]) for name in ("engine", "registry")
     )
@@ -67,6 +55,148 @@ def test_the_signed_return_is_bound_to_the_release_and_current_writer_marks() ->
         for name in ("audit_events", "hub_events"):
             before, during, after = (step[name] for step in run["events"])
             assert 0 < before < during < after
+
+
+def _crossing(release: dict[str, Any]) -> dict[str, Any] | None:
+    saved = signed_crossing.path(release["version"])
+    return check_contracts.read(saved) if saved.exists() else None
+
+
+def test_new_writer_marks_are_released_only_with_the_signed_crossing_of_these_very_marks() -> None:
+    release, now = collector.release(), signed_crossing.sources()
+    evidence = _crossing(release)
+    why = signed_crossing.problem(evidence, release, writer_pin.marks(), mendari.__version__, now)
+    assert not why, f"{why} tests/support/signed_crossing.py has the command."
+
+    newer = {**release["writers"], "engine": "mendari-engine/99"}
+    made = {
+        "writers": {"from": release["writers"], "to": newer},
+        "candidate": {"sources_sha256": now},
+    }
+
+    def problem(proof: dict[str, Any] | None, marks: dict[str, str], version: str) -> str:
+        return signed_crossing.problem(proof, release, marks, version, now)
+
+    # The release commit of new marks needs it. Until then the version is the release's.
+    assert "require the signed migration" in problem(None, newer, "99.0.0")
+    assert not problem(None, newer, release["version"])
+    assert not problem(None, release["writers"], "99.0.0")
+    assert not problem(made, newer, "99.0.0")
+    # A proof of other marks is none, at any commit; one made before a store's migration
+    # changed is refused at the release commit.
+    for version in (release["version"], "99.0.0"):
+        assert "other writer marks" in problem(
+            made, {**newer, "engine": "mendari-engine/98"}, version
+        )
+    stale = {**made, "candidate": {"sources_sha256": {**now, "src/mendari/core/db.py": "0" * 64}}}
+    assert "changed since" in problem(stale, newer, "99.0.0")
+    assert not problem(stale, newer, release["version"])
+
+
+# What code calls the parts that migrate, recognise or fence a store: the marks, their migrations
+# and catalogs, the flag that asks for a migration and the column a chained row's mark is in.
+MOVES = frozenset(
+    {
+        *("ENGINE_SCHEMA", "REGISTRY_SCHEMA", "LOG_OPENED_AT", "Baseline", "AfterDDL", "_migrate"),
+        *("migrate_database", "found_layouts", "schema_snapshot"),
+        *("POSTGRES_CATALOG", "SQLITE_CATALOG"),
+    }
+)
+
+
+def _moves(source: str) -> bool:
+    """Whether the code (not a comment or a docstring) names one of them."""
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Name(id=name) | ast.Attribute(attr=name) | ast.FunctionDef(name=name):
+                found = name in MOVES
+            case ast.alias(name=name):
+                found = name in MOVES
+            case ast.keyword(arg="migrate") | ast.Constant(value="writer"):
+                found = True
+            case _:
+                found = False
+        if found:
+            return True
+    return False
+
+
+def test_the_signed_crossing_is_bound_to_every_file_that_migrates_or_fences_a_store() -> None:
+    root = qualification.ROOT
+    found = {
+        path.relative_to(root).as_posix()
+        for path in sorted((root / "src/mendari").rglob("*.py"))
+        if _moves(path.read_text())
+    }
+    bound, apart = set(signed_crossing.SOURCES), set(signed_crossing.APART)
+    assert not bound & apart and all(signed_crossing.APART.values())
+    assert found - bound == apart, "bind it in SOURCES, or say in APART why the proof may not"
+    # The engine's hook and flag, the mark each chained row names, and the command that was run.
+    for name in ("core/audit/_base.py", "core/audit/_chain.py", "core/audit/_write.py", "cli.py"):
+        assert f"src/mendari/{name}" in bound
+    release, now = collector.release(), signed_crossing.sources()
+    newer = {**release["writers"], "engine": "mendari-engine/99"}
+    for name in signed_crossing.SOURCES:
+        made = {
+            "writers": {"from": release["writers"], "to": newer},
+            "candidate": {"sources_sha256": {**now, name: "0" * 64}},
+        }
+        assert "changed since" in signed_crossing.problem(made, release, newer, "99.0.0", now)
+
+
+def test_the_signed_crossing_names_the_platform_docker_ran_and_not_this_pythons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux calls it aarch64, and a Docker daemon need not run on this machine's processor."""
+    docker = tmp_path / "docker"
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    for machine, ran in (("aarch64", "arm64"), ("arm64", "amd64"), ("x86_64", "amd64")):
+        monkeypatch.setattr(platform, "machine", lambda machine=machine: machine)
+        docker.write_text(f'#!/bin/sh\n[ "$1 $2" = "image inspect" ] && echo linux/{ran}\n')
+        docker.chmod(0o755)
+        assert signed_crossing.ran_on("released", "candidate") == f"linux/{ran}"
+    docker.write_text('#!/bin/sh\nfor last; do :; done\necho "linux/$last"\n')
+    with pytest.raises(AssertionError, match="one platform"):
+        signed_crossing.ran_on("arm64", "amd64")
+
+
+def test_the_signed_crossing_fenced_refused_and_restored_the_release_at_both_its_layouts() -> None:
+    release = collector.release()
+    evidence = _crossing(release)
+    if evidence is None:
+        assert writer_pin.marks() == release["writers"] or (
+            mendari.__version__ == release["version"]
+        )
+        return
+    assert evidence["format"] == signed_crossing.FORMAT
+    assert (evidence["tag"], evidence["commit"]) == (release["tag"], release["commit"])
+    image = f"ghcr.io/mendari-hq/mendari-engine:{release['tag']}@{check_provenance.IMAGE_DIGEST}"
+    baseline = check_contracts.read(qualification.ROOT / "tests/baselines/postgres.json")
+    assert evidence["image"] == image and evidence["postgres"] == baseline["image"]
+    assert evidence["writers"]["from"] == release["writers"]
+    assert evidence["platform"] in ("linux/amd64", "linux/arm64")
+    candidate = evidence["candidate"]
+    assert candidate["signed"] is False and candidate["image_digest"].startswith("sha256:")
+    assert set(candidate["sources_sha256"]) == set(signed_crossing.SOURCES)
+
+    def numbers(writers: dict[str, str]) -> list[int]:
+        return [int(writers[name].split("/")[1]) for name in ("engine", "registry")]
+
+    old, new = numbers(evidence["writers"]["from"]), numbers(evidence["writers"]["to"])
+    seen: set[str] = set()
+    assert [run["revision"] for run in evidence["runs"]] == [0, 1]
+    for run in evidence["runs"]:
+        its_own = [[old[0], run["revision"], False], [old[1], 0, False]]
+        assert run["layouts"] == [its_own, [[new[0], 0, False], [new[1], 0, False]], its_own]
+        assert run["versions"] == [release["version"], candidate["version"], release["version"]]
+        assert run["fenced"] == {"engine": "WriterFenced", "registry": "recorded"}
+        assert run["refused"] == ["audit verify", "migrate"]
+        for fingerprint in (run["dump_sha256"], *run["contents_sha256"]):
+            assert collector.SHA256.fullmatch(fingerprint) and fingerprint not in seen
+            seen.add(fingerprint)
+        for name in ("audit_events", "hub_events"):
+            before, newer, returned = (step[name] for step in run["events"])
+            assert 0 < before < newer and before < returned
 
 
 def test_release_controls_distinguish_a_new_catalog_from_a_broken_expansion() -> None:

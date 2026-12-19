@@ -975,7 +975,11 @@ MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/men
 
 Each report's `matched_cap` must have no `harness` and no `broken` and a `reader` hash, each part's
 `limits` (`parts.overload.limits`, `parts.orgs.limits`) 32 and 16 or 12 and 6, finite B p99s, a nonzero `accepted` and `a_beside`, and both parts `unjudged`
-with an exit status of 0. Not yet done: this machine was running a whole-suite run elsewhere.
+with an exit status of 0. Tried on 2026-12-18 with other work running on the machine:
+both arms ran to the end and left whole reports, nothing broken, and the reader refused them as no
+pair of the trial. The `default` report did name a `harness` failure, the load sent 59.5 ms late at
+p99 against 50 allowed, which is the busy machine's, so this condition was not met here. The
+dispatches were made all the same; none of their sixty reports names one.
 
 Then, at one commit, three times (the ordinary job runs beside it, unchanged):
 
@@ -993,3 +997,34 @@ gh run list --workflow load.yml --event workflow_dispatch --limit 1000 \
 gh run download RUN_ID --pattern 'matched-cap-*' --dir reports/RUN_ID   # for each of them
 uv run python -m tests.support.matched_cap reports --dispatches dispatches.json
 ```
+
+### The verdict: `undecided` (2026-12-18)
+
+Read with `--dispatches` by the code the pairs were made with. The trial's commit is `4b21bcd7`,
+its three dispatches 50433895824, 50433904859 and 50433913695, ten pairs each, none spoiled and
+none lost. **12 did better in 3 pairs, worse in none, alike in 27.** Three of three is a chance of
+one in eight for a fair coin, and the rule asks for six of six, so nothing is shown either way. The
+trial is over: the rule reads no further dispatch.
+
+| Thirty pairs | 32 slots | 12 slots |
+|---|---|---|
+| Accepted a second in the overload, median | 84.0 | 87.4 |
+| A's decisions accepted beside B, median | 1,213 | 1,268 |
+| Runs that failed `overload` | 3 | 0 |
+| Refusals past 100 ms | 125, in 7 runs | 0 |
+| Requests without an answer, or anything broken | 0 | 0 |
+| B's p99 beside A over its p99 alone: least, median, most | 14.0, 17.1, 29.5 times | 3.8, 6.2, 8.4 times |
+| Runs that held isolation (at most 1.2 times) | 0 | 0 |
+
+Both floors were met in every pair: 12 accepted between 96% and 114% of 32's in the overload, and
+between 92% and 113% beside B. All three better pairs were on an AMD EPYC 7763, the slowest of the
+runners' processors, where 32 slots refused late. Only the first two rows, the comparisons and the
+breaks feed the verdict; the rest is description, read after the pairs were seen, and shows nothing
+by the rule.
+
+**What it leaves open.** Isolation was held by neither arm in any run, at sizes the A/A runs never
+came near (at most 1.96 times beside nobody). A smaller cap makes B's wait shorter and does not
+bring it within 20%. So requirement 5's isolation is not a matter of this setting, and needs the
+work itself shared fairly between organizations. `MENDARI_MAX_DECISIONS` stays 32 until the owner
+says otherwise. The reports, the listing and the reader's table are kept outside the repository
+(`var/qualification/matched-cap/`).

@@ -260,6 +260,66 @@ redeploy, since an instance stays `not_migrated` until it is started again. The 
 A Rolling Release or a staged promotion keeps the older deployment serving part of production
 on a database it cannot open once it is migrated.
 
+### From 0.5.2 to 0.6.0
+
+The engine's mark rises from `mendari-engine/5` to `mendari-engine/6`. The registry stays on
+`mendari-registry/4`. The two releases share a retry protocol.
+
+**Before you start, know the way back.** Once the database is migrated, 0.5.2 cannot open it.
+Going back is a restore of the backup made just before the migration. It drops what was decided
+since, and it brings back what was [erased since](#what-a-restore-brings-back). Where the
+registry has signed a head, or may have, there is no restore: repair forward with another build
+that writes `/6`.
+
+**Make room.** A decision's record now also holds the facts its policy read, so that the decision
+can be [replayed](../spec/replay.md). A record more than doubles. Allow about 1.9 GB more for each
+million new decisions, before compression, and as much again in each uncompressed copy. Records
+already written do not grow.
+
+1. **Stop every 0.5.2 engine**, with its scheduled jobs and one-off commands. The migration
+   fences any left running.
+2. **Back the database up**, with nothing writing to it.
+3. **Migrate it with 0.6.0**: `mendari migrate --db "$DATABASE_URL" --check`, then
+   `mendari migrate --db "$DATABASE_URL"`, which says
+   `mendari-engine: migrated from /5 to /6`. It adds the two indexes of an organization's pending
+   queue where they are missing. It changes no row, event, hash or log leaf.
+4. **Start 0.6.0**, and check its readiness.
+5. **Scan the records** ([below](#checking-the-records-after-the-upgrade)).
+
+On the one-machine install, `./mendari-site upgrade` does steps 1 to 4.
+
+This upgrade was rehearsed on disposable sites with the published 0.5.2 image, by digest, and a
+local build of this release: each step of the one-machine upgrade cut and resumed, a writer
+started by hand against a stale backup, a refused rollback, a restore with its erasures made
+again, and a forward repair beside a registry that had signed
+(`tests/test_upgrade_rehearsal.py`). No deployment with real data has been through it.
+
+#### Checking the records after the upgrade
+
+Every record 0.6.0 writes can be replayed, or says why not. A scan reads them all and changes
+nothing:
+
+```bash
+mendari audit replay --db "$DATABASE_URL" --all-orgs --accept-legacy
+```
+
+Run it once 0.6.0 has recorded a few decisions. Its last line is a summary, with a count for each
+verdict under `counts`:
+
+| Count | What it must be |
+|---|---|
+| `invalid` | **Zero.** A record that was changed, or one of an older release written after the upgrade. Stop and follow the [incident runbook](incident-runbook.md) |
+| `unsupported` | **Zero.** A record a newer release wrote: scan with that release |
+| `unavailable` | **Zero, or explained.** A record written with no facts to replay. **Replay of decisions**, on the System view, counts them by cause |
+| `changed` | **Zero** with the release that wrote the records |
+| `legacy` | The decisions made before the upgrade. They hold no facts to replay and never will. The number does not grow |
+| `same`, `no_policy` | Everything else |
+
+`--accept-legacy` keeps the records from before the upgrade from raising the exit code. Without
+it, every scan of a store that has some exits 2. With it, the scan exits 0 when `invalid`,
+`unsupported`, `unavailable` and `changed` are all zero, 1 for a `changed`, and 2 for any of the
+others or when it replayed no record at all. An `unavailable` you have explained still exits 2.
+
 ### From 0.5.1 to 0.5.2
 
 Both releases use engine `mendari-engine/5`, registry `mendari-registry/4` and
@@ -516,6 +576,24 @@ audit trail and runner records independently. Never infer that writers have stop
 from this report, or treat an entry as authorization to repeat an action.
 
 ## Going back
+
+### What a restore brings back
+
+Read this before you choose a restore. The backup holds the database as it was, so:
+
+- **What was erased since the backup is back.** An input or a note erased after it is in the
+  restored database until you erase it again. The restore prints the commands that list those
+  erasures. Run them and [make each again](incident-runbook.md#backup-and-restore) (step 3)
+  before you lift the hold.
+- **The backup file still holds it.** On the one-machine install the daily jobs delete ordinary
+  backups after `BACKUP_KEEP_DAYS`. They never delete the last upgrade's own backup for its age:
+  it stays until another upgrade backs up with writers stopped. Delete it yourself to end that
+  sooner, once nobody will restore it. Do the same with the copies you keep off the machine.
+- **The database that was replaced is kept** beside the restored one, with the decisions made
+  since the backup and whatever it held that day, until `./mendari-site forget <its name>`.
+- **What was decided, revoked or held since is gone** from the database in use.
+
+### The ways back
 
 For a registry that has signed a log head or whose signing history is unknown,
 keep the current database. The restore paths below cannot safely replace it.

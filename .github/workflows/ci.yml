@@ -772,10 +772,11 @@ jobs:
         run: uv run mendari demo
 
   policy-replay:
-    # The replay corpus (tests/vectors/replay, ADR-0040): its index and files hold, the sets this
-    # interpreter and hash seed can make are made again byte for byte, and every case replays
-    # through the installed `mendari audit replay` as the specification says, on each arithmetic
-    # profile and both of the trial's traversals. Pure Python, no database.
+    # The replay corpus (tests/vectors/replay, ADR-0040): its index and files hold, no set the
+    # previous release tag froze has changed, and every case replays through the installed
+    # `mendari audit replay` as the specification says, on each arithmetic profile, with no policy
+    # change. On each Python, once, a wheel built from this tree writes its profile's records
+    # again, under both hash seeds, into a store of its own: the same bytes. No database server.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -789,13 +790,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the previous release tag, whose frozen sets may not change
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.6"
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      - name: The replay corpus holds and replays with no historical mismatch
+      - name: The replay corpus holds and replays with no historical mismatch and no policy change
         run: uv run python scripts/replay_corpus.py --check
+      - name: This tree's built wheel writes the same records, byte for byte
+        if: matrix.seed == '0'
+        run: |
+          uv build --wheel --out-dir /tmp/corpus-wheel
+          uv run python scripts/replay_corpus.py --compare current --partial --wheel /tmp/corpus-wheel/*.whl
       - name: The replay tests
         run: >-
           uv run pytest -n0 tests/test_replay_corpus.py

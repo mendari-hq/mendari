@@ -264,6 +264,12 @@ def test_an_erased_note_is_gone_and_the_chain_still_verifies(
     shown = [(r["action"], r["agent"][0]["who"]["display"]) for r in erasures]
     assert shown == [("D", "dpo@example.org")] * 2
     assert {"type": "reason", "valueString": "request"} in erasures[0]["entity"][0]["detail"]
+    # Which note: after a restore it is erased again by this id, read from this export.
+    named = [
+        [d["valueString"] for d in r["entity"][0]["detail"] if d["type"] == "note_id"]
+        for r in erasures
+    ]
+    assert named == [[review_note], [rating_note]]
 
 
 def test_another_organization_s_note_is_not_erased(db_target: str, triage_agent: Agent) -> None:
