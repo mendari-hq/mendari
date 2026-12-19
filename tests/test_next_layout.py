@@ -72,13 +72,13 @@ def test_the_trial_rejects_missing_skipped_or_unrelated_failures() -> None:
 
 def test_a_refusal_is_known_by_its_exact_error_and_its_place() -> None:
     column = "NOT NULL constraint failed: decisions.e6_required"
-    layout = "mendari-engine/5 layout mismatch: changed table decisions (1)."
+    layout = "mendari-engine/6 layout mismatch: changed table decisions (1)."
     assert next_layout.refusal("call", sqlite3.IntegrityError(column)) == "insert refused"
     assert next_layout.refusal("setup", LayoutError(layout)) == "layout refused"
     for when, error in (
         ("setup", sqlite3.IntegrityError(column)),
         ("call", LayoutError(layout)),
-        ("setup", LayoutError("mendari-engine/5 layout is unknown or malformed.")),
+        ("setup", LayoutError("mendari-engine/6 layout is unknown or malformed.")),
         ("call", sqlite3.IntegrityError("UNIQUE constraint failed: decisions.id")),
         ("setup", ValueError(layout)),
     ):

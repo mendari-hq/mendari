@@ -12,14 +12,14 @@
       "direction": "both ways at the same mark",
       "evidence": "observations",
       "producer": "engine",
-      "sha256": "7088be062c0620e653c58624bb7abd64b7c8a4dc065c511fefd9940a2dedbc0f"
+      "sha256": "c63ce349138b3bb7ed37bdf386eba9315c4e41924d0ec27a3b0ad8f07787cf0c"
     },
     "events": {
       "consumer": "store readers",
       "direction": "read earlier events",
       "evidence": "observations",
       "producer": "engine and registry",
-      "sha256": "6369744e9ae5fa06899e92b0baebc03fd47602e7ecaeb5e94ed50be06f305a00"
+      "sha256": "db21f63345c47bafe289c6e8be1d5b13e8af858bedd3990892db110e8e1e6eb8"
     },
     "http": {
       "consumer": "servers and clients",
@@ -64,26 +64,26 @@
   "layout": {
     "control": {
       "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]": {
-        "catalog_sha256": "4e9bff4209df3e6c67f7062837bbe931c1cfbc4a2da39b8cc11c9fe83f015cc7",
+        "catalog_sha256": "6f0238c80c7549178775a0c945b2af43f6025975e5a1bc395068cbe851ee3bf2",
         "events": 0,
         "events_after": 0,
         "layout": null,
-        "mark": "mendari-engine/5",
-        "objects": 91,
+        "mark": "mendari-engine/6",
+        "objects": 93,
         "result": "layout refused",
-        "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
+        "trigger_sha256": "6f1fc4e59f6380480a560f0ff56a0ee62bee51a06a2d0abb6c7f64de5493fdf4"
       }
     },
     "inert": {
       "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]": {
-        "catalog_sha256": "dcb47e4c499ecece6579c5c70d9cd13464d74203df1541107d51df8154812eca",
+        "catalog_sha256": "5ff820cb6636847d12f6a626963c209c073c9901098460b9826e778623a66a9d",
         "events": 0,
         "events_after": 2,
         "layout": null,
-        "mark": "mendari-engine/5",
-        "objects": 91,
+        "mark": "mendari-engine/6",
+        "objects": 93,
         "result": "passed",
-        "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
+        "trigger_sha256": "6f1fc4e59f6380480a560f0ff56a0ee62bee51a06a2d0abb6c7f64de5493fdf4"
       },
       "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]": {
         "catalog_sha256": "e022a15bf24f90966dcc51f7e2074b213d2cb4ad49274138665abef672e4af10",
@@ -98,21 +98,21 @@
     }
   },
   "release": {
-    "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+    "commit": "05a796d26751cf99997bf296b8240bc7e5f67bcc",
     "image_verification": "not checked",
     "layout_hook": true,
-    "lock_sha256": "6490875701f223729e5971e5e8b7f1e7ab157ae5cd831323cee08a5edaf9e97f",
-    "mark": "mendari-engine/5",
-    "sha256": "7605e75b6edeca2400d132834142253286adaf1797a0a6c86e7244a92896f809",
-    "tag": "v0.5.2",
-    "tag_object": "e19864f1911423d20cd0bdadbf6e167759bb60d0",
-    "tree": "5045bac90bf902a204143736e832910832ecd60a",
-    "uploaded": "2026-12-16T12:17:37.729832Z",
-    "url": "https://files.pythonhosted.org/packages/ae/dc/f82d23fcfff3ccf5fef41012ef76db6d2781701b2355d541baea56326df9/mendari-0.5.2-py3-none-any.whl",
-    "version": "0.5.2",
-    "wheel": "mendari-0.5.2-py3-none-any.whl",
+    "lock_sha256": "0850fa88c96483d6dd7f1acb6c1c97a9ba406af23cce71ef631433604810262b",
+    "mark": "mendari-engine/6",
+    "sha256": "5f86f239cd060d040e437104fc686c677caee0604e8f93b356e85a67a050572f",
+    "tag": "v0.6.0",
+    "tag_object": "219fdd78ce3dc4e3a61e3b5bc6c4bab8fa2ed858",
+    "tree": "cb704e4e4395ab51c1ed9d5250a1cec3bc61dc7d",
+    "uploaded": "2026-12-19T14:34:32.914609Z",
+    "url": "https://files.pythonhosted.org/packages/eb/e1/a091fac78ff26ca025bac4fecf4437e47265b47e0c3cbdb43c69fa6f2c72/mendari-0.6.0-py3-none-any.whl",
+    "version": "0.6.0",
+    "wheel": "mendari-0.6.0-py3-none-any.whl",
     "writers": {
-      "engine": "mendari-engine/5",
+      "engine": "mendari-engine/6",
       "registry": "mendari-registry/4"
     }
   }

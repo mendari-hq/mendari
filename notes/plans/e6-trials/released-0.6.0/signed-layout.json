@@ -1,0 +1,82 @@
+{
+  "commit": "05a796d26751cf99997bf296b8240bc7e5f67bcc",
+  "cosign": "3.1.7",
+  "date_utc": "2026-12-19",
+  "format": "mendari.signed-layout-rehearsal/1",
+  "platform": "linux/arm64",
+  "publication": "https://github.com/mendari-hq/mendari/actions/runs/50487084424/attempts/1",
+  "runs": [
+    {
+      "contents_sha256": [
+        "3e6cf1980d9916d1283c233e9e6fa111dbeb3b54cf900d62bb1535148c559f66",
+        "359aff9daea5036ad9c1a4939a6a2c93673b0302ed9d51b54da935ffdc40af82",
+        "512b220b4ccd15db6c853368e629ffac3f2cfa1f388cbbc5638fe4f8475e184b"
+      ],
+      "dumps_sha256": [
+        "7cd10d3c6399903d16a23d15164fc729baa5f40a2ff3b67d706949af6edee04e",
+        "cd9a3a0f987d75134715e988b6641532c9ffb185ad9237c6545a0f5695577555"
+      ],
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        },
+        {
+          "audit_events": 9,
+          "hub_events": 3
+        }
+      ],
+      "image": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "layouts": [
+        [
+          [
+            6,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            6,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            6,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+      "refused": [
+        "audit verify",
+        "migrate"
+      ],
+      "transition": "the signed release's stores and their restore",
+      "version": "0.6.0"
+    }
+  ],
+  "tag": "v0.6.0"
+}

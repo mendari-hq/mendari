@@ -386,9 +386,9 @@ def test_a_lost_swap_reply_cannot_start_the_newer_image_on_a_restored_database(
 @pytest.mark.older
 def test_the_site_probe_answers_alike_for_the_release_and_this_tree(tmp_path: Path) -> None:
     """The probe itself, run by the latest published release and by this tree on one database the
-    release made, in the older-releases job: the marks found, and each its own marks and version.
-    Neither probe writes. After the named step this tree's finds its own engine mark, and the
-    release's a mark newer than it writes, which the site reads as a refusal."""
+    release made, in the older-releases job: the same marks, each with its own version, and nothing
+    to migrate. On a store at `/5`, which a site not converted yet holds, both find `/5` and
+    name the marks they write, until the named step. Neither probe writes."""
     import subprocess
     import sys
 
@@ -398,6 +398,7 @@ def test_the_site_probe_answers_alike_for_the_release_and_this_tree(tmp_path: Pa
     from mendari.hub.registry import REGISTRY_SCHEMA
     from tests.conftest import postgres_target
     from tests.support.older import older_engine, snapshot
+    from tests.support.queue_layout import five
     from tests.test_older_releases import installed
 
     with postgres_target() as target:
@@ -419,21 +420,25 @@ def test_the_site_probe_answers_alike_for_the_release_and_this_tree(tmp_path: Pa
             )
             return ran.stdout.split()
 
-        before = snapshot(target)
         source = probe(release.python)
-        released = [str(ENGINE_SCHEMA.version - 1), str(REGISTRY_SCHEMA.version)]
         marks = [str(ENGINE_SCHEMA.version), str(REGISTRY_SCHEMA.version)]
         config = ["keep", "-.-", "-", "unsigned"]
-        previous = [*released, *config, release.version, "-"]
+        previous = [*marks, *config, release.version, "-"]
         candidate = [*marks, *config, __version__, "-"]
-        assert source[:1] == ["site/3"] and source[2:] == [*released, *previous]
-        assert probe(Path(sys.executable)) == [*source[:2], *released, *candidate]
-        assert snapshot(target) == before
+        assert source[:1] == ["site/3"]
+
+        def both(found: list[str]) -> None:
+            before = snapshot(target)
+            assert probe(release.python) == [*source[:2], *found, *previous]
+            assert probe(Path(sys.executable)) == [*source[:2], *found, *candidate]
+            assert snapshot(target) == before
+
+        both(marks)
+        assert not any(s.migrated for s in migrate_database(target))
+        five(target, 1)
+        both(["5", str(REGISTRY_SCHEMA.version)])
         assert [s.migrated for s in migrate_database(target)] == [True, False]
-        after = snapshot(target)
-        assert probe(Path(sys.executable)) == [*source[:2], *marks, *candidate]
-        assert probe(release.python) == [*source[:2], *marks, *previous]
-        assert snapshot(target) == after
+        both(marks)
 
 
 def test_a_log_command_failure_does_not_turn_a_restore_into_one_without_a_log(

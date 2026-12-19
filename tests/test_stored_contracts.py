@@ -653,14 +653,14 @@ def test_a_list_of_one_type_may_say_what_its_fields_could_not_read() -> None:
 
 def test_what_the_latest_release_stored_fits_the_schemas_of_its_marks() -> None:
     """The observations of the published wheel (`tests/contracts/README.md`): its decisions and
-    their events at engine `/5`, and its publication and withdrawal, private and public, at
+    their events at engine `/6`, and its publication and withdrawal, private and public, at
     registry `/4`."""
     decisions = json.loads((RELEASED / "decisions.json").read_text())["cases"]
-    chained = [("engine", 5, event) for case in decisions.values() for event in case["events"]]
+    chained = [("engine", 6, event) for case in decisions.values() for event in case["events"]]
     published = json.loads((RELEASED / "events.json").read_text())["publication"]
     chained += [("registry", 4, event) for event in published]
     for case in decisions.values():
-        assert stored_contracts.record_problems(case["record"], mark=5) == []
+        assert stored_contracts.record_problems(case["record"], mark=6) == []
     row = first("engine", "decision.created")  # the rest of the row, which they leave out
     for store, mark, event in chained:
         whole = {**row, "store": store, "event": event["kind"], "subject": event["subject"],

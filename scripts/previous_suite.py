@@ -3,7 +3,7 @@
 or, with `--layout`, on a template of the next release's catalog.
 
 The tag must ship its own tests/support/layout_hook.py to use a template.
-Version 0.5.2 is the first release with that hook. Without a template the
+Version 0.5.2 was the first release with that hook. Without a template the
 summary makes no layout claim."""
 
 from __future__ import annotations
@@ -66,68 +66,20 @@ class Rerun:
     error: str = "AssertionError"  # the type the failed call raised, in full
 
 
-RERUNS = (
-    Rerun(
-        release="0.5.2",
-        node="tests/test_load_stalls.py::"
-        "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen",
-        reason=(
-            "A race in the test: 0.5.2's stall watch (tests/support/load_stalls.py) sets the next "
-            "tick's deadline after taking its samples, so a stop in that gap goes unseen and the "
-            "late list stays empty. Fixed on main by #509 (3619ad69)."
-        ),
-        signature=(
-            r"\nE +AssertionError: \('(?:server|client)', \[\], [0-9]+\)\n(?:E .*\n)*"
-            r"\ntests/test_load_stalls\.py:344: AssertionError\Z"
-        ),
-    ),
-    Rerun(
-        release="0.5.2",
-        node="tests/test_read_back_after_the_drain.py::"
-        "test_reads_back_past_the_drain_answer_as_while_serving[postgres]",
-        reason=(
-            "A read back past the drain is given two seconds for its first try (ADR-0029), and "
-            "0.5.2's test asks all 160 to answer: a Postgres that stalls longer refuses some, "
-            "rightly, as StoreBusy (CI run 50068400391 refused 9 of 160; pausing a server 2.6 s "
-            "does the same). Fixed on main by d21e9ce5, which fails a refusal only before those "
-            "two seconds."
-        ),
-        # The Counter holds `answered` and one or both StoreBusy refusals, in any order (by
-        # count), and nothing else: not `none`, nor another error.
-        signature=(
-            r"\nE +AssertionError: Counter\(\{"
-            r"(?=[^}]*'answered': )(?=[^}]*'StoreBusy\()"
-            r"'(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+"
-            r"(?:, '(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+){1,2}\}\)\n"
-            r"(?:E .*\n)*"
-            r"\ntests/test_read_back_after_the_drain\.py:89: AssertionError\Z"
-        ),
-    ),
-    # The busy store is the test's own, in Python, so the race is the same on either database.
-    *(
-        Rerun(
-            release="0.5.2",
-            node="tests/test_job_steps.py::"
-            f"test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[{backend}]",
-            reason=(
-                "A race in the test: its busy store refuses every sixth session, and when it "
-                "refuses a slice's read and then the release of that slice's claim, the job "
-                "rightly waits for a person to confirm (JobPaused) once the claim runs out. "
-                "0.5.2's test expects it to end unaided (CI run 50438698989, "
-                "paired-ordinary-2). Fixed on main by 839477cc, which confirms."
-            ),
-            error="mendari.errors.JobPaused",
-            signature=(
-                r"\n> +raise paused\n"
-                r"E +mendari\.errors\.JobPaused: The previous step ended without confirmation\. "
-                r"Advancing may repeat paid calls\. "
-                r"Check the job and confirm before trying again\.\n"
-                r"\nsrc/mendari/evals/store_jobs\.py:830: JobPaused\Z"
-            ),
-        )
-        for backend in ("sqlite", "postgres")
-    ),
-)
+# None: 0.6.0's own suite fixed the races the rules of 0.5.2 named, and no test of 0.6.0 has been
+# reviewed as racing. A failure of its suite fails the proof until a rule here says why it may not.
+RERUNS: tuple[Rerun, ...] = ()
+
+# CI records a release's outcomes on its pull request, so before its tag exists. Where the release
+# raised a mark, the test that compares the mark's pin with the tag's could only skip then, and on
+# the tag it runs. By release: that test, and the words it skipped with. Nothing else may differ.
+BEFORE_THE_TAG = {
+    "0.6.0": {
+        "tests/test_writer_pin.py::test_a_released_mark_s_pin_is_what_the_last_tag_held"
+        "[mendari-engine-6]": "no tag holds a pin of mendari-engine/6 (not released yet, or no "
+        "tags in this clone)",
+    },
+}
 
 
 def release() -> Document:
@@ -828,10 +780,11 @@ def check_children(run: Document, wanted: Document) -> Document:
     `no-python`), and names the program it ran and why; so does one that read a catalog that
     is neither the template nor, at the release's own layout, a store a child of the same test
     made or one a parent of the reader was seen to make for it (`_parents`: `parent`), except
-    in a cohort the tag names for making its own catalogs. An in-memory database is the reading
-    process's own. A launch that read no catalog but connected to a database outside a store's
-    backend is `connected`, never `nothing`. The declared reasons stay beside what was observed,
-    as a cross-check."""
+    in a cohort the tag names for making its own catalogs. Where the template is the release's
+    own layout, a store at it is the template's whoever made it. An in-memory database is the
+    reading process's own. A launch that read no catalog but connected to a database outside a
+    store's backend is `connected`, never `nothing`. The declared reasons stay beside what was
+    observed, as a cross-check."""
     evidence, report = run.get("children"), run["layout"]
     if not isinstance(evidence, dict) or evidence.get("format") != CHILDREN:
         raise ValueError("missing child process reports")
@@ -1283,11 +1236,24 @@ def rerun_files(folder: Path, number: int) -> list[Path]:
     return sorted(folder.glob(f"run-{number}.rerun-*.json"))
 
 
+def as_recorded(results: Document) -> Document:
+    """The outcomes as CI recorded them before the release's tag existed (BEFORE_THE_TAG). Each
+    test named there must have run and passed here, so a tag that cannot be read is refused."""
+    found = dict(results)
+    for node, reason in BEFORE_THE_TAG.get(release()["version"], {}).items():
+        if found.get(node) != [[phase, "passed"] for phase in ("setup", "call", "teardown")]:
+            raise ValueError(f"with the release's tag this test must pass: {node}")
+        skipped = ["call", "skipped", previous_suite.digest(f"Skipped: {reason}")]
+        found[node] = [["setup", "passed"], skipped, ["teardown", "passed"]]
+    return found
+
+
 def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
     """Hold one run's outcomes to the reviewed skips, then to the reviewed report's digest.
 
     Runs that agree with each other can all skip the same test for want of a program or a
-    server. The list names what may be skipped, and the digest is every test's every phase."""
+    server. The list names what may be skipped, and the digest is every test's every phase, but
+    for what only the tag itself answers (`as_recorded`)."""
     found: dict[str, list[str]] = {}
     for node, phases in results.items():
         for phase in phases:
@@ -1310,7 +1276,8 @@ def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
         )
     if problems:
         raise ValueError("skips differ from the reviewed list: " + "; ".join(problems[:20]))
-    if previous_suite.digest(results) != check_contracts.read(inventory)["results_sha256"]:
+    recorded = check_contracts.read(inventory)["results_sha256"]
+    if previous_suite.digest(as_recorded(results)) != recorded:
         raise ValueError(f"the outcomes differ from the recorded inventory ({inventory.name})")
 
 

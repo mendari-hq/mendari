@@ -7,9 +7,9 @@
     uv run python scripts/replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11 ...
 
 A set is the records one Mendari wrote. `0.5.2/` is the legacy set: that release's records as it
-stored them, taken from the committed observation (`tests/contracts/releases/0.5.2/`), each bound
-to the digest its creation event chained, and one refusal, a legacy record with a replay member it
-may not have. Every other set is made by a built wheel, installed alone with the locked
+stored them, taken from its committed observation (`tests/contracts/decisions-0.5.2.json`), each
+bound to the digest its creation event chained, and one refusal, a legacy record with a replay
+member it may not have. Every other set is made by a built wheel, installed alone with the locked
 dependencies, whose own engine decides each case into a real store in PHI mode `hash`
 (`scripts/replay_corpus_writer.py`): the demo's 600 cases, the phase-1 trial's order-sensitive
 cases under the hash seeds 0 and 2, and fixtures that between them hold every reason code, cause,
@@ -60,10 +60,13 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests: the legacy set's refused
 FOLDER = ROOT / "tests" / "vectors" / "replay"
 LEGACY = "0.5.2"
 CANDIDATE = "candidate"
-OBSERVATION = ROOT / "tests" / "contracts" / "releases" / LEGACY / "decisions.json"
+# What 0.5.2 was observed to store, kept when the release tested against became a later one
+# (`tests/contracts/README.md`), by the digest its reviewed index held.
+OBSERVATION = ROOT / "tests" / "contracts" / f"decisions-{LEGACY}.json"
+OBSERVATION_SHA256 = "7088be062c0620e653c58624bb7abd64b7c8a4dc065c511fefd9940a2dedbc0f"
 WRITER = Path(__file__).with_name("replay_corpus_writer.py")
 # The index's own digest. Making a set prints the new one to set here.
-INDEX_SHA256 = "b344ecff192ac9e47423fbe074b2e52893962a9411e09923de737c6b34b8b56f"
+INDEX_SHA256 = "d61a66a6530e420ccce5b7dbb3fb9ef018f618f5fcec46cc8f4aa2051dae3e9a"
 FORMAT = "mendari.replay-corpus/2"
 RECORD = "mendari.decision-record/2"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
@@ -366,7 +369,10 @@ def legacy_files() -> Files:
     its creation event chained, the refusal and what each must give."""
     from tests.test_policy_replay import member
 
-    observed = json.loads(OBSERVATION.read_bytes())["cases"]
+    raw = OBSERVATION.read_bytes()
+    if sha256(raw) != OBSERVATION_SHA256:
+        raise CorpusError(f"{LEGACY}: the observation it is made from has changed")
+    observed = json.loads(raw)["cases"]
     files: Files = {}
     expected: dict[str, Any] = {}
     for case in LEGACY_CASES:

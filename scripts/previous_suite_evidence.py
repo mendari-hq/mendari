@@ -33,6 +33,7 @@ from scripts import previous_suite as collector  # noqa: E402
 from scripts.check_coverage import git_environment  # noqa: E402
 from tests.support import layout_hook  # noqa: E402
 from tests.support.e6_fixture_inventory import AUDIT, REGISTRY  # noqa: E402
+from tests.support.previous_suite import digest  # noqa: E402
 
 from mendari.core.audit._schema import ENGINE_SCHEMA  # noqa: E402
 
@@ -41,17 +42,21 @@ BACKENDS = ("sqlite", "paired")
 FIXTURES = ("ordinary", "expanded")
 CELLS = ("prepare", *(f"{b}-{f}-{n}" for f in FIXTURES for b in BACKENDS for n in (1, 2)))
 # The templates: the layout this tree's engine makes itself, at its own mark; the one the released
-# suite runs on, at the release's mark; and that one with a column nobody knows.
+# suite runs on, at the release's mark; and that one with a column nobody knows. The marks are
+# equal and `/6` has one layout (revision 0), so the first two hold the same catalog now. Where
+# this tree's mark is later, the proposed layout is the release's newest, and `layout_hook.build`
+# has to make it.
 MODES = {
     "normal": (0, ""),
-    "queue": (1, ""),
-    "nullable": (1, "nullable"),
-    "required": (1, "required"),
+    "proposed": (0, ""),
+    "nullable": (0, "nullable"),
+    "required": (0, "required"),
 }
 SEAL = "sealed.json"
 SEALED = "mendari.previous-suite-evidence/1"
 CONTROLS = "mendari.previous-suite-controls/2"
-REFUSED = "mendari-engine/5 layout mismatch: changed table decisions (1)."
+SKIPS = "mendari.previous-suite-skips/1"
+REFUSED = "mendari-engine/6 layout mismatch: changed table decisions (1)."
 # This tree's engine mark, and what a released engine at an older one says of a store at it.
 MARK = f"{ENGINE_SCHEMA.name}/{ENGINE_SCHEMA.version}"
 NEWER = "This database was made by a newer Mendari (schema {mark}; this release reads {reads})"
@@ -215,6 +220,57 @@ def opened(folder: Path, cell: str, digest: str, run: Document) -> Document:
     return record
 
 
+# -- the list of skips a new release needs -------------------------------------------------------
+
+
+def skips(folders: dict[str, Path], reasons: list[str], workers: int) -> Document:
+    """The list `previous_suite.reviewed_skips` names, from one run of each backend, for a person
+    to review. A run counts only if every test's every phase is what CI recorded for the tagged
+    tree. Its report holds the digest of a reason, so each reason is found by its digest among
+    the last list's, the texts in the tagged tests and `reasons`, and one not found is told."""
+    tests = subprocess.run(
+        ["git", "grep", "-h", "-I", "", collector.release()["tag"], "--", "tests/*.py"],
+        cwd=ROOT,
+        env=git_environment(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    texts = {*reasons, *(found[1] for found in re.finditer(r'"([^"\\\n]+)"', tests))}
+    for path in ROOT.glob("notes/plans/e6-trials/released-*/skips.json"):
+        texts |= {text for backend in BACKENDS for text in check_contracts.read(path)[backend]}
+    said = {digest(f"Skipped: {text}"): text for text in texts}
+    made: Document = {"format": SKIPS}
+    for backend, folder in folders.items():
+        reference = check_contracts.read(folder / "collection.json", limit=LIMIT)
+        collector.check_recorded(reference, recorded(backend))
+        (number,) = [n for n in (1, 2) if (folder / f"run-{n}.json").is_file()]
+        run = collector.read_run(folder, number, LIMIT)
+        results = collector._results(reference, run, workers)
+        outcomes = digest(collector.as_recorded(results))
+        if outcomes != check_contracts.read(recorded(backend))["results_sha256"]:
+            raise ValueError(f"the outcomes differ from the recorded inventory ({backend})")
+        found: dict[str, list[str]] = {}
+        for node, phases in results.items():
+            for phase in phases:
+                if phase[1] == "skipped":
+                    found.setdefault(phase[2], []).append(node)
+        unnamed = [f"{why} ({sorted(nodes)[0]})" for why, nodes in found.items() if why not in said]
+        if unnamed:
+            raise ValueError("give the text of each reason with --reason: " + ", ".join(unnamed))
+        made[backend] = {
+            said[why]: {
+                "tests": len(nodes),
+                "sha256": digest(sorted(nodes)),
+                # The server's and the pooler's own tests are thousands in the run without them.
+                **({"nodes": sorted(nodes)} if backend == "paired" else {}),
+            }
+            for why, nodes in found.items()
+        }
+    return made
+
+
 # -- the templates and their controls -------------------------------------------------------------
 
 
@@ -237,7 +293,7 @@ def templates(out: Path) -> dict[str, str]:
             path = out / f"{backend}-{mode}.json"
             made[f"{backend}-{mode}"] = layout_hook.write(path, document).partition("#")[2]
         # The exact objects of the layout this release installs, before an hour of tests.
-        qualification.template(out / f"{backend}-queue.json", backend == "paired")
+        qualification.template(out / f"{backend}-proposed.json", backend == "paired")
     return made
 
 
@@ -410,7 +466,7 @@ def gather(
         made = Path(scratch) / "reports"
         made.mkdir()
         for backend in BACKENDS:
-            name = f"{backend}-queue.json"
+            name = f"{backend}-proposed.json"
             shutil.copyfile(prepared / name, made / name)
             postgres = backend == "paired"
             ordinary = None
@@ -455,6 +511,12 @@ def main() -> None:
     commands.add_parser("recorded", help="the reviewed inventory").add_argument(
         "backend", choices=BACKENDS
     )
+    listing = commands.add_parser("skips", help="a new release's list of skips, to review")
+    for backend in BACKENDS:
+        listing.add_argument(f"--{backend}", type=Path, required=True, help="a cell's evidence")
+    listing.add_argument("--reason", action="append", default=[])
+    listing.add_argument("--workers", type=int, required=True)
+    listing.add_argument("--out", type=Path, required=True)
     prepare = commands.add_parser("prepare", help="the templates and their controls")
     prepare.add_argument("--checkout", type=Path, required=True)
     prepare.add_argument("--out", type=Path, required=True)
@@ -475,11 +537,16 @@ def main() -> None:
             print(collector.release()["tag"])
         elif args.action == "recorded":
             print(recorded(args.backend))
+        elif args.action == "skips":
+            folders = {"sqlite": args.sqlite.resolve(), "paired": args.paired.resolve()}
+            listed = skips(folders, args.reason, args.workers)
+            with args.out.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(listed, indent=1, sort_keys=True) + "\n")
         elif args.action == "prepare":
             templates(args.out.resolve())
             record = controls(args.checkout.resolve(), args.out.resolve())
-            for name, digest in sorted(record["templates"].items()):
-                print(f"{name}={digest}")
+            for name, made in sorted(record["templates"].items()):
+                print(f"{name}={made}")
         elif args.action == "seal":
             print(f"{args.cell}={seal(args.folder.resolve(), args.cell, args.checkout.resolve())}")
         else:
