@@ -889,6 +889,51 @@ def test_a_failed_check_or_backup_starts_the_old_version_once_its_marks_are_conf
 
 
 @SHAPES
+@pytest.mark.parametrize("fault", ["trail", "check", "backup"])
+def test_a_resume_whose_trail_check_or_backup_fails_stays_stopped_and_pending(
+    tmp_path: Path, before: str, after: str, fault: str
+) -> None:
+    """Only the first run starts the old version again. The guide's table says which is which."""
+    site = raising(tmp_path, before, rules=[{"when": "-T migrate", "status": 1}])
+    assert site.run(*RAISE).returncode == 1
+    noted = site.note()
+    # The trail is checked once before anything is done, and again for the renewed backup.
+    rule: dict[str, Any] = {"when": DUMP, "status": 1}
+    if fault == "trail":
+        rule = {"when": TRAIL, "after": TRAIL, "status": 1, "out": BROKEN}
+    elif fault == "check":
+        rule = {"when": TRAIL, "after": TRAIL, "status": 1, "err": "error: cannot read\n"}
+    site_state(site, rules=[rule], calls=[])
+    cut = site.run(*RESUME)
+    assert cut.returncode == 1, cut.stdout
+    assert "Nothing was migrated" in cut.stderr and "upgrade --resume" in cut.stderr
+    assert "serves again" not in cut.stderr
+    assert ("incident-runbook.md" in cut.stderr) is (fault != "backup")
+    assert site.running() == ["postgres"] and not starts(site)
+    assert (site.backups / ".upgrade-pending").exists() and site.note() == noted
+    assert not [line for line in site.lines() if re.search(MIGRATE, line)]
+
+
+def test_the_guide_says_what_each_stop_leaves_on_the_first_run_and_on_a_resume() -> None:
+    guide = (SITE.parents[1] / "docs/guides/install-at-your-site.md").read_text()
+    table = guide.partition("#### What each stop leaves")[2].partition("\n### ")[0]
+    rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in table.splitlines()
+        if line.startswith("| ")
+    ]
+    head, *body = rows
+    assert head == ["Where it stopped", "The database", "On the first run", "On a resume"]
+    said = {row[0]: row[1:] for row in body}
+    (failed,) = (row for where, row in said.items() if "check or the backup failed" in where)
+    assert "started again" in failed[1]
+    assert "stays stopped" in failed[2] and "upgrade --resume" in failed[2]
+    (moved,) = (row for where, row in said.items() if "client" in where and "after the migration" in where)
+    assert "`/6`" in moved[0]
+    assert all("keeps the backup" in way and "upgrade --resume" in way for way in moved[1:])
+
+
+@SHAPES
 @pytest.mark.parametrize("answer", ["other", "none"])
 def test_a_failed_check_whose_marks_cannot_be_confirmed_starts_nothing(
     tmp_path: Path, before: str, after: str, answer: str
