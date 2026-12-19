@@ -1578,9 +1578,9 @@ jobs:
 
   older-releases:
     # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
-    # tests/support/older.py pins, 0.5.2 now), installed from PyPI (its wheel checked by that
+    # tests/support/older.py pins, 0.6.0 now), installed from PyPI (its wheel checked by that
     # sha256, its dependencies as of its upload, wheels only). Exercise SQLite, direct Postgres
-    # and the pooled retry trials. Both versions write engine /5 and registry /4, so they can
+    # and the pooled retry trials. Both versions write engine /6 and registry /4, so they can
     # take turns on the same database without a migration. The fence scenarios
     # alone (four in test_older_releases.py, one in test_older_registry.py) are skipped until this
     # tree raises that store's mark, and then run in place of the sharing ones; the job's other

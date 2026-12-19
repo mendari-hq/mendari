@@ -12,17 +12,17 @@ name: previous-suite
 #
 # It is the release's default suite: its browser, slow and older tests are not in it. Every outcome
 # must be the one CI recorded for the same tree, and every skip one of a reviewed list
-# (notes/plans/e6-trials/released-0.5.2/skips.json).
+# (notes/plans/e6-trials/released-0.6.0/skips.json).
 #
 # One session took 51 to 74 minutes with Postgres on these runners (run 49747331351) and GitHub
 # cuts a job at six hours, so each session has a job. scripts/previous_suite_evidence.py holds the
 # two halves of a pair to one inventory, one kind of machine and previous_suite.py's own
 # comparison. Each job seals its files and hands the seal's digest to the last one as an output.
 #
-# A failed session fails the run and its evidence is kept. Nothing is started again by itself,
-# but one test of 0.5.2 a reviewed rule names (RERUNS in scripts/previous_suite.py): failing alone
-# and only in the way its known race makes it fail, it runs again alone in the same job, at most
-# three times, and every attempt is kept and named in the summaries.
+# A failed session fails the run and its evidence is kept. Nothing is started again by itself. A
+# reviewed rule (RERUNS in scripts/previous_suite.py) can name one test of the release with a known
+# race, to run again alone in the same job, at most three times, when it alone failed and only in
+# that way, with every attempt kept and named. There is none for 0.6.0.
 # Evidence names its run and attempt, and one attempt never uses another's: "Re-run failed jobs"
 # cannot pass. Start all jobs again, or a new run, and keep what failed.
 on:
@@ -66,8 +66,8 @@ jobs:
     outputs:
       attempt: ${{ github.run_attempt }}
       prepare: ${{ steps.seal.outputs.prepare }}
-      sqlite-queue: ${{ steps.templates.outputs.sqlite-queue }}
-      paired-queue: ${{ steps.templates.outputs.paired-queue }}
+      sqlite-proposed: ${{ steps.templates.outputs.sqlite-proposed }}
+      paired-proposed: ${{ steps.templates.outputs.paired-proposed }}
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test
     steps:
@@ -342,14 +342,14 @@ jobs:
           MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}
           MENDARI_TEST_POOLER_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:6432/mendari_test' || '' }}
           # The digest the preparing job handed over, not one read beside the file.
-          TEMPLATE_SHA256: ${{ matrix.backend == 'paired' && needs.prepare.outputs.paired-queue || needs.prepare.outputs.sqlite-queue }}
+          TEMPLATE_SHA256: ${{ matrix.backend == 'paired' && needs.prepare.outputs.paired-proposed || needs.prepare.outputs.sqlite-proposed }}
         run: |
           inventory=$(uv run --frozen python scripts/previous_suite_evidence.py recorded "$BACKEND")
           if [ "$BACKEND" = paired ]; then set -- --postgres --pooler; else set --; fi
           timeout --signal=ABRT --kill-after=1m 140m uv run --frozen python scripts/previous_suite.py \
             --checkout "$PREVIOUS" --workers "$WORKERS" --repetition "$REPETITION" \
             --inventory "$inventory" --out "$RUNNER_TEMP/evidence" \
-            --layout "$RUNNER_TEMP/prepared/$BACKEND-queue.json#$TEMPLATE_SHA256" \
+            --layout "$RUNNER_TEMP/prepared/$BACKEND-proposed.json#$TEMPLATE_SHA256" \
             --execs "$BPFTRACE" "$@"
       - name: Keep the server's settings, its own log without statements, and the pooler's
         if: always() && matrix.backend == 'paired'

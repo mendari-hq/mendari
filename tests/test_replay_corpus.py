@@ -61,16 +61,17 @@ CURRENT = corpus.current(_index(), __version__)
 @pytest.fixture(scope="module")
 def basis(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     """The committed corpus with the current set as its candidate, and its index's digest: the
-    same files, unless a release has just frozen that set. The controls all start from it."""
+    same files, unless a release has frozen that set. Then the candidate is a copy beside it, since
+    the release's tag requires the frozen one. The controls all start from it."""
     copied = tmp_path_factory.mktemp("corpus") / "replay"
     shutil.copytree(corpus.FOLDER, copied)
     if CURRENT == "candidate":
         return copied, corpus.INDEX_SHA256
-    (copied / CURRENT).rename(copied / "candidate")
+    shutil.copytree(copied / CURRENT, copied / "candidate")
     index = _index(copied)
-    entry = index["sets"].pop(CURRENT)
-    for path in (copied / corpus.INDEX, copied / "candidate" / corpus.EXPECTED):
-        path.write_text(path.read_text().replace(f'"{CURRENT}/', '"candidate/'))
+    entry = index["sets"][CURRENT]
+    path = copied / "candidate" / corpus.EXPECTED
+    path.write_text(path.read_text().replace(f'"{CURRENT}/', '"candidate/'))
     files = {f"candidate/{n.partition('/')[2]}": item for n, item in entry["files"].items()}
     index["sets"]["candidate"] = {**entry, "files": files, "frozen": False}
     (copied / corpus.INDEX).write_bytes(corpus._pretty(index))

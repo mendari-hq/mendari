@@ -33,9 +33,9 @@ HERE = Path(__file__).parent / "contracts"
 (VERSION,) = check.BASELINES
 RELEASE = HERE / "releases" / VERSION
 IDENTITY = {
-    "0.5.2": (
-        "78deca9089889ac4dfa856f52879fe4f69db2b14",
-        "5045bac90bf902a204143736e832910832ecd60a",
+    "0.6.0": (
+        "05a796d26751cf99997bf296b8240bc7e5f67bcc",
+        "cb704e4e4395ab51c1ed9d5250a1cec3bc61dc7d",
     ),
 }
 
@@ -75,7 +75,7 @@ def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: 
     for changed in (
         replace(release, sha256="0" * 64),
         replace(release, uploaded="2026-12-12T05:00:00Z"),
-        replace(release, mark="mendari-engine/4"),
+        replace(release, mark="mendari-engine/5"),
         replace(release, url="https://example.invalid/other.whl"),
     ):
         with pytest.raises(ValueError, match="release"):
@@ -267,10 +267,9 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     saved = check.release(VERSION)
     changes = check.transitions(VERSION)
     for store, released, mark, kinds in (
-        ("engine", "mendari-engine/5", ENGINE_SCHEMA.mark, 65),
+        ("engine", "mendari-engine/6", ENGINE_SCHEMA.mark, 65),
         ("registry", REGISTRY_SCHEMA.mark, REGISTRY_SCHEMA.mark, 29),
     ):
-        # The engine's mark rose to /6 (`engine-6-record.json`, a reviewed difference).
         assert saved["events"][store]["mark"] == released
         assert candidate["events"][store]["mark"] == mark
         assert len(saved["events"][store]["kinds"]) == kinds

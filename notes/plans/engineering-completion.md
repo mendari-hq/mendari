@@ -32,9 +32,10 @@ lists the acceptance checks. A release proves only the work its checks cover.
   release job on AMD64 and independently on ARM64. Both distributions matched
   the rehearsal and the local builds of the tagged commit. The signed engine
   and source indexes each named that tag, commit and publication run.
-- The only release installed by the compatibility tests is 0.5.2. The next
+- The only release installed by the compatibility tests is 0.6.0, since
+  2026-12-19 ([Batch 8](e6-engine-6.md#batch-8-close-requirement-7)). The next
   published release replaces it under ADR-0028. Until either writer mark
-  rises, the fence is tested with stores created by hand. Earlier runs remain
+  rises again, the fence is tested with stores created by hand. Earlier runs remain
   historical observations.
 
 ## 0.5.2 qualification
