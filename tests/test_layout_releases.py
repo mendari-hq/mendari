@@ -8,26 +8,26 @@ from pathlib import Path
 
 import pytest
 
-from mendari import AuditStore
+from mendari import AuditStore, Decision, load_agent
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
-from tests.conftest import TRIAGE_DIR, message
+from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, message
+from tests.support import stored_contracts
 from tests.support.log_tables import direct
 from tests.support.older import LATEST, install, older_command, older_engine
-from tests.support.queue_layout import AGENT, OWNER, prepare
-from tests.support.released import catalog, contents, execute
+from tests.support.queue_layout import five
+from tests.support.released import catalog, contents, execute, mark_of
+from tests.test_retry_predecessor import back_up, fresh
 
 pytestmark = pytest.mark.older
 
 
-def test_the_release_made_the_layout_this_tree_migrates(db_target: str, tmp_path: Path) -> None:
-    """A database of both stores, made by the release's wheel and served by it: this tree names
-    its layout and finds the engine due for this mark and the registry current, and the check
-    changes nothing. Read only, both chains verify. The named step migrates the engine alone,
-    and the release's own `mendari migrate`, run on it afterwards, refuses the newer mark and
-    changes nothing."""
+def test_the_release_made_the_layout_this_tree_recognizes(db_target: str, tmp_path: Path) -> None:
+    """A database of both stores, made by the release's wheel and served by it: this tree names its
+    layout, finds nothing to migrate and changes nothing, asked and told; and the release's own
+    `mendari migrate`, run on it afterwards, finds nothing to do either."""
     wheel = install(LATEST)
     path = wheel.folder / wheel.release.wheel
     assert hashlib.sha256(path.read_bytes()).hexdigest() == wheel.release.sha256
@@ -39,44 +39,29 @@ def test_the_release_made_the_layout_this_tree_migrates(db_target: str, tmp_path
         assert published.ok and published.result["ok"]
     before = catalog(db_target), contents(db_target)
     states = migrate_database(db_target, check=True)
-    assert [(s.name, s.found, s.layout, s.due) for s in states] == [
-        ("mendari-engine", ENGINE_SCHEMA.version - 1, 0, True),
-        ("mendari-registry", REGISTRY_SCHEMA.version, 0, False),
-    ]
-    assert (catalog(db_target), contents(db_target)) == before
+    current = (ENGINE_SCHEMA.version, REGISTRY_SCHEMA.version)
+    assert [(s.found, s.layout, s.due) for s in states] == [(mark, 0, False) for mark in current]
     with (
         AuditStore(db_target, read_only=True) as audit,
         RegistryStore(db_target, read_only=True) as hub,
     ):
         assert audit.verify()["ok"] and hub.verify()["ok"]
-    assert (catalog(db_target), contents(db_target)) == before
-    assert [s.migrated for s in migrate_database(db_target)] == [True, False]
-    after = catalog(db_target), contents(db_target)
-    assert [(s.found, s.layout, s.due) for s in migrate_database(db_target, check=True)] == [
-        (ENGINE_SCHEMA.version, 0, False),
-        (REGISTRY_SCHEMA.version, 0, False),
-    ]
-    with (
-        AuditStore(db_target, read_only=True) as audit,
-        RegistryStore(db_target, read_only=True) as hub,
-    ):
-        assert audit.verify()["ok"] and hub.verify()["ok"]
+    assert not any(s.migrated for s in migrate_database(db_target))
     ran = older_command(wheel, tmp_path / "again", "migrate", "--db", db_target)
-    assert ran.returncode != 0
-    assert f"/{ENGINE_SCHEMA.version}" in ran.stderr + ran.stdout, ran.stderr
-    assert (catalog(db_target), contents(db_target)) == after
+    assert ran.returncode == 0, ran.stderr
+    assert (catalog(db_target), contents(db_target)) == before
 
 
-@pytest.mark.parametrize("broken", [False, True], ids=["inert", "required"])
-def test_the_released_writer_takes_the_inert_index_and_refuses_a_required_column(
+@pytest.mark.parametrize("broken", [False, True], ids=["as-made", "required"])
+def test_the_released_writer_takes_this_trees_catalog_and_refuses_a_required_column(
     db_target: str, tmp_path: Path, broken: bool
 ) -> None:
-    """The real writer sees each template on a cold open, with its trigger unchanged. It checks
-    the layout, so the broken one is refused there, before anything is inserted."""
+    """The store this tree makes, opened cold by the release, which writes to it and changes none
+    of it. `/6` has one layout, so there is no second one to take: a column nobody knows is
+    refused at the open, by the release and by this tree, before anything is inserted."""
     wheel = install(LATEST)
-    with older_engine(wheel, tmp_path / "template") as making:
-        assert making.step("open", target=db_target).ok
-    prepare(db_target)
+    with AuditStore(db_target) as made:
+        assert made._db.layout_revision == 0
     if broken:
         execute(db_target, "ALTER TABLE decisions ADD COLUMN e6_required TEXT NOT NULL")
     before = catalog(db_target)
@@ -97,68 +82,50 @@ def test_the_released_writer_takes_the_inert_index_and_refuses_a_required_column
         assert wrote.ok, wrote.error
         with AuditStore(db_target, read_only=True) as store:
             assert store.verify()["ok"] and store.get(wrote.result["id"]) is not None
-        assert migrate_database(db_target, check=True)[0].layout == 1
+        state = migrate_database(db_target, check=True)[0]
+        assert (state.layout, state.due) == (0, False)
 
 
-def test_the_published_wheel_writes_on_both_sides_of_a_queue_layout_return(
-    db_target: str, tmp_path: Path
+@pytest.mark.parametrize("revision", [0, 1])
+@pytest.mark.parametrize("path", ["sqlite", "postgres"])
+def test_the_release_and_this_tree_migrate_a_store_of_mark_5_alike(
+    tmp_path: Path, path: str, revision: int
 ) -> None:
-    """Reverse the two test indexes on a populated, isolated database shared by both stores.
-    The first reversal stops part way. A new process verifies and extends both chains after
-    the complete return. This changes a layout within a mark, never the writer mark itself.
-    """
+    """A store at `/5`, at either of its layouts, as a site not converted yet holds it, with a
+    decision in it. The release's `mendari migrate` and this tree's, each on its own copy, leave
+    the same catalog and the same rows, and change nothing but the mark and the layout. The
+    release then writes to what this tree migrated, and this tree to both."""
     wheel = install(LATEST)
-    decisions = []
-
-    def write(stage: str) -> None:
-        with older_engine(wheel, tmp_path / stage) as old:
-            assert old.step("open", target=db_target).ok
-            registry = old.step("registry_open", target=db_target)
-            assert registry.ok and registry.result["ok"]
-            assert old.step("registry_create", name=f"synthetic-{stage}").ok
+    for name in ("ours", "theirs"):
+        (tmp_path / name).mkdir()
+    with (
+        fresh(path, tmp_path / "ours") as made,
+        fresh(path, tmp_path / "theirs") as copy,
+    ):
+        ours, theirs = made.target, copy.target
+        agent = load_agent(DEMO_AGENT_DIR)
+        # The record as a release before `/6` kept it, with no replay member.
+        with AuditStore(ours) as store, stored_contracts.earlier_records():
+            kept = Decision(agent, store=store)(message("Synthetic refill request.")).id
+        five(ours, revision)
+        with AuditStore(ours, read_only=True) as store:
+            assert store._db.layout_revision == revision
+        back_up(made, copy, tmp_path / "trial.dump")
+        before = catalog(ours), contents(ours)
+        assert (catalog(theirs), contents(theirs)) == before
+        ran = older_command(wheel, tmp_path / "migrate", "migrate", "--db", theirs)
+        assert ran.returncode == 0, ran.stderr
+        assert migrate_database(ours)[0].migrated
+        after = catalog(ours), contents(ours)
+        assert (catalog(theirs), contents(theirs)) == after
+        assert mark_of(theirs, "engine") == mark_of(ours, "engine") == LATEST.mark
+        changed = {name for name, rows in after[1].items() if rows != before[1][name]}
+        assert changed == {"settings"}
+        with older_engine(wheel, tmp_path / "writer") as old:
+            assert old.step("open", target=ours).ok
             wrote = old.step("decide", input=message("Synthetic refill request."))
             assert wrote.ok, wrote.error
-            assert wrote.result["id"] not in decisions
-            decisions.append(wrote.result["id"])
-            verified = old.step("verify")
-            assert verified.ok and verified.result["ok"]
-        with (
-            AuditStore(db_target, read_only=True) as engine,
-            RegistryStore(db_target, read_only=True) as hub,
-        ):
-            assert engine.verify()["ok"] and hub.verify()["ok"]
-            assert all(engine.get(identifier) is not None for identifier in decisions)
-
-    write("original")
-    original, before = catalog(db_target), contents(db_target)
-    prepare(db_target)
-    marker = repr(("layout", "1"))
-    before["settings"] = sorted([*before["settings"], marker])
-    assert contents(db_target) == before
-    write("expanded")
-    expanded = catalog(db_target), contents(db_target)
-    assert expanded[0] != original
-    for name in ("audit_events", "hub_events"):
-        assert len(expanded[1][name]) > len(before[name])
-        assert set(before[name]) <= set(expanded[1][name])
-
-    # An interruption before commit leaves the complete expanded catalog in place.
-    execute(db_target, "BEGIN", f"DROP INDEX {OWNER}", "ROLLBACK")
-    assert (catalog(db_target), contents(db_target)) == expanded
-    execute(
-        db_target,
-        "BEGIN",
-        f"DROP INDEX {OWNER}",
-        f"DROP INDEX {AGENT}",
-        "DELETE FROM settings WHERE name = 'layout' AND value = '1'",
-        "COMMIT",
-    )
-    kept = expanded[1]
-    kept["settings"].remove(marker)
-    assert catalog(db_target) == original and contents(db_target) == kept
-    write("returned")
-    returned = contents(db_target)
-    assert catalog(db_target) == original
-    for name in ("audit_events", "hub_events"):
-        assert len(returned[name]) > len(kept[name])
-        assert set(kept[name]) <= set(returned[name])
+        for target in (ours, theirs):
+            with AuditStore(target) as store:
+                Decision(agent, store=store)(message("Synthetic billing question."))
+                assert store.verify()["ok"] and store.get(kept) is not None

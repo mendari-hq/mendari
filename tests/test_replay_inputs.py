@@ -734,6 +734,7 @@ def test_statement_7_names_this_file() -> None:
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if len(cells) == 4 and cells[0] == "7":
             assert f"`tests/{Path(__file__).name}`" in cells[2]
-            assert cells[3], "statement 7 still has its replay inputs to persist"
+            # With an input the record does not carry, the statement has something left to hold.
+            assert cells[3] or not NOT_YET_PERSISTED, "statement 7 has replay inputs to persist"
             return
     raise AssertionError("statement 7 is missing")

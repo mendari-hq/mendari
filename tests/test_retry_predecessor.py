@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""E4 across the latest published release, whose tag writes the retry records as this tree does
-and the engine's mark before this tree's (`mendari-engine/5`; this tree's is `/6`): the keys it
-committed are answered here once the named step has migrated the store, a paused request of it is
-fenced by that step and releases nothing, and started again it is refused the newer mark.
+"""E4 across the latest published release, whose tag writes both marks and the retry records as
+this tree does: each replays what the other committed, and neither releases what the other holds.
 
 Each trial runs on a private SQLite file, on Postgres (`MENDARI_TEST_DATABASE_URL`) and on Postgres
 through PgBouncer in transaction mode (`MENDARI_TEST_POOLER_URL`), a database of its own each time,
@@ -246,35 +244,6 @@ def verify_chains(db: Database, *, registry_events: int = 1) -> None:
     assert after.events > 0 and after.rows["hub_events"] == registry_events
 
 
-def migrated(db: Database) -> older.Snapshot:
-    """The named step, as a deployment takes it (over its direct URL behind a pooler): the
-    engine's store migrates to this tree's mark, the registry's is current. What it left."""
-    direct_url = db.unpooled if db.path == "pooler" else None
-    states = migrate_database(db.target, migrate_url=direct_url)
-    assert [(s.name, s.found, s.migrated) for s in states] == [
-        ("mendari-engine", ENGINE_SCHEMA.version - 1, True),
-        ("mendari-registry", REGISTRY_SCHEMA.version, False),
-    ]
-    after = older.snapshot(db.target)
-    assert after.marks == {
-        "mendari-engine": ENGINE_SCHEMA.mark,
-        "mendari-registry": REGISTRY_SCHEMA.mark,
-    }
-    return after
-
-
-def refused_cold(tag: older.Installed, home: Path, db: Database) -> None:
-    """The release, started again on the migrated store, is refused it at its open: it answers
-    nothing, and writes nothing."""
-    before = older.snapshot(db.target)
-    with predecessor(tag, home, db) as cold:
-        with pytest.raises(AssertionError, match="exited") as stopped:
-            cold.step("request", request=DECIDE.request())
-        assert "made by a newer Mendari" in cold.stderr(), cold.stderr()
-    assert "exited" in str(stopped.value)
-    assert older.snapshot(db.target) == before
-
-
 @contextmanager
 def opened(tag: older.Installed, db: Database) -> Iterator[TestClient]:
     mini = tag.folder / "tests/fixtures/mini-agents/actions-mini"
@@ -319,9 +288,8 @@ DECIDE = Call("decision", f"{BASE}/decide", {"message": {"body": "Synthetic refi
 
 
 def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: Database) -> None:
-    """Every kind of key the release committed replays here once the store has migrated, and a
-    key this tree committed after it replays here too, with nothing written by a replay. The
-    release, started again, is refused the store."""
+    """Every kind of key the release committed replays here, and every key this tree committed
+    replays at the release again, with nothing written by either replay."""
     target = db.target
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
@@ -347,11 +315,9 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: 
         lift = Call("lift", f"/api/holds/{held['id']}")
         lift.send(old, 204)
 
-    theirs = older.snapshot(target)
-    assert theirs.marks["mendari-engine"] == older.LATEST.mark
-    assert theirs.rows["decisions"] == theirs.rows["automation_holds"] == 1
-    before = migrated(db)
-    assert set(theirs.changed(before)) <= {"settings"}  # the mark, and nothing the release wrote
+    before = older.snapshot(target)
+    assert before.marks["mendari-engine"] == older.LATEST.mark
+    assert before.rows["decisions"] == before.rows["automation_holds"] == 1
     with direct(target) as rows:
         assert rows.all(
             "SELECT result_kind, status FROM idempotency_keys "
@@ -388,11 +354,11 @@ def test_committed_keys_after_restart(tag: older.Installed, tmp_path: Path, db: 
         assert third.send(new)["receipt_id"] == recorded["receipt_id"]
     after = older.snapshot(target)
     assert before.changed(after) == {"idempotency_keys": (6, 7)}
-    refused_cold(tag, tmp_path / "again", db)
-    with opened(tag, db) as new:
+    with predecessor(tag, tmp_path, db) as rollback:
         for call in (another, third):
-            assert call.send(new, replay=True)["receipt_id"] == recorded["receipt_id"]
-        assert DECIDE.send(new, replay=True)["id"] == did
+            assert call.send(rollback, replay=True)["receipt_id"] == recorded["receipt_id"]
+        assert DECIDE.send(rollback, replay=True)["id"] == did
+    with opened(tag, db) as new:
         assert third.send(new, replay=True)["receipt_id"] == recorded["receipt_id"]
     verify_chains(db)
     assert older.snapshot(target) == after
@@ -402,8 +368,7 @@ def test_an_action_s_judgment_and_an_outcome_replay_both_ways(
     tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
     """A key on an asked action keeps the judgment it was given, a hold's refusal included, for
-    this tree once the store has migrated; and so does a key on an outcome. The release, started
-    again, is refused the store."""
+    whichever of the two is asked again; and so does a key on an outcome."""
     target = db.target
 
     def judged(body: dict[str, Any]) -> tuple[Any, ...]:
@@ -432,7 +397,6 @@ def test_an_action_s_judgment_and_an_outcome_replay_both_ways(
         assert judged(stopped.send(old, replay=True)) == judged(refused)
         under_hold = judged(ask.send(old, replay=True))
         assert older.snapshot(target) == theirs
-    theirs = migrated(db)
     fresh = replace(ask, key="fresh")
     with opened(tag, db) as new:
         assert judged(stopped.send(new, replay=True)) == judged(refused)
@@ -453,12 +417,11 @@ def test_an_action_s_judgment_and_an_outcome_replay_both_ways(
             ).count(("action/1/blocked/not_automated/offline",))
             == 2
         )
-    refused_cold(tag, tmp_path / "again", db)
-    with opened(tag, db) as new:
+    with predecessor(tag, tmp_path, db) as rollback:
         for call in (stopped, fresh):
-            again = call.send(new, replay=True)
+            again = call.send(rollback, replay=True)
             assert judged(again) == judged(refused) and "release" not in again
-        assert outcome.send(new, replay=True)["final_label"] == "refill"
+        assert outcome.send(rollback, replay=True)["final_label"] == "refill"
     verify_chains(db)
     assert older.snapshot(target) == committed
 
@@ -500,8 +463,7 @@ def test_killed_predecessor_leaves_one_live_reservation_for_takeover(
         first = pause(old, target)
         old.process.kill()  # no stack unwinding or middleware cleanup
         old.process.wait(timeout=older.GRACE_SECONDS)
-    # The named step migrates the store under the reservation it left, which stays live.
-    before = migrated(db)
+    before = older.snapshot(target)
     for _ in range(2):  # even a second cold open must respect the same live lease
         with opened(tag, db) as new:
             held = new.request(**DECIDE.request())
@@ -536,21 +498,18 @@ def test_killed_predecessor_leaves_one_live_reservation_for_takeover(
         assert DECIDE.send(restarted, replay=True)["id"] == first.ids[0]
     verify_chains(db)
     assert older.snapshot(target) == after
-    refused_cold(tag, tmp_path / "again", db)
 
 
 def test_a_paused_predecessor_releases_nothing_of_a_reused_generation(
     tag: older.Installed, tmp_path: Path, db: Database
 ) -> None:
     """Hold the exact request fixed so only ownership and the reserved id distinguish it: the
-    named step migrates the store under the release's paused request, whose reservation then
-    expires and is taken again at the same generation; the paused request, fenced, unwinds while
-    this tree's is live, and lets go of nothing."""
+    release's paused request, whose reservation expired and was taken again at the same
+    generation, unwinds while this tree's is live, and lets go of nothing."""
     target = db.target
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
         first = pause(old, target)
-        migrated(db)
         recycle(target, first)
         attempts: list[KeyRow] = []
 
@@ -605,7 +564,6 @@ def test_a_cut_commit_is_looked_up_and_a_paused_predecessor_releases_nothing(
     with predecessor(tag, tmp_path, db) as old:
         with_registry(old)
         first = pause(old, target)
-        migrated(db)
         recycle(target, first)
         attempts: list[KeyRow] = []
         pids: list[int] = []
@@ -659,14 +617,12 @@ def test_both_stores_are_shared_and_a_backup_of_them_is_the_release_s_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two independent stores the release made, mounted by this tree on the same synthetic
-    database. The engine's store is due, and the backup taken before the named step is the way
-    back: restored elsewhere, it serves the release as it was when it was taken. After the step
-    the registry is shared still, and the release's engine, running or started again, writes
-    nothing."""
+    database. Nothing is due, nothing the release does stops, and the way back needs no restore.
+    A backup of it, restored elsewhere, serves the release as it was when it was taken."""
     target = db.target
     # As a deployment behind a pooler migrates: over its direct URL, the served one compared.
     direct_url = db.unpooled if db.path == "pooler" else None
-    check = partial(migrate_database, target, migrate_url=direct_url, check=True)
+    migrate = partial(migrate_database, target, migrate_url=direct_url)
     ready = "/api/health/ready"
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
     with predecessor(tag, tmp_path, db) as old:
@@ -674,33 +630,30 @@ def test_both_stores_are_shared_and_a_backup_of_them_is_the_release_s_too(
         did = DECIDE.send(old)["id"]
         original = older.snapshot(target)
         assert original.marks == {
-            "mendari-engine": older.LATEST.mark,
+            "mendari-engine": ENGINE_SCHEMA.mark,
             "mendari-registry": REGISTRY_SCHEMA.mark,
         }
         assert original.rows["hub_events"] == 1 and original.rows["hub_idempotency"] == 0
-        assert [s.due for s in check()] == [True, False]
+        assert [s.due for s in migrate(check=True)] == [False, False]
         back_up(db, restored, tmp_path / "trial.dump")
         assert older.snapshot(restored.target) == original
+        assert not any(s.migrated for s in migrate())
         assert older.snapshot(target) == original
-        moved = migrated(db)
-        assert [s.due for s in check()] == [False, False]
         with opened(tag, db) as new:
             probe = new.get(ready)
             assert probe.status_code == 200 and probe.json()["checks"]["registry"] == "ok"
             assert DECIDE.send(new, replay=True)["id"] == did
-        assert older.snapshot(target) == moved
-        # The release's registry goes on writing; its engine is fenced; this tree's registry too.
+        # Both go on writing: the release's registry, then its engine, then this tree's registry.
         assert old.step("registry", create="beside").result is True
         hold = Call("later", "/api/holds", {"agent_id": AGENT, "reason": "after backup"})
-        held = old.step("request", request=hold.request())
-        assert held.ok and held.result[0] == 503, held
+        held = hold.send(old, 201)
         with RegistryStore(target) as hub:
             hub.create_namespace("here", "community", "Synthetic")
     live = older.snapshot(target)
-    assert live.rows["hub_events"] == 3 and live.rows["idempotency_keys"] == 1
-    # Only the registry's tables were written after the step: nothing of the release's engine.
-    assert moved.changed(live) and all(name.startswith("hub_") for name in moved.changed(live))
-    refused_cold(tag, tmp_path / "again", db)
+    assert live.rows["hub_events"] == 3 and live.rows["idempotency_keys"] == 2
+    with predecessor(tag, tmp_path, db) as cold:
+        assert cold.step("registry").result is True
+        assert hold.send(cold, 201, replay=True)["id"] == held["id"]
     assert older.snapshot(target) == live
     verify_chains(db, registry_events=3)
     with predecessor(tag, tmp_path / "rollback", restored) as rollback:

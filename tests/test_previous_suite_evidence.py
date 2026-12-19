@@ -21,6 +21,7 @@ from tests.support.previous_suite import digest
 
 Document = dict[str, Any]
 COMMIT = "c" * 40
+LATER = "mendari-engine/7"  # the mark of a tree that raised it past the release's
 REASON = "the pooler is Postgres's"
 RUN = {
     "GITHUB_RUN_ID": "49776946310",
@@ -67,6 +68,7 @@ def _reviewed(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _write(skips, {key: {REASON: entry} for key in evidence.BACKENDS})
     monkeypatch.setattr(evidence, "recorded", lambda backend: folder / f"{backend}-recorded.json")
     monkeypatch.setattr(collector, "reviewed_skips", lambda: skips)
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", {})
     return skips
 
 
@@ -150,8 +152,8 @@ def test_the_jobs_evidence_becomes_the_four_pairs_one_capture_writes(proof: Docu
     out = proof["out"]
     assert {path.name for path in out.iterdir()} == {
         *(f"{b}-{f}" for b in evidence.BACKENDS for f in evidence.FIXTURES),
-        "sqlite-queue.json",
-        "paired-queue.json",
+        "sqlite-proposed.json",
+        "paired-proposed.json",
     }
     for backend in evidence.BACKENDS:
         base, trial = (
@@ -316,18 +318,103 @@ def test_the_outcomes_must_also_be_the_recorded_ones(
         collector.check_outcomes(results, "sqlite", evidence.recorded("sqlite"))
 
 
+@pytest.mark.parametrize("backend", evidence.BACKENDS)
+def test_only_what_the_tag_itself_answers_may_differ_from_the_recorded_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """CI recorded the named test as skipped before the tag existed. With the tag it must pass."""
+    _reviewed(tmp_path, monkeypatch)
+    why = "no tag holds a pin"
+    named = {collector.release()["version"]: {sample.FIRST: why}}
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", named)
+    (results,) = sample.session()["reports"].values()
+    results[sample.SECOND][0][2] = digest(f"Skipped: {REASON}")
+    path = evidence.recorded(backend)
+    before = [["setup", "passed"], ["call", "skipped", digest(f"Skipped: {why}")]]
+    before.append(["teardown", "passed"])
+    document = json.loads(path.read_text())
+    document["results_sha256"] = digest({**results, sample.FIRST: before})
+    _write(path, document)
+    kept = copy.deepcopy(results)
+    collector.check_outcomes(results, backend, path)
+    assert results == kept, "the outcomes compared are not changed"
+
+    with pytest.raises(ValueError, match="with the release's tag this test must pass"):
+        collector.as_recorded({**results, sample.FIRST: before})
+    with pytest.raises(ValueError, match="with the release's tag this test must pass"):
+        collector.as_recorded({sample.SECOND: results[sample.SECOND]})
+    # Its other words, another release's entry, or any other test that differs, is refused.
+    for other in ({sample.FIRST: f"{why} "}, {}):
+        monkeypatch.setattr(collector, "BEFORE_THE_TAG", {next(iter(named)): other})
+        with pytest.raises(ValueError, match="recorded inventory"):
+            collector.check_outcomes(results, backend, path)
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", {"0.5.2": {sample.FIRST: why}})
+    with pytest.raises(ValueError, match="recorded inventory"):
+        collector.check_outcomes(results, backend, path)
+
+
+def test_what_the_tag_answers_is_named_for_the_pinned_release_alone() -> None:
+    assert set(collector.BEFORE_THE_TAG) <= {collector.release()["version"]}
+
+
 def test_the_released_skip_list_is_whole_and_names_every_paired_test() -> None:
-    """Its counts are the recorded CI reports'. No skip there is for want of a server or pooler."""
+    """Its counts are the recorded CI reports', less what the tag itself answers. No skip there is
+    for want of a server or pooler."""
     skips = json.loads(collector.reviewed_skips().read_text())
+    answered = len(collector.BEFORE_THE_TAG.get(collector.release()["version"], {}))
     for backend in evidence.BACKENDS:
         recorded = json.loads(evidence.recorded(backend).read_text())
-        assert sum(row["tests"] for row in skips[backend].values()) == recorded["skipped"]
+        assert (
+            sum(row["tests"] for row in skips[backend].values()) == recorded["skipped"] - answered
+        )
     nodes = []
     for reason, row in skips["paired"].items():
         assert row["tests"] == len(row["nodes"]) and row["sha256"] == digest(row["nodes"])
         assert "MENDARI_TEST" not in reason and "pooled path" not in reason
         nodes += row["nodes"]
     assert len(set(nodes)) == len(nodes)
+
+
+def test_a_new_releases_skip_list_is_made_only_from_the_outcomes_ci_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewed = _reviewed(tmp_path, monkeypatch)
+    folders = {}
+    for backend in evidence.BACKENDS:
+        folders[backend] = tmp_path / f"{backend}-cell"
+        folders[backend].mkdir()
+        for name, document in (
+            ("collection", sample.session(collect=True)),
+            ("run-1", sample.session()),
+        ):
+            document["source"]["postgres_configured"] = backend == "paired"
+            for cases in document["reports"].values():
+                cases[sample.SECOND][0][2] = digest(f"Skipped: {REASON}")
+            _write(folders[backend] / f"{name}.json", document)
+    made = evidence.skips(folders, [], 0)
+    assert made.pop("format") == evidence.SKIPS
+    assert made["paired"][REASON].pop("nodes") == [sample.SECOND]
+    assert made == json.loads(reviewed.read_text())
+
+    def skipped(reason: str) -> None:
+        run = json.loads((folders["paired"] / "run-1.json").read_text())
+        run["reports"]["local"][sample.SECOND][0][2] = digest(f"Skipped: {reason}")
+        _write(folders["paired"] / "run-1.json", run)
+        (results,) = run["reports"].values()
+        recorded = json.loads(evidence.recorded("paired").read_text())
+        _write(evidence.recorded("paired"), {**recorded, "results_sha256": digest(results)})
+
+    # A reason no test or list spells out is asked for, and never guessed.
+    unknown = f"version {1.5}: synthetic and \N{SNOWMAN}"
+    skipped(unknown)
+    with pytest.raises(ValueError, match=f"--reason.*{sample.SECOND}"):
+        evidence.skips(folders, [], 0)
+    assert unknown in evidence.skips(folders, [unknown], 0)["paired"]
+    # A run that is not the recorded one makes no list, whatever it skipped.
+    recorded = json.loads(evidence.recorded("sqlite").read_text())
+    _write(evidence.recorded("sqlite"), {**recorded, "results_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="outcomes differ"):
+        evidence.skips(folders, [unknown], 0)
 
 
 @pytest.mark.parametrize("key", evidence.COMPARED)
@@ -404,25 +491,40 @@ def test_a_newer_runner_image_is_told_and_not_refused(
 
 @pytest.mark.parametrize(
     "change",
-    ["accepted", "absent", "another template", "other failure", "later accepted", "later unnamed"],
+    [
+        *("accepted", "absent", "another template", "other failure", "own layout refused"),
+        *("later", "later accepted", "later unnamed"),
+    ],
 )
-def test_the_controls_are_judged_again_from_their_record(proof: Document, change: str) -> None:
+def test_the_controls_are_judged_again_from_their_record(
+    proof: Document, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    if change.startswith("later"):
+        monkeypatch.setattr(evidence, "MARK", LATER)
+
     def alter(document: Document) -> None:
+        for backend in ("sqlite", "postgres"):
+            document["cases"][f"{backend}-normal"] = dict(evidence.expected_control("normal"))
         case = document["cases"]["postgres-required"]
         if change == "accepted":
-            case.update(evidence.expected_control("queue"))
+            case.update(evidence.expected_control("proposed"))
         elif change == "absent":
             del document["cases"]["postgres-required"]
         elif change == "another template":
             document["templates"]["paired-required"] = "0" * 64
-        elif change == "later accepted":  # the fence let 0.5.2 write a store at this tree's mark
-            document["cases"]["sqlite-normal"].update(evidence.expected_control("queue"))
+        elif change == "own layout refused":  # at equal marks the release takes this tree's
+            document["cases"]["sqlite-normal"].update(evidence.expected_control("required"))
+        elif change == "later accepted":  # the fence let the release write a store at a later mark
+            document["cases"]["sqlite-normal"].update(evidence.expected_control("proposed"))
         elif change == "later unnamed":  # it failed there, but not for the mark
             document["cases"]["sqlite-normal"]["newer"] = False
-        else:
+        elif change == "other failure":
             case["mismatch"] = False
 
     _reseal(proof, "prepare", "controls.json", alter)
+    if change == "later":  # refused by its mark: what a working proof needs across marks
+        _gather(proof)
+        return
     with pytest.raises(ValueError, match="control"):
         _gather(proof)
 
@@ -437,16 +539,10 @@ def test_each_control_names_what_the_published_reader_must_do(
         "newer": False,
         "returncode": 0,
     }
-    assert evidence.expected_control("queue") == passed
-    # This tree's own layout is at `/6`: 0.5.2 refuses it, by its mark and not by its catalog.
-    assert evidence.MARK == "mendari-engine/6"
-    assert collector.release()["writers"]["engine"] == "mendari-engine/5"
-    assert evidence.expected_control("normal") == {
-        **passed,
-        "engine": "failed",
-        "newer": True,
-        "returncode": 1,
-    }
+    assert evidence.expected_control("proposed") == passed
+    # The release and this tree write one mark, so it passes on this tree's own layout.
+    assert evidence.MARK == collector.release()["writers"]["engine"] == "mendari-engine/6"
+    assert evidence.expected_control("normal") == passed
     for mode in ("nullable", "required"):
         assert evidence.expected_control(mode) == {
             "engine": "failed",
@@ -455,10 +551,15 @@ def test_each_control_names_what_the_published_reader_must_do(
             "newer": False,
             "returncode": 1,
         }
-    # A release at this tree's mark passes on it.
-    same = {**collector.release(), "writers": {"engine": evidence.MARK}}
-    monkeypatch.setattr(collector, "release", lambda: same)
-    assert evidence.expected_control("normal") == passed
+    # A release behind this tree's mark refuses it, by the mark and not by its catalog.
+    monkeypatch.setattr(evidence, "MARK", LATER)
+    assert evidence.expected_control("normal") == {
+        **passed,
+        "engine": "failed",
+        "newer": True,
+        "returncode": 1,
+    }
+    assert evidence.expected_control("proposed") == passed
 
 
 @pytest.mark.parametrize("change", ["", "python", "collection"])
@@ -565,9 +666,12 @@ def test_a_failed_job_still_seals_what_it_has(
         evidence.seal(folder, "paired-ordinary-9", tmp_path)
 
 
+@pytest.mark.parametrize("later", [False, True])
 def test_controls_run_the_tags_two_write_tests_on_each_backend_and_template(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: bool
 ) -> None:
+    if later:
+        monkeypatch.setattr(evidence, "MARK", LATER)
     url = "postgresql://postgres:example@127.0.0.1:5432/mendari_test"
     monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", url)
     for backend in evidence.BACKENDS:
@@ -594,16 +698,16 @@ def test_controls_run_the_tags_two_write_tests_on_each_backend_and_template(
             command[-1]: {"outcome": "passed"},
         }
         _write(Path(env["MENDARI_TEST_LAYOUT_REPORT"]), {"nodes": nodes})
-        later = "(schema mendari-engine/6; this release reads mendari-engine/5)"
-        later = f"This database was made by a newer Mendari {later}: run that release"
-        text = (later if wanted["newer"] else evidence.REFUSED) if refused else "2 passed"
+        newer = "(schema mendari-engine/7; this release reads mendari-engine/6)"
+        newer = f"This database was made by a newer Mendari {newer}: run that release"
+        text = (newer if wanted["newer"] else evidence.REFUSED) if refused else "2 passed"
         return SimpleNamespace(returncode=int(refused), stdout=text)
 
     monkeypatch.setattr(subprocess, "run", simulate)
     record = evidence.controls(tmp_path / "tag", tmp_path)
     assert calls == [f"{b}-{m}" for b in ("sqlite", "postgres") for m in evidence.MODES]
     assert url not in json.dumps(record) and "example" not in json.dumps(record)
-    for mode in ("required", "normal"):
+    for mode in ("required", *(["normal"] if later else [])):
         weakened = mode
         (tmp_path / "controls.json").unlink()
         with pytest.raises(ValueError, match="control"):
