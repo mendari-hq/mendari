@@ -1280,6 +1280,7 @@
    "tests/test_dco.py::test_the_command_fails_an_unsigned_commit_and_says_how_to_fix_it",
    "tests/test_ehr_profile.py::test_the_profile_carries_no_snomed_ct",
    "tests/test_fixture_agents.py::test_the_command_writes_where_it_is_told_the_same_on_every_run",
+   "tests/test_replay_corpus.py::test_the_writer_refuses_to_run_from_the_source_tree",
    "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[]",
    "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[empty]",
    "tests/test_site_cutover.py::test_a_renewal_verifies_the_pending_record_against_its_old_backup[marks]",
@@ -1305,7 +1306,7 @@
   "reason": "A process replays saved decisions from documents, with no store.",
   "nodes": [
    "tests/test_e6_replay_trial.py::test_candidate_alone_reaches_the_saved_traversal_even_on_one_interpreter",
-   "tests/test_replay_corpus.py::test_the_corpus_holds_and_replays_with_no_historical_mismatch",
+   "tests/test_replay_corpus.py::test_the_corpus_holds_and_replays_with_no_mismatch_and_no_policy_change",
    "tests/test_replay_documents.py::test_the_installed_reader_cannot_select_external_code_or_consult_runtime_state"
   ]
  },
@@ -1316,6 +1317,8 @@
    "tests/test_isolation.py::test_the_tests_reach_nothing_the_shell_names",
    "tests/test_layout_hook.py::test_a_wrong_template_stops_the_run_before_any_test",
    "tests/test_layout_hook.py::test_every_name_is_a_test_of_the_default_suite",
+   "tests/test_part_runs.py::test_a_file_is_left_by_a_part_only",
+   "tests/test_part_runs.py::test_parts_really_run_are_held_together_to_what_a_whole_run_is",
    "tests/test_stored_contracts.py::test_a_run_that_writes_a_broken_row_fails[0]",
    "tests/test_stored_contracts.py::test_a_run_that_writes_a_broken_row_fails[2]",
    "tests/test_suite_parts.py::test_a_part_that_is_not_k_of_n_stops_the_run",

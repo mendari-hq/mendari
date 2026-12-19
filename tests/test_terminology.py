@@ -45,6 +45,20 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # needs a new version.
 PINNED = {
     # Only the version carried by the fixed resources changed.
+    "0.6.0": {
+        "CodeSystem/decision-outcome": "2920d4a9d0c127ac",
+        "CodeSystem/audit-event": "1be239b03496f10c",
+        "CodeSystem/audit-administrative-event": "078e52d75c029656",
+        "CodeSystem/card-override-reasons": "6cb182116816d17c",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "b752cd24e8c615cc",
+        "CodeSystem/message-channel": "2be298a4c1c3efe1",
+    },
+    # Only the version carried by the fixed resources changed.
     "0.5.2": {
         "CodeSystem/decision-outcome": "a0d59d13f38f66c9",
         "CodeSystem/audit-event": "18be52281453305f",

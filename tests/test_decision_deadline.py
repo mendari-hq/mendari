@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import httpcore
 import httpx
 import pytest
 
@@ -39,6 +40,7 @@ from mendari.settings import decision_deadline_s
 from tests.conftest import FIXTURE_AGENTS, message
 from tests.support.engine import pulled, sorter
 from tests.support.timing import time_bound
+from tests.test_account_pace import Clock
 
 URL = "https://remote.test/v1"
 # A deadline that has passed before the first remote call (0, not a tiny positive number, so a
@@ -137,19 +139,33 @@ def mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.Cli
 # -- the decision ------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """The deadlines' clock, the test's own: no time passes but what a call here takes of it, so
+    a machine's own slowness spends none of a deadline."""
+    made = Clock()
+    monkeypatch.setattr(deadline, "_now", made)
+    return made
+
+
 def test_a_remote_call_after_the_deadline_is_not_made_and_uses_no_budget(
-    remote: Remote, triage_agent: Agent
+    remote: Remote, triage_agent: Agent, clock: Clock
 ) -> None:
     """The agent service, asked for the router (the triage fixture's first slot), answers after
     the whole deadline, so its answer is cut too; the screen's LLM call would start after it, so
     it is not made, and nothing is charged for it."""
-    remote.delay = lambda kind, text: 2.5 if kind == "agent" else 0.0
+
+    def after_the_deadline(kind: str, text: str) -> float:
+        clock.sleep(2.5 if kind == "agent" else 0.0)
+        return 0.0
+
+    remote.delay = after_the_deadline
     budget = Counted()
     decision = Decision(
         triage_agent,
         providers={"router": "agent", "screen": "llm"},
         budget=budget,
-        deadline_s=2.0,  # ample for the call to start, even on a loaded runner
+        deadline_s=2.0,
     )
     result = decision.decide(message("A rash on my arm since Tuesday."))
     assert remote.calls == ["agent"]
@@ -191,19 +207,33 @@ def test_a_deadline_never_automates(remote: Remote, triage_agent: Agent) -> None
     assert late.errors == TIMED_OUT
 
 
-def test_the_deadline_belongs_to_one_decision(remote: Remote, triage_agent: Agent) -> None:
+def test_the_deadline_belongs_to_one_decision(
+    remote: Remote, triage_agent: Agent, clock: Clock
+) -> None:
     """One Decision serves every thread, as on the server. The slow decision's deadline passes
     during its agent call, so that answer is cut and its LLM call is not made; the quick one
     starts after that deadline, during that call, and keeps its own."""
-    remote.delay = lambda kind, text: 2.8 if kind == "agent" and "slow" in text else 0.0
+    passed, quick_done = threading.Event(), threading.Event()
+
+    def slow_call(kind: str, text: str) -> float:
+        if kind == "agent" and "slow" in text:
+            clock.sleep(2.2)  # past the slow decision's deadline, and its call is not over
+            passed.set()
+            assert quick_done.wait(60), "the quick decision never ended"
+        return 0.0
+
+    remote.delay = slow_call
     providers = {"router": "agent", "screen": "llm"}
-    # Each decision has 2 s: the quick one's instant calls fit in it even on a loaded runner.
     shared = Decision(triage_agent, providers=providers, deadline_s=2.0)
 
     def decide(text: str) -> DecisionResult:
-        if text.startswith("quick"):
-            time.sleep(2.2)  # after the slow decision's deadline, during its agent call
-        return shared.decide(message(text))
+        if not text.startswith("quick"):
+            return shared.decide(message(text))
+        try:
+            assert passed.wait(60), "the slow decision never made its call"
+            return shared.decide(message(text))
+        finally:
+            quick_done.set()
 
     slow, quick = parallel_map(decide, ["slow: a rash on my arm", "quick: a rash on my arm"], 2)
     assert slow.errors == TIMED_OUT
@@ -370,7 +400,9 @@ def test_post_json_clamps_its_timeout_to_what_remains() -> None:
     assert error.value.code == "timeout" and len(seen) == 3  # no request
 
 
-def test_no_retry_is_waited_past_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_retry_is_waited_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
     waits: list[float] = []
     monkeypatch.setattr(http, "_sleep", waits.append)
     calls: list[httpx.Request] = []
@@ -501,7 +533,27 @@ def test_an_attempt_ends_at_its_time_whatever_the_server_waits_before_each_part(
     platform's limit, before the audit is written. Through the clients Mendari calls with (the
     deployment's shared one, and the one an organization's connection is called through), on a
     real socket, an attempt ends at its time, whole: the deadline's in a decision, its own
-    timeout outside one. Nothing is left open."""
+    timeout outside one. Nothing is left open.
+
+    What each read of the socket may wait is what is held here, not how long the attempt took:
+    the server's first wait takes `PAUSE` of the attempt's second, so the read of the body is
+    given the tenth of it that is left, where a read with a timeout of its own was given the
+    whole second again. A machine's slowness leaves that read less, never more."""
+    given: list[float | None] = []
+    connect = httpcore.SyncBackend.connect_tcp
+
+    def connected(self: httpcore.SyncBackend, *args: Any, **kwargs: Any) -> Any:
+        stream = connect(self, *args, **kwargs)
+        read = stream.read
+
+        def kept(max_bytes: int, timeout: float | None = None) -> bytes:
+            given.append(timeout)
+            return read(max_bytes, timeout)
+
+        monkeypatch.setattr(stream, "read", kept)
+        return stream
+
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connected)
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
@@ -519,21 +571,21 @@ def test_an_attempt_ends_at_its_time_whatever_the_server_waits_before_each_part(
     try:
         with pausing(port):
             url = f"http://{host}:{port[0]}/v1"
-            started = time.monotonic()
             with pytest.raises(ProviderError) as error:
                 if in_decision:
                     with deadline.decision_deadline(1.0):
                         http.post_json(session, url, {}, headers={}, timeout_s=15)
                 else:
                     http.post_json(session, url, {}, headers={}, timeout_s=1.0)
-            took = time.monotonic() - started
     finally:
         if session is not None:
             session.close()
         http.close_shared_client()
     assert error.value.code == "timeout"
-    # Its one second, and room for a busy runner; not two waits of 0.9 s.
-    assert took < time_bound(1.4)
+    assert given and all(wait is not None for wait in given), given
+    first, *later = given
+    assert first is not None and first <= 1.0, given
+    assert all(wait is not None and wait <= 1.0 - PAUSE + 0.01 for wait in later), given
     assert threading.active_count() == threads
 
 

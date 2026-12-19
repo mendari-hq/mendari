@@ -356,7 +356,7 @@ class _Stalled(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers.get("content-length", "0")))
         self.asked.set()
-        self.release.wait(30)
+        self.release.wait(60)
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -388,7 +388,7 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
         **os.environ,
         "PYTHONPATH": str(ROOT / "src"),
         "MENDARI_PHI_MODE": "off",
-        "MENDARI_DRAIN_S": "3",
+        "MENDARI_DRAIN_S": "40",  # far past the call's 2 s: a server that sat it out is told apart
         "MENDARI_DB_LOCK_WAIT_S": "2",  # a lock's wait under way at the stop: inside the drain
         "MENDARI_AGENTS_PATH": str(a_triage_whose_screen_answers_in(2.0, tmp_path)),
         "MENDARI_AGENTS": "mendari-test/triage",
@@ -430,9 +430,9 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
         for path in ("/api/health/ready", "/api/health/live", DECIDE):
             with pytest.raises(httpx.ConnectError):
                 httpx.get(f"{base}{path}", timeout=2)
-        asking.join(15)
-        assert served.wait(15) == -signal.SIGTERM
-        assert time.monotonic() - stopped < time_bound(3 + 5)
+        asking.join(60)
+        assert served.wait(60) == -signal.SIGTERM
+        assert time.monotonic() - stopped < time_bound(20)  # with the call's end, not the drain's
     finally:
         handler.release.set()
         service.shutdown()
@@ -580,8 +580,8 @@ def test_a_wait_on_the_database_that_begins_after_the_stop_ends_with_the_drain(
     """Every wait on the database that begins once the server was told to stop ends when the
     drain does, not only a decision's record's (re-check, R6): another instance holds the
     chain's lock, the lock's bound is 8 s, and a write begun after a stop with a drain of 0.5 s
-    is refused as busy then. It waited its 8 s."""
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "8")
+    is refused as busy then. It waited its 8 s (20 s here)."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "20")
     with AuditStore(db_target) as store:
         release = threading.Event()
         with chain_lock_held_until(db_target, release):
@@ -592,7 +592,7 @@ def test_a_wait_on_the_database_that_begins_after_the_stop_ends_with_the_drain(
                     org="default", agent_id=None, agent_digest=None, reason="x", set_by="t"
                 )
             took = time.monotonic() - started
-    assert took < time_bound(0.5 + 1.0), took
+    assert took < time_bound(10.0), took  # the drain's half a second, not the lock's 20 s
 
 
 def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
@@ -602,8 +602,9 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
     tries end when the drain does, answered `503` before the server is cut (re-check, R6). They
     went on for the minute, past the stop."""
     # The test's tries, not 60 s: far enough past the drain's end and the bound below that a
-    # route that tried for all of them is told from one the drain ended.
-    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 8.0)
+    # route that tried for all of them is told from one the drain ended, and inside the minute
+    # the lock is held.
+    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 40.0)
     monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
     monkeypatch.setenv("MENDARI_DRAIN_S", "0.8")
     app = create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])
@@ -615,6 +616,6 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
         refused = client.post("/api/holds", json={"reason": "a recall in the news"})
         took = time.monotonic() - started
     assert refused.status_code == 503, refused.text
-    # The drain and 2.5 s for the rest: under a second here, 2.02 s once on a runner of the
-    # release's suite, one process (2026-12-07), where 1.8 s was the bound.
-    assert took < time_bound(0.8 + 2.5), took
+    # The drain (0.8 s) and the rest, not the tries' 40 s: under a second here, 2.02 s once on a
+    # runner of the release's suite, one process (2026-12-07), where 1.8 s was the bound.
+    assert took < time_bound(15.0), took

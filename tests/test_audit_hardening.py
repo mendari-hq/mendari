@@ -49,9 +49,11 @@ def test_fhir_patterns_are_linear_time_and_reject_trailing_newline() -> None:
     """FHIR R4 pattern compilation avoids base64 ReDoS and anchors trailing `$` with `\\Z`."""
     pat = fhir_structure._pattern(fhir_structure._B64_REDOS)
     bad_long = "AAAA" * 2500 + "!"
-    started = time.monotonic()
-    assert pat.search(bad_long) is None
-    elapsed = time.monotonic() - started
+    # Each space may end one group or begin the next, so R4's own pattern tries 2**26 ways.
+    bad_spaced = "AAAA " * 26 + "!"
+    started = time.thread_time()  # the search's own CPU, whatever else the machine runs
+    assert pat.search(bad_long) is None and pat.search(bad_spaced) is None
+    elapsed = time.thread_time() - started
     assert elapsed < time_bound(1.0), f"base64Binary match took {elapsed:.2f}s (possible ReDoS)"
     assert pat.search("QUFB") is not None
 
@@ -96,9 +98,9 @@ def test_pooling_homogeneity_handles_large_n_without_oom() -> None:
     """Large-n exact homogeneity test completes quickly without allocating O(N) factorial tables."""
     # Expected hit count = 1.0 < 5 -> takes the exact test path with total N = 1_000_000.
     sites = [(1, 500_000), (1, 500_000)]
-    started = time.monotonic()
+    started = time.thread_time()
     outcome = pooling.homogeneity(sites)
-    elapsed = time.monotonic() - started
+    elapsed = time.thread_time() - started
     assert elapsed < time_bound(1.0)
     assert outcome["status"] == "ok"
     assert outcome["method"].startswith("exact")

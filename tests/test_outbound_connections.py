@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -343,7 +343,7 @@ def test_a_call_that_finds_its_pool_full_fails_at_once_and_no_service_is_charged
     B's service answers in 1 s, inside B's 2 s. B waited for A's connection, had it with 0.8 s
     of its 2 s left, and timed out, the agent's: its service had been charged Mendari's queue.
     B fails at once now, as a call the deployment did not make, its service never asked; alone,
-    it answers."""
+    it answers. (B has 30 s here, so that the machine's own time is never taken for a wait.)"""
     http.size_pools(1)
     url = f"{service.url}/agent"
     asked = {"questions": [{"key": "urgency"}]}
@@ -357,32 +357,41 @@ def test_a_call_that_finds_its_pool_full_fails_at_once_and_no_service_is_charged
             return failed.code, time.monotonic() - began
 
     service.delay = 1.0
-    assert call(2.0)[0] == "answered"  # B alone
+    assert call(30.0)[0] == "answered"  # B alone
     held = service.hold(1)  # A
     try:
         with measuring() as run:
-            outcome, took = call(2.0)
+            outcome, took = call(30.0)
     finally:
         service.release(held)
-    assert outcome == "unavailable" and took < time_bound(1.0), (outcome, took)
+    assert outcome == "unavailable" and took < time_bound(10.0), (outcome, took)
     assert isinstance(run.cut, ConnectionsFull)
     assert service.asked == 1  # B alone; never again
 
 
-def test_a_call_s_own_time_begins_when_it_has_its_connection(service: Service) -> None:
-    """Mendari's own work before a call is out (here a request hook that takes 0.8 s, standing
-    in for any) is not its service's time: a service that answers in 0.6 s, inside its 1 s, is
-    answered. It timed out, the agent's, when the call's time began as it asked its pool."""
-    service.delay = 0.6
+def test_a_call_s_own_time_begins_when_it_has_its_connection(
+    service: Service, clock_override: Callable[..., None]
+) -> None:
+    """Mendari's own work before a call is out (here a request hook that takes a minute of the
+    engine's clock, standing in for any) is not its service's time: a service that answers at
+    once, inside its 30 s, is answered. It timed out, the agent's, when the call's time began as
+    it asked its pool."""
+    worked = [0.0]
+    clock_override(monotonic=lambda: time.monotonic() + worked[0])
+
+    def a_minute_s_work(request: httpx.Request) -> None:
+        worked[0] += 60.0
+
     client = http._shared_client()
-    client.event_hooks["request"] = [lambda request: time.sleep(0.8)]
+    client.event_hooks["request"] = [a_minute_s_work]
     try:
         answered = http.post_json(
             None, f"{service.url}/agent", {"questions": [{"key": "urgency"}]}, headers={},
-            timeout_s=1.0,
+            timeout_s=30.0,
         )  # fmt: skip
     finally:
         client.event_hooks["request"] = []
+    assert worked == [60.0]
     assert answered["answers"]["urgency"] == CALM_ANSWERS["urgency"]
 
 

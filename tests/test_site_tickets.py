@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from mendari.cli import _site_configuration, main
 from mendari.core import clock
 from mendari.core.agent import load_agent
-from mendari.core.db import Insert, Read
+from mendari.core.db import Bounds, Insert, Read
 from mendari.errors import MendariError, StoreBusy
 from mendari.hub import site_signing, sites
 from mendari.hub.opening import Opening, found_in
@@ -404,8 +404,11 @@ def test_an_expired_ticket_is_not_withdrawn_and_a_withdrawal_is_one_field(
 NOW = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
 CUTOFF = sites._iso(NOW - timedelta(seconds=2 * site_signing.MAX_SKEW_S))
 LONG_AGO = "2026-01-01T00:00:00.000+00:00"
-# What one statement and its round trip may take here, on a loaded machine.
-STATEMENT_S = time_bound(1.5)
+# The lock's bound where a row is held (`_held_nonce`): waited only by a forgetting that does not
+# pass the row over, which then ends past `STATEMENT_S`, half of it; one that does takes
+# milliseconds.
+LOCK_WAIT_S = 20.0
+STATEMENT_S = time_bound(LOCK_WAIT_S / 2)
 
 
 def _plant_nonces(registry: Registry, rows: list[tuple[str, str, str]]) -> None:
@@ -507,6 +510,7 @@ def test_a_forgetting_passes_over_a_nonce_another_transaction_holds_at_once(
     monkeypatch.setattr(clock, "utc_now", lambda: NOW)
     monkeypatch.setattr(sites, "FORGET_BATCH", 2)
     _plant_nonces(registry, [("site-1", f"old-{n}", LONG_AGO) for n in range(3)])
+    registry.operator._db.bounds = Bounds(lock_s=LOCK_WAIT_S)
     with _held_nonce(db_target, "old-0"):
         started = time.monotonic()
         registry.operator._forget_nonces()

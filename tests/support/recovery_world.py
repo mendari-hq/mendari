@@ -121,14 +121,6 @@ class ArchivedSite(Rehearsal):
         )
         return asked.returncode == 0
 
-    def postgres_image(self) -> str:
-        told = (self.folder / "docker-compose.yml").read_text()
-        return next(
-            line.split("image:")[1].strip()
-            for line in told.splitlines()
-            if "image: postgres:" in line
-        )
-
     def recovering(self) -> bool:
         return (self.folder / "backups" / ".recover-pending").exists()
 

@@ -58,7 +58,11 @@ BASELINES = {
             ),
             (
                 "engine-6-record.json",
-                "7a9d399525657907591097574a606b4db7a42f57f39b5843b0e3a2cf0ebe86a5",
+                "07d865767b276fea21c439079aa65ff2ffb62c5224ebc399403d9e27ae917e75",
+            ),
+            (
+                "publication-0.6.0.json",
+                "ce149601a48ee45a1b482d0d02cd40c34ee74415d715a5374187782c8e926628",
             ),
         ),
         compatibility=(

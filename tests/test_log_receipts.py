@@ -217,10 +217,27 @@ def test_an_effect_receipt_s_event_is_proved_by_its_hash(
 # -- Prefer: wait ---------------------------------------------------------------------------------
 
 
+def the_waits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]:
+    """When each wait for a receipt began and ended: the wait alone, whatever the decision
+    before it took (a loaded runner took 1.4 s to decide here). None begun, none listed."""
+    waits: list[tuple[float, float]] = []
+    wait_for = log_routes.wait_for
+
+    async def timed(*args: Any) -> Any:
+        began = time.monotonic()
+        try:
+            return await wait_for(*args)
+        finally:
+            waits.append((began, time.monotonic()))
+
+    monkeypatch.setattr(log_routes, "wait_for", timed)
+    return waits
+
+
 def test_prefer_wait_gives_the_full_receipt_from_the_integrator_s_batch_never_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`Prefer: wait=2` with the server's integrator turning every 200 ms on its thread, which
+    """`Prefer: wait=5` with the server's integrator turning every 200 ms on its thread, which
     tells the app's signal: the answer carries the full receipt, with the answer's salt, within
     the wait, and no turn ran on the request's thread."""
     signing(monkeypatch)
@@ -234,14 +251,15 @@ def test_prefer_wait_gives_the_full_receipt_from_the_integrator_s_batch_never_it
         return turn(self, **options)
 
     monkeypatch.setattr(Integrator, "turn", watched)
+    waits = the_waits(monkeypatch)
     app = create_app(db_path=target, agents_paths=minis(tmp_path))
     with TestClient(app) as client:
         assert app.state.log_runner.running
-        began = time.monotonic()
-        document, body = decided(client, Prefer="respond-async, wait=2")
-        waited = time.monotonic() - began
+        document, body = decided(client, Prefer="respond-async, wait=5")
     full = document["receipt"]
-    assert "status" not in full and waited < 2.0, (full, waited)
+    ((began, ended),) = waits
+    # The signal woke it at a batch (0.2 s): it did not sit the 5 s out.
+    assert "status" not in full and ended - began < time_bound(2.5), (full, ended - began)
     assert ran_on == {THREAD}
     salt = log_format.read_salt(full["answer"]["salt"])
     proved = log_format.verify_receipt(
@@ -265,27 +283,15 @@ def test_a_wait_where_nothing_signs_here_is_not_waited(
     if where == "vercel":
         as_hosted(monkeypatch)
     monkeypatch.setattr(deadline, "_STOP", None)  # the drain's stop is the process's
-    waits: list[Any] = []
-    wait_for = log_routes.wait_for
-
-    async def waited(*args: Any) -> Any:
-        waits.append(args)
-        return await wait_for(*args)
-
-    monkeypatch.setattr(log_routes, "wait_for", waited)
+    waits = the_waits(monkeypatch)
     app = create_app(db_path=tmp_path / "nothing.db", agents_paths=minis(tmp_path))
     with TestClient(app) as client:
         if where == "draining":
             app.state.stop.begin()
-        began = time.monotonic()
         document, _ = decided(client, Prefer="wait=5")
-        took = time.monotonic() - began
     assert document["receipt"]["status"] == "pending"
     assert "salt" in document["receipt"]["answer"]
-    # No wait was begun at all, whatever the machine's speed (a loaded runner took 1.4 s to
-    # decide here), and the caller was not held for the 5 s asked.
-    assert waits == []
-    assert took < time_bound(5.0), took
+    assert waits == []  # no wait was begun at all, whatever the machine's speed
 
 
 def test_a_wait_under_way_when_the_drain_begins_is_answered_within_a_batch(
@@ -298,25 +304,26 @@ def test_a_wait_under_way_when_the_drain_begins_is_answered_within_a_batch(
     monkeypatch.setenv("MENDARI_LOG_BATCH_MS", "200")
     monkeypatch.setattr(deadline, "_STOP", None)  # the drain's stop is the process's
     monkeypatch.setattr(Integrator, "turn", lambda self, **options: Turn())  # signs nothing
+    waits = the_waits(monkeypatch)
     app = create_app(db_path=tmp_path / "drained.db", agents_paths=minis(tmp_path))
     with TestClient(app) as client:
         answered: dict[str, Any] = {}
 
         def waiter() -> None:
             answered["receipt"] = decided(client, Prefer="wait=5")[0]["receipt"]
-            answered["at"] = time.monotonic()
 
         thread = threading.Thread(target=waiter)
         thread.start()
-        ends = time.monotonic() + 5
+        ends = time.monotonic() + 30
         while not app.state.log_signal._waiting and time.monotonic() < ends:
             time.sleep(0.01)
         assert app.state.log_signal._waiting  # the wait is under way
         began = time.monotonic()
         app.state.stop.begin()
-        thread.join(10)
+        thread.join(30)
     assert answered["receipt"]["status"] == "pending"
-    assert answered["at"] - began < 1.5, answered["at"] - began  # a batch (0.2 s), not 5 s
+    ((_, ended),) = waits
+    assert ended - began < time_bound(2.5), ended - began  # a batch (0.2 s), not 5 s
 
 
 def test_waits_for_receipts_hold_no_slot_from_a_decision_sent_without_one(
@@ -418,12 +425,17 @@ def test_a_receipt_names_the_log_the_database_holds_after_a_reopening(
 def test_a_wait_out_of_its_range_is_no_wait(
     tmp_path: Path, given: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Where a wait in its range is waited (this process integrates, and signs nothing here),
+    one the page does not allow is not begun."""
+    signing(monkeypatch)
+    monkeypatch.setattr(Integrator, "turn", lambda self, **options: Turn())  # signs nothing
+    waits = the_waits(monkeypatch)
     app = create_app(db_path=tmp_path / "w.db", agents_paths=minis(tmp_path))
     with TestClient(app) as client:
-        began = time.monotonic()
+        assert app.state.log_runner.running
         document, _ = decided(client, Prefer=given)
         assert document["receipt"]["status"] == "pending"
-        assert time.monotonic() - began < 1.0  # a wait the page does not allow is not waited
+    assert waits == []
 
 
 # -- who may fetch one ----------------------------------------------------------------------------

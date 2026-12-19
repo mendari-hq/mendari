@@ -24,7 +24,7 @@ serves every bundled agent. To build your own instead: `docker build .`, or, for
 serves only one agent, `docker build --build-arg AGENT=mendari/portal-message-agent .`.
 
 The image installs exactly the dependencies in `uv.lock`, on a base image pinned by digest.
-**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:<digest>`
+**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:<digest>`
 (a release's tag is `v` and the package version; `docker buildx
 imagetools inspect <image>:<tag>` shows the digest), in `MENDARI_IMAGE` for docker
 compose, with `./mendari-site install --image` for `site/`, and in both `image:` fields for
@@ -39,7 +39,9 @@ to check a release before you run it: the image's signature and the commit it wa
 Drain every writer when moving between 0.5.0 and 0.5.1, including engine-only
 deployments that stay at engine `/5`. An older engine can still change a retry
 reservation under that mark. Pause incoming work and reconcile outstanding
-requests and uploads. On `site/`, use the site upgrade procedure.
+requests and uploads. On `site/`, use the site upgrade procedure. From 0.5.2 to 0.6.0
+the engine's mark rises to `/6`: 0.5.2 cannot open the database afterwards, and
+[going back](../docs/operations/upgrades.md#going-back) is a restore.
 
 1. **Stop every engine of the older release**, and the daily jobs.
 2. **Back the database up.** Verify the backup and final signed checkpoint.

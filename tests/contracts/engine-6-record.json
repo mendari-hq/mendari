@@ -8,7 +8,7 @@
             "payload": {
               "answer_sha256": "9d0616536e0ee4c5a2c7b0b1ea2c4c1e4811f154c380c48a651de2313866ffba",
               "org": "default",
-              "record_sha256": "f36a9ed99f6113929f8949f64925b595c6bdc5a239b7d1a8814540cda5cc2c23"
+              "record_sha256": "5abc8fe42cf1b2e8aefd1adbd7f9fabac54ff62e8c8045e04d434a1415543774"
             },
             "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
           },
@@ -92,7 +92,7 @@
             ]
           },
           "branch": "policy",
-          "engine": "0.5.2",
+          "engine": "0.6.0",
           "facts": {
             "after": [],
             "declares_actions": true,
@@ -258,7 +258,7 @@
             "payload": {
               "answer_sha256": "5ebc4ddb95d51073b9c1dd33fdc59a3cf8de36014e9f0eb24229347db90816fd",
               "org": "default",
-              "record_sha256": "feaf679956b9dbfa43816775b19b094234b27b663e69be6b58dd85093bd69090"
+              "record_sha256": "72cd20138e39e5f2ca2dd6d0da5dd4f78ab25aff5385b4ff87116ca8008c76ae"
             },
             "subject": "9963f031-a6c6-4454-b876-ae5d0f7c7a7d"
           }
@@ -287,7 +287,7 @@
           "arithmetic": "compensated64/1",
           "bindings": null,
           "branch": "refused",
-          "engine": "0.5.2",
+          "engine": "0.6.0",
           "facts": {
             "after": [],
             "declares_actions": true,
@@ -347,7 +347,7 @@
             "payload": {
               "answer_sha256": "8199a2df8ac41b05f2499037603f3a9f617adedbd13e6df6e025a2187a82f666",
               "org": "default",
-              "record_sha256": "3ba03aa5ecf1d0174586d564a5f27127fa2e8befd3e3c2728a2db8320c27ade5"
+              "record_sha256": "7f15196bf772c27b6ad97e05168c893b71c278476f43298b9f7cd2ebf7832bd2"
             },
             "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
           },
@@ -483,7 +483,7 @@
             ]
           },
           "branch": "policy",
-          "engine": "0.5.2",
+          "engine": "0.6.0",
           "facts": {
             "after": [],
             "declares_actions": true,
@@ -667,7 +667,7 @@
             "payload": {
               "answer_sha256": "34f26bb5903b847b58f9f86f3b50ddb34deeedf277c48a78ffe368b4fe38afbd",
               "org": "default",
-              "record_sha256": "1c194f276b1a9aada07c1ce774d1d2b96e6f6703a3805d3a9e20b1756e0eb4cf"
+              "record_sha256": "e01fd50ad09c50293e2fec01286436e84edc4f6352ef75e7a508aa372a8d9681"
             },
             "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
           },
@@ -769,7 +769,7 @@
             ]
           },
           "branch": "policy",
-          "engine": "0.5.2",
+          "engine": "0.6.0",
           "facts": {
             "after": [],
             "declares_actions": true,

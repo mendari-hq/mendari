@@ -477,7 +477,7 @@ def test_a_migration_keeps_the_long_read_s_bound(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What an open changes keeps the long bound: a migration whose statement runs longer than
-    the ordinary statement bound (its `ALTER TABLE` waits 1.5 s for the chain's table, which a
+    the ordinary statement bound (its `ALTER TABLE` waits 3 s for the chain's table, which a
     reader holds, against 1 s here; a lock's bound is 5 s) migrates, where the open's reads of
     the mark and the catalog, before it, are held to the ordinary bound (above). Nothing is
     added to the open's own statements: the raise of its bounds rides with its next one."""
@@ -496,7 +496,7 @@ def test_a_migration_keeps_the_long_read_s_bound(
             holder.execute("BEGIN")
             holder.execute("LOCK TABLE audit_events IN ACCESS SHARE MODE")
             held.set()
-            time.sleep(1.5)
+            time.sleep(3.0)  # the open may begin 2 s late, and still waits past the bound
             holder.execute("ROLLBACK")
 
     reader = threading.Thread(target=a_reader_of_the_chain)
@@ -519,7 +519,8 @@ def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_clien
     does, so taking a connection waits the connection's bound at most, and says so
     (`StoreBusy`, `connection`), where the check waited until the server answered again."""
     between, url = relay
-    bounded(monkeypatch, connect_wait_s="1")  # the client's margin is its own, 5 s
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 20.0)  # 5 s: a wait of it would show
+    bounded(monkeypatch, connect_wait_s="1")
     store = AuditStore(url)
     try:
         assert store.holds("default") == []  # one connection, idle in the pool
@@ -528,7 +529,7 @@ def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_clien
             lambda: store.holds("default"), 1 + NEAR_MARGIN_S, between.restore
         )
         assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
-        # Not the client's own margin (5 s) past it.
+        # Not the client's own margin (20 s) past it.
         assert took < time_bound(1 + NEAR_MARGIN_S), took
         between.restore()
         assert store.holds("default") == []
@@ -590,14 +591,14 @@ def test_the_round_trip_that_takes_the_chain_s_lock_and_reads_is_given_both_boun
 ) -> None:
     """The round trip that takes the chain's lock carries the session's opening read, so the
     client waits for it the lock's bound, the read's statement bound and its margin: a lock
-    held 2 s and a read of 2 s, each within its own bound (3 s), take 4 s in all, past the
-    statement's bound and the margin (3.3 s), and are waited for, never cut."""
+    held 3 s and a read of 3 s, each within its own bound (4 s), take 6 s in all, past the
+    statement's bound and the margin (4.3 s), and are waited for, never cut."""
     if not postgres(db_target):
         pytest.skip("Postgres's round trip")
     import psycopg
 
     monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.3)
-    bounded(monkeypatch, lock_wait_s="3", statement_s="3")
+    bounded(monkeypatch, lock_wait_s="4", statement_s="4")
     store = AuditStore(db_target)
     try:
         key = store._db.lock_key  # type: ignore[attr-defined]
@@ -608,7 +609,7 @@ def test_the_round_trip_that_takes_the_chain_s_lock_and_reads_is_given_both_boun
                 other.execute("BEGIN")
                 other.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
                 held.set()
-                time.sleep(2.0)
+                time.sleep(3.0)  # the wait may begin 1.5 s late, and still pass 4.3 s in all
                 other.execute("COMMIT")
 
         writer = threading.Thread(target=another_writer)
@@ -616,13 +617,13 @@ def test_the_round_trip_that_takes_the_chain_s_lock_and_reads_is_given_both_boun
         assert held.wait(10)
 
         def opened() -> Any:
-            with store._db.session(exclusive=True, reads="SELECT pg_sleep(2) AS slept") as db:
+            with store._db.session(exclusive=True, reads="SELECT pg_sleep(3) AS slept") as db:
                 return db.opened
 
-        took, outcome = ends_within(opened, 3 + 3 + 0.3 + MARGIN_S, lambda: None)
+        took, outcome = ends_within(opened, 4 + 4 + 0.3 + MARGIN_S, lambda: None)
         writer.join(10)
         assert isinstance(outcome, dict) and "slept" in outcome, outcome
-        assert took > 3.3, took  # past what the statement's bound and the margin allow
+        assert took > 4.3, took  # past what the statement's bound and the margin allow
     finally:
         store.close()
 

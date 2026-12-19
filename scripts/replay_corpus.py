@@ -1,27 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 """The replay corpus (`tests/vectors/replay/`, ADR-0040 "A corpus with every release").
 
-    uv run python scripts/replay_corpus.py --check                   # verify and replay it
-    uv run python scripts/replay_corpus.py --write [--python PY ...] # write it again
+    uv run python scripts/replay_corpus.py --check
+    uv run python scripts/replay_corpus.py --make candidate --wheel W --python 3.11 --python 3.12
+    uv run python scripts/replay_corpus.py --make 0.6.0 --wheel W --sha256 D --python 3.11 ...
+    uv run python scripts/replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11 ...
 
-Two sets. `0.5.2/` holds the released 0.5.2 records exactly as stored, taken from the committed
-observation (`tests/contracts/releases/0.5.2/decisions.json`), each bound to the digest its
-creation event chained, and one refusal: a legacy record carrying a replay member it may not
-have. `candidate/` holds the unreleased, unfrozen projected members of the demo's 600 cases, the
-phase-1 trial's edge cases and three synthetic fixtures, for each arithmetic profile. The trial's
-order-sensitive cases are kept under the hash seeds 0 and 2, whose traversals differ.
+A set is the records one Mendari wrote. `0.5.2/` is the legacy set: that release's records as it
+stored them, taken from the committed observation (`tests/contracts/releases/0.5.2/`), each bound
+to the digest its creation event chained, and one refusal, a legacy record with a replay member it
+may not have. Every other set is made by a built wheel, installed alone with the locked
+dependencies, whose own engine decides each case into a real store in PHI mode `hash`
+(`scripts/replay_corpus_writer.py`): the demo's 600 cases, the phase-1 trial's order-sensitive
+cases under the hash seeds 0 and 2, and fixtures that between them hold every reason code, cause,
+cap and omission code a member may, for each arithmetic profile. That is at least one record for
+each, not one for each combination, so a check that passes says no more than that these records
+decide as they did. `candidate/` is this tree's, unreleased and unfrozen. A set named by a version
+is that release's, and is frozen: it may be made again only until that release is tagged.
 
-What each case must give is written here from the specification (`docs/spec/replay.md` and
-ADR-0040), never by calling `mendari.core.replay`: the historical result of every member is its
-recorded observation (`same`, or `no_policy` before policy), and a candidate on another profile
-differs only by what the two reducers, written out below from the ADR, give. The check runs the
-installed `mendari audit replay` and compares it with that.
+`--check` holds the index to `INDEX_SHA256`, the files to the index and the folder to both;
+refuses input text, a note, a salt or a token; holds every frozen set to the previous release
+tag; makes the legacy set again from its observation; and replays every case through the
+installed `mendari audit replay`. What each must give is written here from the specification
+(`docs/spec/replay.md` and ADR-0040), never by calling `mendari.core.replay`: the historical
+result of a member is its recorded observation, and a candidate on another profile differs only
+by what the two reducers, written out below from the ADR, give. Any policy change is refused.
 
-`--check` verifies the index against `INDEX_SHA256`, every file against the index, the folder's
-inventory, that no file holds input text, a note, a salt or a token, and re-derives every set
-this interpreter can (both profiles of the demo and fixtures, the 0.5.2 records, and the trial's
-set for this interpreter's profile and `PYTHONHASHSEED`) byte for byte. `--write --python PY`
-runs the trial in other interpreters (each with the locked dependencies) for their profiles.
+`--make SET` makes a set from a wheel and writes it, and `--compare SET` makes it and requires the
+committed bytes. Each `--python` (this one if none is given) is an interpreter, as `uv venv`
+takes it, and makes its own profile's files. A whole set needs both profiles; `--partial`
+compares the files one interpreter makes. A released set takes the wheel's `--sha256` too, which
+is checked before anything is installed. `--make VERSION` writes that release's frozen set in
+place of `candidate/`. `--compare current` is the candidate where there is one, and the wheel's
+own version's set otherwise.
 """
 
 from __future__ import annotations
@@ -32,33 +43,152 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests.support: the demo projection and trial
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]  # tests: the legacy set's refused member
 
 FOLDER = ROOT / "tests" / "vectors" / "replay"
-RELEASED = "0.5.2"
-OBSERVATION = ROOT / "tests" / "contracts" / "releases" / RELEASED / "decisions.json"
-# The index's own digest. Writing the corpus again prints the new one to set here.
-INDEX_SHA256 = "0da2e152c8c2cdc9148216b20cd0367520f5edf8af5c92ef3920485b705cbfa4"
-FORMAT = "mendari.replay-corpus/1"
+LEGACY = "0.5.2"
+CANDIDATE = "candidate"
+OBSERVATION = ROOT / "tests" / "contracts" / "releases" / LEGACY / "decisions.json"
+WRITER = Path(__file__).with_name("replay_corpus_writer.py")
+# The index's own digest. Making a set prints the new one to set here.
+INDEX_SHA256 = "b344ecff192ac9e47423fbe074b2e52893962a9411e09923de737c6b34b8b56f"
+FORMAT = "mendari.replay-corpus/2"
+RECORD = "mendari.decision-record/2"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
 PROFILES = (LEFT, COMPENSATED)
 SEEDS = (0, 2)
-# What every candidate member shares: the corpus is of one release.
+# What every member of one set shares: a set is of one release.
 ONE_OF = ("format", "policy", "spec", "engine")
 LEGACY_CASES = ("auto", "refused", "review", "shadow")
 REFUSAL = "legacy-with-member"
 TRIAL = ("filled", "below", "stacked", "shadow")
-FIXTURES = ("ordinal-zero", "pre-policy-refused", "pre-policy-unreadable")
+# The fixtures, and what each must be decided as, written from the policy's specification
+# (`docs/spec/agent-manifest.md`, the ADRs `core/policy.py` names) and not read from a run: its
+# outcome, then the code of each reason in order. So a case whose stop never applied is refused
+# when the set is made. Every code a member may hold is here (`test_replay_corpus.py`), and each
+# cap is somewhere the only thing that stops automation. A case's name keeps its meaning: a
+# released set is held to this table too, for each case it has in common with it.
+FIXTURES: Mapping[str, str | None] = {
+    "ordinal-zero": "HUMAN_REVIEW rule label",
+    "pre-policy-refused": "BLOCK refused",
+    "pre-policy-unreadable": "ABSTAIN unreadable",
+    "provider-failed": "ABSTAIN absent",
+    "provider-capped": "HUMAN_REVIEW rule calibration_cap repeat_cap check_cap",
+    "on-hold": "HUMAN_REVIEW rule hold",
+    "after-held": "HUMAN_REVIEW rule label workflow_waits",
+    "omitted-bounds": None,
+    "omitted-no-basis": None,
+    "auto-at-threshold": "AUTO auto",
+    "auto-under-threshold": "HUMAN_REVIEW review",
+    "review-at-threshold": "HUMAN_REVIEW review",
+    "review-under-threshold": "ABSTAIN below_review action_effect",
+    "label-threshold": "HUMAN_REVIEW review",
+    "label-at-threshold": "AUTO auto",
+    "label-never": "HUMAN_REVIEW auto label",
+    "rule-bounds": "HUMAN_REVIEW rule",
+    "rule-under-confidence": "AUTO auto",
+    "rule-over-score": "AUTO auto",
+    "rule-noted": "HUMAN_REVIEW rule translated limit canned",
+    "rule-abstains": "ABSTAIN rule",
+    "no-recommendation": "ABSTAIN rule recommendation",
+    "absent": "ABSTAIN absent",
+    "failure-elsewhere": "HUMAN_REVIEW auto provider",
+    "failure-partial": "HUMAN_REVIEW auto provider",
+    "cap-calibration": "HUMAN_REVIEW auto calibration_cap",
+    "cap-repeat": "HUMAN_REVIEW auto repeat_cap",
+    "cap-check": "HUMAN_REVIEW auto check_cap",
+    "variant-other": "HUMAN_REVIEW auto variant",
+    "variant-required": "AUTO auto",
+    "risk-1": "AUTO auto",
+    "risk-2": "HUMAN_REVIEW auto risk",
+    "risk-2-approved": "AUTO auto governance",
+    "risk-2-refused": "HUMAN_REVIEW auto risk",
+    "risk-3": "HUMAN_REVIEW auto risk",
+    "risk-3-approved": "AUTO auto governance",
+    "risk-4-approved": "HUMAN_REVIEW auto risk",
+    "site-code": "HUMAN_REVIEW auto translated",
+    "not-offered": "HUMAN_REVIEW auto limit",
+    "canned": "HUMAN_REVIEW auto canned",
+    "canned-uncapped": "AUTO auto",
+    "hold-operator": "HUMAN_REVIEW auto hold",
+    "hold-unavailable": "HUMAN_REVIEW auto hold",
+    "over-quota": "HUMAN_REVIEW auto hold",
+    "origin-unapproved": "HUMAN_REVIEW auto hold",
+    "origin-unapproved-words": "HUMAN_REVIEW auto hold action_free_text",
+    "origin-unavailable": "HUMAN_REVIEW auto hold",
+    "origin-withdrawn": "HUMAN_REVIEW auto hold",
+    "origin-untrusted": "HUMAN_REVIEW auto hold",
+    "origin-unknown": "HUMAN_REVIEW auto hold",
+    "block-stands": "BLOCK rule calibration_cap",
+    "block-site-code": "HUMAN_REVIEW rule translated_block translated",
+    "block-not-offered": "HUMAN_REVIEW rule limited_block limit",
+    "block-canned": "HUMAN_REVIEW rule canned_block canned",
+    "block-unapproved": "HUMAN_REVIEW rule unapproved_block",
+    "action-undeclared": "HUMAN_REVIEW auto action_undeclared",
+    "action-invalid": "HUMAN_REVIEW auto action_invalid",
+    "action-composite": "HUMAN_REVIEW auto action_composite",
+    "action-disabled": "HUMAN_REVIEW auto action_disabled",
+    "action-disabled-draft": "HUMAN_REVIEW auto action_disabled",
+    "action-order": "HUMAN_REVIEW auto action_effect",
+    "action-free-text": "HUMAN_REVIEW auto action_free_text",
+    "action-disputed": "AUTO auto",
+    "actions-released": "AUTO auto",
+    "actions-held": "HUMAN_REVIEW review action_effect",
+    "other-version": "AUTO auto",
+    "after-settled": "AUTO auto",
+    "after-blocked": "HUMAN_REVIEW auto workflow_blocked",
+    "after-other": "HUMAN_REVIEW auto workflow_other",
+    "block-after-blocked": "BLOCK rule workflow_blocked",
+    "other-waits-1": "HUMAN_REVIEW review",
+    "other-waits-2": "HUMAN_REVIEW review workflow_waits",
+    "other-waits-3": "HUMAN_REVIEW review" + " workflow_waits" * 2,
+    "other-waits-4": "HUMAN_REVIEW review" + " workflow_waits" * 3,
+    "after-many-waiting": "HUMAN_REVIEW auto"
+    + " workflow_waits" * 3
+    + " workflow_waits_more"
+    + " workflow_other" * 3
+    + " workflow_other_more",
+    "many-blocked-2": "BLOCK rule workflow_blocked",
+    "many-blocked-3": "BLOCK rule" + " workflow_blocked" * 2,
+    "many-blocked-4": "BLOCK rule" + " workflow_blocked" * 3,
+    "after-many-blocked": "HUMAN_REVIEW auto" + " workflow_blocked" * 3 + " workflow_blocked_more",
+    "shadow-automates": "HUMAN_REVIEW auto hold",
+    "shadow-after-automates": "HUMAN_REVIEW auto hold",
+    "shadow-on-hold": "HUMAN_REVIEW auto hold",
+    "pre-policy-noted": "BLOCK refused unreadable limit workflow_blocked",
+    "pre-policy-unread-noted": "ABSTAIN unreadable limit workflow_blocked",
+    "every-stop": "HUMAN_REVIEW auto translated limit canned hold calibration_cap repeat_cap "
+    "check_cap action_effect action_free_text",
+}
+# The branch a fixture is stored with, where it is not `policy`, and the two omission codes.
+BRANCHES = {
+    "pre-policy-refused": "refused",
+    "pre-policy-unreadable": "unreadable",
+    "pre-policy-noted": "refused",
+    "pre-policy-unread-noted": "unreadable",
+}
+OMITTED = {"omitted-bounds": "bounds", "omitted-no-basis": "no_basis"}
+DEMO_CASES = 600
+# A frozen set of a release tag that this tree does not hold, by that tag, with the reason. Nothing
+# else of a tag's frozen sets may be changed or missing.
+RETIRED = {
+    "v0.5.2": {
+        "0.5.1": "the legacy set of the release before, replaced by 0.5.2's when the predecessor "
+        "pin moved (ADR-0028: only the latest release is tested against)"
+    }
+}
 # The trial case whose deciding rule compares a probability mass with its inclusive minimum
 # (rule 1 at 0.6000000000000001), and the ordered fields a decision that moves between AUTO and
 # ABSTAIN differs in (`notes/plans/e6-replay-trial.md`): every observed field the two outcomes
@@ -76,15 +206,28 @@ MOVED = [
     "actions",
 ]
 # Keys no case may hold, and words none of its text may (case ignored): input text, notes, salts,
-# secrets and the engine's credentials (`ohk_` keys, `mat_` tokens, a bearer). A record's
-# `input` must be null and its evidence empty.
+# secrets, the engine's credentials (`ohk_` keys, `mat_` tokens, a bearer), and the mark every
+# private text of the writer's own cases holds. A record's `input` must be null and its evidence
+# empty.
 FORBIDDEN_KEYS = frozenset(
     {"body", "message", "note", "note_ref", "salt", "secret", "text", "token", "subject"}
 )
-FORBIDDEN_WORDS = ("salt", "secret", "password", "note_ref", "ohk_", "mat_", "bearer")
+FORBIDDEN_WORDS = (
+    "salt",
+    "secret",
+    "password",
+    "note_ref",
+    "ohk_",
+    "mat_",
+    "bearer",
+    "corpus-private",
+)
 # The files of the folder that are documentation, not cases.
 README = "README.md"
 INDEX = "index.json"
+EXPECTED = "expected.json"
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+INSTALL_SECONDS = 900
 
 Files = dict[str, bytes]
 Runner = Callable[[Sequence[str]], tuple[int, str]]
@@ -147,13 +290,15 @@ def _bits(value: float) -> str:
     return struct.pack(">d", value).hex()
 
 
+def profile_of(implementation: str, major: int, minor: int) -> str:
+    """The profile an interpreter's built-in sum is, as the ADR measured it."""
+    if (implementation, major) == ("cpython", 3) and minor in (11, 12, 13):
+        return LEFT if minor == 11 else COMPENSATED
+    raise CorpusError("the corpus is made and checked on CPython 3.11, 3.12 or 3.13")
+
+
 def target_profile() -> str:
-    """The profile this interpreter's built-in sum is, as the ADR measured it."""
-    if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11):
-        return LEFT
-    if sys.implementation.name == "cpython" and sys.version_info[:2] in ((3, 12), (3, 13)):
-        return COMPENSATED
-    raise CorpusError("the corpus is checked on CPython 3.11, 3.12 or 3.13")
+    return profile_of(sys.implementation.name, *sys.version_info[:2])
 
 
 def _masses(member: Mapping[str, Any], profile: str) -> list[tuple[int, str, str]]:
@@ -174,12 +319,27 @@ def _masses(member: Mapping[str, Any], profile: str) -> list[tuple[int, str, str
     return found
 
 
-def expected_member(case: str, member: Mapping[str, Any]) -> dict[str, Any]:
-    """What a member must give, from the specification: its recorded observation historically,
-    and for each target profile the runtime differences its masses give."""
-    status = "same" if member["branch"] == "policy" else "no_policy"
-    source = member["arithmetic"]
-    for _, recorded, again in _masses(member, source):
+def expected_record(case: str, record: Mapping[str, Any], digest: str) -> dict[str, Any]:
+    """What a stored record must give, from the specification: its recorded observation
+    historically, and for each target profile the runtime differences its masses give. A record
+    with no member says by its code why, and is never read as replayed."""
+    member = record["policy_replay"]
+    branch = member["branch"]
+    if case in OMITTED:
+        if member != {
+            "format": member["format"],
+            "branch": "unavailable",
+            "code": OMITTED[case],
+        }:
+            raise CorpusError(f"{case}: not stored as {OMITTED[case]}")
+        return {"status": "unavailable", "code": OMITTED[case], "record_sha256": digest}
+    if branch != BRANCHES.get(case, "policy"):
+        raise CorpusError(f"{case}: stored under another branch than its own")
+    observed = member["observed"]
+    decided = " ".join([observed["outcome"], *(step["code"] for step in observed["reasons"])])
+    if decided != (FIXTURES.get(case) or decided):
+        raise CorpusError(f"{case}: not decided as the specification says")
+    for _, recorded, again in _masses(member, member["arithmetic"]):
         if recorded != again:
             raise CorpusError(f"{case}: a saved mass is not its profile's reduction")
     runtime = {}
@@ -194,7 +354,8 @@ def expected_member(case: str, member: Mapping[str, Any]) -> dict[str, Any]:
             if (_real(recorded) >= minimum) != (_real(again) >= minimum):
                 moved = MOVED
         runtime[target] = moved + changed
-    return {"status": status, "branch": member["branch"], "runtime": runtime}
+    status = "same" if branch == "policy" else "no_policy"
+    return {"status": status, "branch": branch, "runtime": runtime, "record_sha256": digest}
 
 
 # What each set is made of.
@@ -214,266 +375,363 @@ def legacy_files() -> Files:
         created = next(e for e in observed[case]["events"] if e["kind"] == "decision.created")
         digest = created["payload"]["record_sha256"]
         if sha256(data) != digest:
-            raise CorpusError(f"{RELEASED}/{case}: not the record its event chained")
-        files[f"{RELEASED}/{case}.json"] = data + b"\n"
+            raise CorpusError(f"{LEGACY}/{case}: not the record its event chained")
+        files[f"{LEGACY}/{case}.json"] = data + b"\n"
         expected[case] = {"status": "legacy", "exit": 2, "record_sha256": digest}
     # A legacy record may never carry a member: refused, never read as replayable.
     # The synthetic refusal belongs to the frozen set even when the candidate version moves.
-    refusal = {**observed["auto"]["record"], "policy_replay": {**member(), "engine": RELEASED}}
-    files[f"{RELEASED}/{REFUSAL}.json"] = _canonical(refusal).encode() + b"\n"
+    refusal = {**observed["auto"]["record"], "policy_replay": {**member(), "engine": LEGACY}}
+    files[f"{LEGACY}/{REFUSAL}.json"] = _canonical(refusal).encode() + b"\n"
     expected[REFUSAL] = {"status": "invalid", "exit": 2}
-    files[f"{RELEASED}/expected.json"] = _pretty({"cases": expected})
+    files[f"{LEGACY}/{EXPECTED}"] = _pretty({"cases": expected})
     return files
 
 
-def demo_members() -> dict[str, list[tuple[str, bytes]]]:
-    """The demo's 600 test cases decided live, projected for each profile (one-term masses
-    only: both reducers give the live bits)."""
-    from tests.support.replay_demo import projection
-
-    from mendari import Decision, load_agent
-    from mendari.core import clock, ids
-    from mendari.evals.harness import load_dataset
-
-    agent = load_agent(ROOT / "agents" / "portal-message-agent")
-    dataset = load_dataset(agent.path("data/test.jsonl"), name="test")
-    made: dict[str, list[tuple[str, bytes]]] = {profile: [] for profile in PROFILES}
-    with (
-        clock.override(
-            utc=lambda: datetime(2026, 12, 12, 8, 1, 2, tzinfo=UTC), monotonic=lambda: 0.0
-        ),
-        ids.seeded(600),
-    ):
-        engine = Decision(agent, origin_cap=False)
-        for row in dataset.records:
-            decision = engine.decide(row["input"])
-            for profile in PROFILES:
-                made[profile].append((str(row["id"]), projection(agent, decision, profile)))
-    return made
+def _name(set_name: str, profile: str, file: str) -> str:
+    return f"{set_name}/{slug(profile)}/{file}.jsonl"
 
 
-def fixture_members(profile: str) -> list[tuple[str, bytes]]:
-    """Synthetic members whose every first ordinal is zero, and the two pre-policy branches."""
-    from tests.test_policy_replay import member
-
-    zero = member()
-    zero["arithmetic"] = profile
-    made = [("ordinal-zero", zero)]
-    for case, rejected, unreadable, outcome in (
-        ("pre-policy-refused", 1, 1, "BLOCK"),
-        ("pre-policy-unreadable", 0, 1, "ABSTAIN"),
-    ):
-        value = member()
-        value["arithmetic"] = profile
-        value["branch"] = "refused" if rejected else "unreadable"
-        value["facts"].update(
-            evaluation=None, shadow=True, rejections=rejected, unreadable=unreadable, outputs=[]
-        )
-        value["observed"].update(
-            outcome=outcome,
-            review="not_required" if rejected else "pending",
-            fallback=True,
-            held_from=outcome,
-            outputs=[],
-            actions=[],
-            recommendation=None,
-            rule=None,
-            reasons=[
-                {"code": name, "at": None}
-                for name, n in (("refused", rejected), ("unreadable", unreadable))
-                if n
-            ],
-        )
-        made.append((case, value))
-    return [(case, _canonical(value).encode()) for case, value in made]
+def names_of(set_name: str, profiles: Sequence[str] = PROFILES) -> list[str]:
+    """Every file of records a set made by a wheel holds."""
+    files = ("demo", "fixtures", *(f"seed-{seed}" for seed in SEEDS))
+    return [_name(set_name, profile, file) for profile in profiles for file in files]
 
 
-def trial_members() -> list[tuple[str, bytes]]:
-    """The phase-1 trial's four live cases, on this interpreter and hash seed."""
-    from tests.support import e6_replay_trial as trial
-
-    return [(case, found.member) for case, found in trial.capture().items()]
+def _profile(name: str) -> str:
+    return name.split("/")[1].replace("-", "/", 1)
 
 
-def _jsonl(members: list[tuple[str, bytes]]) -> bytes:
-    return b"".join(member + b"\n" for _, member in members)
-
-
-def candidate_files(
-    demo: Mapping[str, list[tuple[str, bytes]]],
-    trials: Mapping[tuple[str, int], list[tuple[str, bytes]]],
-) -> Files:
-    """The candidate set's files: the demo and fixtures for each profile, and the trial's for
-    each (profile, seed) given."""
-    files: Files = {}
-    for profile in PROFILES:
-        files[f"candidate/{slug(profile)}/demo.jsonl"] = _jsonl(demo[profile])
-        files[f"candidate/{slug(profile)}/fixtures.jsonl"] = _jsonl(fixture_members(profile))
-    for (profile, seed), members in trials.items():
-        files[f"candidate/{slug(profile)}/seed-{seed}.jsonl"] = _jsonl(members)
-    return files
-
-
-def _cases(name: str) -> tuple[str, ...]:
-    if name.endswith("/fixtures.jsonl"):
-        return FIXTURES
-    if "/seed-" in name:
-        return TRIAL
-    return ()
-
-
-def _members(data: bytes) -> list[bytes]:
+def _lines(data: bytes) -> list[bytes]:
     if not data.endswith(b"\n"):
-        raise CorpusError("a members file ends with one LF")
+        raise CorpusError("a file of records ends with one LF")
     return data[:-1].split(b"\n")
 
 
-def revisions_of(files: Mapping[str, bytes]) -> dict[str, list[str]]:
-    """The revisions the members of `files` declare. All are one release's: a corpus of two
-    engines, policies, specifications or formats is refused."""
+def demo_ids() -> list[str]:
+    data = (ROOT / "agents/portal-message-agent/data/test.jsonl").read_bytes()
+    return [str(json.loads(line)["id"]) for line in data.splitlines()]
+
+
+def _cases(name: str, demo: Sequence[str]) -> list[str]:
+    file = name.rpartition("/")[2]
+    if file == "demo.jsonl":
+        return list(demo)
+    return list(FIXTURES if file == "fixtures.jsonl" else TRIAL)
+
+
+def described(files: Mapping[str, bytes]) -> dict[str, Any]:
+    """What a set's records declare and cover. One set is one release's: records of two
+    engines, policies, specifications or formats are refused."""
     found: dict[str, set[str]] = {key: set() for key in (*ONE_OF, "arithmetic")}
-    for name, data in files.items():
-        if name.endswith(".jsonl"):
-            for line in _members(data):
-                member = json.loads(line)
-                for key, seen in found.items():
-                    seen.add(member[key])
-    for key in ONE_OF:
-        if len(found[key]) > 1:
-            raise CorpusError(f"the members are of more than one {key}")
-    return {key: sorted(seen) for key, seen in found.items()}
-
-
-def index_of(files: Mapping[str, bytes], ids: Mapping[str, list[str]]) -> bytes:
-    """The index: each set's files and digests, each file's case ids, the revisions declared
-    and which branches and reasons the members cover."""
-    from mendari.core.canonical import canonical
-
     branches: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     caps: Counter[str] = Counter()
+    codes: Counter[str] = Counter()
+    causes: Counter[str] = Counter()
     for name, data in files.items():
         if not name.endswith(".jsonl"):
             continue
-        for line in _members(data):
-            member = json.loads(line)
+        for line in _lines(data):
+            member = json.loads(line)["policy_replay"]
             branches[member["branch"]] += 1
-            reasons.update(step["code"] for step in member["observed"]["reasons"])
+            if "code" in member:
+                codes[member["code"]] += 1
+                continue
+            for key, seen in found.items():
+                seen.add(member[key])
+            for step in member["observed"]["reasons"]:
+                reasons[step["code"]] += 1
+                causes.update(step.get("causes", ()))
             evaluation = member["facts"]["evaluation"]
             caps.update(cap["kind"] for cap in (evaluation or {}).get("caps", []))
-    sets: dict[str, Any] = {}
-    for name in sorted(files):
-        set_name = name.split("/")[0]
-        entry = sets.setdefault(set_name, {"files": {}})
-        entry["files"][name] = {"sha256": sha256(files[name]), "cases": ids.get(name, [])}
-    sets[RELEASED]["frozen"] = True
-    sets["candidate"]["frozen"] = False
-    doc = {
-        "format": FORMAT,
-        "readme_sha256": sha256((FOLDER / README).read_bytes()),
-        "sets": sets,
-        "revisions": revisions_of(files),
-        "record": "mendari.decision-record/2",
+    for key in ONE_OF:
+        if len(found[key]) > 1:
+            raise CorpusError(f"the records are of more than one {key}")
+    return {
+        "record": RECORD,
+        "revisions": {key: sorted(seen) for key, seen in found.items()},
         "coverage": {
             "branches": dict(sorted(branches.items())),
+            "omissions": dict(sorted(codes.items())),
             "reasons": dict(sorted(reasons.items())),
+            "causes": dict(sorted(causes.items())),
             "caps": dict(sorted(caps.items())),
         },
     }
-    canonical(doc)  # closed, finite and sorted as every other document
-    return _pretty(doc)
 
 
-def expected_candidate(files: Mapping[str, bytes], ids: Mapping[str, list[str]]) -> bytes:
+def expected_of(files: Mapping[str, bytes], ids: Mapping[str, Sequence[str]]) -> bytes:
+    """What every record of a set must give, from the records and the specification."""
     expected: dict[str, Any] = {}
     for name in sorted(files):
-        if not name.startswith("candidate/") or not name.endswith(".jsonl"):
-            continue
-        expected[name] = {
-            case: expected_member(case, json.loads(line))
-            for case, line in zip(ids[name], _members(files[name]), strict=True)
-        }
+        if name.endswith(".jsonl"):
+            expected[name] = {
+                case: expected_record(case, json.loads(line), sha256(line))
+                for case, line in zip(ids[name], _lines(files[name]), strict=True)
+            }
     return _pretty({"cases": expected})
 
 
-def case_ids(files: Mapping[str, bytes], demo_ids: Sequence[str]) -> dict[str, list[str]]:
-    ids: dict[str, list[str]] = {}
-    for name in files:
-        if name.endswith("/demo.jsonl"):
-            ids[name] = list(demo_ids)
-        elif name.endswith(".jsonl"):
-            ids[name] = list(_cases(name))
-        elif name.startswith(f"{RELEASED}/") and name != f"{RELEASED}/expected.json":
-            ids[name] = [name.removeprefix(f"{RELEASED}/").removesuffix(".json")]
-    return ids
+def entry_of(files: Mapping[str, bytes], *, frozen: bool) -> dict[str, Any]:
+    """A set's entry of the index."""
+    demo = demo_ids()
+    listed = {}
+    for name in sorted(files):
+        if name.endswith(f"/{EXPECTED}"):
+            cases = []
+        elif name.startswith(f"{LEGACY}/"):
+            cases = [name.removeprefix(f"{LEGACY}/").removesuffix(".json")]
+        else:
+            cases = _cases(name, demo)
+        listed[name] = {"sha256": sha256(files[name]), "cases": cases}
+    entry: dict[str, Any] = {"files": listed, "frozen": frozen}
+    if not any(name.startswith(f"{LEGACY}/") for name in files):
+        entry.update(described(files))
+    return entry
 
 
-# Writing.
+# Making a set, with a wheel.
 
 
-def _emit_trial() -> None:
-    """In a child interpreter: this one's profile, seed and trial members, as JSON lines."""
-    print(json.dumps({"profile": target_profile(), "seed": os.environ.get("PYTHONHASHSEED")}))
-    for case, member in trial_members():
-        print(json.dumps({"case": case, "member": member.decode()}))
+@dataclass(frozen=True)
+class Wheel:
+    """A built wheel: its file's name, its version, its bytes and their digest."""
+
+    name: str
+    version: str
+    data: bytes
+    sha256: str
 
 
-def _trials_from(pythons: Sequence[str]) -> dict[tuple[str, int], list[tuple[str, bytes]]]:
-    trials: dict[tuple[str, int], list[tuple[str, bytes]]] = {}
-    for python in pythons:
-        for seed in SEEDS:
-            done = subprocess.run(
-                [python, str(Path(__file__).resolve()), "--emit-trial"],
-                env={**os.environ, "PYTHONHASHSEED": str(seed)},
-                capture_output=True,
-                check=True,
-                timeout=300,
-            )
-            head, *rows = (json.loads(line) for line in done.stdout.splitlines())
-            key = (head["profile"], int(head["seed"]))
-            made = [(row["case"], row["member"].encode()) for row in rows]
-            if trials.setdefault(key, made) != made:
-                raise CorpusError(f"two interpreters of {key[0]} disagree at seed {key[1]}")
-    return trials
+def wheel_of(path: Path, digest: str | None) -> Wheel:
+    """The wheel at `path`, read once: what is checked is what is installed."""
+    found = re.fullmatch(rf"mendari-({VERSION.pattern})-py3-none-any\.whl", path.name)
+    if found is None:
+        raise CorpusError("not a wheel of Mendari, by its file's name")
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise CorpusError("the wheel cannot be read") from None
+    if digest is not None and sha256(data) != digest.removeprefix("sha256:"):
+        raise CorpusError("the wheel is not the one whose sha256 was given: nothing was installed")
+    return Wheel(path.name, found[1], data, sha256(data))
 
 
-def write(pythons: Sequence[str]) -> str:
-    """Write the corpus, the trial's sets from this interpreter and `pythons`, keeping any
-    trial set none of them makes, where it is of the revisions being written. Returns the
-    index's digest, to set in `INDEX_SHA256`."""
-    trials = _trials_from(pythons)
-    demo = demo_members()
-    seed = os.environ.get("PYTHONHASHSEED", "")
-    if seed.isdecimal() and int(seed) in SEEDS:
-        made = trial_members()
-        if trials.setdefault((target_profile(), int(seed)), made) != made:
-            raise CorpusError("this interpreter and another of its profile disagree")
-    for profile in PROFILES:
-        written = revisions_of({"demo.jsonl": _jsonl(demo[profile])})
-        for n in SEEDS:
-            kept = FOLDER / "candidate" / slug(profile) / f"seed-{n}.jsonl"
-            if (profile, n) not in trials:
-                if not kept.is_file():
-                    raise CorpusError(f"no interpreter made the trial for {profile}, seed {n}")
-                data = kept.read_bytes()
-                if revisions_of({kept.name: data}) != written:
-                    raise CorpusError(
-                        f"the trial kept for {profile}, seed {n} is another release's: make it "
-                        "again with --python, an interpreter of that profile"
-                    )
-                trials[(profile, n)] = list(zip(TRIAL, _members(data), strict=True))
-    files = {**legacy_files(), **candidate_files(demo, trials)}
-    ids = case_ids(files, [case for case, _ in demo[LEFT]])
-    files["candidate/expected.json"] = expected_candidate(files, ids)
-    index = index_of(files, ids)
-    for old in FOLDER.rglob("*"):
+def _ran(command: Sequence[str], what: str, **options: Any) -> bytes:
+    done = subprocess.run(command, capture_output=True, check=False, **options)
+    if done.returncode:
+        said = done.stderr.decode(errors="replace")[-2000:]
+        raise CorpusError(f"{what} failed ({done.returncode}): {said}")
+    return bytes(done.stdout)
+
+
+def _outside() -> dict[str, str]:
+    """This process's environment without its Python's: uv's, to make another's."""
+    dropped = ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "PYTHONHASHSEED")
+    return {name: value for name, value in os.environ.items() if name not in dropped}
+
+
+def environment(wheel: Wheel, python: str, folder: Path) -> Path:
+    """An environment of `python` that holds the wheel and the locked dependencies, each by the
+    lock's hash, and nothing of this repository. Returns its interpreter."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise CorpusError("uv is not on PATH: the wheel is installed with it")
+    folder.mkdir(parents=True)
+    options: dict[str, Any] = {"env": _outside(), "timeout": INSTALL_SECONDS}
+    locked = folder / "requirements.txt"
+    export = ["export", "--quiet", "--frozen", "--no-dev", "--no-emit-project"]
+    locked.write_bytes(_ran([uv, *export], "reading the lock", cwd=ROOT, **options))
+    path = folder / wheel.name
+    path.write_bytes(wheel.data)
+    venv = folder / "venv"
+    made = ["venv", "--quiet", "--no-config", "--no-project", "--python", python, str(venv)]
+    _ran([uv, *made], f"an environment of {python}", cwd=folder, **options)
+    interpreter = venv / "bin" / "python"
+    pip = [uv, "pip", "install", "--quiet", "--no-config", "--python", str(interpreter)]
+    needs = ["--require-hashes", "--no-build", "-r", str(locked)]
+    _ran([*pip, *needs], "installing the locked dependencies", cwd=folder, **options)
+    _ran([*pip, "--no-deps", str(path)], "installing the wheel", cwd=folder, **options)
+    return interpreter
+
+
+Emitted = tuple[dict[str, Any], list[dict[str, Any]]]
+
+
+def emitted(interpreter: Path, seed: int, home: Path) -> Emitted:
+    """What the wheel in `interpreter`'s environment writes under one hash seed. The process has
+    none of this one's settings and a home of its own; `-P -s` keep this repository and the
+    user's packages out of what it imports (`-I` would drop the hash seed too)."""
+    home.mkdir(parents=True, exist_ok=True)
+    child = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(home),
+        "TMPDIR": str(home),
+        "MENDARI_CONFIG_DIR": str(home / "config"),
+        "MENDARI_CACHE_DIR": str(home / "cache"),
+        "PYTHONHASHSEED": str(seed),
+    }
+    command = [str(interpreter), "-B", "-P", "-s", str(WRITER)]
+    out = _ran(command, "writing the records", env=child, cwd=home, timeout=600)
+    head, *rows = (json.loads(line) for line in out.splitlines())
+    return head, rows
+
+
+def _of_one(head: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], seed: int) -> Files:
+    """One run's files, by name within its profile, once what ran is what was asked for, its
+    store verifies and its own scan replays every record but the two it may not."""
+    if head["profile"] != profile_of(*head["python"]) or head["seed"] != str(seed):
+        raise CorpusError("the records were written on another arithmetic or hash seed")
+    demo = demo_ids()
+    wanted = {"demo": demo, "seed": list(TRIAL), "fixtures": list(FIXTURES)}
+    files: dict[str, list[bytes]] = {file: [] for file in wanted}
+    cases: dict[str, list[str]] = {file: [] for file in wanted}
+    for row in rows:
+        line = row["record"].encode()
+        if sha256(line) != row["record_sha256"]:
+            raise CorpusError(f"{row['case']}: not the record its event chained")
+        files[row["file"]].append(line + b"\n")
+        cases[row["file"]].append(row["case"])
+    if cases != wanted:
+        raise CorpusError("the wheel's cases are not the corpus's")
+    total = len(rows)
+    counts = {
+        "same": total - len(BRANCHES) - len(OMITTED),
+        "no_policy": len(BRANCHES),
+        "unavailable": len(OMITTED),
+    }
+    if head["store"] != {"verified": True, "decisions": total, "scan": counts}:
+        raise CorpusError("the wheel's own store does not verify, or does not replay its records")
+    joined = {file: b"".join(lines) for file, lines in files.items()}
+    joined[f"seed-{seed}"] = joined.pop("seed")
+    return joined
+
+
+def made(wheel: Wheel, pythons: Sequence[str], set_name: str) -> Files:
+    """The set's files of records that `wheel` writes on each of `pythons`, under each hash seed.
+    Two runs that make one file must make the same bytes."""
+    files: Files = {}
+    with tempfile.TemporaryDirectory(prefix="mendari-corpus-") as scratch:
+        for n, python in enumerate(pythons):
+            folder = Path(scratch).resolve() / str(n)
+            interpreter = environment(wheel, python, folder)
+            for seed in SEEDS:
+                head, rows = emitted(interpreter, seed, folder / f"home-{seed}")
+                if head["engine"] != wheel.version:
+                    raise CorpusError("the wheel installed is not the version its name says")
+                for file, data in _of_one(head, rows, seed).items():
+                    name = _name(set_name, head["profile"], file)
+                    if files.setdefault(name, data) != data:
+                        raise CorpusError(f"{name}: two runs of the wheel wrote other bytes")
+    return files
+
+
+def _ids(files: Mapping[str, bytes]) -> dict[str, list[str]]:
+    demo = demo_ids()
+    return {name: _cases(name, demo) for name in files if name.endswith(".jsonl")}
+
+
+def _released(set_name: str, wheel: Wheel, digest: str | None) -> None:
+    """A release's set is made by that release's wheel, named by its digest."""
+    if not VERSION.fullmatch(set_name):
+        raise CorpusError(f"a set is named {CANDIDATE} or by a release's version")
+    if set_name != wheel.version:
+        raise CorpusError(f"the wheel is {wheel.version}'s, not {set_name}'s")
+    if digest is None:
+        raise CorpusError("a release's set takes the wheel's --sha256")
+
+
+def _unreleased(set_name: str, root: Path) -> None:
+    """A release's set may be made, and made again while its release commit still changes, until
+    that release's tag: from then on it is only compared. A clone without the release tags cannot
+    tell, and makes none."""
+    previous_tag(root)
+    if set_name == LEGACY or _git(root, "tag", "--list", f"v{set_name}").strip():
+        raise CorpusError(f"{set_name} is released and frozen: compare the wheel with it instead")
+
+
+def make(
+    set_name: str,
+    path: Path,
+    digest: str | None,
+    pythons: Sequence[str],
+    folder: Path = FOLDER,
+    root: Path = ROOT,
+) -> str:
+    """Write the set that the wheel at `path` makes, every other set left as it is but the
+    candidate, which a release's set replaces. Returns the index's digest, to set in
+    `INDEX_SHA256`."""
+    wheel = wheel_of(path, digest)
+    if set_name != CANDIDATE:
+        _released(set_name, wheel, digest)
+        _unreleased(set_name, root)
+    index = json.loads((folder / INDEX).read_bytes())
+    kept = {name: e for name, e in index["sets"].items() if name not in (set_name, CANDIDATE)}
+    files: Files = {}
+    for entry in kept.values():
+        for name, item in entry["files"].items():
+            files[name] = (folder / name).read_bytes()
+            if sha256(files[name]) != item["sha256"]:
+                raise CorpusError(f"{name}: not the file the index lists")
+    new = made(wheel, pythons, set_name)
+    if set(new) != set(names_of(set_name)):
+        raise CorpusError("a set is of both profiles: give an interpreter of each with --python")
+    new[f"{set_name}/{EXPECTED}"] = expected_of(new, _ids(new))
+    for name, data in new.items():
+        _private(name, data)
+    kept[set_name] = entry_of(new, frozen=set_name != CANDIDATE)
+    doc = {
+        "format": FORMAT,
+        "readme_sha256": sha256((folder / README).read_bytes()),
+        "sets": kept,
+    }
+    _canonical(doc)  # closed, finite and sorted as every other document
+    written = _pretty(doc)
+    for old in folder.rglob("*"):
         if old.is_file() and old.name != README:
             old.unlink()
-    for name, data in {**files, INDEX: index}.items():
-        path = FOLDER / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    return sha256(index)
+    for name, data in {**files, **new, INDEX: written}.items():
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    for old in sorted(folder.iterdir()):
+        if old.is_dir() and old.name not in kept:
+            shutil.rmtree(old)
+    return sha256(written)
+
+
+def current(index: Mapping[str, Any], version: str) -> str:
+    """The set this tree's wheel writes: the candidate, or after a release, until the next change
+    to what a record holds, the release's own."""
+    return CANDIDATE if CANDIDATE in index["sets"] else version
+
+
+def compare(
+    set_name: str,
+    path: Path,
+    digest: str | None,
+    pythons: Sequence[str],
+    *,
+    partial: bool = False,
+    folder: Path = FOLDER,
+    index_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Make a committed set again with the wheel at `path` and require the same bytes."""
+    index, files = verified(folder, index_sha256 or INDEX_SHA256)
+    wheel = wheel_of(path, digest)
+    if set_name == "current":
+        set_name = current(index, wheel.version)
+    elif set_name != CANDIDATE:
+        _released(set_name, wheel, digest)
+    if set_name not in index["sets"] or set_name == LEGACY:
+        raise CorpusError(f"the corpus holds no set that a wheel of {wheel.version} made")
+    again = made(wheel, pythons, set_name)
+    for name, data in sorted(again.items()):
+        if files.get(name) != data:
+            raise CorpusError(f"{name}: not what the wheel writes")
+    if not partial and set(again) != set(names_of(set_name)):
+        raise CorpusError("the whole set needs both profiles: an interpreter of each, by --python")
+    return {"set": set_name, "wheel": wheel.name, "sha256": wheel.sha256, "same": sorted(again)}
 
 
 # Checking.
@@ -488,14 +746,14 @@ def _inventory(folder: Path) -> set[str]:
 
 
 def _private(name: str, data: bytes) -> None:
-    """No input text, note, salt or token: by key and by word, in every case and expectation."""
-    lowered = data.lower()
-    for word in FORBIDDEN_WORDS:
-        if word.encode() in lowered:
-            raise CorpusError(f"{name}: holds a word the corpus never holds")
+    """No input text, note, salt or token: by key, by word and by the demo's own messages, in
+    every case and expectation, as written and as decoded."""
+    strings: set[str] = set()
 
     def walk(value: Any) -> None:
-        if isinstance(value, dict):
+        if isinstance(value, str):
+            strings.add(value)
+        elif isinstance(value, dict):
             for key, inner in value.items():
                 if key in FORBIDDEN_KEYS:
                     raise CorpusError(f"{name}: holds a key the corpus never holds")
@@ -503,26 +761,46 @@ def _private(name: str, data: bytes) -> None:
                     raise CorpusError(f"{name}: holds an input")
                 if key == "evidence" and inner:
                     raise CorpusError(f"{name}: holds evidence")
+                strings.add(key)
                 walk(inner)
         elif isinstance(value, list):
             for inner in value:
                 walk(inner)
 
-    lines = _members(data) if name.endswith(".jsonl") else [data]
-    for line in lines:
-        walk(json.loads(line))
+    if name.endswith(README):
+        strings.add(data.decode())
+    else:
+        lowered = data.decode().lower()
+        if any(word in lowered for word in FORBIDDEN_WORDS):
+            raise CorpusError(f"{name}: holds a word the corpus never holds")
+        for line in _lines(data) if name.endswith(".jsonl") else [data]:
+            walk(json.loads(line))
+        # A `\u` escape would hide a word from the bytes alone.
+        if any(word in text.lower() for text in strings for word in FORBIDDEN_WORDS):
+            raise CorpusError(f"{name}: holds a word the corpus never holds")
+    held = "\n".join(sorted(strings))
+    if any(text in held for text in _demo_texts()):
+        raise CorpusError(f"{name}: holds a demo message's text")
 
 
-def _demo_texts() -> list[bytes]:
-    from mendari.evals.harness import load_dataset
+_TEXTS: list[str] = []
 
-    dataset = load_dataset(ROOT / "agents/portal-message-agent/data/test.jsonl", name="test")
-    found = []
-    for row in dataset.records:
-        for value in row["input"].get("message", {}).values():
-            if isinstance(value, str) and len(value) >= 12:
-                found.append(value.encode())
-    return found
+
+def _demo_texts() -> list[str]:
+    """What the demo's messages say."""
+
+    def texts(value: Any) -> Iterator[str]:
+        if isinstance(value, str) and len(value) >= 12:
+            yield value
+        elif isinstance(value, dict):
+            for inner in value.values():
+                yield from texts(inner)
+
+    if not _TEXTS:
+        data = (ROOT / "agents/portal-message-agent/data/test.jsonl").read_bytes()
+        for line in data.splitlines():
+            _TEXTS.extend(texts(json.loads(line)["input"]))
+    return _TEXTS
 
 
 def verified(folder: Path, index_sha256: str) -> tuple[dict[str, Any], Files]:
@@ -531,15 +809,23 @@ def verified(folder: Path, index_sha256: str) -> tuple[dict[str, Any], Files]:
     if sha256(index_bytes) != index_sha256:
         raise CorpusError("the index is not the one pinned")
     index = json.loads(index_bytes)
-    if index.get("format") != FORMAT or set(index["sets"]) != {RELEASED, "candidate"}:
+    if index.get("format") != FORMAT or LEGACY not in index["sets"]:
         raise CorpusError("the index is not a replay corpus index")
-    if index["sets"][RELEASED]["frozen"] is not True or index["sets"]["candidate"]["frozen"]:
-        raise CorpusError("only the released set is frozen")
+    for set_name, entry in index["sets"].items():
+        if entry["frozen"] is not (set_name != CANDIDATE):
+            raise CorpusError("every set but the candidate is frozen, and the candidate is not")
+        if any(name.split("/")[0] != set_name for name in entry["files"]):
+            raise CorpusError(f"{set_name}: lists a file of another set")
+        if set_name != LEGACY and set(entry["files"]) != {
+            *names_of(set_name),
+            f"{set_name}/{EXPECTED}",
+        }:
+            raise CorpusError(f"{set_name}: not a whole set")
     listed = {name for entry in index["sets"].values() for name in entry["files"]}
-    found = _inventory(folder)
-    if found != listed | {INDEX, README}:
+    if _inventory(folder) != listed | {INDEX, README}:
         raise CorpusError("the folder holds files the index does not list, or lacks some")
-    if sha256((folder / README).read_bytes()) != index["readme_sha256"]:
+    readme = (folder / README).read_bytes()
+    if sha256(readme) != index["readme_sha256"]:
         raise CorpusError("README.md is not the one indexed")
     files: Files = {}
     for entry in index["sets"].values():
@@ -548,54 +834,83 @@ def verified(folder: Path, index_sha256: str) -> tuple[dict[str, Any], Files]:
             if sha256(data) != item["sha256"]:
                 raise CorpusError(f"{name}: not the file the index lists")
             files[name] = data
-    texts = _demo_texts()
-    for name, data in files.items():
+    for name, data in {**files, README: readme}.items():
         _private(name, data)
-    for name, data in {**files, README: (folder / README).read_bytes()}.items():
-        if any(text in data for text in texts):
-            raise CorpusError(f"{name}: holds a demo message's text")
-    for name, data in files.items():
-        cases = index["sets"][name.split("/")[0]]["files"][name]["cases"]
-        if len(set(cases)) != len(cases):
-            raise CorpusError(f"{name}: a case id is listed twice")
-        if name.endswith(".jsonl"):
-            members = _members(data)
-            # Two demo cases can project the same bytes (no id is in a member): their ids, not
-            # their bytes, are unique, and the projection says which is which.
-            if len(members) != len(cases):
-                raise CorpusError(f"{name}: its members are not its listed cases")
-            profile = name.split("/")[1].replace("-", "/", 1)
-            for line in members:
-                member = json.loads(line)
-                if _canonical(member).encode() != line or member["arithmetic"] != profile:
-                    raise CorpusError(f"{name}: a member is not canonical, or not its profile's")
-    if revisions_of(files) != index["revisions"]:
-        raise CorpusError("the members' revisions are not the ones the index declares")
+    for set_name, entry in index["sets"].items():
+        if set_name != LEGACY:
+            _whole(set_name, entry, {name: files[name] for name in entry["files"]})
     return index, files
 
 
-def derived(files: Files, *, sets: Sequence[str] = (RELEASED, "candidate")) -> list[str]:
-    """Make again what this interpreter can and compare it byte for byte. Returns what was."""
-    made: list[str] = []
-    if RELEASED in sets:
-        for name, data in legacy_files().items():
-            if files.get(name) != data:
-                raise CorpusError(f"{name}: not what the observation gives")
-            made.append(name)
-    if "candidate" in sets:
-        trials: dict[tuple[str, int], list[tuple[str, bytes]]] = {}
-        seed = os.environ.get("PYTHONHASHSEED", "")
-        if seed.isdecimal() and int(seed) in SEEDS:
-            trials[(target_profile(), int(seed))] = trial_members()
-        demo = demo_members()
-        again = candidate_files(demo, trials)
-        ids = case_ids(files, [case for case, _ in demo[LEFT]])
-        again["candidate/expected.json"] = expected_candidate(files, ids)
-        for name, data in again.items():
-            if files.get(name) != data:
-                raise CorpusError(f"{name}: not what the projection gives")
-            made.append(name)
-    return made
+def _whole(set_name: str, entry: Mapping[str, Any], files: Files) -> None:
+    """A set made by a wheel: each listed case is there once, as a canonical record of this
+    format and of its folder's profile, and the index and `expected.json` say what they are."""
+    ids = {name: item["cases"] for name, item in entry["files"].items()}
+    for name, cases in ids.items():
+        if not name.endswith(".jsonl"):
+            continue
+        if len(set(cases)) != len(cases):
+            raise CorpusError(f"{name}: a case id is listed twice")
+        if set_name == CANDIDATE:  # a released set keeps the cases it was made with
+            fixed = _cases(name, ())
+            if (cases != fixed) if fixed else (len(cases) != DEMO_CASES):
+                raise CorpusError(f"{name}: its cases are not the corpus's")
+        lines = _lines(files[name])
+        if len(lines) != len(cases):
+            raise CorpusError(f"{name}: its records are not its listed cases")
+        seen = set()
+        for line in lines:
+            record = json.loads(line)
+            if _canonical(record).encode() != line or record.get("record_format") != RECORD:
+                raise CorpusError(f"{name}: a record is not canonical, or of another format")
+            if record["policy_replay"].get("arithmetic", _profile(name)) != _profile(name):
+                raise CorpusError(f"{name}: a record is not of its folder's profile")
+            seen.add(record["id"])
+        if len(seen) != len(lines):
+            raise CorpusError(f"{name}: one decision is there twice")
+    if any(entry[key] != value for key, value in described(files).items()):
+        raise CorpusError(f"{set_name}: not what the index says its records declare")
+    if set_name != CANDIDATE and entry["revisions"]["engine"] != [set_name]:
+        raise CorpusError(f"{set_name}: its records are another release's")
+    if files[f"{set_name}/{EXPECTED}"] != expected_of(files, ids):
+        raise CorpusError(f"{set_name}: {EXPECTED} is not what the specification gives")
+
+
+def _git(root: Path, *args: str) -> bytes:
+    return _ran(["git", "--no-replace-objects", *args], f"git {args[0]}", cwd=root, timeout=60)
+
+
+def previous_tag(root: Path = ROOT) -> str:
+    """The last release tag behind this commit: one that names the commit is this release's."""
+    describe = ("describe", "--tags", "--abbrev=0", "--match", "v*")
+    own = _git(root, "tag", "--points-at", "HEAD", "--list", "v*").split()
+    return _git(root, *describe, "HEAD^" if own else "HEAD").decode().strip()
+
+
+def unchanged(index: Mapping[str, Any], files: Files, root: Path = ROOT) -> dict[str, Any]:
+    """Every set the previous release tag held frozen is here, frozen, with the same files and
+    bytes. The tag's files are read from git, so an index and pin made again hide nothing."""
+    tag = previous_tag(root)
+    where = FOLDER.relative_to(ROOT).as_posix()
+    held = _git(root, "ls-tree", "-r", "--name-only", "--full-tree", tag, f"{where}/").decode()
+    if f"{where}/{INDEX}" not in held.splitlines():
+        return {"tag": tag, "sets": []}
+    sets = json.loads(_git(root, "cat-file", "blob", f"{tag}:{where}/{INDEX}"))["sets"]
+    retired = RETIRED.get(tag, {})
+    same = []
+    for set_name in sorted(name for name, entry in sets.items() if entry["frozen"]):
+        if set_name in retired:
+            continue
+        prefix = f"{where}/{set_name}/"
+        was = {n.removeprefix(f"{where}/") for n in held.splitlines() if n.startswith(prefix)}
+        entry = index["sets"].get(set_name)
+        if entry is None or not entry["frozen"] or set(entry["files"]) != was:
+            raise CorpusError(f"{set_name}: {tag} froze it, and its files are not all here")
+        for name in sorted(was):
+            if _git(root, "cat-file", "blob", f"{tag}:{where}/{name}") != files[name]:
+                raise CorpusError(f"{name}: changed since {tag} froze it")
+        same.append(set_name)
+    return {"tag": tag, "sets": same}
 
 
 def _installed(args: Sequence[str]) -> tuple[int, str]:
@@ -621,31 +936,35 @@ def in_process(args: Sequence[str]) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-def replayed(folder: Path, index: Mapping[str, Any], runner: Runner) -> dict[str, Any]:
-    """Every case through `mendari audit replay`, historical and candidate, against what the
-    specification says it must give. Raises on any mismatch; returns the counts."""
+def _replayed_set(
+    folder: Path, set_name: str, entry: Mapping[str, Any], runner: Runner, counts: Counter[str]
+) -> list[str]:
+    """Every record of one set a wheel made, two ways that must agree: each whole record as
+    `--record` reads it (the record and its member say one thing), and the members alone, as one
+    file, through the command. Returns the cases whose runtime result differs."""
+    from mendari.core import replay
+
     target = target_profile()
-    legacy = json.loads((folder / RELEASED / "expected.json").read_bytes())["cases"]
-    for case, want in legacy.items():
-        code, out = runner(["audit", "replay", "--record", str(folder / RELEASED / f"{case}.json")])
-        report = json.loads(out)
-        if (report["status"], code) != (want["status"], want["exit"]) or report["candidate"]:
-            raise CorpusError(f"{RELEASED}/{case}: not {want['status']}")
-    expected = json.loads((folder / "candidate" / "expected.json").read_bytes())["cases"]
-    counts: Counter[str] = Counter()
     runtime_cases: list[str] = []
+    expected = json.loads((folder / set_name / EXPECTED).read_bytes())["cases"]
     for name, cases in sorted(expected.items()):
-        code, out = runner(["audit", "replay", "--records", str(folder / name), "--candidate"])
-        *rows, summary = (json.loads(line) for line in out.splitlines())
-        if summary["rows"] != len(cases) or len(rows) != len(cases):
+        records = _lines((folder / name).read_bytes())
+        with tempfile.TemporaryDirectory(prefix="mendari-corpus-") as scratch:
+            members = Path(scratch) / "members.jsonl"
+            members.write_text(
+                "".join(_canonical(json.loads(line)["policy_replay"]) + "\n" for line in records)
+            )
+            code, out = runner(["audit", "replay", "--records", str(members), "--candidate"])
+        *rows, summary = [json.loads(line) for line in out.splitlines()] or [{}]
+        if not summary.get("rows") == len(rows) == len(records) == len(cases):
             raise CorpusError(f"{name}: not every case was replayed")
-        profile = name.split("/")[1].replace("-", "/", 1)
-        order = index["sets"]["candidate"]["files"][name]["cases"]
-        if sorted(order) != sorted(cases):
-            raise CorpusError(f"{name}: the expected cases are not the listed ones")
-        for row, case in zip(rows, order, strict=True):
+        for row, case, line in zip(rows, entry["files"][name]["cases"], records, strict=True):
             want = cases[case]
-            runtime = want["runtime"][target]
+            whole = json.loads(json.dumps(replay.document(line, candidate=True).public()))
+            if {"row": row["row"], **whole} != row:
+                raise CorpusError(f"{name} {case}: the record does not replay as its member does")
+            omitted = want["status"] == "unavailable"
+            runtime = [] if omitted else want["runtime"][target]
             historical = {
                 "status": row["status"],
                 "branch": row["branch"],
@@ -655,33 +974,53 @@ def replayed(folder: Path, index: Mapping[str, Any], runner: Runner) -> dict[str
             }
             if historical != {
                 "status": want["status"],
-                "branch": want["branch"],
+                "branch": want.get("branch"),
                 "differences": [],
-                "source_profile": profile,
+                "source_profile": None if omitted else _profile(name),
                 "authenticated": False,
             }:
-                counts["historical_mismatches"] += 1
                 raise CorpusError(f"{name} {case}: a historical result differs")
             if row["candidate_differences"]:
-                counts["policy_changes"] += 1
                 raise CorpusError(f"{name} {case}: the candidate changes a policy result")
-            if row["target_profile"] != target or row["runtime_differences"] != runtime:
+            if row["runtime_differences"] != runtime:
                 raise CorpusError(f"{name} {case}: not the runtime difference the spec gives")
-            if row["candidate"] != ("changed" if runtime else want["status"]):
+            judged = None if omitted else "changed" if runtime else want["status"]
+            if (row["candidate"], row["target_profile"]) != (judged, None if omitted else target):
                 raise CorpusError(f"{name} {case}: not the candidate result the spec gives")
             counts["rows"] += 1
             counts[want["status"]] += 1
             if runtime:
                 counts["runtime_differences"] += 1
                 runtime_cases.append(f"{name}:{case}")
-        if code != (1 if any(c["runtime"][target] for c in cases.values()) else 0):
+        missing = any(want["status"] == "unavailable" for want in cases.values())
+        changed = any(want.get("runtime", {}).get(target) for want in cases.values())
+        if code != (2 if missing else int(changed)):
             raise CorpusError(f"{name}: not the exit code the spec gives")
+    return runtime_cases
+
+
+def replayed(folder: Path, index: Mapping[str, Any], runner: Runner) -> dict[str, Any]:
+    """Every case through `mendari audit replay`, historical and candidate, against what the
+    specification says it must give. Raises on any mismatch, so on every policy change these
+    records meet; returns the counts."""
+    legacy = json.loads((folder / LEGACY / EXPECTED).read_bytes())["cases"]
+    for case, want in legacy.items():
+        code, out = runner(["audit", "replay", "--record", str(folder / LEGACY / f"{case}.json")])
+        report = json.loads(out)
+        if (report["status"], code) != (want["status"], want["exit"]) or report["candidate"]:
+            raise CorpusError(f"{LEGACY}/{case}: not {want['status']}")
+    counts: Counter[str] = Counter()
+    runtime_cases: list[str] = []
+    for set_name, entry in sorted(index["sets"].items()):
+        if set_name != LEGACY:
+            runtime_cases += _replayed_set(folder, set_name, entry, runner, counts)
+    said = ("rows", "same", "no_policy", "unavailable", "runtime_differences")
     return {
-        "target": target,
+        "target": target_profile(),
         "legacy": len(legacy),
-        "historical_mismatches": counts["historical_mismatches"],
-        "policy_changes": counts["policy_changes"],
-        **{key: counts[key] for key in ("rows", "same", "no_policy", "runtime_differences")},
+        "historical_mismatches": 0,
+        "policy_changes": 0,
+        **{key: counts[key] for key in said},
         "runtime_cases": runtime_cases,
     }
 
@@ -690,35 +1029,47 @@ def check(
     folder: Path = FOLDER,
     index_sha256: str = INDEX_SHA256,
     *,
-    derive: Sequence[str] = (RELEASED, "candidate"),
     runner: Runner | None = _installed,
+    root: Path = ROOT,
 ) -> dict[str, Any]:
     index, files = verified(folder, index_sha256)
-    made = derived(files, sets=derive) if derive else []
-    report = {"files": len(files), "derived": len(made)}
+    for name, data in legacy_files().items():
+        if files.get(name) != data:
+            raise CorpusError(f"{name}: not what the observation gives")
+    report = {"files": len(files), "previous": unchanged(index, files, root)}
     if runner is not None:
         report.update(replayed(folder, index, runner))
     return report
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true", help="verify, re-derive and replay")
-    mode.add_argument("--write", action="store_true", help="write the corpus again")
-    mode.add_argument("--emit-trial", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--check", action="store_true", help="verify and replay every set")
+    mode.add_argument("--make", metavar="SET", help="write a set from a wheel")
+    mode.add_argument("--compare", metavar="SET", help="make a set again and require its bytes")
+    parser.add_argument("--wheel", type=Path, help="the built or published wheel")
+    parser.add_argument("--sha256", help="the wheel's digest, required for a release's set")
     parser.add_argument(
-        "--python", action="append", default=[], help="with --write: another interpreter"
+        "--python", action="append", default=[], help="an interpreter to write with; repeat it"
     )
+    parser.add_argument("--partial", action="store_true", help="compare one profile's files")
     args = parser.parse_args(argv)
+    set_name = args.make or args.compare
+    if bool(set_name) != bool(args.wheel):
+        parser.error("--make and --compare take a --wheel, and --check takes none")
+    if args.partial and not args.compare:
+        parser.error("--partial goes with --compare")
+    pythons = args.python or [sys.executable]
     try:
-        if args.emit_trial:
-            _emit_trial()
+        if args.make:
+            digest = make(set_name, args.wheel, args.sha256, pythons)
+            print(f"index sha256 {digest}: set INDEX_SHA256 to it")
             return 0
-        if args.write:
-            print(f"index sha256 {write(args.python)}: set INDEX_SHA256 to it")
-            return 0
-        report = check()
+        if args.compare:
+            report = compare(set_name, args.wheel, args.sha256, pythons, partial=args.partial)
+        else:
+            report = check()
     except CorpusError as error:
         print(f"replay corpus: {error}", file=sys.stderr)
         return 1

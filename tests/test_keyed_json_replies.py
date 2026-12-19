@@ -267,15 +267,28 @@ def test_a_keyed_json_call_does_not_accept_an_incomplete_or_non_object_success(
     assert result.replayed and result.body == {"ok": True}
 
 
-def test_a_missing_json_suffix_exhausts_the_callers_deadline() -> None:
+def test_a_missing_json_suffix_exhausts_the_callers_deadline(
+    timer: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the test's own clock, which only the pauses move: a slow machine cannot end the
+    deadline while an answer is read, which is another error (`ReadTimeout`)."""
+    began = timer[0]
+    sent: list[float] = []
+
     def missing(request: httpx.Request) -> httpx.Response:
+        sent.append(timer[0] - began)
         return httpx.Response(200, content=iter([b'{"a":']))
 
+    def wait(seconds: float) -> None:
+        timer[0] += seconds
+
+    monkeypatch.setattr(retrying, "_pause", wait)
     with (
-        Client(BASE, transport=httpx.MockTransport(missing), deadline_s=0.001) as client,
-        pytest.raises(httpx.RemoteProtocolError),
+        Client(BASE, transport=httpx.MockTransport(missing), deadline_s=5) as client,
+        pytest.raises(httpx.RemoteProtocolError, match="not a complete JSON object"),
     ):
         client.set_connection(AGENT, "https://agent.example", key=KEY)
+    assert len(sent) > 1 and sent[-1] <= 5  # asked again, and never past the deadline
 
 
 def test_an_empty_204_is_a_complete_success() -> None:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run the API examples (`src/mendari/dashboard/snippets/*.sh`) against a local server (CI jobs
-`test` and `quickstart`, one step).
+`test-checks` and `quickstart`, one step).
 
     uv run python scripts/check_doc_snippets.py           # --show: print what each file printed
 

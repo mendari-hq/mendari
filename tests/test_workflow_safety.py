@@ -695,7 +695,7 @@ def test_the_released_suite_runs_by_hand_one_session_a_job_with_a_read_only_toke
     for name, job in jobs.items():
         assert "permissions" not in job and "services" not in job, name
         assert job["timeout-minutes"] <= 180, name
-    ci = _workflow(ROOT / ".github/workflows/ci.yml")["jobs"]["test"]["steps"]
+    ci = _workflow(ROOT / ".github/workflows/ci.yml")["jobs"]["test-run"]["steps"]
     (server,) = [s["run"] for s in ci if "--name mendari-pg " in s.get("run", "")]
     settings = re.findall(r"-c (\w+=\w+)", server)
     assert "max_connections=400" in settings

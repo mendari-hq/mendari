@@ -63,18 +63,18 @@ from tests.conftest import (
 from tests.support.released import contents, downgrade, raise_rule
 from tests.support.timing import time_bound
 from tests.test_auth import CLIENT, IDP, FakeIdp, sign_in
+from tests.test_bounds import ENDED_S, waits_asked
 from tests.test_writer_fence import chain_something, opened
 
 POOLER_URL = os.environ.get("MENDARI_TEST_POOLER_URL", "").strip()
-# What a wait may take beyond its bound here: a thread to wake, a statement to come back.
-MARGIN_S = time_bound(1.5)
 # The lock's bound while counters wait for a held row: long enough that every read and the hold
 # below end well inside it, on a loaded machine too, so that they are seen to end before it. A
 # setting, so a number always (`time_bound` is no bound, inf, under coverage's tracer).
 WAITING_S = 15.0
 # How long the reads, readiness and the hold may take while the counters wait (an upper bound of
-# time, asserted: none under the tracer).
-PROMPT_S = time_bound(3.0)
+# time, asserted: none under the tracer): under half of that wait, and seconds, since a hold and
+# a sign-in commit to disk.
+PROMPT_S = time_bound(7.0)
 # Readiness's own bound on its read.
 READY_S = 3.0
 # How long a thread, an event or a barrier is waited for: a number, never `inf`, which their
@@ -333,11 +333,12 @@ def test_a_counter_waits_for_a_connection_the_lock_s_bound_at_most(
         thread, _ = in_thread(sits)
         assert taken.wait(PATIENCE_S)
         started = time.monotonic()
-        with pytest.raises(StoreBusy) as busy:
+        with waits_asked() as asked, pytest.raises(StoreBusy) as busy:
             store.consume("llm", daily_limit=None)
         took = time.monotonic() - started
         assert busy.value.wait == "connection"
-        assert 0.4 <= took < 0.5 + MARGIN_S, took
+        assert asked.connections == [500]  # one wait, told the lock's bound
+        assert 0.4 <= took < ENDED_S, took
         assert store.usage("llm") == 0  # a read: its own pool
         release.set()
         thread.join(PATIENCE_S)
@@ -374,15 +375,15 @@ def test_a_counter_s_wait_for_a_connection_ends_by_its_work_s_instant(
 
         thread, _ = in_thread(sits)
         assert taken.wait(PATIENCE_S)
-        started = time.monotonic()
         with (
+            waits_asked() as asked,
             within(time.monotonic() + 0.3),
             pytest.raises(StoreBusy) as busy,
         ):
             store.consume("llm", daily_limit=None)
-        took = time.monotonic() - started
         assert busy.value.wait == "connection"
-        assert took < 0.3 + MARGIN_S, took
+        (told_ms,) = asked.connections  # one wait, told what is left of the instant
+        assert 0 < told_ms <= 300
         release.set()
         thread.join(PATIENCE_S)
     finally:

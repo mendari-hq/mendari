@@ -291,10 +291,10 @@ def test_a_text_is_counted_in_a_few_passes_whatever_it_holds() -> None:
     ]
     for text, expected in texts:
         body = text.encode()
-        began = time.perf_counter()
+        began = time.thread_time()  # its own work, whatever else the machine runs
         assert text_too_deep(text) is expected
         assert text_too_deep(body) is expected
-        assert time.perf_counter() - began < time_bound(2.0)
+        assert time.thread_time() - began < time_bound(2.0)
         tracemalloc.start()
         try:
             text_too_deep(body)
@@ -370,9 +370,9 @@ def test_a_kept_text_deeper_than_the_parser_reads_is_still_shown() -> None:
     text = '{"input":' + "[" * depth + '"x"' + "]" * depth + ',"outcome":"BLOCK"}'
     with pytest.raises(RecursionError):
         json.loads(text)
-    began = time.perf_counter()
+    began = time.thread_time()
     kept = loads(text)
-    assert time.perf_counter() - began < time_bound(2.0)
+    assert time.thread_time() - began < time_bound(2.0)
     assert kept["outcome"] == "BLOCK" and depth_of(kept) == MAX_DEPTH
     assert kept == shown(
         json.loads('{"input":' + "[" * 70 + '"x"' + "]" * 70 + ',"outcome":"BLOCK"}')

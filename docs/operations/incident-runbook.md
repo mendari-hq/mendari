@@ -356,9 +356,16 @@ After a restore, **before serving from it**:
    - holds set: set them again;
    - inputs and notes erased on request (`input.erased`, `note.erased`): erase them again
      (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`, with the same
-     reason), then `mendari phi purge --db "$RESTORE_URL"` for those past retention. A note is
+     reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier export only
+     the decision's), then `mendari phi purge --db "$RESTORE_URL"` for those past retention. A note is
      a reviewer's or a rater's, an action's arguments, or a text an agent wrote that was held
      for review: erasing a decision's input erases all of its own.
+
+   The backup you restored still holds what was erased after it was made, and so does each copy
+   of it. On the one-machine install the jobs delete a daily backup after `BACKUP_KEEP_DAYS`, but
+   never the last upgrade's own backup for its age: delete that one yourself once nobody will
+   restore it. Drop the incident's database too once the incident is closed
+   (`./mendari-site forget mendari_before_<time>`).
 4. Record a checkpoint on it, **without** `MENDARI_CHECKPOINT_KEY` in that command's
    environment: `mendari audit checkpoint --db "$RESTORE_URL"`. A statement for today may
    already be published, and the next day's scheduled job signs the next one.
@@ -412,8 +419,8 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/5`;
-0.4.0 to 0.4.2 wrote `/4`). The registry uses the `schema` row in `hub_meta`.
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/6`;
+0.5.0 to 0.5.2 wrote `/5`, and 0.4.0 to 0.4.2 `/4`). The registry uses the `schema` row in `hub_meta`.
 Its current mark is `mendari-registry/4`. Releases 0.4.0 through 0.5.0 wrote
 `mendari-registry/3`. Every open checks the writer and catalog. The engine and
 registry can share one database and migrate in separate transactions. After a
@@ -428,11 +435,11 @@ and repair forward. See [Upgrades](upgrades.md#from-050-to-051).
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
-- **"This database's mendari-engine schema is /4, older than this release's /5"** (readiness:
+- **"This database's mendari-engine schema is /5, older than this release's /6"** (readiness:
   `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
   writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
   --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
-- **"this database was migrated to mendari-engine/5: stop this engine and run the release that
+- **"this database was migrated to mendari-engine/6: stop this engine and run the release that
   writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
   newer release migrated the database under this engine: retire it and run that release.
 

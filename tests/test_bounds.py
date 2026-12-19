@@ -20,13 +20,15 @@
   the work was committed.
 
 The bounds here are the test's (a fraction of a second), set as a deployment sets them, in the
-environment, before the store opens. The figures timed are wall-clock: another engineer's run
-on the same machine can slow them, so each allows a margin.
+environment, before the store opens. What is held is the bound each wait was told
+(`waits_asked`), and which wait ran out: how long it then took on the wall's clock is the
+machine's too.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -35,6 +37,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -49,8 +52,15 @@ from tests.support import round_trips
 from tests.support.released import catalog, postgres
 from tests.support.timing import time_bound
 
-# What a wait may take beyond its bound here: a thread to wake, a statement to come back.
-MARGIN_S = time_bound(1.5)
+# A wait is held to its bound by what it was told (`waits_asked`: each wait, once, and its bound
+# to the millisecond), not by the clock on the wall, which a machine that stalls moves by seconds.
+# The clock then says only that it ended by itself: far under what else a wait could sit out here
+# (a statement's or a connection's default, 30 s), and far over a stall.
+ENDED_S = time_bound(15.0)
+# An instant of the work's own that ends a statement or a wait for a lock: far enough off that
+# the session has its connection before it, on a loaded machine too, or the wait it ended would
+# be the connection's.
+BEGUN_S = 1.5
 
 
 def bounded(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
@@ -63,6 +73,72 @@ def shown(db: Any, name: str) -> str:
     """A setting as the transaction sees it, on either database (Postgres's `SHOW`)."""
     row = db.one(f"SHOW {name}")
     return str(next(iter(row.values())))
+
+
+@dataclass
+class Asked:
+    """The bounds waits were given while `waits_asked` listened, in milliseconds, in order."""
+
+    locks: list[int] = field(default_factory=list)
+    """Each wait for a lock: on Postgres every `lock_timeout` sent, on SQLite the busy timeout of
+    the connection at each statement that asks for the write lock."""
+    statements: list[int] = field(default_factory=list)  # each `statement_timeout` sent
+    connections: list[int] = field(default_factory=list)  # each wait for a pool's connection
+    sent: list[str] = field(default_factory=list)  # what was sent to Postgres
+
+    def lock_in_force_at(self, text: str) -> int:
+        """The `lock_timeout` in force at the first statement sent that says `text`."""
+        before, said, _ = "; ".join(self.sent).partition(text)
+        assert said, f"{text} was never sent"
+        return int(re.findall(r"lock_timeout = (\d+)", before)[-1])
+
+
+@contextmanager
+def waits_asked() -> Iterator[Asked]:
+    """What the waits begun in the block are told, as the database's own drivers are told it."""
+    import psycopg
+    import psycopg_pool
+
+    asked = Asked()
+    execute, sqlite = psycopg.Cursor.execute, db_module._sqlite
+    connection = psycopg_pool.ConnectionPool.connection
+
+    def executing(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        sent = str(query)
+        asked.sent.append(sent)
+        asked.locks += [int(ms) for ms in re.findall(r"lock_timeout = (\d+)", sent)]
+        asked.statements += [int(ms) for ms in re.findall(r"statement_timeout = (\d+)", sent)]
+        return execute(self, query, *args, **kwargs)
+
+    def on_sqlite(local: Any, sql: str, *args: Any) -> Any:
+        if sql == "BEGIN IMMEDIATE":
+            asked.locks.append(local.execute("PRAGMA busy_timeout").fetchone()[0])
+        return sqlite(local, sql, *args)
+
+    def connecting(self: Any, timeout: float | None = None) -> Any:
+        asked.connections.append(round((self.timeout if timeout is None else timeout) * 1000))
+        return connection(self, timeout)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(psycopg.Cursor, "execute", executing)
+        patch.setattr(psycopg_pool.ConnectionPool, "connection", connecting)
+        patch.setattr(db_module, "_sqlite", on_sqlite)
+        yield asked
+
+
+class MemoryLock:
+    """The in-memory database's one connection (a lock), and the wait each session asks of it."""
+
+    def __init__(self, lock: Any) -> None:
+        self._lock = lock
+        self.asked: list[float] = []
+
+    def acquire(self, timeout: float = -1) -> bool:
+        self.asked.append(timeout)
+        return bool(self._lock.acquire(timeout=timeout))
+
+    def release(self) -> None:
+        self._lock.release()
 
 
 @contextmanager
@@ -381,10 +457,16 @@ def test_a_wait_behind_a_held_row_ends_at_the_lock_bound(
     bounded(monkeypatch, lock_wait_s="0.5", pool="1")
     store = AuditStore(db_target)
     try:
-        with budget_row_held(store, db_target), timed() as took, pytest.raises(StoreBusy) as busy:
+        with (
+            budget_row_held(store, db_target),
+            waits_asked() as asked,
+            timed() as took,
+            pytest.raises(StoreBusy) as busy,
+        ):
             store.consume("llm", daily_limit=None)
         assert busy.value.wait == "lock"
-        assert 0.4 <= took() < 0.5 + MARGIN_S, took()
+        assert asked.locks == [500]  # one wait, at the lock's bound
+        assert 0.4 <= took() < ENDED_S, took()
         store.consume("llm", daily_limit=None)  # the holder has gone: counted
         assert store.usage("llm") == 2
     finally:
@@ -400,13 +482,15 @@ def test_a_statement_past_its_bound_ends_and_its_connection_serves_again(
     store = AuditStore(db_target)
     try:
         with (
+            waits_asked() as asked,
             timed() as took,
             pytest.raises(StoreBusy) as busy,
             store._db.session(exclusive=False) as db,
         ):
-            db.all("SELECT pg_sleep(3)")
+            db.all("SELECT pg_sleep(60)")
         assert busy.value.wait == "statement"
-        assert took() < 0.3 + MARGIN_S, took()
+        assert asked.statements == [300]
+        assert took() < ENDED_S, took()  # not the statement's default (30 s), nor its own minute
         with store._db.session(exclusive=False) as db:
             assert db.one("SELECT 1 AS one") == {"one": 1}
     finally:
@@ -416,29 +500,32 @@ def test_a_statement_past_its_bound_ends_and_its_connection_serves_again(
 def test_an_idle_transaction_is_ended_by_the_server_and_frees_the_chain_s_lock(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A holder that stops between two statements (here: it sleeps) is ended by the server once
+    """A holder that stops between two statements (here: it waits) is ended by the server once
     it has been idle for the bound: the chain's lock is free for the next writer then, not when
     the holder wakes. The holder's next statement raises `StoreBusy`, nothing of its
     transaction is kept, and the pool replaces its connection."""
     if not postgres(db_target):
         pytest.skip("SQLite has no idle bound")
-    bounded(monkeypatch, idle_s="0.5", lock_wait_s="10", writers="2")
+    bounded(monkeypatch, idle_s="0.5", lock_wait_s="30", writers="2")
     store = AuditStore(db_target)
     try:
-        holding = threading.Event()
+        holding, wake = threading.Event(), threading.Event()
 
         def stalled_writer() -> None:
             with store._db.session(exclusive=True) as db:
                 db.all("INSERT INTO settings (name, value) VALUES ('stalled', 'x')")
                 holding.set()
-                time.sleep(2.5)  # past the idle bound
+                wake.wait(60)  # past the idle bound, until the next writer has written
                 db.all("INSERT INTO settings (name, value) VALUES ('woke', 'x')")
 
         thread, outcome = in_thread(stalled_writer)
         assert holding.wait(5)
         with timed() as took, store._db.session(exclusive=True) as db:
             db.all("INSERT INTO settings (name, value) VALUES ('next', 'x')")
-        assert took() < 0.5 + MARGIN_S, took()  # not the 2.5 s the holder slept
+        # The holder has not woken, so the server ended it: in the idle bound (0.5 s) and a
+        # write's own time, not its default (15 s), nor the 30 s the next writer may wait.
+        assert took() < time_bound(7.0), took()
+        wake.set()
         thread.join(10)
         (error,) = outcome
         assert isinstance(error, StoreBusy) and error.wait == "idle"
@@ -471,9 +558,10 @@ def test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound(
     A writer here waits the lock's bound and is refused with `StoreBusy`; a reader is never
     held back. On Postgres, once the frozen holder has been idle for the idle bound the server
     ends its session, and the next writer takes the lock."""
-    bounded(monkeypatch, lock_wait_s="1", idle_s="3")
+    idle_s = 6.0  # the frozen holder's: what a reader held back would wait for
+    bounded(monkeypatch, lock_wait_s="1", idle_s=f"{idle_s:g}")
     store = AuditStore(db_target)  # open, before the holder takes the lock
-    env = {**os.environ, "MENDARI_DB_LOCK_WAIT_S": "1", "MENDARI_DB_IDLE_S": "3"}
+    env = {**os.environ, "MENDARI_DB_LOCK_WAIT_S": "1", "MENDARI_DB_IDLE_S": f"{idle_s:g}"}
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLDER.format(root=str(ROOT / "src"), target=db_target)],
         stdout=subprocess.PIPE,
@@ -484,22 +572,27 @@ def test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound(
         assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
         os.kill(holder.pid, signal.SIGSTOP)
         frozen_at = time.monotonic()
-        with timed() as took, pytest.raises(StoreBusy) as busy:
+        with waits_asked() as asked, timed() as took, pytest.raises(StoreBusy) as busy:
             store.hold_automation(
                 org="default", agent_id=None, agent_digest=None, reason="frozen", set_by="t"
             )
         assert busy.value.wait == "lock"
-        assert 0.9 <= took() < 1.0 + MARGIN_S, took()
+        assert asked.locks == [1000]  # one wait, at the lock's bound
+        assert 0.9 <= took() < ENDED_S, took()
         with timed() as read:
             assert store.holds("default") == []
-        assert read() < 1.0, read()
+        # Held back, it would be refused at the lock's bound, or wait what is left of the idle
+        # bound (some 5 s) or for a connection (30 s).
+        assert read() < time_bound(2.5), read()
         if postgres(db_target):
-            time.sleep(max(0.0, frozen_at + 3.0 + 0.5 - time.monotonic()))
+            time.sleep(max(0.0, frozen_at + idle_s + 0.5 - time.monotonic()))
             with timed() as took:
                 store.hold_automation(
                     org="default", agent_id=None, agent_digest=None, reason="after", set_by="t"
                 )
-            assert took() < MARGIN_S, took()
+            # The lock held still, the write would have been refused at its bound (1 s): what
+            # is timed is a commit to disk, and no wait for a connection (30 s).
+            assert took() < time_bound(10.0), took()
             assert [hold["reason"] for hold in store.holds("default")] == ["after"]
     finally:
         os.kill(holder.pid, signal.SIGCONT)
@@ -522,7 +615,7 @@ def test_a_writer_stalled_on_a_budget_row_holds_no_reader_and_each_counter_the_l
     and readiness answer at once, and each counter still ends at the lock's bound."""
     if not postgres(db_target):
         pytest.skip("Postgres's pool")
-    bounded(monkeypatch, lock_wait_s="2", pool="4", counters="4")
+    bounded(monkeypatch, lock_wait_s="6", pool="4", counters="4")
     store = AuditStore(db_target)
     try:
         with budget_row_held(store, db_target) as holder:
@@ -535,10 +628,10 @@ def test_a_writer_stalled_on_a_budget_row_holds_no_reader_and_each_counter_the_l
             with timed() as took:
                 assert store.usage("llm") == 1
                 store.ping(2.0)
-            assert took() < time_bound(1.0), took()  # not the lock's bound the four wait
+            assert took() < time_bound(3.0), took()  # not the lock's bound the four wait (6 s)
             assert waiting_behind(db_target, holder) == 4
             for thread, outcome in waiting:
-                thread.join(10.0)  # a number: a thread's join refuses inf
+                thread.join(30.0)  # a number: a thread's join refuses inf
                 assert len(outcome) == 1 and isinstance(outcome[0], StoreBusy)
                 assert outcome[0].wait == "lock"
     finally:
@@ -564,36 +657,50 @@ def test_readers_never_wait_behind_writers(db_target: str, monkeypatch: pytest.M
     writer waits the connection's bound and is refused, and reads answer at once."""
     if not postgres(db_target):
         pytest.skip("Postgres's pools")
-    bounded(monkeypatch, lock_wait_s="10", connect_wait_s="0.5", pool="4", writers="2")
+    bounded(monkeypatch, lock_wait_s="30", connect_wait_s="1.5", pool="4", writers="2")
     store = AuditStore(db_target)
     try:
         release = threading.Event()
         holding = threading.Event()
+        pids: list[int] = []
 
         def holder() -> None:
-            with store._db.session(exclusive=True):
+            with store._db.session(exclusive=True) as db:
+                pids.append(int(db.one("SELECT pg_backend_pid() AS pid")["pid"]))
                 holding.set()
-                release.wait(10)
+                release.wait(60)
 
         first, _ = in_thread(holder)
-        assert holding.wait(5)
+        assert holding.wait(30)
         second, second_outcome = in_thread(
             lambda: store.hold_automation(
                 org="default", agent_id=None, agent_digest=None, reason="waits", set_by="t"
             )
         )
-        time.sleep(0.3)  # it holds the second writer's connection, waiting for the lock
-        with timed() as took, pytest.raises(StoreBusy) as busy, store._db.session(exclusive=True):
+        # Until it holds the second writer's connection, waiting for the lock (the server says so).
+        until_it_waits = time.monotonic() + time_bound(10.0)
+        while waiting_behind(db_target, pids[0]) < 1:
+            assert time.monotonic() < until_it_waits, second_outcome
+            time.sleep(0.02)
+        with (
+            waits_asked() as asked,
+            timed() as took,
+            pytest.raises(StoreBusy) as busy,
+            store._db.session(exclusive=True),
+        ):
             pass
         assert busy.value.wait == "connection"
-        assert 0.4 <= took() < 0.5 + MARGIN_S, took()
+        assert asked.connections == [1500]  # one wait, at the connection's bound
+        assert 1.4 <= took() < ENDED_S, took()  # not the lock's (30 s)
         with timed() as read:
             assert store.holds("default") == []
             store.ping(1.0)
-        assert read() < 0.5, read()
+        # Behind the writers it would be refused at the connection's bound, or wait for the lock
+        # (30 s, which the first writer holds still).
+        assert not release.is_set() and read() < time_bound(10.0), read()
         release.set()
-        first.join(5)
-        second.join(5)
+        first.join(30)
+        second.join(30)
         assert second_outcome and second_outcome[0]["reason"] == "waits"
     finally:
         store.close()
@@ -613,12 +720,14 @@ def test_the_schema_s_lock_at_start_is_waited_for_a_bounded_time(
     bounded(monkeypatch, lock_wait_s="0.2")  # the schema's is the longer of the two
     with psycopg.connect(db_target, autocommit=True) as other:
         other.execute("SELECT pg_advisory_lock(%s)", (_CHAIN_LOCK,))
-        with timed() as took, pytest.raises(StoreBusy) as busy:
+        with waits_asked() as asked, timed() as took, pytest.raises(StoreBusy) as busy:
             AuditStore(db_target)
         other.execute("SELECT pg_advisory_unlock(%s)", (_CHAIN_LOCK,))
     assert busy.value.wait == "lock"
     assert "the schema's lock" in str(busy.value)
-    assert 0.4 <= took() < 0.5 + MARGIN_S, took()
+    assert asked.lock_in_force_at("pg_advisory_xact_lock") == 500
+    assert "; ".join(asked.sent).count("pg_advisory_xact_lock") == 1  # waited for once
+    assert 0.4 <= took() < ENDED_S, took()
     AuditStore(db_target).close()  # free again: it opens
 
 
@@ -636,7 +745,7 @@ def test_an_open_whose_schema_is_current_waits_for_no_table(
     import psycopg
 
     AuditStore(db_target).close()  # made: its schema is current
-    bounded(monkeypatch, lock_wait_s="0.5")
+    bounded(monkeypatch, lock_wait_s="20")  # a wait would show, then be refused
     with psycopg.connect(db_target) as writer:
         tables = [
             row[0]
@@ -650,7 +759,7 @@ def test_an_open_whose_schema_is_current_waits_for_no_table(
         with timed() as took:
             AuditStore(db_target).close()
         writer.rollback()
-    assert took() < time_bound(0.5), took()
+    assert took() < time_bound(10.0), took()
 
 
 def test_an_open_refuses_to_repair_a_current_catalog(db_target: str) -> None:
@@ -684,10 +793,12 @@ def test_the_in_memory_database_is_waited_for_a_bounded_time(
 
         thread, _ = in_thread(holder)
         assert holding.wait(5)
-        with timed() as took, pytest.raises(StoreBusy) as busy:
+        waited = MemoryLock(store._db._lock)  # type: ignore[attr-defined]
+        monkeypatch.setattr(store._db, "_lock", waited)
+        with pytest.raises(StoreBusy) as busy:
             store.holds("default")
         assert busy.value.wait == "lock"
-        assert took() < 0.3 + MARGIN_S
+        assert waited.asked == [0.3]  # one wait, at the lock's bound
         release.set()
         thread.join(5)
         assert store.holds("default") == []
@@ -707,30 +818,36 @@ def test_store_busy_says_which_wait_ran_out_and_nothing_else() -> None:
 
 
 @pytest.mark.parametrize(
-    "instant_s, own, wait_is",
+    "instant_s, lock_s, own, wait_is",
     [
-        (0.3, True, "OutOfTime"),  # the work's own time, shorter than the lock's bound
-        (0.3, False, "StoreBusy"),  # the same instant, a patience the work has with its store
-        (3.0, True, "StoreBusy"),  # its own time longer: the lock's own bound ran out first
+        # The work's own time, shorter than the lock's bound (which never runs out here).
+        (BEGUN_S, 20, True, "OutOfTime"),
+        (BEGUN_S, 20, False, "StoreBusy"),  # the same instant, a patience the work has
+        (60.0, 1, True, "StoreBusy"),  # its own time longer: the lock's own bound ran out first
     ],
     ids=["its-own-time-first", "a-patience-first", "the-store-s-bound-first"],
 )
 def test_a_wait_its_own_time_ended_is_that_time_s_and_not_a_busy_store(
-    db_target: str, monkeypatch: pytest.MonkeyPatch, instant_s: float, own: bool, wait_is: str
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    instant_s: float,
+    lock_s: int,
+    own: bool,
+    wait_is: str,
 ) -> None:
     """A wait whose bound was the instant of the work it is part of (`within(..., own=True)`: a
     job's slice), because that left it less than the store's own bound, and which ran out, is
-    that time's (`OutOfTime`), never a busy store's: here a count behind a row held, the lock's
-    own bound 1 s. Where the instant is a patience (`own` off), or where the store's own bound
-    comes first, it is a busy store's (`StoreBusy`), as it was. Either way it ends by the
-    sooner of the two."""
+    that time's (`OutOfTime`), never a busy store's: here a count behind a row held. Where the
+    instant is a patience (`own` off), or where the store's own bound comes first, it is a busy
+    store's (`StoreBusy`), as it was. Either way it ends by the sooner of the two."""
     from mendari.errors import OutOfTime
 
-    bounded(monkeypatch, lock_wait_s="1", pool="1")
+    bounded(monkeypatch, lock_wait_s=str(lock_s), pool="1")
     store = AuditStore(db_target)
     try:
         with (
             budget_row_held(store, db_target),
+            waits_asked() as asked,
             timed() as took,
             pytest.raises(StoreBusy) as busy,
             db_module.within(time.monotonic() + instant_s, own=own),
@@ -740,7 +857,11 @@ def test_a_wait_its_own_time_ended_is_that_time_s_and_not_a_busy_store(
         # first, and the instant is each's where it is the sooner: the lock's, or the statement's.
         assert type(busy.value).__name__ == wait_is and busy.value.wait in ("lock", "statement")
         assert isinstance(busy.value, OutOfTime) == (wait_is == "OutOfTime")
-        assert min(instant_s, 1.0) - 0.1 <= took() < min(instant_s, 1.0) + MARGIN_S, took()
+        sooner = min(instant_s, lock_s)
+        (lock_ms,) = asked.locks  # one wait, told the sooner: what is left of the instant, or
+        assert 0 < lock_ms <= sooner * 1000  # the lock's bound whole
+        assert lock_ms == 1000 or sooner == instant_s
+        assert sooner - 0.1 <= took() < ENDED_S, took()
     finally:
         store.close()
 
@@ -760,17 +881,17 @@ def test_a_statement_and_a_connection_its_own_time_ended_are_that_time_s(
     try:
         with (
             pytest.raises(StoreBusy) as busy,
-            db_module.within(time.monotonic() + 0.3, own=True),
+            db_module.within(time.monotonic() + BEGUN_S, own=True),
             store._db.session(exclusive=False) as db,
         ):
-            db.all("SELECT pg_sleep(3)")
+            db.all("SELECT pg_sleep(20)")
         assert type(busy.value) is OutOfTime and busy.value.wait == "statement"
         with (
             pytest.raises(StoreBusy) as busy,
-            db_module.within(time.monotonic() + 0.3),
+            db_module.within(time.monotonic() + BEGUN_S),
             store._db.session(exclusive=False) as db,
         ):
-            db.all("SELECT pg_sleep(3)")
+            db.all("SELECT pg_sleep(20)")
         assert type(busy.value) is StoreBusy and busy.value.wait == "statement"
         release, holding = threading.Event(), threading.Event()
 
@@ -818,7 +939,7 @@ def test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_t
             with (
                 budget_row_held(store, db_target),
                 pytest.raises(StoreBusy) as busy,
-                db_module.within(time.monotonic() + 0.3, own=True),
+                db_module.within(time.monotonic() + BEGUN_S, own=True),
             ):
                 store.consume("llm", daily_limit=None)
         else:
@@ -834,7 +955,7 @@ def test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_t
             try:
                 with (
                     pytest.raises(StoreBusy) as busy,
-                    db_module.within(time.monotonic() + 0.3, own=True),
+                    db_module.within(time.monotonic() + BEGUN_S, own=True),
                     store._db.session(exclusive=True),
                 ):
                     pass
@@ -867,13 +988,16 @@ def test_the_in_memory_database_waited_for_past_its_work_s_own_time_is_that_time
         thread, _ = in_thread(holder)
         assert holding.wait(5)
         try:
+            waited = MemoryLock(store._db._lock)  # type: ignore[attr-defined]
+            monkeypatch.setattr(store._db, "_lock", waited)
             with (
-                timed() as took,
                 pytest.raises(StoreBusy) as busy,
                 db_module.within(time.monotonic() + 0.3, own=True),
             ):
                 store.holds("default")
-            assert type(busy.value) is OutOfTime and took() < 0.3 + MARGIN_S
+            assert type(busy.value) is OutOfTime
+            (left,) = waited.asked  # one wait, for what the work's own time left it
+            assert 0 < left <= 0.3
         finally:
             release.set()
             thread.join(5)
@@ -918,7 +1042,7 @@ def test_a_write_of_a_plain_session_its_work_s_own_time_ended_is_that_time_s(
         with (
             budget_row_held(store, db_target),
             pytest.raises(StoreBusy) as busy,
-            db_module.within(time.monotonic() + 0.3, own=True),
+            db_module.within(time.monotonic() + BEGUN_S, own=True),
             store._db.session(exclusive=False) as db,
         ):
             db.all("UPDATE provider_usage SET calls = calls WHERE provider = ?", ("llm",))

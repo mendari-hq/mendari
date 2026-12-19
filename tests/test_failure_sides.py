@@ -57,6 +57,7 @@ import httpcore
 import httpx
 import pytest
 
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.errors import (
     AccountRefused,
@@ -1309,48 +1310,36 @@ def test_the_shared_clients_keep_no_cookie_from_one_call_for_the_next(
     assert vendor.cookies == [None, None]
 
 
-def test_a_client_that_is_not_budgeted_holds_an_attempt_to_its_timeout_whole() -> None:
+def test_a_client_that_is_not_budgeted_holds_an_attempt_to_its_timeout_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """n-b. A client that does not connect through `Budgeted` (one handed to a provider, as the
     tests' are) never began the attempt's clock at its connection, which it does not show: the
     clock began at the first piece of the answer, so a 1 s call whose service sent its headers
     0.7 s in and then a byte each 0.2 s ended after 1.7 s. Its clock is the request's whole now."""
 
-    def serve(conn: socket.socket) -> None:
-        with suppress(OSError):
-            conn.recv(65536)
-            time.sleep(0.7)
-            conn.sendall(
-                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
-                b"transfer-encoding: chunked\r\n\r\n"
-            )
-            while True:
-                conn.sendall(b"1\r\n \r\n")
-                time.sleep(0.2)
-        conn.close()
+    passed = [0.0]  # the attempt's clock, moved by what the service takes
+    monkeypatch.setattr(clock, "monotonic", lambda: passed[0])
 
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(8)
+    class Dripping(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            while passed[0] < 10:
+                yield b" "
+                passed[0] += 0.2
 
-    def accept() -> None:
-        with suppress(OSError):
-            while True:
-                conn, _ = listener.accept()
-                threading.Thread(target=serve, args=(conn,), daemon=True).start()
+    def service(request: httpx.Request) -> httpx.Response:
+        passed[0] += 0.7
+        return httpx.Response(200, stream=Dripping())
 
-    threading.Thread(target=accept, daemon=True).start()
-    url = f"http://127.0.0.1:{listener.getsockname()[1]}/decide"
-    try:
-        with httpx.Client() as handed:
-            began = time.monotonic()
-            with pytest.raises(ProviderError) as failed:
-                http.post_json(handed, url, {}, headers={}, timeout_s=1.0)
-            took = time.monotonic() - began
-    finally:
-        listener.close()
+    with (
+        httpx.Client(transport=httpx.MockTransport(service)) as handed,
+        pytest.raises(ProviderError) as failed,
+    ):
+        http.post_json(handed, "https://agent.test/decide", {}, headers={}, timeout_s=1.0)
     assert failed.value.code == "timeout"
-    # Its timeout, not the headers' wait and its timeout after them.
-    assert took < time_bound(1.5), took
+    # At the first byte past its timeout (1.1 s in), not the headers' wait and its timeout after
+    # them (1.9 s in).
+    assert passed[0] == pytest.approx(1.1)
 
 
 def test_every_new_kind_of_cut_is_one_the_server_answers() -> None:

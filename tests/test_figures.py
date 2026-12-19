@@ -180,9 +180,9 @@ def test_a_rate_beyond_any_share_is_never_multiplied() -> None:
 def test_a_registry_leaderboard_too_large_to_work_out_on_every_read_is_none() -> None:
     row = {"config": "a", "dataset": "d", "critical": [], "questions": {}}
     rows = [{**row, "n": i + 1} for i in range(16500)]
-    started = time.monotonic()
+    started = time.thread_time()
     served = figures.registry({"leaderboard": {"rows": rows}, "digest": None, "version": "1"})
-    assert served["leaderboard"] is None and time.monotonic() - started < time_bound(0.2)
+    assert served["leaderboard"] is None and time.thread_time() - started < time_bound(0.2)
     small = figures.board({"rows": rows[:2000]}, None, "1")  # the groups are counted once
     assert len(small["groups"]) == 2000
 
@@ -297,11 +297,11 @@ def test_a_stored_bound_is_never_trusted_for_the_ranking() -> None:
          "accuracy-over-n", "no-questions"],
 )  # fmt: skip
 def test_a_malformed_board_is_refused_and_the_registry_shows_none(rows: list[Any]) -> None:
-    started = time.monotonic()
+    started = time.thread_time()
     with pytest.raises((TypeError, ValueError)):
         figures.board({"rows": rows}, None, None)
     served = figures.registry({"version": "1.0.0", "digest": None, "leaderboard": {"rows": rows}})
-    assert served["leaderboard"] is None and time.monotonic() - started < time_bound(1.0)
+    assert served["leaderboard"] is None and time.thread_time() - started < time_bound(1.0)
 
 
 def test_an_unknown_cost_or_latency_is_not_malformed() -> None:

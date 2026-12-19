@@ -801,7 +801,15 @@ still hold the note until they expire or you delete them. The one-machine instal
 [continuous archive](guides/install-at-your-site.md#a-continuous-archive), where it is on,
 holds what was erased for a time not bounded by how long the archive is kept: a base backup
 taken after the erasure copies the database's pages, which hold the erased bytes until the
-database writes over them.
+database writes over them. Its last upgrade's own backup is not deleted for its age: it holds
+what was erased since until another upgrade backs up with writers stopped, or until you delete
+it. **A restore brings back what was erased after the backup**: erase it again
+([what a restore brings back](operations/upgrades.md#what-a-restore-brings-back)).
+
+**What no erasure removes from a record.** Since 0.6.0 a decision's record holds the facts its
+policy read (`policy_replay`): scores, ordinals, codes and digests, and no input text. They are
+in the audit trail, so erasing the input leaves them. See
+[what a member reveals](spec/replay.md#what-a-member-reveals).
 
 **What an agent wrote, and what it asked to do.** Two more things are the agent's own text,
 can hold patient data, and are kept as notes: in the `notes` table, with only a salted
