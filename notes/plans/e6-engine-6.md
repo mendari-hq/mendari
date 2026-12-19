@@ -890,6 +890,11 @@ floors, which CI's jobs run, the release commit and publishing.
   signature and the provenance of 0.5.2's index. It ran from Sigstore's own image by digest, since
   it is not installed here. The candidate is signed by nobody: both images signed is step 10
   below.
+- **Rehearsed again after the review,** the upgrade's file alone, its eight cases passing: 16
+  refusals and lost replies. The two added are the last guard of section 6's first table, which
+  only stand-in images had met: a mark that moved as the image was recorded, and a client connected after the
+  check before the migration. Both leave the image recorded, the upgrade pending and its backup
+  kept.
 - **The upgrade did what section 6 says at each stop.** The way back had two faults, fixed test
   first:
   - The export that a restore has the operator read named an erased note's decision and not the
@@ -903,11 +908,16 @@ floors, which CI's jobs run, the release commit and publishing.
   change both make another commit. So it is bound to what migrates, recognises and fences a store
   (the `SOURCES` of `tests/support/signed_crossing.py`, by digest) and to both pairs of marks, and
   records the commit it was made at. `tests/test_previous_layout.py` refuses the release's version
-  without it, or once one of those files has changed.
+  without it, or once one of those files has changed. The first list left out the engine's hook,
+  the mark its rows name and the command that was run. The test now reads the code for what the
+  list must hold, and the proof was made again.
 - **"Nothing else changes" in the release commit is wrong.** A trial with the version set to 0.6.0
   in a scratch clone, over the 2,890 tests of the files that read the version, a release or the
   changelog, failed ten. Two lacked the proof above, which was not saved yet, and three the corpus.
-  The other five are steps 3 to 5 below.
+  The other five are steps 3 to 5 below. After the review steps 1 to 6 were done in a scratch
+  clone of this branch with batch 6's and `main`, and the tests of every file that names a version,
+  a release, the changelog or a compose file gave 4,307 passed and 442 skipped at 0.6.0.
+  `check_contracts.py` passed. The whole suite at 0.6.0 is step 7's.
 
 #### What remains, in order
 
@@ -988,7 +998,9 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
   set. `CHANGELOG.md` keeps `## 0.6.0`. Then check `check_release.py version v0.6.0rc1`, tag that
   commit, push the tag and run `release` from it with target `testpypi`.
   **This cannot be done today:** `scripts/replay_corpus.py` (batch 6) takes versions of three
-  numbers only, so it refuses the wheel of a pre-release.
+  numbers only, so it refuses the wheel of a pre-release. With that one pattern
+  widened in a scratch clone, the rest of this recipe held: the same files gave 4,298 passed and
+  442 skipped at `0.6.0rc1`.
 
 ### Batch 8. Close requirement 7
 - Make the corpus again from the **published** wheel, by digest, and require the same bytes
