@@ -164,7 +164,7 @@ def test_every_overload_server_must_supply_the_requested_counter_and_real_lock_t
 def test_what_the_timed_overload_run_does_not_read_is_held_by_the_lock_ratchet() -> None:
     """The overload run reads no statement. The decision it offers, the hold its probe sets and
     its lift are each a site of the ratchet's baselines, and one statement, parameter or row more,
-    or bytes past the room, fails there (CI's `test (3.12)` and `coverage-run`, whose setting
+    or bytes past the room, fails there (CI's `test-run` and `coverage-run`, whose setting
     `tests/test_coverage_floors.py` holds)."""
     baselines = lock_ratchet.read_baselines(lock_ratchet.BASELINE)
     for name in (

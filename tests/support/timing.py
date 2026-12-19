@@ -7,9 +7,9 @@ coverage.py's tracer, which makes Python code slower, and more so the more of it
 whole suite 1.8 times (21.6 minutes against 12.0, 2026-11-29), and a walk over two million
 values past its 6 s bound. A bound would fail there for the measuring, not for the code.
 
-So a bound is the time written in a process coverage.py does not measure (the job `test`,
-which holds every bound, and a developer's run), and none in one it measures, where a test
-still runs every line and holds everything else it asserts. A lower bound (a wait that must
+So a bound is the time written in a process coverage.py does not measure (the job
+`test-run`, which holds every bound, and a developer's run), and none in one it measures, where a
+test still runs every line and holds everything else it asserts. A lower bound (a wait that must
 last) is written as it is: no tracer makes a wait shorter.
 """
 

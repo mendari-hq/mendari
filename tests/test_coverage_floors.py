@@ -3719,16 +3719,17 @@ def test_no_test_builds_a_coverage_object_in_the_suite_s_own_processes() -> None
 
 def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> None:
     """The job `coverage-run` runs each part of the suite (`--suite-part`) under coverage.py,
-    with what the job `test` runs on 3.12 (the same command, database and ratchet), and the job
+    with what the job `test-run` runs plain (the same command, database and ratchet), and the job
     `coverage` waits for every part and reads each one's data: a part left out would measure a
     share of the suite, and a part run otherwise would measure another suite."""
     jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
-    run, test = jobs["coverage-run"], jobs["test"]
+    run, test = jobs["coverage-run"], jobs["test-run"]
     parts = int(run["env"]["PARTS"])
     assert parts >= 2 and run["strategy"]["matrix"]["part"] == list(range(1, parts + 1))
     plain = "uv run pytest -n auto"
-    limit = "timeout --signal=ABRT --kill-after=1m 75m "  # tests/test_how_the_suite_runs.py
-    assert plain in [str(step.get("run")).removeprefix(limit) for step in test["steps"]]
+    (beside,) = [step["run"] for step in test["steps"] if "pytest" in step.get("run", "")]
+    # Its limit, and what it leaves: tests/test_how_the_suite_runs.py, tests/test_suite_parts.py.
+    assert f' {plain} --suite-part "$PART/$PARTS" --part-report ' in beside
     measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
     (trace,) = [step for step in run["steps"] if step.get("run") == measured]
     # Setup and the mandatory artifact upload must not consume the tracer's budget.
@@ -3736,9 +3737,8 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     assert run["timeout-minutes"] == trace["timeout-minutes"] + 5
     assert not trace.get("continue-on-error") and "if" not in trace
     database = run["env"]["MENDARI_TEST_DATABASE_URL"]
-    assert f"'{database}'" in test["env"]["MENDARI_TEST_DATABASE_URL"]
-    assert run["env"]["MENDARI_LOCK_RATCHET"] == "check"
-    assert "'check'" in test["env"]["MENDARI_LOCK_RATCHET"]
+    assert test["env"]["MENDARI_TEST_DATABASE_URL"] == database
+    assert run["env"]["MENDARI_LOCK_RATCHET"] == test["env"]["MENDARI_LOCK_RATCHET"] == "check"
     kept = [step for step in run["steps"] if "upload-artifact" in step.get("uses", "")]
     assert [step["with"]["name"] for step in kept] == ["coverage-data-${{ matrix.part }}"]
     assert kept[0]["with"]["if-no-files-found"] == "error"
@@ -3769,7 +3769,7 @@ def test_the_coverage_check_fails_unless_every_part_ran_and_on_a_pull_request_no
 
 
 def test_a_time_bound_holds_untraced_and_not_where_coverage_measures(tmp_path: Path) -> None:
-    """`tests/support/timing.py`: the job `test` holds every upper bound of time a test sets,
+    """`tests/support/timing.py`: the job `test-run` holds every upper bound of time a test sets,
     as written; the job `coverage-run`, whose tracer slows the code it measures, holds none (a
     bound there would fail for the measuring), and its tests still run every line."""
     script = tmp_path / "bound.py"

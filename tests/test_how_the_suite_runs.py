@@ -5,12 +5,17 @@
   files, no file marks a test core itself, and `-m core` alone collects those files and nothing
   else, so it selects the same tests a whole collection would, without importing the rest.
 - With `-n`, pytest-xdist schedules by `worksteal` (`pyproject.toml`, `addopts`), and no CI
-  run of the suite chooses another."""
+  run of the suite chooses another.
+- In CI the 3.12 suite runs in parts (`tests/test_suite_parts.py`), and the check `test (3.12)`
+  passes only if every part did, with the checks beside the suite."""
 
 from __future__ import annotations
 
+import itertools
+import os
 import re
 import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,9 +103,10 @@ def test_ci_runs_beside_3_12_collect_every_file() -> None:
     beside = [
         shlex.split(str(step["run"]))
         for step in workflow["jobs"]["test"]["steps"]
-        if "pytest" in str(step.get("run", "")) and "!= '3.12'" in str(step.get("if", ""))
+        if "pytest" in str(step.get("run", ""))
     ]
     assert beside != []
+    assert workflow["jobs"]["test"]["strategy"]["matrix"] == {"python": ["3.11", "3.13"]}
     for run in beside:
         markexpr = run[run.index("-m") + 1]
         assert "core" in markexpr and markexpr.strip() != conftest.CORE_ONLY, run
@@ -126,18 +132,93 @@ def test_workers_steal_work_and_no_ci_run_of_the_suite_chooses_otherwise() -> No
 
 
 def test_a_suite_that_hangs_in_ci_says_where() -> None:
-    """The job `test` once printed nothing for 41 minutes at 99% and left no trace of why
+    """The suite's job once printed nothing for 41 minutes at 99% and left no trace of why
     (2026-12-10). A test that hangs prints its stacks (`faulthandler_timeout`); a suite that
     hangs outside one is told to abort, which makes each of its processes print its own, with
     time left before the job is cut."""
     options = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
     stuck_s = int(options["ini_options"]["faulthandler_timeout"])
-    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["test"]
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    job = jobs["test-run"]
     (run,) = [
         shlex.split(str(step["run"]))
         for step in job["steps"]
-        if "pytest" in str(step.get("run", "")) and "== '3.12'" in str(step.get("if", ""))
+        if "pytest" in str(step.get("run", ""))
     ]
     assert run[:3] == ["timeout", "--signal=ABRT", "--kill-after=1m"]
     minutes = int(run[3].removesuffix("m"))
     assert stuck_s / 60 < minutes and minutes + 5 <= job["timeout-minutes"]
+
+
+# What `test (3.12)` holds beside the suite, each once, in the job `test-checks`.
+BESIDE_THE_SUITE = (
+    "uv run ruff check src tests scripts",
+    "uv run ruff format --check src tests scripts",
+    "uv run mypy src tests",
+    "uv run lint-imports",
+    "uv run python scripts/check_doc_snippets.py",
+    'for agent in tests/fixtures/agents/*/; do uv run mendari test "$agent"; done',
+)
+
+
+def test_the_three_checks_main_requires_keep_their_names() -> None:
+    """Main's ruleset requires `test (3.11)`, `test (3.12)` and `test (3.13)`. GitHub names a
+    matrix's checks `<job> (<value>)` and any other job's by its `name`, so one job is named
+    `test (3.12)` and the matrix of `test` leaves 3.12 out: two checks of one name would let
+    either stand for both. The matrix has the two other versions, which run as they did."""
+    names = []
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for key, job in yaml.safe_load(path.read_text())["jobs"].items():
+            matrix = job.get("strategy", {}).get("matrix", {})
+            if "name" not in job and list(matrix) == ["python"]:
+                names += [f"{key} ({value})" for value in matrix["python"]]
+            else:
+                names.append(job.get("name", key))
+    assert sorted(name for name in names if name.startswith("test (")) == [
+        "test (3.11)", "test (3.12)", "test (3.13)"
+    ]  # fmt: skip
+
+
+def test_the_3_12_check_fails_unless_every_part_and_every_check_beside_them_passed() -> None:
+    """A required check that is skipped passes, and a job is skipped when one it needs failed:
+    `test (3.12)` runs whatever they did, and its first step, run here as bash runs it, fails
+    for every result but success. No step of theirs may fail unseen."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    (whole,) = [job for job in jobs.values() if job.get("name") == "test (3.12)"]
+    assert (whole["needs"], whole["if"]) == (["test-run", "test-checks"], "always()")
+    first = whole["steps"][0]
+    assert first["env"] == {
+        "SUITE": "${{ needs.test-run.result }}",
+        "CHECKS": "${{ needs.test-checks.result }}",
+    }
+    results = ("success", "failure", "cancelled", "skipped", "")
+    for suite, checks in itertools.product(results, results):
+        env = {"PATH": os.environ["PATH"], "SUITE": suite, "CHECKS": checks}
+        ran = subprocess.run(["bash", "-e", "-c", first["run"]], env=env, capture_output=True)
+        assert (ran.returncode == 0) == (suite == checks == "success"), (suite, checks)
+    assert not any("if" in step or step.get("continue-on-error") for step in whole["steps"])
+    for name in whole["needs"]:
+        assert "if" not in jobs[name] and not jobs[name].get("continue-on-error"), name
+        for step in jobs[name]["steps"]:
+            assert not step.get("continue-on-error") or "login-action" in step["uses"], step
+            assert "if" not in step or "login-action" in step.get("uses", "") or (
+                step["if"] == "failure()"
+            ), step  # fmt: skip
+    ran_beside = [step.get("run") for step in jobs["test-checks"]["steps"]]
+    everywhere = [step.get("run") for job in jobs.values() for step in job.get("steps", [])]
+    for command in BESIDE_THE_SUITE:
+        assert ran_beside.count(command) == 1, command
+        if "check_doc_snippets" not in command:  # `quickstart` runs it too, on a clean runner
+            assert everywhere.count(command) == 1, command
+
+
+def test_the_3_12_check_is_of_python_3_12() -> None:
+    """A matrix names its check by the version it installs; `test (3.12)` is a name written by
+    hand. So each of its jobs installs 3.12, and the last holds every part's file to the version
+    its own name says (`tests/support/part_runs.py`)."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    for name in ("test-run", "test-checks", "test-whole"):
+        (setup,) = [step for step in jobs[name]["steps"] if "setup-uv" in step.get("uses", "")]
+        assert setup["with"]["python-version"] == "3.12", name
+    held = shlex.split(jobs["test-whole"]["steps"][-1]["run"])
+    assert jobs["test-whole"]["name"] == f"test ({held[held.index('--python') + 1]})"

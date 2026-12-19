@@ -3179,9 +3179,9 @@ def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) 
 def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_is() -> None:
     """Each record names a function of the gate code and code that is there, with a reason of a
     sentence, and its hash is the code's now (`stale`): a change to what a reason rests on fails
-    here, in the job `test (3.12)` (whose whole suite holds this file; `test (3.11)` and `test
-    (3.13)` run `-m core`), before the job `mutation` runs. And each name it rests on is code its
-    function reaches or is reached by (`unrelated`)."""
+    here, in the check `test (3.12)` (one of whose suite's parts holds this file; `test (3.11)`
+    and `test (3.13)` run the core tests), whatever the job `mutation` says. And each name it
+    rests on is code its function reaches or is reached by (`unrelated`)."""
     held = check.Baseline.read(BASELINE)
     functions = check.functions_of(GATE)
     for _, entry in held.records():
@@ -3615,7 +3615,8 @@ JOB_RUNS = json.loads((ROOT / "tests" / "baselines" / "mutation_job.json").read_
 RUN_FIELDS = {
     "run", "date", "commit", "mutants", "job_seconds", "mutmut_seconds", "check_seconds", "stopped",
 }  # fmt: skip
-# What a run may say besides: `test (3.12)`'s seconds where it ended, and a trial's or a note.
+# What a run may say besides: `test (3.12)`'s seconds where it ended (as
+# the file's `about` counts them), and a trial's or a note.
 RUN_OPTIONAL = {"test_seconds", "not_run", "trial", "note"}
 
 

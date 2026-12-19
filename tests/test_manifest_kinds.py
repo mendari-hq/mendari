@@ -174,6 +174,6 @@ def test_a_word_a_field_of_choices_does_not_list_is_refused_there(
 
 def test_this_file_is_not_among_the_tests_mutmut_runs() -> None:
     """What it holds mutmut never mutates, and what it costs would be paid for each mutant (the
-    module's docstring): it runs in the job `test`, never in the job `mutation`."""
+    module's docstring): it runs in the job `test-run`, never in the job `mutation`."""
     mutmut = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
     assert "tests/test_manifest_kinds.py" not in mutmut["pytest_add_cli_args_test_selection"]

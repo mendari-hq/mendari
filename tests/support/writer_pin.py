@@ -40,7 +40,9 @@ entries, fails the run (of a kind its store lists: one no list holds is a test's
 not compared, since every kind the code chains is listed, `tests/test_audit_fhir.py`). On a
 whole run (`uv run pytest` with no selection), a key the pin holds that nothing written carried
 fails too: a key a writer stopped writing is a change as well. A kind or a document nothing
-wrote is said, not failed: nothing was seen of it.
+wrote is said, not failed: nothing was seen of it. CI runs the suite in parts, none of them a
+whole run: each leaves what it saw, and the job `test (3.12)` asks the same of them together
+(`tests/support/part_runs.py`).
 
 A key is a payload's or a document's own key, and the keys of what it holds, at every depth,
 joined by a dot (`agent.id`, `answers.*.provider.variant`): an object keyed by data (answers by
@@ -224,10 +226,16 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
 
 # What the run saw, by store: the keys of each kind's payloads and of each document, and the
 # values (as JSON) of each vocabulary's key.
-_seen: dict[str, dict[str, dict[str, set[str]]]] = {
-    store: {"kinds": {}, "documents": {}} for store in STORES
-}
-_values: dict[str, dict[str, dict[str, set[str]]]] = {store: {} for store in STORES}
+Sections = dict[str, dict[str, set[str]]]
+Vocabularies = dict[str, dict[str, set[str]]]
+
+
+def nothing_seen() -> tuple[dict[str, Sections], dict[str, Vocabularies]]:
+    """What a run has seen before it starts, as `_seen` and `_values` hold it."""
+    return {store: {"kinds": {}, "documents": {}} for store in STORES}, {s: {} for s in STORES}
+
+
+_seen, _values = nothing_seen()
 
 
 def pin_path(mark: str) -> Path:
@@ -554,23 +562,35 @@ def seen_as_json() -> str:
     )
 
 
-def merge(text: str) -> None:
+def merge(
+    text: str,
+    seen: dict[str, Sections] = _seen,
+    seen_values: dict[str, Vocabularies] = _values,
+) -> None:
+    """What another process saw (`seen_as_json`), added to what this run saw, or to what is
+    given: the parts of one run (`tests/support/part_runs.py`)."""
     for store, sections in json.loads(text).items():
         for section, found in sections.items():
             if section == "values":
                 for source, paths in found.items():
                     for path, values in paths.items():
-                        held = _values[store].setdefault(source, {}).setdefault(path, set())
+                        held = seen_values[store].setdefault(source, {}).setdefault(path, set())
                         held.update(values)
                 continue
             for source, keys in found.items():
-                _seen[store][section].setdefault(source, set()).update(keys)
+                seen[store][section].setdefault(source, set()).update(keys)
 
 
 def whole_run(config: pytest.Config) -> bool:
     """Whether every test of the default run was selected: the keys a pin holds can then be
     asked for as well as those it does not. A part of the suite (`--suite-part`,
-    `tests/support/suite_parts.py`) is a selection."""
+    `tests/support/suite_parts.py`) is a selection; the parts of one run are asked together
+    (`tests/support/part_runs.py`)."""
+    return default_run(config) and not getattr(config.option, "suite_part", None)
+
+
+def default_run(config: pytest.Config) -> bool:
+    """Whether nothing was selected but, perhaps, a part of the suite."""
     option = config.option
     places = {str(Path(arg).resolve()) for arg in config.args} - {str(ROOT / "tests"), str(ROOT)}
     marks = " ".join(str(getattr(option, "markexpr", "") or "").split())
@@ -581,7 +601,6 @@ def whole_run(config: pytest.Config) -> bool:
         and not getattr(option, "lf", False)
         and not getattr(option, "failedfirst", False)
         and not getattr(option, "deselect", None)
-        and not getattr(option, "suite_part", None)
     )
 
 
@@ -724,6 +743,52 @@ def released_text(mark: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
+def against_pin(
+    store: str, mark: str, seen: Sections, values: Vocabularies, *, whole: bool, passed: bool
+) -> tuple[bool, list[str]]:
+    """What a run saw a store write, held to its mark's pin: whether the run fails, and the lines
+    to say. `whole`: the run was of every test (`whole_run`), or it is what every part of one saw
+    (`tests/support/part_runs.py`); once it `passed`, the keys the pin holds are asked for too."""
+    path = pin_path(mark)
+    lines: list[str] = []
+    if not path.is_file():
+        return True, [f"{mark} has no pin ({path.relative_to(ROOT)}): write it, see its module"]
+    pin = json.loads(path.read_text())
+    # The kinds the code chains are those listed (the engine's are each a literal the source
+    # holds, `tests/test_audit_fhir.py`; the registry's writer refuses another): a kind no
+    # list holds was a test's own, made to see what a reader does with it.
+    known = set(listed_kinds()[store]) | {
+        entry["kind"] for entry in pin.get("compatible", ()) if "kind" in entry
+    }
+    strays = sorted(set(seen["kinds"]) - known)
+    if strays and whole and passed:
+        lines.append(f"{mark}: kinds only a test chained, not compared: {strays}")
+    kinds = {kind: keys for kind, keys in seen["kinds"].items() if kind in known}
+    complete = whole and passed
+    problems = compare(pin, kinds, whole=complete)
+    problems += compare(pin, seen["documents"], whole=complete, section="documents")
+    written_values = {
+        source: paths
+        for source, paths in values.items()
+        if source in known or source in seen["documents"]
+    }
+    problems += compare_values(pin, written_values)
+    if problems:
+        lines.append(
+            f"what a writer of {mark} writes changed under its mark (ADR-0028): raise the "
+            "mark, or record the change in its pin as compatible, with a reason"
+        )
+        lines.extend(f"  {problem}" for problem in problems)
+    elif complete:
+        quiet = unseen(pin, kinds)
+        if quiet:
+            lines.append(f"{mark}: kinds no test chained, whose keys nothing checked: {quiet}")
+        quiet = unseen(pin, seen["documents"], "documents")
+        if quiet:
+            lines.append(f"{mark}: documents no test wrote, whose keys nothing checked: {quiet}")
+    return bool(problems), lines
+
+
 def finish(config: pytest.Config, exitstatus: int, folder: Path) -> tuple[bool, list[str]]:
     """At the end of the run, in the process that saw every worker's writes: whether the run
     fails, and the lines to say. Writes the unreleased marks' pins under `MENDARI_WRITE_PIN=1`."""
@@ -762,44 +827,9 @@ def finish(config: pytest.Config, exitstatus: int, folder: Path) -> tuple[bool, 
                 path.write_text(json.dumps(pin, indent=1, sort_keys=True) + "\n")
                 lines.append(f"wrote {path.relative_to(ROOT)}")
                 continue
-        if not path.is_file():
-            failed = True
-            lines.append(f"{mark} has no pin ({path.relative_to(ROOT)}): write it, see its module")
-            continue
-        pin = json.loads(path.read_text())
-        # The kinds the code chains are those listed (the engine's are each a literal the source
-        # holds, `tests/test_audit_fhir.py`; the registry's writer refuses another): a kind no
-        # list holds was a test's own, made to see what a reader does with it.
-        known = set(listed_kinds()[store]) | {
-            entry["kind"] for entry in pin.get("compatible", ()) if "kind" in entry
-        }
-        strays = sorted(set(seen["kinds"]) - known)
-        if strays and whole and exitstatus == 0:
-            lines.append(f"{mark}: kinds only a test chained, not compared: {strays}")
-        kinds = {kind: keys for kind, keys in seen["kinds"].items() if kind in known}
-        complete = whole and exitstatus == 0
-        problems = compare(pin, kinds, whole=complete)
-        problems += compare(pin, seen["documents"], whole=complete, section="documents")
-        written_values = {
-            source: paths
-            for source, paths in _values[store].items()
-            if source in known or source in seen["documents"]
-        }
-        problems += compare_values(pin, written_values)
-        if problems:
-            failed = True
-            lines.append(
-                f"what a writer of {mark} writes changed under its mark (ADR-0028): raise the "
-                "mark, or record the change in its pin as compatible, with a reason"
-            )
-            lines.extend(f"  {problem}" for problem in problems)
-        elif complete:
-            quiet = unseen(pin, kinds)
-            if quiet:
-                lines.append(f"{mark}: kinds no test chained, whose keys nothing checked: {quiet}")
-            quiet = unseen(pin, seen["documents"], "documents")
-            if quiet:
-                lines.append(
-                    f"{mark}: documents no test wrote, whose keys nothing checked: {quiet}"
-                )
+        wrong, said = against_pin(
+            store, mark, seen, _values[store], whole=whole, passed=exitstatus == 0
+        )
+        failed = failed or wrong
+        lines.extend(said)
     return failed, lines

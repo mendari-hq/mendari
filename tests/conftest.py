@@ -48,7 +48,7 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
-from tests.support import stored_contracts, suite_parts, writer_pin
+from tests.support import part_runs, stored_contracts, suite_parts, writer_pin
 
 # The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
 # MENDARI_LOCK_RATCHET is set. And, under a mutant, the report of what pytest says of the session,
@@ -300,6 +300,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="K/N",
         help="run the k-th of n parts of the suite, side by side (tests/support/suite_parts.py)",
     )
+    parser.addoption(
+        part_runs.OPTION,
+        metavar="FILE",
+        help="with --suite-part: leave what the part's run saw, for the whole run's checks "
+        "(tests/support/part_runs.py)",
+    )
 
 
 # Under mutation testing, a session's own folder for `tmp_path` (`pytest_configure`), named with
@@ -331,6 +337,7 @@ def _sweep_mutant_folders(root: Path) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     suite_parts.chosen(config)  # a part that is not k/n stops the run before it collects
+    part_runs.configure(config)
     # Under mutation testing each mutant's tests are a pytest session of their own, which
     # mutmut forks, hundreds side by side. In one shared temporary root they would all make and
     # clean pytest's numbered folders (`pytest-N`) at once, and a cleanup cut short leaves
@@ -364,10 +371,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     part = suite_parts.chosen(config)
     if part is not None:
         number, parts = part
+        before = [item.nodeid for item in items]
         left = [item for item in items if suite_parts.part_of(item.path, parts) != number]
         if left:
             config.hook.pytest_deselected(items=left)
             items[:] = [item for item in items if suite_parts.part_of(item.path, parts) == number]
+        part_runs.collected(config, before, len(items))
 
 
 @pytest.fixture(scope="session", autouse=True)
