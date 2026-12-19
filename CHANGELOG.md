@@ -6,6 +6,18 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
+  organization's decisions wait their turn while another organization's run in the same
+  process, so that the first does not slow the second. No decision is refused for want of a turn,
+  each wait is bounded, and it never automates a decision. On a machine short of processor time it
+  lowers what the process can do, and both organizations are then refused sooner.
+  Unset, nothing waits and nothing is different. Its trial
+  (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
+  slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+
 ## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A
