@@ -5403,9 +5403,387 @@
       }
     },
     "candidate/compensated64-1/fixtures.jsonl": {
+      "absent": {
+        "branch": "policy",
+        "record_sha256": "16f732920204564a96332619721a16735c62497bd446c9360a46498c03bb9c20",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-composite": {
+        "branch": "policy",
+        "record_sha256": "6c57bd09c67d3177ca4b4f991c8ceb91831ee5ce80998b8b7fa1c8ee78bd6ed9",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disabled": {
+        "branch": "policy",
+        "record_sha256": "1abd5e25abc31986c7188ecfc08cad2f2ae99d510107798fc749619b4f6ba6ce",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disabled-draft": {
+        "branch": "policy",
+        "record_sha256": "4beb991113dca00177309e43698ed98c45dd5ad54bce2b9484e8f121b6193c02",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disputed": {
+        "branch": "policy",
+        "record_sha256": "3c0cb9e6bcdf68deec8e34d7ff8e73a25ca037ad68caee6c2501c31f0c115dee",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-free-text": {
+        "branch": "policy",
+        "record_sha256": "346379f602c9c22c0c6efab77b9e427dd5fce05c878f124493ee1a6765f44dc0",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-invalid": {
+        "branch": "policy",
+        "record_sha256": "c387c0591f9e6954cec1cdd554ea23169b8eea67e9c91c6c923a8092d42b5b89",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-order": {
+        "branch": "policy",
+        "record_sha256": "92097bc9ba0b210351e67745c7e2156e55c2cd7bc114326666cddd32c0f7f742",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-undeclared": {
+        "branch": "policy",
+        "record_sha256": "98e766d724bb66c4148504b48e8ccc38d8ffbf64e040e1e84dbe8830adda4351",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "actions-held": {
+        "branch": "policy",
+        "record_sha256": "e141c3f8592b6bdb396ba185a73b0d532261f515d46a20dd23e9d1a6c1b33c80",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "actions-released": {
+        "branch": "policy",
+        "record_sha256": "704544640fcd037d36ed00e3b259d2bb5a4ca7cef5dd52c8dd0896c8351f4668",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-blocked": {
+        "branch": "policy",
+        "record_sha256": "f8de52a7e0ea93f120bace1c9dbab5ed7a4e2408a94b071627352179e9a73a9e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
       "after-held": {
         "branch": "policy",
         "record_sha256": "99a330aa6a52269274fb845620c724d9fec89d2d5898a245a3e18db668c7884c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-many-blocked": {
+        "branch": "policy",
+        "record_sha256": "525a82bf737e900d53d4a56ea1f8e74a5f0544ba5b85491bcf6550ad9c649ccb",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-many-waiting": {
+        "branch": "policy",
+        "record_sha256": "3ad0addf3f35a229585379be980b74e1032c201dd2e9983104f49011fedb509d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-other": {
+        "branch": "policy",
+        "record_sha256": "f80815e591b162694f3a074ad872917b210730e341265139e988f75a4512923c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-settled": {
+        "branch": "policy",
+        "record_sha256": "f9e01ae3f58de26dd417550667cdaa7d17e15fabf4cc7711d7f227969cb2e748",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "auto-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "3a8a5fcb9fc6e8c1973725bd1dd1b54efec62466cfb411169cadf36f5f9ff1e3",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "auto-under-threshold": {
+        "branch": "policy",
+        "record_sha256": "9d7a045bb83331795686f857ab4207eb6e1e2320051d53efb1a70f5442024f6c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-after-blocked": {
+        "branch": "policy",
+        "record_sha256": "86e32acb1915f95dfafd106b276e4286e2ee50a694fcfddcbeb67e6d46a464b4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-canned": {
+        "branch": "policy",
+        "record_sha256": "c8a1ff538bf1b968d5e410d592ee30d129e74a25896047f927ce5eeadb6cda9e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-not-offered": {
+        "branch": "policy",
+        "record_sha256": "c0bf3c0fd3da5e72ed8c654c843e8b9d4e04a9ec73973fe65798382dfb4d5c98",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-site-code": {
+        "branch": "policy",
+        "record_sha256": "a37a38e82f465cc26589b4ae01f0dd1f1a39377f5058bf25c9a1977d5ed2d121",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-stands": {
+        "branch": "policy",
+        "record_sha256": "06d46cc7766eb0c0ec2b7b8071124555776d99227295deb67ef0e562bf169847",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-unapproved": {
+        "branch": "policy",
+        "record_sha256": "3040d0d925a279089b16fc10946d93c90e7577bb5d11a4e5b7b0a34c9e630b72",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "canned": {
+        "branch": "policy",
+        "record_sha256": "bcffd11ddbfc0db211050ccc6e90a4c8fc7687808c67f922873ee5a2c9a6f469",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "canned-uncapped": {
+        "branch": "policy",
+        "record_sha256": "30b490937f110ab3296b08977506e2427cee77a665967ebf578bb46c55556954",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-calibration": {
+        "branch": "policy",
+        "record_sha256": "54260cea6d9d3a4cc20370a7986bf0a14e02578983549d1c10bbba07b7468f92",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-check": {
+        "branch": "policy",
+        "record_sha256": "b4eae2c15d8f1c67a33ed933bac23bf481ae33ae35cd30cf7bf34129ce70d602",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-repeat": {
+        "branch": "policy",
+        "record_sha256": "e8ee58706b1df2972a8f010996b89bfd5e4e315d28b68e625108144db1a3d736",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "every-stop": {
+        "branch": "policy",
+        "record_sha256": "d5fbbb8ebd05cc1b7ad593659e5f7b7b4e06217a0dc04fbe2c70fea38784c68b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "failure-elsewhere": {
+        "branch": "policy",
+        "record_sha256": "b553469868dbd0b703b6d3914421dd0fe24e3ef66f3ca4cc53df3887d0c3bae2",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "failure-partial": {
+        "branch": "policy",
+        "record_sha256": "6c9006352af59e31e8a664adf2a6c93055ab4f42554f6f66b021d0cc0153792d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "hold-operator": {
+        "branch": "policy",
+        "record_sha256": "1448419887a0ec83716223fcee36aa6fe375d38cfe42949f723154c9d55c76d2",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "hold-unavailable": {
+        "branch": "policy",
+        "record_sha256": "68583b33d53ef83769aa7031ffb9dd491bb7ef6609bd3f4b1e382d664a997b94",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "cf87276d56aa7b1989cb5b34b41923bddd3d7f9b3206f1d6984df5f0f4b52e67",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-never": {
+        "branch": "policy",
+        "record_sha256": "709084c7a870437aae857129cc6e01afe3196ca6f8b770c1c382938b71083e2e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-threshold": {
+        "branch": "policy",
+        "record_sha256": "6a296b54d827765df176427b221d425d299613419e10df9e952f3ece040cbafa",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-2": {
+        "branch": "policy",
+        "record_sha256": "5d9f12c52979fcef05ddd506e8de9e66ecb5dc5292512837e5787a48b12488d3",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-3": {
+        "branch": "policy",
+        "record_sha256": "5688b47a130c03d7a231eec193db9762e5cd84b96a53f64cea7a7d2fcd67de7b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-4": {
+        "branch": "policy",
+        "record_sha256": "2e4e8201b4f08d667cba21791d318357455f8da181b244a559c933f9c4a1cd0e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "no-recommendation": {
+        "branch": "policy",
+        "record_sha256": "3158dc01c34ab844c556069f3d163401ebdb8cd3bcbc042e260ed0bc5c3bd817",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "not-offered": {
+        "branch": "policy",
+        "record_sha256": "fd913bb7f24ba92613f0b5b588c6381436bf9eb14fb69ab2dcc021cbebb58a8b",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []
@@ -5440,9 +5818,135 @@
         },
         "status": "same"
       },
+      "origin-unapproved": {
+        "branch": "policy",
+        "record_sha256": "c8f4505e52d25ee3180b998e12f9224f22f27fcf94de5474a6c46bcff393c3e4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unapproved-words": {
+        "branch": "policy",
+        "record_sha256": "d79e3eff7d61589c7eb574cc1d8d85b235d8c6d793babfa85a099121c0755052",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unavailable": {
+        "branch": "policy",
+        "record_sha256": "1268947c667db9e0452362388d566cb962a465d27a86bc00187d6bfd23ac76af",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unknown": {
+        "branch": "policy",
+        "record_sha256": "6545840d492b43bc95833c215ef6d2e61ce4900e7311bd7b78dafbd8638dff8c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-untrusted": {
+        "branch": "policy",
+        "record_sha256": "4dd5cfc18401178ee84b02902e11dab2d0340804f684f6c6d42f8538a624c3a5",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-withdrawn": {
+        "branch": "policy",
+        "record_sha256": "4ea509f2e668f4b9a8ae8093d912ce385c2f41909920628d8dffc6a204317cd3",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-version": {
+        "branch": "policy",
+        "record_sha256": "0109354e613826150ac21eab8e704a66de840d858a89b1abbb1bb08d5e856a99",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-1": {
+        "branch": "policy",
+        "record_sha256": "89246152bbabe04df99f9f413f76bcb48fa452b760ab9b51b78cac437a3ee857",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-2": {
+        "branch": "policy",
+        "record_sha256": "b2f20222c8fbf5a001e0f268088cf261cc103278ffc6cfbd11e3aa0c0c5f90ad",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-3": {
+        "branch": "policy",
+        "record_sha256": "f1b1d78d86ec3e181e151398c4f44c377c7b2da6f8c7963e3ff83a8d4d915226",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-4": {
+        "branch": "policy",
+        "record_sha256": "b629e64d3584459384740407019d214b1152b65b492bd600a53182acd41124e1",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "over-quota": {
+        "branch": "policy",
+        "record_sha256": "32484ea39b33a2c361c6d87242fce880b9545f96c464ca5edb0a4c1018568e11",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "pre-policy-noted": {
+        "branch": "refused",
+        "record_sha256": "2013088c1944dd9ae3d871b900b6634840f1fbf13e15766db50cf099498d24a6",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "no_policy"
+      },
       "pre-policy-refused": {
         "branch": "refused",
         "record_sha256": "2de6819ccf09d2852eb1bf547489a1c5db55ded7b193fecaf106f62bc5d2702b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "no_policy"
+      },
+      "pre-policy-unread-noted": {
+        "branch": "unreadable",
+        "record_sha256": "e6ea57bc180898a19f4442d2d02ea6e636812eb3ec3b9ddb725c64beb3eeae57",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []
@@ -5470,6 +5974,186 @@
       "provider-failed": {
         "branch": "policy",
         "record_sha256": "3fd2d34f32324e349b322853441bf45a1e6ce51aa0b17735b0c15a79fa948505",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "review-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "bf59835cd47911c8690b807b57e15b903e33be262ff5192dc3c642ce01807bac",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "review-under-threshold": {
+        "branch": "policy",
+        "record_sha256": "7dac63bacf8891ff9b7ece9fa63d635616d1ba43804f1eed8c4693689fd2ace6",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-1": {
+        "branch": "policy",
+        "record_sha256": "1580f9bab93ed2b3ac253eef6deb4f2cac0773c7edc083142e954ffe926ba6ae",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2": {
+        "branch": "policy",
+        "record_sha256": "e641c865f17e83b462af16c56c1aaa24b6f6c22fdc4e8ab88d89cb5879c820b8",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2-approved": {
+        "branch": "policy",
+        "record_sha256": "cd4a7ceebd6e8ed3a917b00bf7025c7ce771fbffb59abedf67bce2c2147e3e93",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2-refused": {
+        "branch": "policy",
+        "record_sha256": "cb1cc2a27da06386cf341954f8d00b84f136bff2e7954c91b07edb314480388d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-3": {
+        "branch": "policy",
+        "record_sha256": "0b85108d75dc2f0a80bb58daba00680def8312139459e035a559a32ca243f4a5",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-3-approved": {
+        "branch": "policy",
+        "record_sha256": "44272c0c7822558a49aa16fb40252b029d3345694db9f60d6780a29134631d83",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-4-approved": {
+        "branch": "policy",
+        "record_sha256": "11e56a84a22f1d26e0cba64b80bb94176f4ecb417843fc05bb79728885fee6f1",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-abstains": {
+        "branch": "policy",
+        "record_sha256": "66d2f77b0dfcccbc8f6ff54886e2d045bd1931eb355862b2183c0e38720d6fe7",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-bounds": {
+        "branch": "policy",
+        "record_sha256": "cd4ba28f8d1e309fa2904920d40604817934c144c6c8977817d6d3630462e1ba",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-noted": {
+        "branch": "policy",
+        "record_sha256": "47dc8cae76364d6e8ea8479c4eb38dea31935ff4015c42edeeea07e255e989de",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-over-score": {
+        "branch": "policy",
+        "record_sha256": "9d730c33cc68a44f3ff019c06d00c53ca5916c329ce291b7c7fc31639d389d1f",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-under-confidence": {
+        "branch": "policy",
+        "record_sha256": "2091307522ca73d59c37a0521f7684009f348563fe0ece2192e8b86e5a7d9cad",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-after-automates": {
+        "branch": "policy",
+        "record_sha256": "b0abee9528622d09ea11d401b4e262a45faa0cba76c8a6f521e192e38f12a2c6",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-automates": {
+        "branch": "policy",
+        "record_sha256": "661dfc4448f187a228e8c554aed94b24b6b0d4a55aabca6229c5720a92fb0c67",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-on-hold": {
+        "branch": "policy",
+        "record_sha256": "bcf1e78bb56cc19cf8c901fc5a79e59fd205f4584729314f5e6a75a05f9c04f0",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "site-code": {
+        "branch": "policy",
+        "record_sha256": "16680c802c5526ca46e1a937c9b753ae4b0ece7307eed77e0892264ff9e1322d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "variant-other": {
+        "branch": "policy",
+        "record_sha256": "0c27d3cccc53861fb2bbd1b71d081ef47e98ba608cc2b11bdb99e4591406d3e4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "variant-required": {
+        "branch": "policy",
+        "record_sha256": "98a327d81c30a4f99b541c70084a094dc2fb22ccc97be35480441595d859b343",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []
@@ -10969,9 +11653,387 @@
       }
     },
     "candidate/left64-1/fixtures.jsonl": {
+      "absent": {
+        "branch": "policy",
+        "record_sha256": "6d14d6bbcf6854f71ead48e87526425d14a3b2ee8b7b98d16d84acad1530aae9",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-composite": {
+        "branch": "policy",
+        "record_sha256": "d09e3c93fbda8326fafe091efab9d430a153f2339e94f76dcd816ca4f4271ea4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disabled": {
+        "branch": "policy",
+        "record_sha256": "3192ecd3f9f9386586dbdb846b3f5f5de4e31c3420aa892051fc568fe6624113",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disabled-draft": {
+        "branch": "policy",
+        "record_sha256": "aaf96fa36a06046517d753a60f526f370a3e43400da6a446feb157e18eba9854",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-disputed": {
+        "branch": "policy",
+        "record_sha256": "cd302b42cff252a2e32032feed72ea1fbe73bcf77b129d6f5a0fe40f722ac082",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-free-text": {
+        "branch": "policy",
+        "record_sha256": "b746c1e0d27c89f64076e365e28ee4f478db77f217f788602f5bedad04b16f1c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-invalid": {
+        "branch": "policy",
+        "record_sha256": "80849042dbef6fee86d9583623cf2d9c3f26ae703cf5fed35d84456d02571b04",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-order": {
+        "branch": "policy",
+        "record_sha256": "63ec6e70344da8d7c3fc2ddb4cb9954736cec4b1354cff992e2d23e51151ebc4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "action-undeclared": {
+        "branch": "policy",
+        "record_sha256": "f0b1cb556a9216dad524bd272cab927773dd9accaa6ff29a53e97addd8ab9c86",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "actions-held": {
+        "branch": "policy",
+        "record_sha256": "ece8c568b8a962e89f80efdd411d66032585711444bda970db391d5ed0a81bce",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "actions-released": {
+        "branch": "policy",
+        "record_sha256": "ad0e81bfca67f4f90a2f2d3bad7975b4f1c6cae517e265058bd3ea75d6534c0b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-blocked": {
+        "branch": "policy",
+        "record_sha256": "c193bcccc7edc30250aec48659b6d4490ceffcf6452926d4d0e4effc7142b9d9",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
       "after-held": {
         "branch": "policy",
         "record_sha256": "95ed0ae435a45515508e75e824b48b8602183d7f5ae3417d79334d21c33046d1",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-many-blocked": {
+        "branch": "policy",
+        "record_sha256": "2159ac0e2da22128136f47fb03ee73111c2b33270bba2f703eb0ff46ed4b5f9d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-many-waiting": {
+        "branch": "policy",
+        "record_sha256": "bbe057e9b697b5a271a657b5177f34f74a26902a2d40649f5e170ef90ba9df6c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-other": {
+        "branch": "policy",
+        "record_sha256": "029c1d989ffa3a273f1271d73996bc3a1cbb1fe97660e22856954c9c65daf3dc",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "after-settled": {
+        "branch": "policy",
+        "record_sha256": "1e07b358c69975d10e93fb1109ca7f6f78e3bda706b8dcc37d84d4608e3edaed",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "auto-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "ea368ae1f5e931e28ca626508c42852393728bf5562d6d5bc98034638bc0fa41",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "auto-under-threshold": {
+        "branch": "policy",
+        "record_sha256": "73bda4ef531d92e6eac15f4e6f4fbdf20aa84c569f952532251d10802ad02d1d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-after-blocked": {
+        "branch": "policy",
+        "record_sha256": "8df7c1260d79374ed2590e5c52ffeaefd2e487e173d31aacdd41b8480dacc253",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-canned": {
+        "branch": "policy",
+        "record_sha256": "667548b61788927cf9c9964e7da54bfdda6d7d1efcd14fb0f9780bb738b73124",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-not-offered": {
+        "branch": "policy",
+        "record_sha256": "6211d3748abfb537d3995445a2e3a223220384159592fc73c9eb7e2a609f62a3",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-site-code": {
+        "branch": "policy",
+        "record_sha256": "4b457fd00976d842d2944c5b0f80ca02ff2c5463d04996efead13e60a125fc35",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-stands": {
+        "branch": "policy",
+        "record_sha256": "2b574db0fd24dbc8620b334bce5c7c3e3c50c263d248cfc523e6ac0cb634feb5",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "block-unapproved": {
+        "branch": "policy",
+        "record_sha256": "ebf2fd3be9a08e4a69535c8553487ca887555597ea9ba989e7a57d702bbad6e8",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "canned": {
+        "branch": "policy",
+        "record_sha256": "c6c9e3b4e6c0105c5ddc3c7fa744b6eb92f4905ec12cd298d16b7bd20cf880f4",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "canned-uncapped": {
+        "branch": "policy",
+        "record_sha256": "a0502000b6735e6abcf761c4cbc84d750ec724f39e4f95f865f0d9eff4f88c89",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-calibration": {
+        "branch": "policy",
+        "record_sha256": "e0e1e9553570ddfb48f1013c215f1c3cb172eccbceeacf95afbb0a41a6414733",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-check": {
+        "branch": "policy",
+        "record_sha256": "e1e02fef77931925bcb28fea585f5c4adaaa7dde9335dfb2edcc0a88e0f15f18",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "cap-repeat": {
+        "branch": "policy",
+        "record_sha256": "1293bba445ed8bf837f57e7761c55cd30caeed1eaec8a26c84e4f29d8a4a1a59",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "every-stop": {
+        "branch": "policy",
+        "record_sha256": "a54c229be8a0d0d6527bddc3687431aff4606717cffce118ff5fca38716009d9",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "failure-elsewhere": {
+        "branch": "policy",
+        "record_sha256": "4141aecda98e7e42ff8a99955fbd00c640f955942f6a5d2912dfb9c3834cf993",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "failure-partial": {
+        "branch": "policy",
+        "record_sha256": "829e09a5317e2b48b536c953330e52dcd70737996e6bc5b41fd5c7fc9ed4e72a",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "hold-operator": {
+        "branch": "policy",
+        "record_sha256": "9052271cb73ae9250b61462e48575c734c102e712c01c845ac969ec1697a0e5f",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "hold-unavailable": {
+        "branch": "policy",
+        "record_sha256": "46f6901f0286f7cef653a3c4b54afaa18204328754350e04cf846923de3d9933",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "044e9601fcad53db955c95a71e52e6f2c611e8c796a4f9f9951d3094d6c14e6a",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-never": {
+        "branch": "policy",
+        "record_sha256": "179f98169e28a8d836b591c287caf6d7e6763a1729a9e4f74d698e59bb0a7757",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "label-threshold": {
+        "branch": "policy",
+        "record_sha256": "5f465f8bd9573d59fd9a7d17857b3b3fe7ad45a9955038736946793a0c3b4b6c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-2": {
+        "branch": "policy",
+        "record_sha256": "343ced16f90acf9b54eefc346f062fd588cc9691560cf05fbcd7e0426a586baf",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-3": {
+        "branch": "policy",
+        "record_sha256": "bc0c0553a5b77a7ab42af2566bbc399f186c914bd4000a0eebe67abba28f814d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "many-blocked-4": {
+        "branch": "policy",
+        "record_sha256": "50c89cf4dcc1ef88a95b43ec94ec6805fec9df3115b14e77c9d4812f70084110",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "no-recommendation": {
+        "branch": "policy",
+        "record_sha256": "f0000a33db7475aae84ff860da0d1da98f10318aa40b73b02584cea06486e2e5",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "not-offered": {
+        "branch": "policy",
+        "record_sha256": "eb69be6be3f397f61844cbe6cea510d18a6c3487f6fcea09de1fb5b889fec244",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []
@@ -11006,9 +12068,135 @@
         },
         "status": "same"
       },
+      "origin-unapproved": {
+        "branch": "policy",
+        "record_sha256": "0be93e8f2f90c99e91cb37cc25713d0db938e208945ec14af9a42d4bebe7c67e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unapproved-words": {
+        "branch": "policy",
+        "record_sha256": "418fe9089515d843e09c1a49e2dd210317e0520524d041fb857e01219292a54d",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unavailable": {
+        "branch": "policy",
+        "record_sha256": "80f727186d7d70cfc7ae38c08c1e0db62afbfcb91ad11d840a9952b6e6c7d34c",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-unknown": {
+        "branch": "policy",
+        "record_sha256": "401bb074824a82dc001da7d9061bec5fddd72676860849bf18a89e1e47a8e0c8",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-untrusted": {
+        "branch": "policy",
+        "record_sha256": "daca551a46f70a0485023c925e90195a36872fa8be1c3f4aaa52ed6555888116",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "origin-withdrawn": {
+        "branch": "policy",
+        "record_sha256": "0c6897e3cf913852044374f662f6eda75ba377ed094214c40e81438dad61dd07",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-version": {
+        "branch": "policy",
+        "record_sha256": "73f207412fbf0ade086ec3522dcd26dd956ab80805e7cc605acdb73edb3a8f74",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-1": {
+        "branch": "policy",
+        "record_sha256": "9d377f00e2735dcd48d59b66bb5bedd207790a658387bf7133716a4eecf3d261",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-2": {
+        "branch": "policy",
+        "record_sha256": "0e5bc9ca6f926860b9c7332a991e08ac1a5a734da1a6ee434bbcf2b9e78ec47b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-3": {
+        "branch": "policy",
+        "record_sha256": "d284dfc23221a0ea90f0f608dea5293fb4954c27cb18cc2e2a74b6371e42fd02",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "other-waits-4": {
+        "branch": "policy",
+        "record_sha256": "a856197d8a1932194c2a8972407a09e6e4a95ce6827bb4a67d84a60a9a464720",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "over-quota": {
+        "branch": "policy",
+        "record_sha256": "e2c3ea74d2ed6bc33d78a480d139ea3b3636c9d1051b87e956194ebec462cef2",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "pre-policy-noted": {
+        "branch": "refused",
+        "record_sha256": "e5bc8cc505412c1f20d6c40ed8e96f7512b2b2804a64f8192926640ebf5eaa5e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "no_policy"
+      },
       "pre-policy-refused": {
         "branch": "refused",
         "record_sha256": "b981b72efe75043ffe1664cf5beacc9cd8cf84258ac4b07187cf84970a279077",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "no_policy"
+      },
+      "pre-policy-unread-noted": {
+        "branch": "unreadable",
+        "record_sha256": "4277e9184344f3ed5a45d31124d8422a1e81ca4ab66ac0b9b3d90bb8bc716fe3",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []
@@ -11036,6 +12224,186 @@
       "provider-failed": {
         "branch": "policy",
         "record_sha256": "202d100814e2fdce1c7333ae170b58b3ecbf37c761fa7b0128db55a064d90159",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "review-at-threshold": {
+        "branch": "policy",
+        "record_sha256": "e20eeed2c0193accf65f66feadea874fb74ce71a6661ab1e21dc8552a51766eb",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "review-under-threshold": {
+        "branch": "policy",
+        "record_sha256": "18086d52f911c8fd8477e51c96aed0b3045769543e581696ea3f442d458fd2d7",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-1": {
+        "branch": "policy",
+        "record_sha256": "4bcf11eef3dd38218ff39835a0d84649480aeb7df54eab985b85621f5775588b",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2": {
+        "branch": "policy",
+        "record_sha256": "3b1f9817b94d9ee291d95f1a3d95dee1f2faf6953b85b016d9c34dbfedf947ec",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2-approved": {
+        "branch": "policy",
+        "record_sha256": "5b2bc90a09f63ad9cccc41a06b5ca5cbe33ce1e72b1d545af22990f6f8d22fd5",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-2-refused": {
+        "branch": "policy",
+        "record_sha256": "aa3762d6027cb45e74a77b9aee304ccf9da47a5dff616211483eab093ab4db11",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-3": {
+        "branch": "policy",
+        "record_sha256": "a978d91bc343f0f069ddd1be53dba65c20b09458b9392a5b731122005cc1db11",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-3-approved": {
+        "branch": "policy",
+        "record_sha256": "f77d28a02b40c2daf57e7afd63a9afe649de93448ff712ac0e6f614289a4835e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "risk-4-approved": {
+        "branch": "policy",
+        "record_sha256": "4b961b9fa54a3c99b111fe3243773b56a2a3e183ce01518a77f61a926a69ed0f",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-abstains": {
+        "branch": "policy",
+        "record_sha256": "e54135607fd5dc12ea1f7ca1a3182db3b1964607788fc87cbdd21fdd531faeb0",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-bounds": {
+        "branch": "policy",
+        "record_sha256": "b611cf68401a8553463ce90685f076e4a4219bc540bde97c00703436ffb1928a",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-noted": {
+        "branch": "policy",
+        "record_sha256": "e1bea90f58d327e9d54d8081aeb4133110b040eb1a1ac3fdf6c4f769d90e896e",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-over-score": {
+        "branch": "policy",
+        "record_sha256": "ff39f91d2cbd6b00c9584e25a732bea804297ec594b21262184af7eba53ed325",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "rule-under-confidence": {
+        "branch": "policy",
+        "record_sha256": "ca578306917593d02b8cf4b842b980aec931d23f3b36d8b4719ee0cf542cfef2",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-after-automates": {
+        "branch": "policy",
+        "record_sha256": "80912d10222aaaf5e9055b2459de115a217a259de9604e2895de39557e040580",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-automates": {
+        "branch": "policy",
+        "record_sha256": "9dfcb106991e4c84e4500a9d19ce85483fe1c934801b0181c4f0249395a31b66",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "shadow-on-hold": {
+        "branch": "policy",
+        "record_sha256": "b29618c4137a16cb515b4e3677ba23c941b6cc6f9ee4c5a7c031997e535d2d64",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "site-code": {
+        "branch": "policy",
+        "record_sha256": "2910996dadfac320953975a20cf59793eb67b1fbe13da027a386bbe4d5857952",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "variant-other": {
+        "branch": "policy",
+        "record_sha256": "4369cc818978cbc8a82093aa0672efc2b06688cfbb75e53e712f8a0ce8371dce",
+        "runtime": {
+          "compensated64/1": [],
+          "left64/1": []
+        },
+        "status": "same"
+      },
+      "variant-required": {
+        "branch": "policy",
+        "record_sha256": "dc2eed46761afcc60f6fbef8d1c4590077984a6322ef232b8eb1fecef19f7926",
         "runtime": {
           "compensated64/1": [],
           "left64/1": []

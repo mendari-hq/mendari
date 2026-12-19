@@ -13,10 +13,11 @@ on Python 3.11, 3.12 and 3.13.
   event chained. They predate the replay member, so each must read as `legacy`
   and exit 2. A fifth record adds a member to a legacy record and must be
   refused as `invalid`.
-- `candidate/` holds the records this tree's own wheel writes. **The candidate
-  set is unreleased and not frozen.** It is made again when what a record holds
-  changes.
-- Any other set is named by the release whose wheel wrote it.
+- A set named by any other version was written by that release's wheel.
+- `candidate/`, when it is here, holds the records this tree's own wheel writes.
+  **A candidate set is unreleased and not frozen.** It is made again when what a
+  record holds changes. Making a release's set removes it, and the next change
+  to a record after that release makes a new one.
 
 Every set but `candidate/` is frozen: a set that the previous release tag held
 may never change.
@@ -31,18 +32,25 @@ arithmetic profile: Python 3.11 writes `left64-1`, and 3.12 and 3.13 write
 `compensated64-1`.
 
 - `demo.jsonl` has the demo agent's 600 test cases.
-- `fixtures.jsonl` has one record for each other branch and stop: first
-  positions that are zero, a refused and an unreadable input, a failed
-  provider, a provider's caps, a hold, a decision that follows one waiting for
-  a person, and the two omission codes, `bounds` and `no_basis`.
+- `fixtures.jsonl` has the decisions the demo does not reach. Between them they
+  hold every reason code and cause a replay member may, every cap and both
+  omission codes, `bounds` and `no_basis`. Each stop is, in some record, the
+  only thing that keeps the decision from being automated, and others sit at a
+  threshold's edge or hold several stops at once.
 - `seed-0.jsonl` and `seed-2.jsonl` have the phase 1 trial's `filled`, `below`,
   `stacked` and `shadow` cases under the two hash seeds, whose label traversals
   differ.
 
+The set is a sample, not a proof. It has at least one record for each code, and
+not one for each combination, so a change of policy that none of these records
+meets is not found here. `mendari audit replay` over an installation's own
+records says what an upgrade changes there.
+
 ## Expected results
 
 `expected.json` in each set is written from the specification, never by
-running the reader. It also holds the digest each decision's creation event
+running the reader. The script also names each fixture's outcome and reason
+codes, and refuses a wheel that decided one otherwise. `expected.json` also holds the digest each decision's creation event
 chained. Every member's historical result is its recorded observation: `same`,
 or `no_policy` for a branch that ended before policy. A record with an omission
 code must read as `unavailable`. For each target profile, the runtime
@@ -70,4 +78,5 @@ uv run python scripts/replay_corpus.py --make candidate --wheel DIR/WHEEL \
 It prints the index's new digest, which `INDEX_SHA256` in the script must hold.
 `--compare candidate` makes the set again and requires the same bytes. A
 release's set takes the version in place of `candidate` and the wheel's
-`--sha256` too. Making it replaces `candidate/`.
+`--sha256` too. Making it replaces `candidate/`. It can be made again while the
+release commit still changes, until the release's tag exists.

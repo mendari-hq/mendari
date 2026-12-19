@@ -43,8 +43,8 @@ SAME_TAG = {"tag": "v0.0.0", "sets": []}
 # What the store of one run counts: the demo, the trial's four and the fixtures.
 STORE = {
     "verified": True,
-    "decisions": 600 + 4 + 78,
-    "scan": {"same": 676, "no_policy": 4, "unavailable": 2},
+    "decisions": 600 + 4 + 85,
+    "scan": {"same": 683, "no_policy": 4, "unavailable": 2},
 }
 
 
@@ -198,7 +198,7 @@ def test_the_current_set_covers_every_code_cause_and_cap_the_format_has() -> Non
 
     coverage = _index()["sets"][CURRENT]["coverage"]
     assert coverage["branches"] == {
-        "policy": 1352,
+        "policy": 2 * (600 + 8 + 79),
         "refused": 4,
         "unavailable": 4,
         "unreadable": 4,
@@ -412,7 +412,6 @@ LOOSER = [
     ("_caps", "running not in allowed", "False", "variant-other"),
     ("_caps", "level <= MAX_AUTONOMOUS_RISK", "True", "risk-2"),
     ("_caps", "level in OVERRIDABLE_RISK", "True", "risk-4-approved"),
-    ("_caps", "governance is not None and governance.allow_auto", "True", "risk-2"),
     ("_caps", " and governance.allow_auto", "", "risk-2-refused"),
     ("_cap", "if site_code:", "if False:", "site-code"),
     ("_cap", "for limit in not_offered:", "for limit in ():", "not-offered"),
@@ -438,14 +437,21 @@ LOOSER = [
         "False",
         "review-under-threshold",
     ),
-    ("matches", "answer.confidence < condition.min_confidence", "False", "ordinal-zero"),
+    ("matches", "answer.confidence < condition.min_confidence", "False", "rule-under-confidence"),
+    ("matches", "answer.value > condition.max_score", "False", "rule-over-score"),
     ("action_stops", "not item.spec.allow_auto", "False", "action-disabled"),
     ("action_stops", 'item.refusal == "invalid_arguments"', "False", "action-invalid"),
-    ("action_stops", "vouched=vouched) is Gate.PERSON", "vouched=vouched) is None", "action-order"),
-    ("action_stops", "free_text=item.spec.free_text", "free_text=False", "action-free-text"),
+    (
+        "action_stops",
+        "vouched=vouched) is Gate.PERSON",
+        "vouched=vouched) is None",
+        "review-under-threshold",
+    ),
+    ("action_stops", "free_text=item.spec.free_text", "free_text=False", "origin-unapproved-words"),
     ("gate_of", "if not vouched:", "if False:", "origin-unapproved"),
-    ("gate_of", "free_text and gate is Gate.AUTO", "False", "action-free-text"),
+    ("gate_of", "free_text and gate is Gate.AUTO", "False", "origin-unapproved-words"),
     ("gate_of", " or not agreed", "", "action-disputed"),
+    ("gate_of", "not allow_auto", "False", "action-disabled-draft"),
     ("disposition", "if recommendation is None:", "if False:", "review-under-threshold"),
     ("disposition", 'if review == "pending":', "if False:", "ordinal-zero"),
     ("disposition", "if outcome is Outcome.BLOCK:", "if False:", "block-stands"),
@@ -471,6 +477,16 @@ def fixtures_only(
 def _replayed(fixtures: tuple[Path, dict[str, Any]]) -> None:
     folder, entry = fixtures
     corpus._replayed_set(folder, "candidate", entry, corpus.in_process, Counter())
+
+
+def test_a_replay_that_stops_early_is_refused(
+    fixtures_only: tuple[Path, dict[str, Any]],
+) -> None:
+    """What the command prints when it cannot read or judge a row, and when it dies."""
+    folder, entry = fixtures_only
+    for code, out in ((2, '{"status": "invalid"}\n'), (1, "")):
+        with pytest.raises(corpus.CorpusError, match="not every case was replayed"):
+            corpus._replayed_set(folder, "candidate", entry, lambda _, r=(code, out): r, Counter())
 
 
 def test_the_fixtures_alone_replay(fixtures_only: tuple[Path, dict[str, Any]]) -> None:

@@ -12,9 +12,11 @@ to the digest its creation event chained, and one refusal, a legacy record with 
 may not have. Every other set is made by a built wheel, installed alone with the locked
 dependencies, whose own engine decides each case into a real store in PHI mode `hash`
 (`scripts/replay_corpus_writer.py`): the demo's 600 cases, the phase-1 trial's order-sensitive
-cases under the hash seeds 0 and 2, and fixtures of each branch, stop and omission code, for each
-arithmetic profile. `candidate/` is this tree's, unreleased and unfrozen. A set named by a version
-is that release's, and is frozen.
+cases under the hash seeds 0 and 2, and fixtures that between them hold every reason code, cause,
+cap and omission code a member may, for each arithmetic profile. That is at least one record for
+each, not one for each combination, so a check that passes says no more than that these records
+decide as they did. `candidate/` is this tree's, unreleased and unfrozen. A set named by a version
+is that release's, and is frozen: it may be made again only until that release is tagged.
 
 `--check` holds the index to `INDEX_SHA256`, the files to the index and the folder to both;
 refuses input text, a note, a salt or a token; holds every frozen set to the previous release
@@ -61,7 +63,7 @@ CANDIDATE = "candidate"
 OBSERVATION = ROOT / "tests" / "contracts" / "releases" / LEGACY / "decisions.json"
 WRITER = Path(__file__).with_name("replay_corpus_writer.py")
 # The index's own digest. Making a set prints the new one to set here.
-INDEX_SHA256 = "4d8a52e644d9a0ce3eb807d8f66b6deb8964cccbf93d422f21d43fd17aae7abf"
+INDEX_SHA256 = "88d97edfcc8d8cae56b67a7893b53df8292acc20dcb2c91fa722336a1129891f"
 FORMAT = "mendari.replay-corpus/2"
 RECORD = "mendari.decision-record/2"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"
@@ -72,20 +74,111 @@ ONE_OF = ("format", "policy", "spec", "engine")
 LEGACY_CASES = ("auto", "refused", "review", "shadow")
 REFUSAL = "legacy-with-member"
 TRIAL = ("filled", "below", "stacked", "shadow")
-# The fixtures, and the branch or omission code each must be stored with (a policy branch unless
-# it is named).
-FIXTURES = (
-    "ordinal-zero",
-    "pre-policy-refused",
-    "pre-policy-unreadable",
-    "provider-failed",
-    "provider-capped",
-    "on-hold",
-    "after-held",
-    "omitted-bounds",
-    "omitted-no-basis",
-)
-BRANCHES = {"pre-policy-refused": "refused", "pre-policy-unreadable": "unreadable"}
+# The fixtures, and what each must be decided as, written from the policy's specification
+# (`docs/spec/agent-manifest.md`, the ADRs `core/policy.py` names) and not read from a run: its
+# outcome, then the code of each reason in order. So a case whose stop never applied is refused
+# when the set is made. Every code a member may hold is here (`test_replay_corpus.py`), and each
+# cap is somewhere the only thing that stops automation. A case's name keeps its meaning: a
+# released set is held to this table too, for each case it has in common with it.
+FIXTURES: Mapping[str, str | None] = {
+    "ordinal-zero": "HUMAN_REVIEW rule label",
+    "pre-policy-refused": "BLOCK refused",
+    "pre-policy-unreadable": "ABSTAIN unreadable",
+    "provider-failed": "ABSTAIN absent",
+    "provider-capped": "HUMAN_REVIEW rule calibration_cap repeat_cap check_cap",
+    "on-hold": "HUMAN_REVIEW rule hold",
+    "after-held": "HUMAN_REVIEW rule label workflow_waits",
+    "omitted-bounds": None,
+    "omitted-no-basis": None,
+    "auto-at-threshold": "AUTO auto",
+    "auto-under-threshold": "HUMAN_REVIEW review",
+    "review-at-threshold": "HUMAN_REVIEW review",
+    "review-under-threshold": "ABSTAIN below_review action_effect",
+    "label-threshold": "HUMAN_REVIEW review",
+    "label-at-threshold": "AUTO auto",
+    "label-never": "HUMAN_REVIEW auto label",
+    "rule-bounds": "HUMAN_REVIEW rule",
+    "rule-under-confidence": "AUTO auto",
+    "rule-over-score": "AUTO auto",
+    "rule-noted": "HUMAN_REVIEW rule translated limit canned",
+    "rule-abstains": "ABSTAIN rule",
+    "no-recommendation": "ABSTAIN rule recommendation",
+    "absent": "ABSTAIN absent",
+    "failure-elsewhere": "HUMAN_REVIEW auto provider",
+    "failure-partial": "HUMAN_REVIEW auto provider",
+    "cap-calibration": "HUMAN_REVIEW auto calibration_cap",
+    "cap-repeat": "HUMAN_REVIEW auto repeat_cap",
+    "cap-check": "HUMAN_REVIEW auto check_cap",
+    "variant-other": "HUMAN_REVIEW auto variant",
+    "variant-required": "AUTO auto",
+    "risk-1": "AUTO auto",
+    "risk-2": "HUMAN_REVIEW auto risk",
+    "risk-2-approved": "AUTO auto governance",
+    "risk-2-refused": "HUMAN_REVIEW auto risk",
+    "risk-3": "HUMAN_REVIEW auto risk",
+    "risk-3-approved": "AUTO auto governance",
+    "risk-4-approved": "HUMAN_REVIEW auto risk",
+    "site-code": "HUMAN_REVIEW auto translated",
+    "not-offered": "HUMAN_REVIEW auto limit",
+    "canned": "HUMAN_REVIEW auto canned",
+    "canned-uncapped": "AUTO auto",
+    "hold-operator": "HUMAN_REVIEW auto hold",
+    "hold-unavailable": "HUMAN_REVIEW auto hold",
+    "over-quota": "HUMAN_REVIEW auto hold",
+    "origin-unapproved": "HUMAN_REVIEW auto hold",
+    "origin-unapproved-words": "HUMAN_REVIEW auto hold action_free_text",
+    "origin-unavailable": "HUMAN_REVIEW auto hold",
+    "origin-withdrawn": "HUMAN_REVIEW auto hold",
+    "origin-untrusted": "HUMAN_REVIEW auto hold",
+    "origin-unknown": "HUMAN_REVIEW auto hold",
+    "block-stands": "BLOCK rule calibration_cap",
+    "block-site-code": "HUMAN_REVIEW rule translated_block translated",
+    "block-not-offered": "HUMAN_REVIEW rule limited_block limit",
+    "block-canned": "HUMAN_REVIEW rule canned_block canned",
+    "block-unapproved": "HUMAN_REVIEW rule unapproved_block",
+    "action-undeclared": "HUMAN_REVIEW auto action_undeclared",
+    "action-invalid": "HUMAN_REVIEW auto action_invalid",
+    "action-composite": "HUMAN_REVIEW auto action_composite",
+    "action-disabled": "HUMAN_REVIEW auto action_disabled",
+    "action-disabled-draft": "HUMAN_REVIEW auto action_disabled",
+    "action-order": "HUMAN_REVIEW auto action_effect",
+    "action-free-text": "HUMAN_REVIEW auto action_free_text",
+    "action-disputed": "AUTO auto",
+    "actions-released": "AUTO auto",
+    "actions-held": "HUMAN_REVIEW review action_effect",
+    "other-version": "AUTO auto",
+    "after-settled": "AUTO auto",
+    "after-blocked": "HUMAN_REVIEW auto workflow_blocked",
+    "after-other": "HUMAN_REVIEW auto workflow_other",
+    "block-after-blocked": "BLOCK rule workflow_blocked",
+    "other-waits-1": "HUMAN_REVIEW review",
+    "other-waits-2": "HUMAN_REVIEW review workflow_waits",
+    "other-waits-3": "HUMAN_REVIEW review" + " workflow_waits" * 2,
+    "other-waits-4": "HUMAN_REVIEW review" + " workflow_waits" * 3,
+    "after-many-waiting": "HUMAN_REVIEW auto"
+    + " workflow_waits" * 3
+    + " workflow_waits_more"
+    + " workflow_other" * 3
+    + " workflow_other_more",
+    "many-blocked-2": "BLOCK rule workflow_blocked",
+    "many-blocked-3": "BLOCK rule" + " workflow_blocked" * 2,
+    "many-blocked-4": "BLOCK rule" + " workflow_blocked" * 3,
+    "after-many-blocked": "HUMAN_REVIEW auto" + " workflow_blocked" * 3 + " workflow_blocked_more",
+    "shadow-automates": "HUMAN_REVIEW auto hold",
+    "shadow-after-automates": "HUMAN_REVIEW auto hold",
+    "shadow-on-hold": "HUMAN_REVIEW auto hold",
+    "pre-policy-noted": "BLOCK refused unreadable limit workflow_blocked",
+    "pre-policy-unread-noted": "ABSTAIN unreadable limit workflow_blocked",
+    "every-stop": "HUMAN_REVIEW auto translated limit canned hold calibration_cap repeat_cap "
+    "check_cap action_effect action_free_text",
+}
+# The branch a fixture is stored with, where it is not `policy`, and the two omission codes.
+BRANCHES = {
+    "pre-policy-refused": "refused",
+    "pre-policy-unreadable": "unreadable",
+    "pre-policy-noted": "refused",
+    "pre-policy-unread-noted": "unreadable",
+}
 OMITTED = {"omitted-bounds": "bounds", "omitted-no-basis": "no_basis"}
 DEMO_CASES = 600
 # A frozen set of a release tag that this tree does not hold, by that tag, with the reason. Nothing
@@ -242,6 +335,10 @@ def expected_record(case: str, record: Mapping[str, Any], digest: str) -> dict[s
         return {"status": "unavailable", "code": OMITTED[case], "record_sha256": digest}
     if branch != BRANCHES.get(case, "policy"):
         raise CorpusError(f"{case}: stored under another branch than its own")
+    observed = member["observed"]
+    decided = " ".join([observed["outcome"], *(step["code"] for step in observed["reasons"])])
+    if decided != (FIXTURES.get(case) or decided):
+        raise CorpusError(f"{case}: not decided as the specification says")
     for _, recorded, again in _masses(member, member["arithmetic"]):
         if recorded != again:
             raise CorpusError(f"{case}: a saved mass is not its profile's reduction")
@@ -330,6 +427,7 @@ def described(files: Mapping[str, bytes]) -> dict[str, Any]:
     reasons: Counter[str] = Counter()
     caps: Counter[str] = Counter()
     codes: Counter[str] = Counter()
+    causes: Counter[str] = Counter()
     for name, data in files.items():
         if not name.endswith(".jsonl"):
             continue
@@ -341,7 +439,9 @@ def described(files: Mapping[str, bytes]) -> dict[str, Any]:
                 continue
             for key, seen in found.items():
                 seen.add(member[key])
-            reasons.update(step["code"] for step in member["observed"]["reasons"])
+            for step in member["observed"]["reasons"]:
+                reasons[step["code"]] += 1
+                causes.update(step.get("causes", ()))
             evaluation = member["facts"]["evaluation"]
             caps.update(cap["kind"] for cap in (evaluation or {}).get("caps", []))
     for key in ONE_OF:
@@ -354,6 +454,7 @@ def described(files: Mapping[str, bytes]) -> dict[str, Any]:
             "branches": dict(sorted(branches.items())),
             "omissions": dict(sorted(codes.items())),
             "reasons": dict(sorted(reasons.items())),
+            "causes": dict(sorted(causes.items())),
             "caps": dict(sorted(caps.items())),
         },
     }
@@ -540,8 +641,22 @@ def _released(set_name: str, wheel: Wheel, digest: str | None) -> None:
         raise CorpusError("a release's set takes the wheel's --sha256")
 
 
+def _unreleased(set_name: str, root: Path) -> None:
+    """A release's set may be made, and made again while its release commit still changes, until
+    that release's tag: from then on it is only compared. A clone without the release tags cannot
+    tell, and makes none."""
+    previous_tag(root)
+    if set_name == LEGACY or _git(root, "tag", "--list", f"v{set_name}").strip():
+        raise CorpusError(f"{set_name} is released and frozen: compare the wheel with it instead")
+
+
 def make(
-    set_name: str, path: Path, digest: str | None, pythons: Sequence[str], folder: Path = FOLDER
+    set_name: str,
+    path: Path,
+    digest: str | None,
+    pythons: Sequence[str],
+    folder: Path = FOLDER,
+    root: Path = ROOT,
 ) -> str:
     """Write the set that the wheel at `path` makes, every other set left as it is but the
     candidate, which a release's set replaces. Returns the index's digest, to set in
@@ -549,9 +664,8 @@ def make(
     wheel = wheel_of(path, digest)
     if set_name != CANDIDATE:
         _released(set_name, wheel, digest)
+        _unreleased(set_name, root)
     index = json.loads((folder / INDEX).read_bytes())
-    if index["sets"].get(set_name, {}).get("frozen"):
-        raise CorpusError(f"{set_name} is frozen: compare the wheel with it instead")
     kept = {name: e for name, e in index["sets"].items() if name not in (set_name, CANDIDATE)}
     files: Files = {}
     for entry in kept.values():
@@ -841,8 +955,8 @@ def _replayed_set(
                 "".join(_canonical(json.loads(line)["policy_replay"]) + "\n" for line in records)
             )
             code, out = runner(["audit", "replay", "--records", str(members), "--candidate"])
-        *rows, summary = (json.loads(line) for line in out.splitlines())
-        if not summary["rows"] == len(rows) == len(records) == len(cases):
+        *rows, summary = [json.loads(line) for line in out.splitlines()] or [{}]
+        if not summary.get("rows") == len(rows) == len(records) == len(cases):
             raise CorpusError(f"{name}: not every case was replayed")
         for row, case, line in zip(rows, entry["files"][name]["cases"], records, strict=True):
             want = cases[case]
@@ -887,7 +1001,8 @@ def _replayed_set(
 
 def replayed(folder: Path, index: Mapping[str, Any], runner: Runner) -> dict[str, Any]:
     """Every case through `mendari audit replay`, historical and candidate, against what the
-    specification says it must give. Raises on any mismatch, so on every policy change; returns
+    specification says it must give. Raises on any mismatch, so on every policy change these
+    records meet; returns
     the counts."""
     legacy = json.loads((folder / LEGACY / EXPECTED).read_bytes())["cases"]
     for case, want in legacy.items():

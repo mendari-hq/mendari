@@ -24,10 +24,12 @@ import math
 import os
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -35,31 +37,23 @@ from unittest.mock import patch
 from mendari import Agent, AuditStore, Decision, __version__, load_agent
 from mendari.core import clock, ids, replay_arithmetic
 from mendari.core.actions import Proposed
+from mendari.core.decision import CallBudget
 from mendari.core.phi import PhiPolicy
+from mendari.core.policy import GovernanceOverride
 from mendari.core.reference import bundled_dir
 from mendari.core.spec import AgentManifest
-from mendari.errors import ProviderError
+from mendari.errors import ProviderError, StoreBusy
 from mendari.evals.harness import load_dataset
 from mendari.providers import PROVIDER_TYPES, Provider, ProviderOutput
-from mendari.providers.signals import Cap, Signals
+from mendari.providers.signals import Cap, CapKind, Signals
 
 DEMO, FIXTURES = "demo", "fixtures"
 TRIAL = ("filled", "below", "stacked", "shadow")
-# The fixtures, in the order they are decided: each is a case of `fixtures.jsonl`. No mass in them
-# has more than one term, so no hash seed changes their bytes.
-FIXTURE_CASES = (
-    "ordinal-zero",
-    "pre-policy-refused",
-    "pre-policy-unreadable",
-    "provider-failed",
-    "provider-capped",
-    "on-hold",
-    "after-held",
-    "omitted-bounds",
-    "omitted-no-basis",
-)
-# Every input, evidence, written text and provider's words of the cases here holds this word,
-# so that the corpus's check finds any of them that a record kept.
+# Every input, evidence, written text, provider error, action argument and undeclared action's name
+# of the cases here holds this word, so the corpus's check finds any of them that a record kept.
+# What a record keeps as a reason on purpose holds none of it: a provider's cap, why its answers
+# are canned, a refusal, a hold, a code set's name and a list's limitation, each of them a fixed
+# synthetic text ("synthetic ...").
 PRIVATE = "CORPUS-PRIVATE-"
 MOMENT = datetime(2026, 12, 12, 8, 1, 2, tzinfo=UTC)
 # The store's hash key is synthetic and public: an input's keyed hash in a record is of a
@@ -83,10 +77,16 @@ def _demo() -> Agent:
     return load_agent(root / "portal-message-agent")
 
 
-def _as_fixture(name: str, digit: str, change: Mapping[str, Any]) -> Agent:
-    """The demo's action schemas and output under a synthetic agent of its own id and digest."""
+def _as_fixture(
+    name: str,
+    digit: str,
+    change: Mapping[str, Any],
+    more: Callable[[dict[str, Any]], None] = lambda raw: None,
+) -> Agent:
+    """The demo's action schemas and output under a synthetic agent of its own id and digest,
+    its policy changed by `change` and any other part of its manifest by `more`."""
     demo = _demo()
-    raw = demo.manifest.model_dump()
+    raw = demo.manifest.model_dump(by_alias=True)
     raw.update(id=f"mendari-test/{name}", evaluation={}, rubrics={}, cds_hooks=None)
     raw["questions"] = {
         "request": {
@@ -97,6 +97,7 @@ def _as_fixture(name: str, digit: str, change: Mapping[str, Any]) -> Agent:
     }
     raw["providers"]["reader"]["answers"] = ["request"]
     raw["policy"].update(change)
+    more(raw)
     digest = "sha256:" + digit * 64  # a synthetic identity, never the unmodified demo's
     return replace(demo, manifest=AgentManifest.model_validate(raw), digest=digest)
 
@@ -184,6 +185,289 @@ def wide_agent() -> Agent:
     return _as_fixture("replay-wide", "7", {"labels": {}, "rules": rules})
 
 
+def stops_agent(**change: Any) -> Agent:
+    """An agent the thresholds decide (0.9 and 0.5), with a second question whose rules block,
+    abstain and automate with nothing to recommend, and an action of each effect, with and without
+    free text. Its default answer automates: what stops it is the case's own."""
+
+    def asked(effect: str, values: list[str] | None = None) -> dict[str, Any]:
+        """An action whose one argument is a menu, or with none listed, free text."""
+        argument = {"type": "string", **({"enum": values} if values else {"maxLength": 200})}
+        return {
+            "description": f"A synthetic {effect}.",
+            "effect": effect,
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"value": argument},
+            },
+        }
+
+    def rule(name: str, outcome: str, when: dict[str, Any], **rest: Any) -> dict[str, Any]:
+        return {"name": name, "reason": f"{name}.", "when": when, "outcome": outcome, **rest}
+
+    rules = [
+        rule("blocks", "BLOCK", {"question": "second", "labels": ["block"]}),
+        rule("abstains", "ABSTAIN", {"question": "second", "labels": ["abstain"]}),
+        rule(
+            "bounds",
+            "HUMAN_REVIEW",
+            {"question": "request", "min_confidence": 0.97, "max_score": 0.0},
+            priority="asap",
+        ),
+    ]
+    policy: dict[str, Any] = {
+        "labels": {"b": {"allow_auto": False}, "c": {"auto_threshold": 0.95}},
+        "rules": rules,
+    }
+    if change.get("risk", 0) < 2:  # no rule may automate an agent of a higher risk level
+        rules.append(rule("unnamed", "AUTO", {"question": "second", "labels": ["auto"]}))
+    if "requires" in change:
+        policy["automation_requires"] = {"reader": change["requires"]}
+
+    def more(raw: dict[str, Any]) -> None:
+        raw["risk"]["level"] = change.get("risk", 0)
+        choices = ("fine", "block", "abstain", "auto")
+        raw["questions"]["second"] = {
+            "instructions": "Choose a synthetic option.",
+            "criteria": {name: f"Synthetic {name}." for name in choices},
+        }
+        raw["providers"]["reader"]["answers"] = ["request", "second"]
+        raw["actions"] |= {
+            "look": asked("read", ["x"]),
+            "draft": asked("draft", ["x"]),
+            "draft_words": asked("draft"),
+            "draft_held": {**asked("draft", ["x"]), "allow_auto": False},
+            "write": asked("write", ["x"]),
+            "write_words": asked("write"),
+            "remind": asked("contact", ["x"]),
+            "order": asked("order", ["x"]),
+        }
+
+    return _as_fixture("replay-stops", change.get("digit", "6"), policy, more)
+
+
+def pulled_agent(**change: Any) -> Agent:
+    """`stops_agent` as one pulled from a registry, which the deployment does not own."""
+    return replace(stops_agent(), origin="hub", **{"origin_record": {}, **change})
+
+
+def _busy(_: Agent) -> Any:
+    raise StoreBusy("connection")
+
+
+def _use(name: str, argument: str = "x", **rest: Any) -> Proposed:
+    return Proposed(name, {"value": argument}, slot="reader", **rest)
+
+
+QUEUE = Proposed("assign_queue", {"queue": "refill"}, slot="reader")
+EVERY_EFFECT = tuple(_use(name) for name in ("look", "draft", "write", "remind", "order"))
+
+
+@dataclass(frozen=True)
+class Said:
+    """What the agent's service answers in one case: by default, an answer that automates."""
+
+    request: Mapping[str, float] | None = field(default_factory=lambda: {"a": 0.9, "b": 0.1})
+    second: str | None = "fine"
+    score: float | None = None  # None: the expected score of `request`
+    failures: Mapping[str, str] = field(default_factory=dict)
+    down: bool = False  # the whole call failed
+    caps: tuple[CapKind, ...] = ()
+    canned: str | None = None
+    actions: tuple[Proposed, ...] = (QUEUE,)
+
+
+@dataclass(frozen=True)
+class Case:
+    """One decision: the agent, what its service answers, how the engine stands (`Decision`'s
+    settings), what the call gives (`decide`'s) and the cases it follows."""
+
+    agent: Callable[[], Agent] = stops_agent
+    said: Said = field(default_factory=Said)
+    engine: Mapping[str, Any] = field(default_factory=dict)
+    given: Mapping[str, Any] = field(default_factory=dict)
+    after: tuple[str, ...] = ()
+    over_quota: bool = False
+    apart: bool = False  # recorded by a tool that calls the store itself, with no basis to keep
+
+
+def _governed(**change: Any) -> GovernanceOverride:
+    return GovernanceOverride("synthetic committee", "synthetic-1", **change)
+
+
+BLOCKS = Said(second="block")
+CANNED = "synthetic canned answers"
+SET, LIST = "synthetic code set", "synthetic list"
+EVERY_CAP: tuple[CapKind, ...] = ("calibration", "repeat", "check")
+OTHER = partial(stops_agent, digit="9")  # another version of the agent
+HELD = {"hold_source": lambda _: "synthetic hold"}
+APPROVED = {"origin_cap": True, "origin_approval": lambda _: True}
+WAITS = Said(request={"a": 0.6, "b": 0.4}, actions=())
+MANY = ("other-waits-1", "other-waits-2", "other-waits-3", "other-waits-4")
+BLOCKED = ("block-stands", "many-blocked-2", "many-blocked-3", "many-blocked-4")
+
+# The fixtures, in the order they are decided: each is a case of `fixtures.jsonl`. No mass in them
+# has more than one term, so no hash seed changes their bytes. What each must give is written in
+# `replay_corpus.py`, from the specification.
+CASES: Mapping[str, Case] = {
+    "ordinal-zero": Case(zero_agent),
+    "pre-policy-refused": Case(
+        plain_agent, given={"rejected": ("synthetic refusal",), "shadow": True}
+    ),
+    "pre-policy-unreadable": Case(
+        plain_agent, given={"unreadable": (("record", "not_fetched"),), "shadow": True}
+    ),
+    "provider-failed": Case(plain_agent, Said(down=True)),
+    "provider-capped": Case(plain_agent, Said(caps=EVERY_CAP)),
+    "on-hold": Case(plain_agent, engine=HELD),
+    "after-held": Case(zero_agent, after=("ordinal-zero",)),
+    "omitted-bounds": Case(wide_agent),
+    "omitted-no-basis": Case(plain_agent, apart=True),
+    # The thresholds and a rule's bounds, each at its edge, and the two sides of an abstention.
+    "auto-at-threshold": Case(),
+    "auto-under-threshold": Case(said=Said(request={"a": 0.8999, "b": 0.1001})),
+    "review-at-threshold": Case(said=Said(request={"a": 0.5, "b": 0.3, "d": 0.2})),
+    "review-under-threshold": Case(
+        said=Said(request={"a": 0.4999, "b": 0.3, "d": 0.2001}, actions=EVERY_EFFECT)
+    ),
+    "label-threshold": Case(said=Said(request={"c": 0.94, "a": 0.06})),
+    "label-at-threshold": Case(said=Said(request={"c": 0.95, "a": 0.05})),
+    "label-never": Case(said=Said(request={"b": 0.95, "a": 0.05})),
+    "rule-bounds": Case(said=Said(request={"a": 0.97, "b": 0.03}, score=0.0)),
+    "rule-under-confidence": Case(said=Said(request={"a": 0.9699, "b": 0.0301}, score=0.0)),
+    "rule-over-score": Case(
+        said=Said(request={"a": 0.97, "b": 0.03}, score=math.nextafter(0.0, 1.0))
+    ),
+    "rule-noted": Case(
+        said=Said(request={"a": 0.97, "b": 0.03}, score=0.0, canned=CANNED),
+        engine={"canned_cap": True},
+        given={"translated": (SET,), "not_offered": (LIST,)},
+    ),
+    "rule-abstains": Case(said=Said(second="abstain")),
+    "no-recommendation": Case(
+        said=Said(request=None, second="auto", failures={"request": "budget_exhausted"})
+    ),
+    "absent": Case(said=Said(request=None, failures={"request": "timeout"})),
+    # A provider's failure and caps, each alone.
+    "failure-elsewhere": Case(said=Said(second=None, failures={"second": "quota_exhausted"})),
+    "failure-partial": Case(
+        said=Said(failures={"request": "timeout", "second": "invalid_response"})
+    ),
+    "cap-calibration": Case(said=Said(caps=("calibration",))),
+    "cap-repeat": Case(said=Said(caps=("repeat",))),
+    "cap-check": Case(said=Said(caps=("check",))),
+    # What the deployment runs and approved.
+    "variant-other": Case(partial(stops_agent, requires=["rules"])),
+    "variant-required": Case(partial(stops_agent, requires=["rules", "agent"])),
+    "risk-1": Case(partial(stops_agent, risk=1)),
+    "risk-2": Case(partial(stops_agent, risk=2)),
+    "risk-2-approved": Case(partial(stops_agent, risk=2), engine={"governance": _governed()}),
+    "risk-2-refused": Case(
+        partial(stops_agent, risk=2), engine={"governance": _governed(allow_auto=False)}
+    ),
+    "risk-3": Case(partial(stops_agent, risk=3)),
+    "risk-3-approved": Case(
+        partial(stops_agent, risk=3), engine={"governance_source": lambda _: _governed()}
+    ),
+    "risk-4-approved": Case(partial(stops_agent, risk=4), engine={"governance": _governed()}),
+    # What was known of the input and of the answers.
+    "site-code": Case(given={"translated": (SET,)}),
+    "not-offered": Case(given={"not_offered": (LIST,)}),
+    "canned": Case(said=Said(canned=CANNED), engine={"canned_cap": True}),
+    "canned-uncapped": Case(said=Said(canned=CANNED)),
+    # Why automation is stopped, by cause.
+    "hold-operator": Case(engine=HELD),
+    "hold-unavailable": Case(engine={"hold_source": _busy}),
+    "over-quota": Case(over_quota=True),
+    "origin-unapproved": Case(
+        pulled_agent, Said(actions=EVERY_EFFECT[:3]), engine={"origin_cap": True}
+    ),
+    "origin-unapproved-words": Case(
+        pulled_agent, Said(actions=(_use("draft_words", PRIVATE),)), engine={"origin_cap": True}
+    ),
+    "origin-unavailable": Case(pulled_agent, engine={"origin_cap": True, "origin_approval": _busy}),
+    "origin-withdrawn": Case(
+        partial(pulled_agent, origin_record={"yank": {"severity": "high"}}), engine=APPROVED
+    ),
+    "origin-untrusted": Case(
+        partial(pulled_agent, registry_withdrawn=lambda *_: False), engine=APPROVED
+    ),
+    "origin-unknown": Case(
+        pulled_agent, engine={**APPROVED, "recall_source": lambda _: "synthetic recall"}
+    ),
+    # A rule's BLOCK: it stands, or a person decides instead.
+    "block-stands": Case(said=replace(BLOCKS, actions=EVERY_EFFECT, caps=("calibration",))),
+    "block-site-code": Case(said=BLOCKS, given={"translated": (SET,)}),
+    "block-not-offered": Case(said=BLOCKS, given={"not_offered": (LIST,)}),
+    "block-canned": Case(said=replace(BLOCKS, canned=CANNED), engine={"canned_cap": True}),
+    "block-unapproved": Case(pulled_agent, BLOCKS, engine={"origin_cap": True}),
+    # The actions it proposes, each the only stop, and those that stop nothing.
+    "action-undeclared": Case(said=Said(actions=(_use(PRIVATE, PRIVATE),))),
+    "action-invalid": Case(said=Said(actions=(_use("write", PRIVATE),))),
+    "action-composite": Case(said=Said(actions=(_use("write", refused="composite_member"),))),
+    "action-disabled": Case(
+        said=Said(
+            actions=(Proposed("send_acknowledgement", {"template": "received"}, slot="reader"),)
+        )
+    ),
+    "action-disabled-draft": Case(said=Said(actions=(_use("draft_held"),))),
+    "action-order": Case(said=Said(actions=(_use("order"),))),
+    "action-free-text": Case(said=Said(actions=(_use("write_words", PRIVATE),))),
+    "action-disputed": Case(said=Said(actions=(_use("write", disputed=True),))),
+    "actions-released": Case(said=Said(actions=(*EVERY_EFFECT[:4], _use("draft_words", PRIVATE)))),
+    "actions-held": Case(said=replace(WAITS, actions=EVERY_EFFECT)),
+    # The decisions it follows: each state and version, and more of each than a reason names.
+    "other-version": Case(OTHER),
+    "after-settled": Case(after=("auto-at-threshold",)),
+    "after-blocked": Case(after=("block-stands",)),
+    "after-other": Case(after=("other-version",)),
+    "block-after-blocked": Case(said=BLOCKS, after=("block-stands",)),
+    MANY[0]: Case(OTHER, WAITS),
+    **{name: Case(OTHER, WAITS, after=(before,)) for before, name in pairwise(MANY)},
+    "after-many-waiting": Case(after=MANY[-1:]),
+    **{name: Case(said=BLOCKS, after=(before,)) for before, name in pairwise(BLOCKED)},
+    "after-many-blocked": Case(after=BLOCKED[-1:]),
+    "shadow-automates": Case(given={"shadow": True}),
+    "shadow-after-automates": Case(given={"shadow": True}, after=("shadow-automates",)),
+    "shadow-on-hold": Case(engine=HELD, given={"shadow": True}),
+    # Several at once: their order, and that only the first lowers anything.
+    "pre-policy-noted": Case(
+        given={
+            "rejected": ("synthetic refusal",),
+            "unreadable": (("record", "not_fetched"),),
+            "not_offered": (LIST,),
+        },
+        after=("block-stands",),
+    ),
+    "pre-policy-unread-noted": Case(
+        given={"unreadable": (("record", "not_fetched"),), "not_offered": (LIST,)},
+        after=("block-stands",),
+    ),
+    "every-stop": Case(
+        said=Said(caps=EVERY_CAP, canned=CANNED, actions=(_use("order"), _use("write_words"))),
+        engine={"canned_cap": True, **HELD},
+        given={"translated": (SET,), "not_offered": (LIST,), "shadow": True},
+        after=("shadow-automates",),
+        over_quota=True,
+    ),
+}
+FIXTURE_CASES = tuple(CASES)
+# What the trial's service answers (`trial_agent`), in place of the default.
+TRIAL_SAID = {
+    "filled": Said(request={"a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4}),
+    "below": Said(request={"a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4}, score=math.nextafter(2.0, 0.0)),
+    "stacked": Said(
+        request={"b": 1.0},
+        actions=(
+            QUEUE,
+            Proposed("send_acknowledgement", {"template": "received"}, slot="reader"),
+        ),
+    ),
+    "shadow": Said(request={"a": 1.0}),
+}
+
+
 class _Reader(Provider):
     """Stands in for the agent's service only: `Decision` checks and judges what it returns."""
 
@@ -192,28 +476,27 @@ class _Reader(Provider):
 
     def answer(self, inputs: Mapping[str, Any]) -> ProviderOutput:
         name = inputs["message"]["body"].removeprefix(PRIVATE)
-        if name == "provider-failed":
+        said = TRIAL_SAID[name] if name in TRIAL_SAID else CASES[name].said
+        if said.down:
             raise ProviderError("provider_unavailable", PRIVATE + "error")
-        probabilities = {"a": 0.9, "b": 0.1}
-        if name in ("filled", "below"):
-            probabilities = {"a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4}
-        elif name in ("stacked", "shadow"):
-            probabilities = {"b" if name == "stacked" else "a": 1.0}
-        answer = self.make_answer("request", probabilities, (PRIVATE + "evidence",))
-        if name == "below":
-            answer = replace(answer, value=math.nextafter(2.0, 0.0))
-        actions = [Proposed("assign_queue", {"queue": "refill"}, slot="reader")]
-        if name == "stacked":
-            actions.append(
-                Proposed("send_acknowledgement", {"template": "received"}, slot="reader")
-            )
-        caps = ("calibration", "repeat", "check") if name == "provider-capped" else ()
+        answers = {}
+        if said.request is not None:
+            answer = self.make_answer("request", dict(said.request), (PRIVATE + "evidence",))
+            answers["request"] = replace(answer, value=said.score)
+        if said.second is not None and "second" in self.questions:
+            answers["second"] = self.make_answer("second", {said.second: 1.0})
         return ProviderOutput(
-            {"request": answer},
-            actions=tuple(actions),
+            answers,
+            failures=dict(said.failures),
+            canned=said.canned,
+            actions=said.actions,
             outputs={"acknowledgement": PRIVATE + "text"},
-            signals=Signals(caps=tuple(Cap(kind, f"synthetic {kind} cap") for kind in caps)),
+            signals=Signals(caps=tuple(Cap(kind, f"synthetic {kind} cap") for kind in said.caps)),
         )
+
+
+def _given(case: str) -> dict[str, Any]:
+    return {"message": {"body": PRIVATE + case}}
 
 
 def _decided(store: AuditStore) -> Iterator[tuple[str, str, str]]:
@@ -222,44 +505,23 @@ def _decided(store: AuditStore) -> Iterator[tuple[str, str, str]]:
     engine = Decision(agent, store=store, origin_cap=False)
     for row in load_dataset(agent.path("data/test.jsonl"), name="test").records:
         yield DEMO, str(row["id"]), engine.decide(row["input"]).id
-
-    def given(case: str) -> dict[str, Any]:
-        return {"message": {"body": PRIVATE + case}}
-
     with patch.dict(PROVIDER_TYPES, agent=_Reader):
         trial = Decision(trial_agent(), store=store)
-        zero = Decision(zero_agent(), store=store, origin_cap=False)
-        plain = Decision(plain_agent(), store=store, origin_cap=False)
-        stopped = Decision(
-            plain_agent(), store=store, origin_cap=False, hold_source=lambda _: "synthetic hold"
-        )
-        wide = Decision(wide_agent(), store=store, origin_cap=False)
-        apart = Decision(plain_agent(), origin_cap=False)
-    for case in TRIAL:
-        made = trial.decide(given(case), shadow=case in ("stacked", "shadow"))
-        yield "seed", case, made.id
-    first = zero.decide(given("ordinal-zero"))
-    direct = given("omitted-no-basis")
-    results = {
-        "ordinal-zero": first,
-        "pre-policy-refused": plain.decide(
-            given("pre-policy-refused"), rejected=("synthetic refusal",), shadow=True
-        ),
-        "pre-policy-unreadable": plain.decide(
-            given("pre-policy-unreadable"), unreadable=(("record", "not_fetched"),), shadow=True
-        ),
-        "provider-failed": plain.decide(given("provider-failed")),
-        "provider-capped": plain.decide(given("provider-capped")),
-        "on-hold": stopped.decide(given("on-hold")),
-        "after-held": zero.decide(given("after-held"), after=[first.id]),
-        "omitted-bounds": wide.decide(given("omitted-bounds")),
-        "omitted-no-basis": apart.decide(direct),
-    }
-    # A tool that calls the store itself, with no decision's basis to keep.
-    store.record(results["omitted-no-basis"], direct)
-    assert tuple(results) == FIXTURE_CASES
-    for case, result in results.items():
-        yield FIXTURES, case, result.id
+        for case in TRIAL:
+            made = trial.decide(_given(case), shadow=case in ("stacked", "shadow"))
+            yield "seed", case, made.id
+        ids_of: dict[str, str] = {}
+        for name, each in CASES.items():
+            settings = {"origin_cap": False, **each.engine}
+            if each.over_quota:
+                settings["budget"] = CallBudget(store, {}, org_limits={"decisions": 0})
+            decision = Decision(each.agent(), store=None if each.apart else store, **settings)
+            after = [ids_of[parent] for parent in each.after]
+            result = decision.decide(_given(name), after=after, **each.given)
+            if each.apart:
+                store.record(result, _given(name))
+            ids_of[name] = result.id
+            yield FIXTURES, name, result.id
 
 
 def written(path: Path) -> tuple[list[Written], dict[str, Any]]:
