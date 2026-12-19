@@ -1,7 +1,5 @@
 # Mendari: project notes for Claude
 
-Python 3.11+ · uv · pydantic v2 · FastAPI · SQLite (local) or Postgres (Vercel, the one-machine install) · no frontend build step.
-
 ## Commands
 
 ```bash
@@ -109,150 +107,35 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
 # The log's second verifier (verifiers/log), as CI's log-verifiers job: npm ci, npm run typecheck, npm test, npm run test:browser.
 ```
 
-## Rules of the codebase
+## Rules
 
-- **No real PHI, ever.** Data is synthetic: the demo agent's comes from
-  `scripts/demo_agent_data.py`, the fixture agents' from `tests/support/` (`fixture_agents.py`,
-  `fixture_records.py`).
-- **Mendari is a separate project.** Never reuse another project's code, connectors,
-  credentials, databases, containers or configuration defaults. Before connecting to a local
-  port, check which container owns it (`docker ps`).
-- **Agents only.** The product bundles one agent, the demo agent `agents/portal-message-agent`
-  (`mendari/portal-message-agent`), and no other. The tests decide with synthetic fixture
-  agents (`mendari-test/...`): `tests/fixtures/agents/` (`triage`, `clinical-review`,
-  `chart-summary`, served by `tests/conftest.py` where bundled agents are) and the small ones in
-  `tests/fixtures/mini-agents/`. The product names none of them: a command or script that needs
-  an agent the product does not bundle takes `--agent`, and CI gives it the fixture's folder
-  (`--agent tests/fixtures/agents/triage`).
-- **One vocabulary.** The governed unit is an **agent**, in everything a person reads or types
-  and in the code. Its former name appears in no tracked text file outside `notes/`, `tasks/`,
-  `licenses/`, vendored folders, lockfiles, binaries and the log's generated vectors, and the
-  five former reference agents' ids in none outside `notes/` and `tasks/`. One rule holds both,
-  `tests/test_vocabulary.py`, and it lets through only the words that merely hold the letters
-  (`package`, `packet`, `unpack`, `backpack`, `struct.pack`).
-- **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
-  keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
-  its migrations since (`core/db.py`: `mendari-engine/5`, `mendari-registry/4`, ADR-0028), and a
-  database a pre-release made is refused, never read or migrated. Every other format the release
-  writes is at `/1`.
-- **An older writer is refused by the database** (ADR-0028). Every chained insert names the
-  mark its engine writes (`writer`, never hashed) and a trigger on the chain's table refuses
-  another or none: a newer release's migration fences a running older one (`WriterFenced`: 503,
-  readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`),
-  never a server's start (`MENDARI_MIGRATE=on` has no effect on an existing store,
-  `tests/test_later_mark.py`); an open that was not told to runs no DDL and writes nothing
-  (`NotMigrated`). Every change of a table, an event kind or a payload key raises the mark,
-  with a migration (`_migrate`, told the version it found): the pin (`tests/pins/`,
-  `tests/test_writer_pin.py`, the keys checked at the end of a run) fails one that does not,
-  unless it records it as compatible with a reason, and a released mark's pin never changes.
-- **The agent and its service.** The governed unit is the agent: `agent_id`, `agent_version`
-  and `agent_digest` in decisions, records and the database (a decision's JSON names it under
-  `agent`: `id`, `version`, `digest`). The process that answers for an `agent` variant is its
-  **service**: the variant's `service_id`, the `service_version` the service reports, a
-  calibration's `service`. `type: agent`, `MENDARI_AGENT_URL`, `MENDARI_AGENT_TOKEN` and the
-  agent HTTP contract keep the agent's name.
-- **The demo agent's data is derived.** `scripts/demo_agent_data.py` writes its `test.jsonl`,
-  `written.jsonl` and `written_grades.jsonl`; edit the script, rerun it and commit the script
-  with what it wrote. Its canned agent misses paraphrased urgent messages on purpose: the
-  evaluation is meant to catch it.
-- **The gate code is measured by mutation.** mutmut 3.8.1 never mutates the code at module or
-  class level; a decorated function, `__new__`, `__getattribute__`, `__setattr__` or an
-  enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
-  more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
-  `isinstance`, or a function or class defined there; nor the words of an f-string, or a
-  triple-quoted string. So a validator or property in a gate module (`core/spec.py`,
-  `core/policy.py`, `core/workflow_runs.py`, `core/replay.py`) only hands its work to a
-  function of the module (`_checked_labels`), which mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
-  why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments and of an
-  f-string's words (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
-  `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written
-  (each field's type and constraints, a model's settings, an enumeration's members, a
-  dataclass's fields), each value at module level as plain data of exactly its kind, each
-  parameter's default and decorator, each bound checked at its edge. The gate modules keep to the
-  shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, no
-  lambda outside a function's body, no function, class or lambda's default in a function's
-  body, no triple-quoted string in a function but its docstring, and `from __future__ import
-  annotations`, so that no annotation runs. Every literal in a function (a string's words, a
-  number, a truth value) is changed by some mutant (`tests/test_mutation_score.py`). The whole
-  list, and what holds each: `scripts/check_mutants.py`, "What the score covers".
-- **The log's format is its specification's** (ADR-0039, `docs/spec/log.md`): `log_format.py` is
-  the verifier, stands alone (the standard library and pyca/cryptography) and is measured with the
-  gate code. What each vector must give is written in `scripts/log_vectors.py` from the page,
-  which never imports the verifier; a new rule gets a valid case and a negative one.
-- **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
-  AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
-  in manifests (ADR-0002).
-- **The action gate lives in `core/policy.py` and only tightens** (ADR-0023): `EFFECT_GATES`,
-  `gate_of`, `disposition`. A manifest (`allow_auto: false`), an agent nobody vouched for, a
-  second signal that did not agree on a proposal and arguments that can hold free text
-  (ADR-0027: `ActionSpec.free_text`, `holds_free_text` in `core/spec.py`; anything but a menu:
-  every string an `enum` or a `const`, every number listed or an integer in a range of at most
-  `MAX_ACTION_ENUM` values, no array, at most `MAX_ACTION_MENU` arguments in all) each make a
-  gate stricter; nothing
-  loosens one. A proposal chains `free_text` either way, and one that says nothing is read as
-  free text. Mendari authorizes an action and records it, and runs none: its client
-  (`mendari.client`, ADR-0037) calls only the runner's callable, and the server runs no effect.
-- **A text is handed only to a person** (ADR-0027). An answer carries what an agent wrote only
-  with a decision that awaits one (`DecisionResult.drafts` and `written`, `core/decision.py`):
-  an automated or a blocked decision returns none and keeps none, and no outcome changes. A
-  held text is the note of `output.held`, kept only where the input is; a review gives each a
-  verdict and releases only by name free text and an action asked for after the decision
-  (`AuditStore.resolve_review`: `texts`, `release_actions`, `not_named`; `actions.by_name`).
-  `tests/test_agent_outputs.py`, `tests/test_held_texts.py`,
-  `tests/test_held_text_routes.py`.
-- **A calibration is tied to the service version it was fitted for** (ADR-0024): when the
-  agent's service reports another version, or none, nothing is rescaled and the decision is
-  capped. The version cap and the second signal's are `apply_policy`'s step 7, the actions'
-  cap its step 8, and the workflow run cap its step 9 (ADR-0030), in that order (the module's
-  docstring; `tests/test_caps_together.py`).
-- **A workflow run only lowers automation** (ADR-0030): linking a decision with `after` joins the
-  workflow run of those earlier decisions (`core/workflow_runs.py`, measured by mutation with
-  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any decision
-  it follows through `after` (the transitive closure, not every earlier decision of the run) that
-  waits for a person, was blocked, or was made by another version of the agent lowers `AUTO` to
-  `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
-  never mix with live runs (`409`); `GET /api/workflow-runs/{decision_id}` and
-  `#workflow-run/<id>` show ids and states only; served FHIR `Task`s carry `groupIdentifier` and
-  search by `group-identifier` (which scoped credentials use).
-- **A judge's figure is withheld unless validated.** Written output (ADR-0025): an agent's
-  manifest declares `outputs` and `rubrics`; clinicians grade blind, a model judge grades
-  every text, and the judge's pass share for ungraded texts is reported only where its agreement
-  with clinicians clears the floors (on the levels and on pass or fail, not leaning lenient, few
-  texts it could not grade). `mendari written eval` and `mendari written round create | assign |
-  progress | close | list`; the gate and report are `evals/written.py`, the round store
-  `core/written.py`, the judge `providers/judge.py`, the console `dashboard/written.js`. The
-  floors live in `core/spec.py` and a manifest may only tighten them. A state takes 2,000
-  resamples or more, and no command takes a seed once grades exist. A closed round's report is
-  served only while its hash is the one the audit chain holds. The demo's three states are
-  staged, and it says so.
-- **Providers never raise anything but `ProviderError`** for expected failures, with stable
-  codes and no remote error bodies or credentials in messages.
-- **Reports never contain case text**, only ids.
-- Keep manifest criteria human-readable: they are both documentation and the agent's instructions.
-- **Dashboard styles use tokens only** (`src/mendari/dashboard/style.css`, section 1): no hex
-  colours, raw spacing or z-index values in components; `tests/test_dashboard_contrast.py` checks
-  that, and every colour pair for WCAG AA in both themes. Design plan: `notes/ui-ux-review.md`;
-  grade and roadmap: `notes/design-grade.md`.
-- **Dashboard scripts are ES modules** with no build step: `main.js` boots, each view registers
-  itself in `views` (`router.js`), shared helpers live in `ui.js`; `docs.js` runs the `/docs`
-  landing (`docs.html`, filled by `server/landing.py`). The server stamps every module a page's
-  scripts import through that page's import map, so a new module needs no registration anywhere.
+Most of these have a test that enforces them; the test is named where one exists.
 
-## Layout
+- Data is synthetic, with no real PHI, because Mendari governs clinical agents and must never hold patient data. The demo agent's data comes from `scripts/demo_agent_data.py`, the fixture agents' from `tests/support/` (`fixture_agents.py`, `fixture_records.py`).
+- Mendari is a separate project: don't reuse another project's code, connectors, credentials, databases, containers or configuration defaults. Before connecting to a local port, check which container owns it (`docker ps`), because other projects run on this machine.
+- The product bundles one agent, `agents/portal-message-agent` (`mendari/portal-message-agent`). Tests use synthetic fixture agents (`mendari-test/...`) in `tests/fixtures/agents/` and `tests/fixtures/mini-agents/`, which the product never names: a command that needs an unbundled agent takes `--agent`, and CI passes the fixture's folder.
+- The governed unit is called an agent everywhere. Its former name appears in no tracked text file outside `notes/`, `tasks/`, `licenses/`, vendored folders, lockfiles, binaries and the log's generated vectors, and the five former reference agents' ids appear nowhere outside `notes/` and `tasks/`. `tests/test_vocabulary.py` enforces both.
+- Nothing from before the first release is read or kept working (ADR-0026). Each store's schema is the first release's baseline plus its migrations (`core/db.py`: `mendari-engine/5`, `mendari-registry/4`, ADR-0028). A database a pre-release made is refused, never read or migrated. Every other format the release writes is at `/1`.
+- The database refuses an older writer (ADR-0028). Every chained insert names its engine's mark, and a trigger refuses another or none, so a newer release's migration fences a running older one (`WriterFenced`: 503, readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`), never a server's start; an open that wasn't told to migrate runs no DDL and writes nothing (`NotMigrated`). Every change of a table, an event kind or a payload key raises the mark with a migration; the pin (`tests/pins/`, `tests/test_writer_pin.py`) fails one that doesn't, unless it records the change as compatible with a reason, and a released mark's pin never changes.
+- The agent is `agent_id`, `agent_version` and `agent_digest` in decisions, records and the database (a decision's JSON names it under `agent`). The process answering for an `agent` variant is its service: `service_id`, the `service_version` it reports, a calibration's `service`. `type: agent`, `MENDARI_AGENT_URL`, `MENDARI_AGENT_TOKEN` and the agent HTTP contract keep the agent's name.
+- The demo agent's `test.jsonl`, `written.jsonl` and `written_grades.jsonl` are written by `scripts/demo_agent_data.py`: edit the script, rerun it and commit both. Its canned agent misses paraphrased urgent messages on purpose, so the evaluation has something to catch.
+- The gate modules (`core/spec.py`, `core/policy.py`, `core/workflow_runs.py`, `core/replay.py`, with the rest listed in `scripts/check_mutants.py`, "What the score covers") are measured by mutation, so they keep to code mutmut can mutate. mutmut 3.8.1 skips module- and class-level code; decorated functions, `__new__`, `__getattribute__`, `__setattr__`, an enumeration's `__init__` or `_generate_next_value_`; decorators, annotations and non-trivial defaults; nested functions and classes; and triple-quoted strings. So a validator or property there hands its work to a module function (like `_checked_labels`). A function with no mutant is recorded with why in `tests/baselines/mutation.json`. Module- and class-level code is pinned by `tests/test_gate_constants.py`, which a change there updates. These modules have no `if`, `try` or `with` at module or class level, no lambda outside a function body, no function, class or lambda default inside a function body, no triple-quoted string but the docstring, and `from __future__ import annotations`. Every literal in a function is changed by some mutant (`tests/test_mutation_score.py`).
+- The log's format is its specification's (ADR-0039, `docs/spec/log.md`). `log_format.py` is the verifier: it stands alone (standard library and pyca/cryptography) and is measured with the gate code. `scripts/log_vectors.py` writes what each vector must give from the spec page and never imports the verifier. A new rule gets a valid case and a negative one.
+- Policy only lowers automation, because a cap that could raise it would let a misconfigured manifest automate unsafe decisions. Caps (per-label, provider failure, risk level) may turn AUTO into HUMAN_REVIEW, never the reverse, and risk-level limits live in `core/policy.py`, not in manifests (ADR-0002).
+- The action gate (`core/policy.py`: `EFFECT_GATES`, `gate_of`, `disposition`) only tightens (ADR-0023). A manifest's `allow_auto: false`, an agent nobody vouched for, a second signal that disagreed, and arguments that can hold free text (ADR-0027: `ActionSpec.free_text`, `holds_free_text` in `core/spec.py`) each make it stricter, and nothing loosens it. Arguments count as free text unless they are a menu: every string an `enum` or `const`, every number listed or an integer in a range of at most `MAX_ACTION_ENUM` values, no array, at most `MAX_ACTION_MENU` arguments. A proposal chains `free_text` either way, and one that says nothing counts as free text. Mendari authorizes and records actions but runs none: its client (`mendari.client`, ADR-0037) calls only the runner's callable.
+- A text an agent wrote goes only to a person (ADR-0027). An answer carries it only with a decision awaiting one (`DecisionResult.drafts` and `written`); an automated or blocked decision returns and keeps none. A held text is the note of `output.held`, kept only where the input is. A review gives each a verdict and releases only by name (`AuditStore.resolve_review`). Tests: `test_agent_outputs.py`, `test_held_texts.py`, `test_held_text_routes.py`.
+- A calibration is tied to the service version it was fitted for (ADR-0024): when the service reports another version or none, nothing is rescaled and the decision is capped. `apply_policy` applies the version and second-signal cap at step 7, the actions cap at step 8 and the workflow-run cap at step 9, in that order (`tests/test_caps_together.py`).
+- A workflow run only lowers automation (ADR-0030, `core/workflow_runs.py`). Linking a decision with `after` joins the run of those decisions. If any decision it follows through `after` (the transitive closure) waits for a person, was blocked, or came from another agent version, AUTO becomes HUMAN_REVIEW and nothing lifts it. Shadow runs record `held_from` and never mix with live runs (`409`). The workflow-run route and view show ids and states only, and served FHIR `Task`s carry `groupIdentifier`.
+- A model judge's figure is withheld unless its agreement with clinicians is validated (ADR-0025), because an unvalidated judge would report quality nobody measured. Clinicians grade blind; the judge's pass share for ungraded texts is reported only where its agreement clears the floors in `core/spec.py`, which a manifest may only tighten. A state takes 2,000 resamples or more, and no command takes a seed once grades exist. A closed round's report is served only while its hash matches the audit chain. The demo's three states are staged, and it says so.
+- Providers raise only `ProviderError` for expected failures, with stable codes and no remote error bodies or credentials in messages.
+- Reports contain ids only, never case text.
+- Manifest criteria stay human-readable, because they are both documentation and the agent's instructions.
+- Dashboard styles use the tokens in `src/mendari/dashboard/style.css` (section 1): no hex colours, raw spacing or z-index in components. `tests/test_dashboard_contrast.py` checks that and WCAG AA contrast in both themes.
+- Dashboard scripts are ES modules with no build step. The server stamps every module through each page's import map, so a new module needs no registration.
 
-See README "Project layout". Spec: one page, `docs/spec/agent-manifest.md`, for one
-`spec_version`, `"0.4"` (`SPEC_VERSION` in `core/spec.py`): a manifest that says another is
-refused. Decisions: `docs/decisions/` (ADR-0021: an agent's connection; ADR-0022: the first
-administrator and the operator organization; ADR-0023: actions; ADR-0024: a checked confidence
-and a second signal; ADR-0025: a judge is trusted by measured agreement; ADR-0026: one release
-baseline, agents only; ADR-0027: no free text is released unread). The one-machine install is
-`deploy/site/` (its script `mendari-site`,
-its settings made by `src/mendari/install.py`); the console's Agents, connection and System
-views are `dashboard/agents.js`, `connection.js` and `system.js`, over `server/hub_routes.py`,
-`connection_routes.py` and `system_routes.py`. Lessons: `tasks/lessons.md`. Plan and status:
-`tasks/todo.md` (the current plan at its top, the engine to the state of the art in
-engineering, whose program is `notes/engineering.md`; below it the parked trust-core plan,
-"the engineering to A+" and the vision plan, whose Definition of shipped and build prompts are
-in `notes/vision-audit.md`, Phase 4).
-Plans, reviews and the build log: `notes/` (outside the docs site and the sdist; `docs/` is
-only what readers of the site need).
+## Where decisions and plans live
+
+- One spec page, `docs/spec/agent-manifest.md`, for `spec_version` `"0.4"` (`SPEC_VERSION` in `core/spec.py`); a manifest naming another version is refused.
+- Architecture decisions: `docs/decisions/`.
+- Plan and status: `tasks/todo.md` (current plan at the top). Lessons: `tasks/lessons.md`.
+- Plans, reviews and the build log go in `notes/`, which is outside the docs site and the sdist; `docs/` holds only what the site's readers need.
