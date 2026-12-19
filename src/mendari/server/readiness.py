@@ -51,6 +51,7 @@ from typing import Any, Literal
 
 from mendari import __version__
 from mendari.core import clock
+from mendari.core.turns import Turns
 from mendari.errors import WritesRefused
 from mendari.providers import deadline
 
@@ -84,8 +85,9 @@ class Stop:
     deadline, those in flight included, falls when the drain ends, so that a decision ends
     recorded, with a provider that failed, not as a cut connection."""
 
-    def __init__(self, drain_s: float):
+    def __init__(self, drain_s: float, turns: Turns | None = None):
         self.drain_s = drain_s
+        self._turns = turns  # which limit nothing from the stop on (`core/turns.py`)
         self._at: float | None = None
 
     @property
@@ -97,6 +99,8 @@ class Stop:
         if self._at is not None:
             return
         self._at = clock.monotonic()
+        if self._turns is not None:
+            self._turns.open()
         if self.drain_s:
             deadline.stop_by(self._at + self.drain_s)
 

@@ -8,6 +8,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
+  organization's decisions wait their turn while another organization's run in the same
+  process, so that the first does not slow the second. No decision is refused for want of a turn,
+  each wait is bounded, and it never automates a decision. On a machine short of processor time it
+  lowers what the process can do, and both organizations are then refused sooner.
+  Unset, nothing waits and nothing is different. Its trial
+  (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
+  slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
 - **A failed evaluation job no longer repeats an error written for another reader.** The
   reason a job of the agent store failed is kept on its row and shown to everyone in the
   organization who may read the job, and it was the text of any error of Mendari's own, a

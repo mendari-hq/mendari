@@ -57,6 +57,7 @@ from mendari.core.registry import SearchPath
 from mendari.core.releases import Releases
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
+from mendari.core.turns import Turns
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import availability, draws, provider_allow_list
@@ -365,8 +366,11 @@ def create_app(
     width = settings.provider_draw_width()
     breaker = settings.provider_breaker()
     provider_http.size_pools(most_calls(most_work, threads, width))
+    # Turns between organizations' decisions, a trial's: none unless `MENDARI_TURNS` is set.
+    each = settings.turns(most_work, threads)  # likewise
+    turns = Turns(each) if each else None
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
-    stop = Stop(settings.drain_s())  # likewise
+    stop = Stop(settings.drain_s(), turns)  # likewise
     security_log.configure()
     if launch and phi.mode == "off":  # sign-in is off: with it on, `off` never starts
         phi_logger.warning(
@@ -639,6 +643,7 @@ def create_app(
     )
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
+    app.state.turns = turns  # None unless `MENDARI_TURNS` is set
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
     # The longest one remote call an agent here may make (each held to the decision's deadline),
     # and the longest one wait on the database a decision may have under way: a stop leaves each
@@ -1035,6 +1040,7 @@ def create_app(
         acknowledged=acknowledged,
         work=model_work,
         threads=threads,
+        turns=turns,
         keyed=partial(look_up_first, keys, key_secret, auth=auth),
     )
 
