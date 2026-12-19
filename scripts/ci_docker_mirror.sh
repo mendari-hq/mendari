@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # CI's Docker daemon asks Google's public cache of Docker Hub first (mirror.gcr.io), and Docker
 # Hub itself for what the cache does not hold or when it does not answer.
 #
