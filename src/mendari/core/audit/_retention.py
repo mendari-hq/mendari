@@ -62,6 +62,14 @@ _SOURCE_GONE = (
     "AND e.event IN ('input.erased', 'input.purged'))"
 )
 
+# The notes that go with their source: all but an action's arguments while the decision still
+# awaits its review. That review may release the action by name (ADR-0027), so whoever makes it
+# can still read what the action does.
+_FOLLOWS = (
+    f"({_SOURCE_GONE} AND NOT (n.event = 'action.proposed' AND EXISTS (SELECT 1 "
+    "FROM decisions p WHERE p.id = n.decision_id AND p.review_status = 'pending')))"
+)
+
 
 class _Retention(_Replays):
     def erase_note(
@@ -285,7 +293,9 @@ class _Retention(_Replays):
         `retention_days` of the run that did it: no key says yet that the note went with its
         source, not at that age (it needs the mark after `/6`). A note about an input
         the record itself holds (PHI mode `off`), or that was never kept (`hash`), has no erased
-        source, and keeps its own deadline.
+        source, and keeps its own deadline. An action's arguments
+        keep theirs too while the decision awaits its review (`_FOLLOWS`); the run after the
+        review erases them.
 
         A step of its own, after `purge`. The kept notes are read a page at a time by id on a
         reader, each page once, outside the chain's lock; a page's own are read again and
@@ -296,7 +306,7 @@ class _Retention(_Replays):
         while True:
             with self._db.session(exclusive=False) as db:
                 page = db.all(
-                    f"SELECT n.id, CASE WHEN {_SOURCE_GONE} THEN 1 ELSE 0 END AS gone "
+                    f"SELECT n.id, CASE WHEN {_FOLLOWS} THEN 1 ELSE 0 END AS gone "
                     "FROM notes n WHERE n.sealed IS NOT NULL AND n.id > ? ORDER BY n.id LIMIT ?",
                     (after, PURGE_BATCH),
                 )
@@ -306,7 +316,7 @@ class _Retention(_Replays):
                     "SELECT n.id, n.decision_id, (SELECT d.org FROM decisions d "
                     "WHERE d.id = n.decision_id) AS org FROM notes n "
                     f"WHERE n.id IN ({', '.join('?' for _ in found)}) "
-                    f"AND n.sealed IS NOT NULL AND {_SOURCE_GONE} ORDER BY n.id",
+                    f"AND n.sealed IS NOT NULL AND {_FOLLOWS} ORDER BY n.id",
                     found,
                     lock=True,
                     skip=True,

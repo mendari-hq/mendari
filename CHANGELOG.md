@@ -10,11 +10,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 - **Retention follows an erased input, and empties ended invitations.** Each retention run
   (the scheduled route and `mendari phi purge`) now also erases the notes still kept about a
-  decision whose input was erased or purged, whatever their age, the improvement datasets that
-  hold such an input, and the address of an invitation that ended more than 30 days ago. Each
-  is counted in the answer (`later_notes`, `erased_datasets`, `invitation_addresses`), named
-  when it fails, and leaves the rest of the run to go on. No table, event kind, payload key or
-  writer mark changes: the last two chain no event. **The first run after the upgrade applies
+  decision whose input was erased or purged, whatever their age (an action's arguments only
+  once its decision no longer awaits a review), the improvement datasets that hold such an
+  input, and the address of an invitation that ended more than 30 days ago. Each is counted in
+  the answer (`later_notes`, `erased_datasets`, `invitation_addresses`), named when it fails,
+  and leaves the rest of the run to go on. No table, event kind, payload key or writer mark
+  changes: the last two chain no event. **The first run after the upgrade applies
   to what is already stored, and cannot be undone.** An improvement dataset it erased is listed
   as `erased`, and an invitation with an empty address.
 - The docs say what is kept: the audit history and signed reports for at least six years, with

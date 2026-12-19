@@ -537,7 +537,7 @@ schedule. Each step fails apart, is named when it does, and can be run again.
 
 | Step | Counted as | What it erases |
 | --- | --- | --- |
-| `AuditStore.erase_later_notes` | `later_notes` | Each note still kept about a decision with an `input.erased` or `input.purged` event, whatever the note's age: reviews, ratings, held texts and an action's arguments, one still waiting for a person included. Chained `note.erased`, reason `retention`, with the `retention_days` of the run, which the stored format requires: no key says the note went with its source. |
+| `AuditStore.erase_later_notes` | `later_notes` | Each note still kept about a decision with an `input.erased` or `input.purged` event, whatever the note's age: reviews, ratings, held texts and an action's arguments. An action's arguments wait while the decision still awaits its review, which may release the action by name (ADR-0027): the first run after the review erases them, or the purge at their own age. Chained `note.erased`, reason `retention`, with the `retention_days` of the run, which the stored format requires: no key says the note went with its source. |
 | `AgentStore.erase_datasets` | `erased_datasets` | Each improvement dataset with such a decision among its cases, whole: `data` empty, `state` `erased`. It was refused whole already. No event. |
 | `AuditStore.erase_invitation_addresses` | `invitation_addresses` | The address of an invitation that ended more than 30 days ago, by the earliest of its acceptance, revocation and expiry. No event. |
 
@@ -549,8 +549,13 @@ Limits that follow from building it on the current tables:
   written after the input went lasts until the next run, then goes.
 - Under PHI mode `off` the record holds the input, nothing erases it, and so nothing follows it.
 - An improvement dataset's cases are named only inside its body. Each run opens every one still
-  kept. One it cannot open (its key is gone, its body is damaged) is left, and the step is
-  reported failed at every run until somebody looks, since a copy may remain.
+  kept. One it cannot read (its key is gone, its body is damaged, its row is past the bound of a
+  read) is left, and the step is reported failed at every run until somebody looks, since a copy
+  may remain.
+- The purge by age, and an erasure on request, still take the arguments of an action that waits
+  for its review, as they did before these rules. A review can then release that action by name
+  without reading what it does: nothing refuses it. Refusing it would change what a reviewer may
+  do, so it is the owner's decision, and is not built.
 - A grading round's item does not say which decision, if any, its text came from. It goes when its
   round closes, or at the retention age.
 - Neither the dataset's nor the address's erasure is in the chain, and the purge's chained

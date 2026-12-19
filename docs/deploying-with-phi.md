@@ -557,8 +557,10 @@ be retried. This does not remove copies in backups or on a client.
 erases three things that have no age of their own:
 
 - **later notes**: each note still kept about a decision whose input was erased or purged,
-  however young (a review, a rating, a held text or an action's arguments, one still waiting
-  for a person included), each with its `note.erased`;
+  however young (a review, a rating, a held text or an action's arguments), each with its
+  `note.erased`. An action's arguments stay while its decision awaits a review, so that whoever
+  releases the action can read what it does, and go at the first run after the review, or at
+  their own age;
 - **improvement datasets**: each sealed copy that holds an input erased since, whole. Its row
   stays, marked `erased`, and nothing can use it, as nothing could since the erasure;
 - **invitation addresses**: the address of an invitation that ended more than 30 days ago, by
@@ -566,7 +568,7 @@ erases three things that have no age of their own:
 
 Until that run, such a copy or note is still in the database. The second and third chain no
 event, and none of the three is counted in `retention.purged`. The server must hold the key a
-dataset was sealed under: one that cannot be opened is kept, and the run says that cleanup
+dataset was sealed under: one that cannot be read is kept, and the run says that cleanup
 failed until it is settled. Under PHI mode `off` the record itself holds the input, so no input
 is ever erased and no note follows one: notes go by age alone. Datasets an author uploaded are
 left to whoever uploaded them: nothing erases their content.

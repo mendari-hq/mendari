@@ -107,7 +107,7 @@
     },
     "note": {
       "clock": "Own created_at before the UTC cutoff. Zero days includes the current tick",
-      "erasure": "erase_note, erase_input, purge_notes or, once the decision's input is gone, erase_later_notes clears sealed, including salt",
+      "erasure": "erase_note, erase_input, purge_notes or, once the decision's input is gone and, for an action's arguments, its review is over, erase_later_notes clears sealed, including salt",
       "residual": "Row, owner, erasure actor, time and commitment stay. A newer note outlives timed source deletion until the same retention run's sweep"
     },
     "grading": {

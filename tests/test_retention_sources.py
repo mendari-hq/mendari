@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
-from mendari.core import agent_store, clock, failpoints, tenancy
+from mendari.core import _improvement, agent_store, clock, failpoints, tenancy
 from mendari.core.accounts import INVITE_ADDRESS_DAYS
 from mendari.core.agent_store import ERASED, AgentStore, StoreError
 from mendari.core.audit import _retention
@@ -44,6 +44,7 @@ from tests.test_hosted_data import CRON, sign_in_env
 from tests.test_improvement_sources import ORG_A, ORG_B, Cases, refused, reviewed
 
 ROOT = Path(__file__).resolve().parents[1]
+ACTIONS_MINI = ROOT / "tests/fixtures/mini-agents/actions-mini"
 START = datetime(2026, 7, 10, 12, tzinfo=UTC)
 NEXT_KEY = bytes(range(32))
 ADMIN = "synthetic-admin-teasel"
@@ -330,6 +331,64 @@ def test_a_note_goes_with_its_source_at_the_next_run_however_the_source_went(
         assert store.verify(notes=True)["ok"]
 
 
+def _drill(_: str) -> str:
+    """An automation hold: the decision waits for a person, with its recommendation."""
+    return "a drill"
+
+
+@pytest.mark.parametrize("gone", ["erased", "purged"])
+def test_a_waiting_action_keeps_what_its_reviewer_must_read_until_the_review(
+    db_target: str, gone: str
+) -> None:
+    """An action asked for after its decision can be released by name: what it does stays
+    readable while it waits, whatever became of the input, and goes once it was judged."""
+    with encrypted_store(db_target) as store:
+        decide = Decision.from_path(ACTIONS_MINI, store=store, hold_source=_drill)
+        with _at(START):
+            case = decide(message("hello"))
+            assert case.outcome == "HUMAN_REVIEW"
+        with _at(START + timedelta(days=2)):
+            asked = decide.authorize_action(case.id, "file_note", {"note": ECHO})
+            assert asked["disposition"] == "held"
+            store.record_feedback(case.id, rating="up", reporter="r", note="another text")
+            if gone == "erased":
+                store.erase_input(case.id, erased_by="operator", reason="request")
+                # The request took every note there was. Asked again, with other words.
+                asked = decide.authorize_action(case.id, "file_note", {"note": f"{ECHO} again"})
+            assert store.purge(1, source="schedule")["inputs"] == int(gone == "purged")
+            assert store.erase_later_notes(1) == int(gone == "purged")  # the rating's alone
+            found = store.get(case.id, reader="reviewer")
+            assert found
+            (waiting,) = (a for a in found["actions"] if a["id"] == asked["id"])
+            assert waiting["disposition"] == "held" and waiting["arguments_status"] == "open"
+            assert ECHO in waiting["arguments"]["note"]
+            store.resolve_review(
+                case.id,
+                final_label=str(case.recommendation),
+                reviewer="r",
+                release_actions=[asked["id"]],
+            )
+            assert store.erase_later_notes(1) == 1
+        assert not inspect_store(db_target, store.phi, {"echo": ECHO})
+        assert store.verify(notes=True)["ok"]
+
+
+def test_a_waiting_action_s_arguments_still_go_at_their_own_age(db_target: str) -> None:
+    with encrypted_store(db_target) as store:
+        decide = Decision.from_path(ACTIONS_MINI, store=store, hold_source=_drill)
+        with _at(START):
+            case = decide(message("hello"))
+        with _at(START + timedelta(days=2)):
+            decide.authorize_action(case.id, "file_note", {"note": ECHO})
+        with _at(START + timedelta(days=3)):
+            store.purge(1, source="schedule")
+            assert store.erase_later_notes(1) == 0
+            assert inspect_store(db_target, store.phi, {"echo": ECHO})
+        with _at(START + timedelta(days=3, milliseconds=1)):
+            assert store.purge(1, source="schedule")["notes"] == 1
+        assert not inspect_store(db_target, store.phi, {"echo": ECHO})
+
+
 @pytest.mark.parametrize("storage", ["full", "hash"])
 def test_a_note_with_no_erased_source_keeps_its_own_deadline(
     db_target: str, triage_agent: Agent, storage: Literal["full", "hash"]
@@ -379,6 +438,41 @@ def test_an_erased_dataset_serves_nothing_and_frees_its_bytes(db_target: str, du
         assert rotating.verify(notes=True)["ok"]
 
 
+def test_the_purge_by_age_takes_the_copy_of_what_it_purged(db_target: str, due: Due) -> None:
+    """The daily run's own way: no request erased the other organization's input, its age did."""
+    assert due.mine.agents.erase_datasets() == 1
+    due.store.purge(0, source="schedule")
+    assert not _rows(
+        due.store,
+        "SELECT seq FROM audit_events WHERE decision_id = ? AND event = 'input.erased'",
+        due.other.records[0]["id"],
+    )
+    assert inspect_store(db_target, due.store.phi, {"other": _marks(due)["other"]}) == {
+        "other": ["store_datasets.data"]
+    }
+    assert due.mine.agents.erase_datasets() == 1
+    assert not inspect_store(db_target, due.store.phi, {"other": _marks(due)["other"]})
+
+
+@pytest.mark.parametrize("event", ["input.erased", "input.purged"])
+@pytest.mark.parametrize("place", [0, 255, 256, 599])
+def test_a_source_is_found_wherever_it_is_among_a_dataset_s_cases(
+    due: Due, event: str, place: int
+) -> None:
+    """More cases than one read takes (256): the first, the edges of a read, and the last."""
+    source = due.other.records[0]["id"]
+    if event == "input.erased":
+        with tenancy.acting_for(ORG_B):
+            due.store.erase_input(source, erased_by="operator", reason="request")
+    else:
+        due.store.purge(0, source="schedule")
+    ids = [f"synthetic-case-{n}" for n in range(600)]
+    with due.store._db.snapshot() as db:
+        assert not _improvement.source_gone(db, ids)
+        ids[place] = source
+        assert _improvement.source_gone(db, ids)
+
+
 def test_the_cases_whose_sources_stay_make_a_dataset_of_their_own(due: Due) -> None:
     assert due.mine.agents.erase_datasets() == 1
     made = due.mine.add(jsonl(due.mine.records[1:]))
@@ -393,6 +487,17 @@ def test_an_uploaded_dataset_is_never_touched(due: Due) -> None:
     assert due.mine.agents.erase_datasets() == 1
     assert due.mine.agents.dataset(ORG_A, made["id"])["state"] == "ready"
     assert due.mine.agents.dataset_bytes(ORG_A, made["id"])[0]
+
+
+def test_a_dataset_past_the_bound_of_a_read_is_said_and_not_taken_for_an_erased_one(
+    due: Due,
+) -> None:
+    _set(due.store, "UPDATE store_datasets SET name = ? WHERE id = ?", "n" * 20_000, due.dataset)
+    (before,) = _rows(due.store, "SELECT * FROM store_datasets WHERE id = ?", due.dataset)
+    for _ in range(2):
+        with pytest.raises(StoreError, match=r"1 improvement dataset.*\(0 erased\)"):
+            due.mine.agents.erase_datasets()
+    assert _rows(due.store, "SELECT * FROM store_datasets WHERE id = ?", due.dataset) == [before]
 
 
 @pytest.mark.parametrize("damage", ["seal", "other bytes"])
@@ -584,6 +689,30 @@ def test_the_schedule_and_the_command_count_what_each_sweep_erased(
     assert "1 note(s) erased, written about a decision whose input is gone" in said
     assert "improvement dataset(s)" not in said and "invitation address(es)" not in said
     assert not inspect_store(db_target, due.store.phi, marks)
+    assert due.store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("way", ["route", "set", "days"])
+def test_a_later_note_s_event_says_the_period_the_run_was_given(
+    db_target: str, due: Due, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """It is chained for good: the configured period, or the one the command names."""
+    monkeypatch.setenv("MENDARI_RETENTION_DAYS", "47")
+    if way == "route":
+        with _route(db_target, monkeypatch) as call:
+            assert call().json()["later_notes"] == 1
+    else:
+        encrypt_mode(monkeypatch)
+        named = ["--days", "53"] if way == "days" else []
+        assert main(["phi", "purge", "--db", db_target, *named]) == 0
+    said = [
+        json.loads(row["payload"])
+        for row in _rows(
+            due.store, "SELECT payload FROM audit_events WHERE event = 'note.erased' ORDER BY seq"
+        )
+    ]
+    (mine,) = (payload for payload in said if payload["note_id"] == due.note)
+    assert mine["retention_days"] == (53 if way == "days" else 47)
     assert due.store.verify(notes=True)["ok"]
 
 

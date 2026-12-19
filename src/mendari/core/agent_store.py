@@ -1645,7 +1645,12 @@ class AgentStore:
         """Whether a decision an improvement dataset copied had its input erased or purged."""
         with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
             row = _improvement.stored(db, org, dataset_id)
-            if row is None or row["state"] == ERASED:
+            if row is None:
+                # Gone meanwhile, or still there and past the bound of a read: not judged.
+                if db.one("SELECT 1 AS kept FROM store_datasets WHERE id = ?", (dataset_id,)):
+                    raise StoreError(_DATASET_UNAVAILABLE, 409)
+                return False
+            if row["state"] == ERASED:
                 return False  # another sweep erased it meanwhile
             if not isinstance(row["data"], str):
                 raise StoreError(_DATASET_UNAVAILABLE, 409)
