@@ -123,10 +123,13 @@ STORE_RESERVED = ("mendari", "openhealth")
 class StoreError(MendariError):
     """A store request refused: `status` is the HTTP status a route answers with (404 no such
     version of this organization, 409 a conflict with what is stored, 413 over a limit, 429
-    over a quota, 503 a check that cannot run now, 422 otherwise)."""
+    over a quota, 503 a check that cannot run now, 422 otherwise). `said` is the sentence an
+    answer gives for it, written where it is raised and never taken from an exception nobody
+    planned (`tests/test_answer_words.py`)."""
 
     def __init__(self, message: str, status: int = 422):
         self.status = status
+        self.said = message
         super().__init__(message)
 
 
@@ -324,12 +327,14 @@ def _write(files: Mapping[str, bytes], root: Path) -> None:
 def _load(root: Path, origin: Origin = "store") -> Agent:
     """The agent at `root` as a store's (or, for a version pulled from a registry, as one from a
     registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not, without
-    `root`, a scratch folder of this process's (`without_folder`)."""
+    `root`, a scratch folder of this process's (`without_folder`). Only the loader's own refusal
+    (`AgentValidationError`: what is wrong in these files) is quoted: anything else is named by
+    its type, since its words were not written for whoever sent the files."""
     try:
         return load_agent(root, origin=origin)
     except Unavailable:
         raise
-    except MendariError as error:
+    except AgentValidationError as error:
         raise StoreError(f"the agent does not load: {without_folder(error, root)}") from None
     except Exception as error:  # someone else's files: named, never a 500
         raise StoreError(f"the agent does not load ({type(error).__name__})") from None

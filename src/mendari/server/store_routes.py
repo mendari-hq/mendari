@@ -275,7 +275,7 @@ def add_store_routes(
                 count=len(error.report["findings"]),
             )
             return JSONResponse(
-                identified({"detail": str(error), "phi": error.report}), status_code=422
+                identified({"detail": error.said, "phi": error.report}), status_code=422
             )
         except StoreError as error:
             security_log.event(
@@ -659,7 +659,7 @@ def add_store_routes(
                     return JSONResponse(
                         identified(
                             {
-                                "detail": f"{error} {store_tests.PAID_WARNING}",
+                                "detail": f"{error.said} {store_tests.PAID_WARNING}",
                                 "paid_again": True,
                             }
                         ),
@@ -767,7 +767,7 @@ def add_store_routes(
                     count=len(error.report["findings"]),
                 )
                 return JSONResponse(
-                    identified({"detail": str(error), "phi": error.report}), status_code=422
+                    identified({"detail": error.said, "phi": error.report}), status_code=422
                 )
             except StoreError as error:
                 raise _refused(error) from None
@@ -970,7 +970,8 @@ def add_store_routes(
         except StoreError as error:
             raise _refused(error) from None
         except Unavailable as error:
-            if not step or not step.claim.committed or step.refusal is not error:
+            settled = None if step is None else step.refusal
+            if step is None or not step.claim.committed or settled is not error:
                 raise
             if isinstance(error, StoreBusy):
                 log_busy(error)
@@ -984,7 +985,7 @@ def add_store_routes(
             if step.wait:
                 headers.update({"Retry-After": str(step.wait), "Cache-Control": "no-store"})
             return JSONResponse(
-                identified(refusal_body(error, step.pause)), error.status, headers=headers
+                identified(refusal_body(settled, step.pause)), settled.status, headers=headers
             )
         return step_body(job, held_wait_s)
 
