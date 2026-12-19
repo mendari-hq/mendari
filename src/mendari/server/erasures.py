@@ -12,15 +12,20 @@ page and the System view's checks.
 
 **When it asks.** Before the first answer. Then, at most every `EVERY_S`, on whichever request
 comes first, one read of the store: is the last event this process saw still there, with its
-hash? A database put back under a running server lacks it, and is refused from that moment. While
-refused the whole question is asked again at the same interval, so the refusal lifts by itself
-once the erasures are made again, with no restart. A thread (`start`) asks it every `TEND_S` too,
-and renews a lane nearly full. So no request waits for the custodian while all is well.
+hash, and the last one it knows the journal to name? A database put back under a running server
+lacks one of them, and is refused from that moment. While refused the whole question is asked
+again at the same interval, so the refusal lifts by itself once the erasures are made again, with
+no restart. A thread (`start`) asks the journal as often, and renews a lane nearly full, so no
+request waits for the custodian while all is well; where no thread runs, the request asks.
+
+What that leaves: a backup that has the last event seen, put back over an erasure another process
+made since the thread last asked, is found at the next time the custodian answers.
 
 **What a stopped process left.** An erasure asked for and not confirmed for longer than one may
 take (`lane.ERASE_PREPARED_S`) is made, if what it names is still kept, before the question is
 answered: a restored store may be one whose erasure was made and its confirmation lost. A younger
-one may be under way; the thread's next turns end it.
+one may be under way; the thread's next turns end it. A lane's renewal that was cut is gone on with
+too, and refuses nothing: the store is asked whether it lacks an erasure, and it does not.
 
 **A custodian that stops answering** refuses erasures, not the server: what it said before still
 holds while the store's events are the ones seen then. A server that starts without it is refused.
@@ -38,14 +43,16 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mendari.core import clock
 from mendari.core.audit import AuditStore
+from mendari.core.recovery.journal import JournalRefused
 from mendari.core.recovery.lane import ErasureLane, Status, enrolment, status_of
-from mendari.errors import ErasuresWaiting, JournalUnreachable
+from mendari.errors import ErasuresWaiting, JournalUnreachable, MendariError, Unavailable
 from mendari.server.asgi import on_a_thread
 from mendari.server.errors import unavailable_response
 
 THREAD = "mendari-erasures"  # the thread, by name
 EVERY_S = 5.0  # between two reads of the store, as readiness's
-TEND_S = 60.0  # between two questions to the journal while all is well
+TEND_S = EVERY_S  # between two questions to the journal while all is well
+LACKING_S = 60.0  # between two readings of all a refused store keeps, its state unchanged
 STOP_WAIT_S = 5.0
 FIRST_WAIT_S = 30.0  # for another request's question, while none was answered yet
 SERVES = ("ok", "off")
@@ -90,6 +97,8 @@ class ErasureGuard:
         self._status: Status | None = None
         self._at = 0.0
         self._seen: tuple[int, str] | None = None  # the last event read, and its hash
+        self._lacking: tuple[Status, float] | None = None  # a state found to lack, and until when
+        self._away = False  # the custodian did not answer when last asked
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -143,6 +152,28 @@ class ErasureGuard:
             logger.warning("%d erasure(s) a stopped process left were finished", ended)
         return found
 
+    def _question(self) -> Status:
+        """`_whole`, where a generation's change that was cut is gone on with first: a store that
+        lacks no erasure is served whoever finishes it."""
+        found = self._whole()
+        if self._lane is None or found.state != "erasures_pending":
+            return found
+        known, until = self._lacking or (None, 0.0)
+        if known == found and clock.monotonic() < until:
+            return found
+        try:
+            if self._lane.finish(self._store):
+                self._lacking = None
+                return Status("ok", "renewal", found.generation)
+        except JournalUnreachable:
+            return Status("erasures_unknown", "unreachable")
+        except Unavailable:
+            raise  # the store is busy: nothing was learned of it, and it is asked again
+        except (MendariError, JournalRefused) as error:
+            logger.warning("the journal was not gone on with (%s)", type(error).__name__)
+        self._lacking = found, clock.monotonic() + LACKING_S
+        return found
+
     def _ask(self, found: Status | None = None) -> None:
         """Read the store's end, and ask the whole question where that is not enough to go on
         serving. `found` is its answer, where the caller asked it already."""
@@ -152,10 +183,14 @@ class ErasureGuard:
             if kept and not same:
                 logger.error("the store lacks an event this server read: it was put back")
                 self._said(Status("erasures_unknown", "replaced"))
-            if not (kept and same):
-                found = self._whole()
-            elif found is not None and found.detail == "unreachable":
+            if not (kept and same) or (found is None and self._thread is None):
+                found = self._question()
+            away = found is not None and found.detail == "unreachable"
+            if away and not self._away:
                 logger.warning("the journal's custodian does not answer: no erasure is made")
+            if found is not None:
+                self._away = away
+            if away and kept and same:
                 found = None
         except Exception as error:
             # The database does not answer, and the routes say so; nothing was learned of it.
@@ -174,23 +209,27 @@ class ErasureGuard:
             logger.log(level, "recovery journal: %s %s", status.state, status.detail)
 
     def _same(self) -> bool:
-        """Whether the event seen last is still in the store; the last one now is seen."""
-        seen = self._seen
+        """Whether the event seen last is still in the store, and the last one the journal is
+        known to name; the store's last one now is seen."""
+        named = None if self._lane is None else self._lane.witness
         with self._store._db.snapshot() as db:
             row = db.one("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
             now = None if row is None else (int(row["seq"]), str(row["hash"]))
-            same = seen is None or seen == now
-            if seen is not None and not same:
+            same = True
+            for seen in {self._seen, None if named is None else named[1:]} - {None, now}:
+                assert seen is not None
                 there = db.one("SELECT hash FROM audit_events WHERE seq = ?", (seen[0],))
-                same = there is not None and there["hash"] == seen[1]
+                same = same and there is not None and there["hash"] == seen[1]
         self._seen = now
+        if not same and self._lane is not None:
+            self._lane.witness = None  # the journal says again which it is
         return same
 
     # -- the journal's upkeep ------------------------------------------------------------------
 
     def tend(self) -> None:
         """The whole question, then the journal's upkeep where the store is served."""
-        found = self._whole()  # no request waits for this
+        found = self._question()  # no request waits for this
         with self._lock:
             self._ask(found)
         if self._lane is None or found.state != "ok" or self.code is not None:

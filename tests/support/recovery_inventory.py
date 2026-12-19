@@ -582,7 +582,9 @@ _add(
     excluded(COUNTS),
     """
     core.audit._log:_Log.log_alive settings
+    core.recovery.lane:ErasureLane._keep_refused settings
     core.recovery.lane:ErasureLane._mark settings
+    core.recovery.lane:ErasureLane._tell_refused settings
     core.audit._operations:_Operations.claim_monitoring monitor_days
     core.audit._operations:_Operations.finish_monitoring monitor_days
     core.audit._operations:_Operations.list_monitoring monitor_days

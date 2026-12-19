@@ -376,7 +376,9 @@ After a restore, **before serving from it**:
      (`erasures_pending`) to all but health, readiness, sign-in and the System view, and serves
      again by itself once it is done. `erasures_unknown` means that the journal cannot say:
      `--check` names why (a setting missing, the custodian not answering, a journal altered or
-     older than the database). Put that right. Only when the journal is lost for good, erase by
+     older than the database, or `not_enrolled`: neither the database nor the custodian knows of a
+     journal, which is so before the enrolment, and for a backup from before it once the journal is
+     lost). Put that right. Only when the journal is lost for good, erase by
      hand what you know of, then begin a new one at a new custodian or with a new key:
      `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
      On the one-machine install `restore` and `recover` run it themselves, before they start

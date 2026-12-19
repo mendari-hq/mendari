@@ -3111,6 +3111,7 @@
             "log.alive": "Integrator heartbeat, replaced on update",
             "recovery.enrolment": "Recovery journal's deployment id and generation, replaced with each",
             "recovery.round_withheld:{uuid}": "When a round's close could not be made again after a restore",
+            "recovery.refused:{id}": "When an erasure was refused and its recovery journal could not be told, removed once it was",
             "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
             "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
           },

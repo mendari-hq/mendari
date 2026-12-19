@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,9 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from mendari.core.db import Delete
 from mendari.core.recovery import lane
-from mendari.errors import JournalUnreachable
+from mendari.errors import JournalUnreachable, StoreBusy
 from mendari.mcp import McpServer
 from mendari.server import erasures
 from mendari.server.app import create_app
@@ -29,7 +30,7 @@ from tests.conftest import DASHBOARD, POSTGRES_URL, encrypt_mode, encrypted_stor
 from tests.support.recovery_custodian import Line
 from tests.test_data_lifetime_media import _backups
 from tests.test_erasure_restore import Filled, by_hand, live, the_run, writer_agent
-from tests.test_recovery_lane import enrolled, line
+from tests.test_recovery_lane import Stop, enrolled, line, small, stops
 
 __all__ = ["enrolled", "line", "the_run", "writer_agent"]  # fixtures
 
@@ -56,6 +57,10 @@ Server = Callable[[str], TestClient]
 
 def unreachable(*_: Any) -> None:
     raise JournalUnreachable("synthetic")
+
+
+def busy(*_: Any) -> None:
+    raise StoreBusy("lock")
 
 
 @pytest.fixture
@@ -208,6 +213,108 @@ def test_a_database_put_back_under_a_running_server_is_refused(
         assert restored.recovery.recover(restored).erased == 2
     time.later()
     assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
+
+
+@pytest.mark.parametrize("by", ["this server", "another process"])
+def test_what_was_erased_since_the_last_look_is_missed_by_no_restore(
+    enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
+    by: str,
+) -> None:  # fmt: skip
+    """The backup is of after the server's last look, so it has the event seen then: what the
+    journal names is asked for too. The server's own erasure it knows with the custodian gone."""
+    client = server(db_target)
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    earlier = put_back(db_target, tmp_path)
+    if by == "this server":
+        said = client.post(f"/api/audit/{enrolled.case}/erase", json={"reason": "request"})
+        assert said.status_code == 200
+        line.down = True
+    else:
+        by_hand("input")(enrolled)
+    enrolled.store.close()
+    earlier()
+    time.later()
+    refused(client, enrolled.case, UNKNOWN if line.down else PENDING)
+    line.down = False
+    time.later()
+    refused(client, enrolled.case, PENDING)
+
+
+def test_the_thread_asks_the_journal_as_often_as_a_request_looks() -> None:
+    assert erasures.TEND_S <= erasures.EVERY_S
+
+
+def test_a_renewal_cut_anywhere_is_finished_by_the_server_itself(
+    enrolled: Filled, line: Line, server: Server, db_target: str, time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """No restore was made and nothing is lacking: the next turn goes on, and neither this server
+    nor another one refuses a request meanwhile."""
+    by_hand("input")(enrolled)
+    by_hand("round")(enrolled)
+    by_hand("held texts and arguments")(enrolled)
+    monkeypatch.setattr(lane, "_batches", small(lane._batches))
+    client, other = server(db_target), server(db_target)
+    for one in (client, other):
+        assert one.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    mine = enrolled.store.recovery
+    assert mine is not None
+    came: list[str] = []
+    for at in range(20):
+        with monkeypatch.context() as patch:
+            patch.setattr(lane, "FULL", 1)
+            stops(patch, mine, at)
+            try:
+                mine.renew(enrolled.store)
+            except Stop:
+                came.append("cut")
+            else:
+                came.append("whole")
+        time.later()
+        guard(other).tend()
+        for one in (other, client):
+            assert one.get(f"/api/audit/{enrolled.letter}").status_code == 200
+        assert mine.status(enrolled.store).state == "ok"
+        if came[-1] == "whole":
+            break
+    assert came == ["cut"] * 6 + ["whole"]  # two seals, three batches and the store's row
+
+
+@pytest.mark.parametrize("what", ["custodian", "busy store"])
+def test_what_does_not_answer_in_a_renewal_stops_no_request(
+    what: str, enrolled: Filled, line: Line, server: Server, db_target: str, time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    by_hand("input")(enrolled)
+    client = server(db_target)
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    mine = enrolled.store.recovery
+    assert mine is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(lane, "FULL", 1)
+        stops(patch, mine, 2)
+        with pytest.raises(Stop):
+            mine.renew(enrolled.store)
+    with monkeypatch.context() as cut:
+        cut.setattr(lane.ErasureLane, "finish", unreachable if what == "custodian" else busy)
+        time.later()
+        with suppress(StoreBusy):  # as the thread does, whose next turn tries again
+            guard(client).tend()
+        assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    time.later()
+    guard(client).tend()
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    assert mine.status(enrolled.store) == lane.Status("ok", "", 2)
+
+
+def test_a_journal_lost_with_a_store_it_never_marked_is_refused(
+    enrolled: Filled, server: Server, db_target: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr(lane, "configured", Line(tmp_path / "emptied").lane)
+    with enrolled.store._db.unchained([]) as db:
+        db.commit_with([Delete("settings", ("name",), ((lane.ENROLMENT,),))], "")
+    refused(server(db_target), enrolled.case, UNKNOWN)
 
 
 def test_a_custodian_that_stops_answering_stops_erasures_and_not_the_server(

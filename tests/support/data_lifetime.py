@@ -392,6 +392,7 @@ _VARIANTS = {
         "registry.log-pin.{sha}.{sha}",
         "recovery.enrolment",
         "recovery.round_withheld:{uuid}",
+        "recovery.refused:{id}",
         "log.archive.{sha}.{sha}",
     },
     "hub_meta.value": {

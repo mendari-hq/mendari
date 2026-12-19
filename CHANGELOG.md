@@ -28,13 +28,18 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   `--from`: a restored database is known by the last event the journal names, and what was
   erased is erased again from the journal alone. A journal that is missing, altered, older than
   the store or unreachable is an error, never "nothing was erased"; a person can end one that is
-  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. While a restored
+  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. A store
+  that is not enrolled is refused too where the settings name a journal and its custodian has
+  none, since it may be a backup from before the enrolment: enrol it before you start its engine.
+  While a restored
   database still holds what was erased, or while nobody can tell, its engine answers `503` to
   everything but health, readiness, sign-in and the System view's checks, and readiness says
   `erasures_pending` or `erasures_unknown`; it serves again by itself once the erasures are
-  made. That holds for a database put back under a running engine too: each engine looks at
-  most every 5 s whether the last event it read is still there. On the one-machine install
-  `restore` and `recover` ask the journal themselves
+  made. That holds for a database put back under a running engine too: at most every 5 s each
+  engine looks whether the last event it read, and the last one it knows the journal to name, are
+  still there, and asks the journal. With the custodian away, an erasure another process made
+  since the engine last asked is the one case it cannot see until the custodian answers. On the
+  one-machine install `restore` and `recover` ask the journal themselves
   ([how to set one up](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
   There is no custodian for the hosted deployment yet. Six settings (`MENDARI_RECOVERY_*`,
   [every setting](docs/deploying-with-phi.md)). With none of them set, and no store enrolled,

@@ -380,7 +380,8 @@ view. Enrol only after you have restored one of your backups as a test, on a tes
    Keep a copy of the two keys with your copy of `.env`, and never on the second machine: the
    journal cannot be read for a restore without them.
 
-3. Stop the engine, enrol its database, and start:
+3. Stop the engine, enrol its database, and start. Until it is enrolled, an engine with these
+   settings answers nothing but health, sign-in and the System view:
 
    ```bash
    docker compose stop engine jobs
@@ -394,6 +395,10 @@ machine can delete the journal, though not change it unseen: a missing, altered 
 stops the engine from serving, and is never read as "nothing was erased". Back its folder up like
 anything else, apart from the engine's own backups. If it is lost for good, the
 [incident runbook](../operations/incident-runbook.md#backup-and-restore) says how a person ends it.
+
+Say how old your oldest backup can be (`MENDARI_RECOVERY_HORIZON_DAYS`). With that, a nearly full
+journal begins again without the erasures no backup can undo. Without it nothing is ever left out,
+and after about 32,000 erasures the next one is refused.
 
 ### Recover from the archive
 

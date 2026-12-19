@@ -35,7 +35,7 @@ from mendari.core.audit._schema import (
     ROTATION_TARGET,
 )
 from mendari.core.log import ENGINE, REGISTRY
-from mendari.core.recovery.records import ENROLMENT, WITHHELD
+from mendari.core.recovery.records import ENROLMENT, REFUSED, WITHHELD
 from tests.conftest import ROOT
 from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
 
@@ -394,6 +394,11 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
     # The recovery journal's generation, with every writer stopped or at its renewal (ADR-0042).
     ENROLMENT: ("mendari.core.recovery.lane:ErasureLane._mark",),
+    # An erasure refused while the journal's custodian did not answer, until it is told.
+    REFUSED: (
+        "mendari.core.recovery.lane:ErasureLane._keep_refused",
+        "mendari.core.recovery.lane:ErasureLane._tell_refused",
+    ),
     "log.archive.": ("mendari.core.log.archive_session:project",),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and

@@ -59,32 +59,56 @@ Where the code differs from this page, the code's facts were followed:
 - **An intent left open past 120 s is completed, not cancelled**: what it names that is still kept
   is erased as `mendari:restore`, because a person asked for it. A server does this before its first
   answer. It cannot for an intent younger than that, which another process may still be making: a
-  store restored in those 120 s serves the item until the thread's next turn, at most a minute
+  store restored in those 120 s serves the item until the thread's next turn, a few seconds
   after they pass. The site's restore stops every writer, and waits for nothing.
 - **One end for each operation is the custodian's rule** (`410`): two processes settling one late
   intent would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
+- **What such an intent erases gets an intent of its own first**, dated then. A backup taken between
+  the request and the erasure holds the item, and an erasure's age is read from its intent.
+- **A refusal the journal could not be told of is kept in the store** (a settings row,
+  `recovery.refused:<operation>`, gone once the journal has the `aborted` entry), so that nothing
+  finishes it later: a round whose close was refused stays open. Where the process stops between
+  the refusal and that row, the intent is read as one that may have been made, and the round is
+  withheld.
+- **A store whose row is of an older generation is judged by what it keeps**, never by the event the
+  generation began at alone: two backups can both hold that event, and an empty database's
+  generation begins at none. Every item it keeps is compared with every erasure the generation
+  holds, and what is live is erased again, before its row is written.
+- **A renewal writes the store's row last**, once every carried erasure is in the new generation, so
+  that no erasure is recorded between them. One asked for meanwhile is refused. A server whose store
+  lacks no erasure goes on with a renewal that was cut, and refuses no request for it.
+- **A lane is renewed only where that frees an eighth of it.** With no horizon nothing is left out, so
+  a journal holds about 32,000 erasures and then refuses the next, keeping room for its seal.
 - **A carried erasure has a `state:` witness**: the next generation says the history that begins there
   has it, with no event of its own.
 - **The horizon is a setting** (`MENDARI_RECOVERY_HORIZON_DAYS`), 0 unless given: no backup job reports
-  how old its oldest copy is, so nothing is left out until a person says so.
+  how old its oldest copy is, so nothing is left out until a person says so. Only a renewal leaves
+  any out: what a recovery erases again was in that very database until then. One a generation was begun with is left out
+  once the generation is older than the horizon, since only that bounds when it was made.
 - **No cut is published as a document of its own.** The custodian's marks and the lanes are read
   together and verified to agree.
 - **The folder custodian is not write-once.** Whoever administers that machine can delete the
   journal. A deleted or an older one is refused, never read as "nothing was erased": the store's
-  row names the generation it expects.
+  row names the generation it expects. A store with no row, where the settings name a journal and the
+  custodian has none, is refused too (`not_enrolled`): it is not enrolled yet, or it is a copy from
+  before the enrolment and the journal is lost, and nothing in either tells which.
 - **The log's export is not read for what is missing** (layer 2, rules 3 and 4 of *Detecting a
   restore*): the journal names the last event. So readiness never says `erasures_incomplete`, which
   only `--from` can find.
-- **The server's thread asks the journal, not its requests**: the custodian is asked every minute, and
+- **The server's thread asks the journal, not its requests**: the custodian is asked every 5 s, and
   a request waits for it only before the first answer and while the store is refused. A custodian
   that stops answering under a running server stops erasures; the server goes on while its
-  events are the ones it saw. One that starts without it is refused.
+  events are the ones it saw, the last one it knows the journal to name included. One that starts
+  without it is refused. Where no thread runs (`mendari mcp`), the caller's question asks.
 - **The refusal is the server's and `mendari mcp`'s.** A command run in a shell on a restored database
   (`mendari audit export`, say) is not refused: whoever runs it holds the database's credentials.
 - **The site has no step of its own for the journal**: it is asked inside the step `checkpoint`, which
   every restore has, because a cut plan's steps are read from the databases alone and these do not
   say what the custodian holds.
-- **What was answered in the 5 s before a database is put back is found** is not undone.
+- **What was answered in the 5 s before a database is put back is found** is not undone. One case
+  takes longer: another process erased since the server last asked the journal, a backup made after
+  the server's last look at the store is put back over that, and the custodian stops answering in
+  those same seconds. The server sees it once the custodian answers.
 - **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
   store behaves as it did.
 

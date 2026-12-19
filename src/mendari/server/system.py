@@ -549,7 +549,7 @@ def _database(d: Deployment) -> SystemCheck:
             "The recovery journal cannot say whether this database holds again what was erased, "
             "so this server answers nothing but this page.",
             "Run `mendari recovery erasures --check --db <the database>`: it says what is "
-            "missing, such as the journal's settings or its custodian.",
+            "missing, such as the journal's settings, its custodian or the enrolment.",
         )
     if state != "ok":
         return _check(
