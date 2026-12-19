@@ -855,7 +855,7 @@ def test_observations_name_only_exercised_dispositions() -> None:
         },
         identity.test_retained_rotation_settings.__name__: {"settings.name", "settings.value"},
         media.test_retained_sqlite_pages.__name__: {"notes.sealed", "decision_inputs.ciphertext"},
-        media.test_retained_restore.__name__: {"decision_inputs.ciphertext", "notes.sealed"},
+        media.test_covered_restore.__name__: {"decision_inputs.ciphertext", "notes.sealed"},
         records.test_covered_connection.__name__: {
             "agent_connections.endpoint",
             "agent_connections.token",

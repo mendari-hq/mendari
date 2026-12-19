@@ -6,6 +6,16 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **What was erased after a backup is erased again after its restore
+  ([ADR-0042](docs/decisions/ADR-0042-erasures-survive-a-restore.md)).** A restored backup
+  holds again what was erased since it was made, and its audit trail verifies. `mendari
+  recovery erasures --apply --db <restored> --from <the database it replaced>` finds the last
+  event both hold and erases again every input, note and graded text the restored one still
+  keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
+  only counts. A second run changes nothing. No one may use `mendari:restore` as a name.
+
 ## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A

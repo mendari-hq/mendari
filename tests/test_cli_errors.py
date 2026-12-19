@@ -190,6 +190,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
         ["--db", "{missing_db}", "--decision", "d-1", "--reason", "request", "--by", "x"],
         {},
     ),
+    "recovery erasures": (["--db", "{missing_db}", "--from", "{missing}", "--check"], {}),
     "notes erase": (
         ["--db", "{missing_db}", "--id", "n-1", "--reason", "request", "--by", "x"],
         {},

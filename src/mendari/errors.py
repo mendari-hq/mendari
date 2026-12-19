@@ -1394,3 +1394,13 @@ class WriterFenced(WritesRefused):
             "the database refuses what it writes: nothing more is written from here. Run the "
             "release that migrated it (docs/operations/upgrades.md)."
         )
+
+
+class ErasuresUnproven(MendariError):
+    """Which erasures a restored store lacks cannot be established from the database given
+    (ADR-0042): `unknown`, the two are not one store's history, or `incomplete`, they disagree on
+    an item. Never read as "nothing was erased"."""
+
+    def __init__(self, code: Literal["unknown", "incomplete"], message: str):
+        self.code = f"erasures_{code}"
+        super().__init__(message)

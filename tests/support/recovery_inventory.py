@@ -278,6 +278,7 @@ _add(
     "store",
     intent(ERASED),
     """
+    core.audit._retention:_Retention.erase_again
     core.audit._retention:_Retention.erase_input
     core.audit._retention:_Retention.erase_note
     core.audit._retention:_Retention.purge
@@ -454,6 +455,14 @@ _add(
     evals.store_jobs:JobStore.advance idempotency_keys
     evals.store_jobs:JobStore.advance store_jobs
     server.store_tests:_write idempotency_keys
+    """,
+)
+_add(
+    "unchained",
+    intent(ERASED),
+    """
+    core.written:WrittenStore.close_again settings
+    core.written:WrittenStore.close_again written_rounds
     """,
 )
 _add(
@@ -783,6 +792,7 @@ _add(
     notes erase
     phi erase
     phi purge
+    recovery erasures
     written round close
     """,
 )

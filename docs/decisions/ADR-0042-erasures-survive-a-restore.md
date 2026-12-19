@@ -2,11 +2,12 @@
 
 ## Status
 
-Proposed on 2026-12-17 for wave E7, rows 9 and 11 of the
+Accepted on 2026-12-19: the owner took every default proposed below and in the plan, as
+*What the owner decided* records. Proposed on 2026-12-17 for wave E7, rows 9 and 11 of the
 [engineering standard](../engineering-standard.md). Mendari remains in research preview. This
-record changes no running service, release, retention setting or stored format, and authorizes
+record changes no running service, retention setting or stored format, and authorizes
 no new store, credential or spending. It is a profile of
-[ADR-0040](ADR-0040-replay-upgrades-and-recovery.md) section 3, which is Proposed: it takes that
+[ADR-0040](ADR-0040-replay-upgrades-and-recovery.md) section 3: it takes that
 section's independent journal for one kind of restriction, erasure, and orders its build ahead
 of the keeper. Where it does less than ADR-0040 it says so below. The design, the options
 compared and the tests are in `notes/plans/e7-erasure-after-restore.md`. The baseline is
@@ -18,7 +19,7 @@ Every erasure (an input, a note, a retention run, a grading round's close) is ch
 write as the rows it changes, and chooses those rows under the chain's lock. A backup made before
 it, once restored, holds the item again, and `mendari audit verify` passes, because a restored
 chain is a prefix of the original and a prefix verifies. The erasure's evidence was in the part of
-the chain the restore removed (`tests/test_data_lifetime_media.py`, `test_retained_restore`).
+the chain the restore removed (`tests/test_data_lifetime_media.py`, `test_covered_restore`).
 
 Today the one-machine site's restore keeps the incident database and asks a person to erase
 again from its export; nothing checks that it was done, and the restored store serves meanwhile.
@@ -28,7 +29,7 @@ the database, but no payload: it names the decision of an erased note, never the
 
 ## Decision
 
-The points marked *proposed default* are the owner's to settle (see the last section); the rest
+The points marked *proposed default* were the owner's to settle, and were accepted (see the last section); the rest
 is the design.
 
 1. **A restored store discloses nothing erased after its backup.** Mendari checks whether a store
@@ -125,12 +126,24 @@ is the design.
 - **An event that names the erasure it re-applies** (a `restores` key or a kind of its own). Clearer
   to an auditor, but a mark change after `/6`. Left to the owner.
 
-## Open, and the owner's
+## What the owner decided
 
-What "refused" covers; whether an erasure is refused while the custodian is unreachable; whether
-a site's custodian may be on the same host; the hosted journal's bucket; re-applying an intent
-with no resolution; how a note erasure only the export shows is handled; automatic re-application
-within `restore`, `recover` and the hosted jobs; how a re-application is named; enrolling
-production; re-closing a round after a restore; what the journal holds beyond targets; an input
-erasure's scope; and how a refusal is acknowledged. Each is set out in the plan's "Decisions that
-are the owner's".
+On 2026-12-19, each as the plan's "Decisions that are the owner's" numbers it:
+
+1. A store whose erasures are pending or cannot be established refuses every request but health,
+   readiness, sign-in and the System view's status.
+2. An erasure is refused while the journal's custodian cannot be reached.
+3. A site's custodian is on a second machine. A folder on the database's own machine is not
+   offered as protection.
+4. The hosted journal goes to a write-once bucket in an account of its own. That is a direction:
+   no account exists, nothing is bought, and the adapter is described and not built.
+5. An intent with no resolution is applied again.
+6. A note's erasure that only the log's export shows, from before enrolment, is listed for a person.
+7. `restore` and `recover` apply erasures again by themselves, and so will the hosted jobs.
+8. What is applied again is chained as `mendari:restore`, with no change of the writer mark.
+9. Production is enrolled only after a test restore has passed, and not now.
+10. A round closed after the backup is closed again as `mendari:restore`, with a new report.
+11. The journal holds an erasure's reason and retention days as a keyed member, and a batch's
+    count of tags may be seen by whoever reads the journal.
+12. An input's erasure takes the input and the notes made at or before the request.
+13. A refusal that cannot lift by itself is lifted by an `acknowledged` entry of a named person.

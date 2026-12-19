@@ -413,9 +413,9 @@
       "scope": "SQLite alone, plain and encrypted, simulating connections that default secure_delete off and on. Before checkpoint, the main file retained the note or seal and, where kept, the encrypted input. With full secure deletion required on each file writer, none of the markers remained once the erasure's own truncating checkpoint completed, and after the last close. A reader's snapshot can keep earlier WAL frames until the server's retry or the next purge once it is gone; backups can retain copies"
     },
     "restore": {
-      "status": "retained",
+      "status": "covered",
       "fields": ["decision_inputs.ciphertext", "notes.sealed"],
-      "scope": "A backup made before the erasure, restored, opened both texts and passed the full verification with no sign of the erasure. The same held for a raw copy of the SQLite files. Erasing again in the copy removed both. There is no independent denial replay"
+      "scope": "A backup made before the erasure, restored, opened both texts and passed the full verification with no sign of the erasure. The same held for a raw copy of the SQLite files. The database the restore replaced named the erasure, and erasing it again from there (`mendari recovery erasures`) removed both, chained under `mendari:restore`. Without that database nothing replays it unless a journal is enrolled"
     },
     "connection": {
       "status": "covered",
@@ -647,7 +647,7 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "b923eda715d7", "through": [
+          "notes.erased_at": {"code": "41c4049fd891", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},

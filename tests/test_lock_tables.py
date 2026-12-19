@@ -35,6 +35,7 @@ from mendari.core.audit._schema import (
     ROTATION_TARGET,
 )
 from mendari.core.log import ENGINE, REGISTRY
+from mendari.core.recovery.records import WITHHELD
 from tests.conftest import ROOT
 from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
 
@@ -374,6 +375,8 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
     FIRST_ADMIN: ("mendari.core.audit._accounts:_Accounts.first_administrator",),
     # A new log's name, fixed by `mendari log reopen` (ADR-0039, point 12).
     LOG_ORIGIN: (_REOPEN,),
+    # A round whose close a restore undid and its rules refuse again (ADR-0042).
+    WITHHELD: ("mendari.core.written:WrittenStore.close_again",),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_PIN: ("mendari.core.agent_store:OrgPins._compare",),

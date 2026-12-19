@@ -6,6 +6,7 @@ period, each erasure chained."""
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -23,6 +24,8 @@ from mendari.core.audit._schema import (
 from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
+from mendari.core.recovery import records
+from mendari.core.recovery.records import RESTORE_ID, Erasure
 from mendari.errors import NoteError
 
 
@@ -52,6 +55,12 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
     return None if row is None else {"at": row["created_at"], **json.loads(row["payload"])}
 
 
+def _a_person(erased_by: str) -> None:
+    """Refuse the name an erasure made again after a restore is chained under (ADR-0042)."""
+    if erased_by.strip() == RESTORE_ID:
+        raise NoteError(f"{RESTORE_ID} is Mendari's own name for an erasure made again: give yours")
+
+
 # What erasing a note sets on its row (`notes`), in order after its id.
 _ERASED = ("sealed", "erased_at", "erased_by")
 
@@ -71,6 +80,7 @@ class _Retention(_Replays):
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not SYSTEM_ID.fullmatch(erased_by):
             raise NoteError("who erases is an identifier, such as an email address")
+        _a_person(erased_by)
         scope, scoped = _scope()
         read = Read(
             "SELECT n.decision_id, n.sealed, d.org FROM notes n "
@@ -142,6 +152,7 @@ class _Retention(_Replays):
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
             raise NoteError("who erases is a name or identifier of at most 200 characters")
+        _a_person(erased_by)
         claim = self.keyed("erase")
         kept_input = Read(
             "SELECT decision_id AS kept_input FROM decision_inputs WHERE decision_id = ?",
@@ -217,6 +228,94 @@ class _Retention(_Replays):
             "erased_at": erased_at,
             "still_in_chain": in_chain,
         }
+
+    def erase_again(self, lost: Sequence[Erasure]) -> int:
+        """Make again erasures a restore undid (ADR-0042): of `lost` (inputs, notes and grading
+        items, at most `PURGE_BATCH`), each still kept here, read again under the chain's lock,
+        is erased as it first was, and chained under the same kind with the same reason or
+        retention days. An erasure on request names `RESTORE_ID`. What is already gone is
+        passed over, so a second run changes and chains nothing: how many it erased. A round's
+        close is `WrittenStore.close_again`'s."""
+        if len(lost) > PURGE_BATCH:
+            raise ValueError(f"at most {PURGE_BATCH} erasures are made again at a time")
+        named: dict[tuple[str, str], Erasure] = {(one.what, one.id): one for one in lost}
+
+        def kept(what: str, columns: str, source: str, key: str) -> Read:
+            ids = [one for kind, one in named if kind == what]
+            marks = ", ".join("?" for _ in ids) or "NULL"
+            return Read(
+                f"SELECT {columns} FROM {source} WHERE {key} IN ({marks}) ORDER BY {key}",
+                tuple(ids),
+            )
+
+        decisions = "LEFT JOIN decisions d ON d.id ="
+        reads = [
+            kept("input", "i.decision_id AS id, d.org", f"decision_inputs i {decisions} "
+                 "i.decision_id", "i.decision_id"),
+            kept("note", "n.id, n.sealed IS NOT NULL AS live, d.org", f"notes n {decisions} "
+                 "n.decision_id", "n.id"),
+            kept("written_item", "w.id, w.body IS NOT NULL AS live, w.org", "written_items w",
+                 "w.id"),
+        ]  # fmt: skip
+        with self._db.session(exclusive=True, reads=reads) as db:
+            inputs, notes, items = (
+                [(named[what, str(row["id"])], row["org"]) for row in rows if row.get("live", True)]
+                for what, rows in zip(("input", "note", "written_item"), db.found, strict=True)
+            )
+            if not (inputs or notes or items):
+                return 0
+            at = _now()
+
+            def facts(one: Erasure) -> dict[str, Any]:
+                if one.retention_days is not None:
+                    return {"reason": "retention", "retention_days": one.retention_days}
+                return {"reason": one.reason, "erased_by": RESTORE_ID}
+
+            if notes:
+                told = [(n.subject, self._bound({"note_id": n.id, **facts(n)}, org))
+                        for n, org in notes]  # fmt: skip
+                self._append_many(db, "note.erased", told)
+            asked = [(i.subject, self._bound(facts(i), org))
+                     for i, org in inputs if i.kind == records.INPUT_ERASED]  # fmt: skip
+            self._append_many(db, "input.erased", asked)
+            aged = [(i.subject, self._bound({"retention_days": i.retention_days}, org))
+                    for i, org in inputs if i.kind == records.INPUT_PURGED]  # fmt: skip
+            self._append_many(db, "input.purged", aged)
+            rounds: dict[tuple[str, str, int | None], int] = {}
+            for item, org in items:
+                held = (item.round_id, str(org), item.retention_days)
+                rounds[held] = rounds.get(held, 0) + 1
+            cleared = [
+                (
+                    f"written:{round_id}",
+                    self._bound(
+                        {
+                            "round": round_id,
+                            "erased": count,
+                            "reason": "retention",
+                            "retention_days": days,
+                        },
+                        org,
+                    ),
+                )
+                for (round_id, org, days), count in rounds.items()
+            ]
+            self._append_many(db, "written.erased", cleared)
+            writes: list[Write] = []
+            if inputs:
+                gone = tuple((one.id,) for one, _ in inputs)
+                writes.append(Delete("decision_inputs", ("decision_id",), gone))
+            if notes:
+                rows = tuple(
+                    (one.id, None, at, RESTORE_ID if one.retention_days is None else "retention")
+                    for one, _ in notes
+                )
+                writes.append(Update("notes", ("id",), _ERASED, rows))
+            if items:
+                emptied = tuple((one.id, None, at) for one, _ in items)
+                writes.append(Update("written_items", ("id",), ("body", "erased_at"), emptied))
+            db.commit_with(writes, "")
+        return len(inputs) + len(notes) + len(items)
 
     def truncate_wal(self, *, wait: bool) -> bool | None:
         """Fold a SQLite store's write-ahead log into its file and cut it to nothing, so that

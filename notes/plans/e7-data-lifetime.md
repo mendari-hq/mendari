@@ -163,8 +163,8 @@ storage modes do not multiply the operation count.
 
 | Disposition | 0.5.2 observations | Current observations | 0.5.2 links | Current links | 0.5.2 distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 13 | 24 | 35 | 84 | 27 | 62 |
-| Retained | 24 | 47 | 118 | 320 | 96 | 292 |
+| Covered | 13 | 25 | 35 | 86 | 27 | 62 |
+| Retained | 24 | 46 | 118 | 318 | 96 | 292 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
 | Total, fields counted once | 38 | 72 | 154 | 405 | 112 | 348 |
 
@@ -328,7 +328,7 @@ does not establish expiry. No stored timestamp or event was rewritten.
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
 | sqlite_pages | retained | SQLite alone. See below. |
-| restore | retained | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy or beside it said the item was erased. Erasing again in the copy removed both. There is no independent denial replay. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
+| restore | covered | A backup made before the erasure, restored, opened both texts, and passed the full verification, notes included. Nothing in the copy said the item was erased. The database the restore replaced did, and erasing again from it (ADR-0042, `mendari recovery erasures`) removed both. Where that database is gone, only an enrolled journal replays it. Made with SQLite's backup and a raw copy of the files, and with `pg_dump` and `pg_restore`. |
 
 After an erasure no row holds the text. The SQLite files still can. The original
 trial measured the following two connection defaults before writers set their
@@ -594,8 +594,9 @@ The inspector is bounded to small fixtures. It does not handle arbitrary
 encodings, fragments in unrelated fields, modified copies or hosted archive
 bindings. It opens a session's body only with the cookie a test gives it. Access
 by an admitted worker, concurrent reads, migration, crash recovery
-and cross-process behavior are unverified. A restore is witnessed only as
-bringing an erased item back: nothing replays the erasure. Postgres was read
+and cross-process behavior are unverified. A restore is witnessed as
+bringing an erased item back, and as losing it again once the erasure is replayed from the
+database that was replaced ([ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md)). Postgres was read
 as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
 evidence. 244 fields have no direct observation. None of them can hold text, by its type, the

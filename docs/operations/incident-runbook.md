@@ -354,12 +354,27 @@ After a restore, **before serving from it**:
    - automation approvals revoked (`governance.revoked`): revoke them again (the Decision Card);
    - memberships removed or roles lowered, invitations revoked: again (the Access view);
    - holds set: set them again;
-   - inputs and notes erased on request (`input.erased`, `note.erased`): erase them again
-     (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`, with the same
-     reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier export only
-     the decision's), then `mendari phi purge --db "$RESTORE_URL"` for those past retention. A note is
-     a reviewer's or a rater's, an action's arguments, or a text an agent wrote that was held
-     for review: erasing a decision's input erases all of its own.
+   - everything erased since the backup (inputs, notes, what retention erased, the texts of a
+     grading round that closed): erase it again from the incident's database, with one command.
+     The incident's database is only read. See what it would do first, with `--check`:
+
+     ```bash
+     mendari recovery erasures --check --db "$RESTORE_URL" --from "$INCIDENT_URL"
+     mendari recovery erasures --apply --db "$RESTORE_URL" --from "$INCIDENT_URL"
+     ```
+
+     It finds the last event both chains hold, and erases each item the restored database keeps
+     and the incident's has erased, chained with the same reason as `mendari:restore`. Run it
+     again after an interruption: what is done is not done twice. A round closed since is closed
+     again over the grades the restored database holds, so its report can differ. It stops and
+     erases nothing when the two databases are not the same one's history, or disagree
+     (`erasures_unknown`, `erasures_incomplete`);
+   - with no incident's database left, or a release without that command (0.6.0 and earlier):
+     erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,
+     with the same reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier
+     export only the decision's), then `mendari phi purge --db "$RESTORE_URL"` for those past
+     retention. A note is a reviewer's or a rater's, an action's arguments, or a text an agent
+     wrote that was held for review: erasing a decision's input erases all of its own.
 
    The backup you restored still holds what was erased after it was made, and so does each copy
    of it. On the one-machine install the jobs delete a daily backup after `BACKUP_KEEP_DAYS`, but

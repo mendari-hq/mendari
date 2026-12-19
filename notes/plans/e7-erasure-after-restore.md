@@ -1,8 +1,11 @@
 # E7: an erasure that survives a restore
 
-2026-12-17 · Read at `23cf6552` (origin/main). A design. It changes no source, test, setting or
-deployment. The proposal it rests on is
-[ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md) (Proposed), a profile of
+2026-12-19 · **Accepted**, with every default proposed in *Decisions that are the owner's*, and
+being built. What is built, and where the code's facts differ from this page, is in
+*The build* next; the rest of the page is the design as it was accepted.
+
+2026-12-17 · Read at `23cf6552` (origin/main). A design. The record it rests on is
+[ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md), a profile of
 [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md) section 3, which is
 Proposed too. Where this page departs from ADR-0040 it says so in *Departures from ADR-0040*.
 Paths under `core/` and `server/` are in `src/mendari/`.
@@ -14,6 +17,37 @@ that work merges, and read both files again first.
 Revised the same day after a review of the first draft (`577f1418`). Every must-fix and
 should-fix of that review is answered in place; *Answers to the review* at the end maps each one
 to its section.
+
+## The build
+
+| Step | State |
+|---|---|
+| 1. Re-application from a kept database, and the command | Built: `core/recovery/erasures.py`, `mendari recovery erasures`, `tests/test_erasure_restore.py` on SQLite and Postgres, each restore a real one |
+| 2. The site's step | Not built |
+| 3. Detection and refusal | Not built |
+| 4. The journal's erasure lane | Not built |
+| 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
+
+Where the code differs from this page, the code's facts were followed:
+
+- **The mark is `/6`**, released after this page was written against `/5`. The build changes no
+  table, kind, key or mark.
+- **An item's `erased_at` is not its event's time.** The row takes the process's clock and the event
+  the database's, so `written.erased` is matched to its items by the events' counts in their
+  order, never by time.
+- **`--anchor` is `SEQ:HASH`**, the form the site's restore already records, not a bare hash.
+- **A round whose close is refused again** is put in the state `closing` that exists, which hands no
+  text to a grader, and a settings row marks it. No route had to change.
+
+What needs the mark after `/6`, and is not built:
+
+- a key `restores` on `input.erased`, `input.purged`, `note.erased`, `written.erased` and
+  `written.round_closed`, the hash of the event applied again, or a kind of its own;
+- a kind `recovery.acknowledged`, by a person, for a refusal that cannot lift by itself;
+- ADR-0040's table `recovery_ops`, a row for each prepared operation in the same write as what it
+  did, and the journal's generation recorded under the writer's fence, so that the database refuses
+  an older release that ignores the journal;
+- a reason on `written.erased` for a round's texts erased after a restore without closing it.
 
 ## Objective
 
@@ -54,7 +88,7 @@ Every one is chained in the same write as the rows it changes (ADR-0038). Four f
   marked in their rows (`written_items.erased_at`, `body IS NULL`), as erased notes are
   (`sealed IS NULL`, `erased_at`, `erased_by`).
 - **`audit verify` cannot see a restore.** A restored database is a prefix of the chain, and a
-  prefix verifies (`tests/test_data_lifetime_media.py`, `test_retained_restore`).
+  prefix verifies (`tests/test_data_lifetime_media.py`, `test_covered_restore`).
 - **The erasure's own evidence is in the part of the chain the restore removed.**
 - **Every path chooses its rows under the chain's lock** (`_retention.py` 142-167, 100-110,
   375-385; `written.py` 841-843). A record written before the lock knows only what a read before
@@ -793,7 +827,7 @@ The review of `577f1418` (base `23cf6552`), finding by finding:
 | Should 9, concurrency | One controller by the conditional seal; liveness read in the exclusive session; "already closed" is done; hosted re-application in the jobs function, paged | *Re-applying* |
 | Should 10, carry-forward grows | Pruned by the restore horizon | *Writing the journal's erasure lane* |
 | Should 11, missing restore methods | A snapshot of the host (test 27, decision 3); a torn SQLite copy (test 28) | *Tests*, *When the record is missing* |
-| Nit 1 | `test_retained_restore` cited in `tests/test_data_lifetime_media.py` | *What exists* |
+| Nit 1 | `test_covered_restore` cited in `tests/test_data_lifetime_media.py` | *What exists* |
 | Nit 2 | `server/readiness.py` in build step 3 | *Build steps* |
 | Nit 3 | The ADR's decisions phrased as proposed defaults where the owner decides | ADR-0042 |
 | Nit 4 | An older release accepts `mendari:restore`; the `writer` mark tells them apart | *Re-applying* |

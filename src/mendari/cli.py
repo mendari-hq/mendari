@@ -22,7 +22,14 @@ from mendari import __version__
 from mendari.core import clock, tenancy
 from mendari.core import ids as engine_ids
 from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
-from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    AgentValidationError,
+    ErasuresUnproven,
+    HubError,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+)
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -4327,6 +4334,67 @@ def cmd_notes_erase(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_recovery_erasures(args: argparse.Namespace) -> int:
+    """After a restore (ADR-0042): what the restored database holds that the one it replaced
+    (`--from`, only read) had erased since the backup, and, with `--apply`, the same erasures
+    made again, chained as they were. Ids and counts, never a text. `--check` exits 1 while
+    anything is left; `--apply` again changes nothing more."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import phi_policy
+    from mendari.core.recovery import erasures
+
+    kept_shown = _servers_database(args.kept, used=False, tables=_EVERY_RELEASE)
+    shown = _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
+    if args.kept == args.db:
+        raise MendariError("--from is the database the restore replaced, not the restored one")
+
+    def compared(store: AuditStore) -> erasures.Comparison:
+        with store._db.snapshot(long=True) as restored, kept._db.snapshot(long=True) as before:
+            return erasures.compare(before, restored, args.anchor)
+
+    applied = None
+    with (
+        _read_store(args.kept) as kept,
+        AuditStore(args.db, phi=phi_policy()) if args.apply else _read_store(args.db) as store,
+    ):
+        found = compared(store)
+        if args.apply:
+            if found.lost:
+                applied = erasures.apply(store, found.lost)
+            found = compared(store)
+    withheld = sorted(
+        {one.round_id for one in found.lost} - {one.round_id for one in found.pending}
+    )
+    result = {
+        "anchor": found.anchor,
+        "erased_again": 0 if applied is None else applied.erased,
+        "rounds_closed_again": [] if applied is None else list(applied.closed),
+        "rounds_withheld": withheld,
+        "left": found.counts(),
+        "unexplained": [{"what": what, "id": key} for what, key in found.unexplained],
+    }
+    if args.json:
+        _print_json(result)
+    else:
+        left = ", ".join(f"{count} {what}(s)" for what, count in found.counts().items() if count)
+        print(f"{result['erased_again']} item(s) erased again in {shown}")
+        print(f"still to erase again: {left or 'nothing'}")
+    for round_id in withheld:
+        print(
+            f"round {round_id} could not be closed again: it stays closing, no grader is shown a "
+            "text of it, and retention erases what it keeps (mendari written round close says why)",
+            file=sys.stderr,
+        )
+    if found.unexplained:
+        raise ErasuresUnproven(
+            "incomplete",
+            f"{len(found.unexplained)} item(s) kept here are erased in {kept_shown} with no "
+            "event that says how: the two databases disagree (--json lists them). Erase each by "
+            "hand (mendari phi erase, mendari notes erase)",
+        )
+    return 1 if found.pending else 0
+
+
 def _agent_store(target: str | None, *, writes: bool) -> tuple[Any, str]:
     """The deployment's database for `mendari store` (LP-20e): given, or $DATABASE_URL. To
     write, it must be a server's (`_servers_database`); otherwise opened read-only. Returns the
@@ -4703,6 +4771,7 @@ GROUPS = (
         (
             *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
             *("phi", "notes", "store", "registry", "packet", "release-key", "log"),
+            "recovery",
         ),
     ),
     Group("Standards", (), ("smart", "bulk", "sandbox")),
@@ -6309,6 +6378,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--by", required=True, help="who erases it, as an identifier such as an email (chained)"
     )
     erase.set_defaults(handler=cmd_notes_erase)
+
+    recovery_cmd = sub.add_parser(
+        "recovery", help="after a restore: what the backup brought back"
+    ).add_subparsers(dest="recovery_command", required=True)
+    again = recovery_cmd.add_parser(
+        "erasures",
+        help="find, and make again, the erasures made after the backup was taken (ADR-0042)",
+    )
+    again.add_argument("--db", required=True, help="the restored database: path or URL")
+    again.add_argument(
+        "--from",
+        dest="kept",
+        required=True,
+        help="the database the restore replaced, which still holds them (only read)",
+    )
+    again.add_argument(
+        "--anchor", help="the last event both hold, SEQ:HASH (default: searched for in both)"
+    )
+    how = again.add_mutually_exclusive_group(required=True)
+    how.add_argument(
+        "--check", action="store_true", help="change nothing: exit 1 while any is left"
+    )
+    how.add_argument("--apply", action="store_true", help="erase them again, each chained")
+    again.add_argument("--json", action="store_true", help="print the result as JSON")
+    again.set_defaults(handler=cmd_recovery_erasures)
 
     store = sub.add_parser(
         "store", help="organizations' agent stores: the operator's (LP-20)"
