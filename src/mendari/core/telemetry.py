@@ -41,6 +41,9 @@ workflow-linked) and `mendari.decision.duration_ms` (agent, outcome); `mendari.p
 and `mendari.provider.breaker` (event). `mendari.db.sessions` counts every session (kind,
 exclusive, outcome); `mendari.store.busy`, each wait on the database that ran out (the wait,
 the kind); `mendari.decide.shed`, work that calls a model refused for want of a slot (why);
+`mendari.turns.waited`, `mendari.turns.forced` and `mendari.turns.wait_ms`, a decision's waits
+for its turn, those that ran out, and how long each took (where it waited: `start`, `return` or
+`session`), only where `MENDARI_TURNS` is set (`core/turns.py`);
 `mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
 (the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
@@ -164,6 +167,7 @@ PROVIDER_OUTCOME: Final = "mendari.provider.outcome"
 PROVIDER_EVENT: Final = "mendari.provider.event"
 STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
+TURN_AT: Final = "mendari.turn.at"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
 REPLAY_CAUSE: Final = "mendari.replay.cause"
 WAL_OUTCOME: Final = "mendari.wal.outcome"
@@ -212,6 +216,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         DB_OUTCOME,
         STORE_WAIT,
         SHED_REASON,
+        TURN_AT,
         IDEMPOTENCY_STATE,
         REPLAY_CAUSE,
         WAL_OUTCOME,
@@ -266,6 +271,9 @@ PROVIDER_BREAKER: Final = "mendari.provider.breaker"
 DB_SESSIONS: Final = "mendari.db.sessions"
 STORE_BUSY: Final = "mendari.store.busy"
 DECIDE_SHED: Final = "mendari.decide.shed"
+TURNS_WAITED: Final = "mendari.turns.waited"
+TURNS_FORCED: Final = "mendari.turns.forced"
+TURNS_WAIT: Final = "mendari.turns.wait_ms"
 DB_LOCK_HELD: Final = "mendari.db.lock_held_ms"
 DECISION_REBUILT: Final = "mendari.decision.rebuilt"
 LOCK_BYTES_OVER: Final = "mendari.lock.bytes_over"
@@ -344,6 +352,27 @@ METRICS: Final = (
         "{request}",
         "Work that calls a model refused for want of a slot, by why.",
         frozenset({SHED_REASON}),
+    ),
+    Metric(
+        TURNS_WAITED,
+        "counter",
+        "{wait}",
+        "Waits of a decision for its turn at the process's work (`MENDARI_TURNS`), by where.",
+        frozenset({TURN_AT}),
+    ),
+    Metric(
+        TURNS_FORCED,
+        "counter",
+        "{wait}",
+        "Those waits that ran out: the decision went on without its turn.",
+        frozenset({TURN_AT}),
+    ),
+    Metric(
+        TURNS_WAIT,
+        "histogram",
+        "ms",
+        "How long each of those waits took.",
+        frozenset({TURN_AT}),
     ),
     Metric(
         DB_LOCK_HELD,
@@ -1107,3 +1136,15 @@ def count_shed(reason: str) -> None:
     meters = _heard()[1]
     if meters is not None:
         meters.count(DECIDE_SHED, {SHED_REASON: reason})
+
+
+def turn_waited(at: str, seconds: float, *, forced: bool) -> None:
+    """A decision waited for its turn (`core/turns.py`): `at` is where, `start`, `return` or
+    `session`, and `forced` that the wait ran out. Never whose."""
+    meters = _heard()[1]
+    if meters is not None:
+        where = {TURN_AT: at}
+        meters.count(TURNS_WAITED, where)
+        meters.record(TURNS_WAIT, seconds * 1000, where)
+        if forced:
+            meters.count(TURNS_FORCED, where)

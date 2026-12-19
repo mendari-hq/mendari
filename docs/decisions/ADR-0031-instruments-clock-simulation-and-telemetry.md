@@ -475,7 +475,7 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
       `mendari.decision.outcome`, `mendari.decision.priority`, `mendari.decision.shadow`,
       `mendari.decision.workflow_linked`, `mendari.provider.slot`, `mendari.provider.variant`,
       `mendari.provider.outcome`, `mendari.db.kind`, `mendari.db.exclusive`, `mendari.db.outcome`,
-      `mendari.store.wait`, `mendari.shed.reason`.
+      `mendari.store.wait`, `mendari.shed.reason`, `mendari.turn.at`.
     - Every emitted attribute is filtered through its allow-list; values are truncated to 200 chars
       and stripped of control characters.
   - **Span & metric placement:**
@@ -487,6 +487,8 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
       `Agent.id` exist).
     - DB exclusive-session span + `mendari.db.sessions` / `mendari.store.busy` in `core/db.py`.
     - `mendari.decide.shed` in `server/capacity.py`.
+    - `mendari.turns.waited`, `mendari.turns.forced` and `mendari.turns.wait_ms` in
+      `core/turns.py`, with where a decision waited and never whose it is.
     - Outbound W3C `traceparent`/`tracestate` injection in `providers/http.py`,
       `standards/fhir_client.py`, and `alerts.py`, gated strictly on
       `span.get_span_context().is_valid` (so no SDK + no incoming `traceparent` sends zero new

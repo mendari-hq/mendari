@@ -57,6 +57,7 @@ from mendari.core import clock, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
+from mendari.core.turns import TURN, Turn, Turns
 from mendari.errors import (
     AuthError,
     NoticeNotAcknowledged,
@@ -74,7 +75,7 @@ from mendari.server.auth import (
     names_a_credential,
     path_is_whole,
 )
-from mendari.server.capacity import ModelWork, Reserved, Seen, Slot, model_work
+from mendari.server.capacity import ModelWork, Reserved, Seen, Slot, model_work, takes_turn
 from mendari.server.errors import (
     error_response,
     fhir_route,
@@ -239,10 +240,20 @@ def credential_of(request: Request) -> str | None:
     return credential.strip()
 
 
+def end_turn(request: Request) -> None:
+    """The request's turn at this process's work, if it has one (`core/turns.py`), over: wherever
+    its slot or its reservation is given back."""
+    turn: Turn | None = getattr(request.state, "model_turn", None)
+    if turn is not None:
+        request.state.model_turn = None
+        turn.end()
+
+
 def give_slot_back(request: Request, work: ModelWork) -> None:
     """The request's slot for work that calls a model, if it holds one, given back: as its answer
     starts, however it ends, or before, by a route whose model work is over and that waits for
     something else (a receipt's head, `server/log_routes.py`)."""
+    end_turn(request)
     slot: Slot | None = getattr(request.state, "model_slot", None)
     if slot is not None:
         request.state.model_slot = None
@@ -291,15 +302,17 @@ def add_guard(
     acknowledged: set[str],
     work: ModelWork,
     threads: int,
+    turns: Turns | None = None,
     keyed: Callable[[Request], object | None] | None = None,
 ) -> None:
     """Mount the guard. `origins` checks where a request was started; `limiter` and `cap` are
     the rate limits and the principal's daily cap (None: no cap); `acknowledgement` says whether
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
     it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
-    slots for work that calls a model, and `threads` is the thread pool's size. `keyed` looks
-    a request's idempotency key up (`server/idempotency.py` `look_up_first`): a replay, or a
-    request whose key another holds, is let through without a slot, a rate unit or a cap unit
+    slots for work that calls a model, and `threads` is the thread pool's size. `turns` is None
+    unless the deployment set `MENDARI_TURNS` (`core/turns.py`). `keyed` looks a request's
+    idempotency key up (`server/idempotency.py` `look_up_first`): a replay, or a request whose
+    key another holds, is let through without a slot, a rate unit or a cap unit
     (ADR-0037, section 2, point 6)."""
 
     seen = Seen()  # each credential's last organization, a hint `reserve` may refuse by
@@ -357,6 +370,7 @@ def add_guard(
         if charged and keyed is not None and keyed(request) is not None:
             if reserved is not None:  # reserved before sign-in: given back, the replay is free
                 request.state.model_reserved = None
+                end_turn(request)
                 work.cancel(reserved)
             return None  # a replay, or a key another request holds: answered uncharged
         if kind is not None:
@@ -427,10 +441,18 @@ def add_guard(
     async def guarded(
         request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
     ) -> None:
+        reserved: Reserved | None = getattr(request.state, "model_reserved", None)
+        if reserved is not None and reserved.likely is not None:
+            await take_turn(request, reserved.likely, reserved.kept)  # holding no thread
         refused = await refusal(request)
         if refused is not None:
             await refused(scope, receive, send)
             return
+        slot: Slot | None = getattr(request.state, "model_slot", None)
+        if slot is not None:  # as sign-in says whose it is, whatever the key's hint said
+            turn = await take_turn(request, slot.org, slot.kept)
+            if turns is not None and turn is not None:
+                receive = turns.receiving(turn, receive)
         principal = getattr(request.state, "principal", None)
         # Who asked, as the chain names them, rides along with the organization (open mode: none,
         # but for a CDS client's verified token, which is `default`'s).
@@ -446,6 +468,19 @@ def add_guard(
         # after keeping part of its work is never answered as one that kept nothing.
         with acting, keeping():
             await app_(scope, receive, send)
+
+    async def take_turn(request: Request, org: str, kept: bool) -> Turn | None:
+        """The request's turn, as a piece of `org`'s work (`core/turns.py`): the one it has, or
+        one asked for now and waited for. None where turns are off or its work takes none."""
+        kind = model_work(request.method, request.url.path)
+        if turns is None or kind is None or not takes_turn(kind, request.url.path):
+            return None
+        turn: Turn | None = getattr(request.state, "model_turn", None)
+        if turn is None or turn.org != org:
+            end_turn(request)
+            turn = request.state.model_turn = await turns.start(org, kept=kept)
+            TURN.set(turn)  # this request's own task: its threads see it, and no other request
+        return turn
 
     def pre_thread_refusal(request: Request) -> Response | None:
         """Checks that need no thread and no database, answered directly on the event loop
