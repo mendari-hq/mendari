@@ -48,6 +48,29 @@ published 0.5.0 and 0.5.1 to a local build it passed, 2026-12-15, `notes/plans/e
 and an activation authority operated apart from the engine (ADR-0040, "Before the first writer change"
 and "Proof and rollback"; `notes/plans/e6-activation-authority.md`).
 
+**The eight open code alerts (2026-12-19, after 0.6.0).** Each was traced from the exception to
+the answer. One was real, 116 (`store_routes.py`, a job's step): a job's reason to have failed
+was the text of any `MendariError`, kept on its row and served. It is now a store's or an
+agent's own words, or the error's type (`core/agent_store.py` `answer_words`), and `_load` quotes
+the loader's refusal alone. Three sibling routes no alert named sent the same text and now do the
+same: making a job, a version's tests without a key, and the comparison. Six were false, and a small change makes it plain: 110 (what `retried`
+returns is never an exception), 111, 112, 113 and 114 (`StoreError.said`), 115 (the step's own
+settled refusal). CodeQL 2.27.7, run on this Mac with the two queries, gave the eight before and
+118 alone of them after. 118 is false and stays as it is: a test's own helper over synthetic data, no password, which
+checks the digests the store keeps of its tokens and keys and derives test identifiers.
+Nothing was dismissed on GitHub.
+- [ ] Once this is on `main` and scanned: 110 to 116 close by themselves; 118 is closed by hand
+  with its reason.
+- [ ] The registry names a publish that does not load the same old way (`hub/registry.py`, "the
+  agent does not load"): quote `AgentValidationError` alone there too. Left out because the
+  signed crossing's proof is bound to that file. It needs no change of the writer mark.
+- [ ] Where this stops: an error of Mendari's own that no route catches is answered in its own
+  words by the server's general handler (`server/errors.py` `add_error_handlers`), for every
+  route. Proposed tests (`store_routes.py` `proposed_results`, also run inside a version's tests)
+  reach it with a provider's error. Going further is a choice for the whole API, whose refusals
+  are meant to be read: each type's words would be listed as the caller's or not. It needs no
+  change of the writer mark.
+
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
 `notes/engineering.md`: what three reviews found (each fact checked again), what was measured,

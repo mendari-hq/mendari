@@ -984,6 +984,9 @@ def test_a_retention_whose_store_files_failed_says_which_part_failed(tmp_path: P
 @pytest.mark.parametrize(
     ("part", "said"),
     [
+        ("later_notes", "later note cleanup failed"),
+        ("erased_datasets", "improvement dataset cleanup failed"),
+        ("invitation_addresses", "invitation address cleanup failed"),
         ("store_uploads", "temporary upload cleanup failed"),
         ("idle_jobs", "idle evaluation job cleanup failed"),
         ("expired_access", "expired sign-in and token cleanup failed"),
