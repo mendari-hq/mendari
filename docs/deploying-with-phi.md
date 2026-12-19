@@ -1054,8 +1054,10 @@ How to choose them:
 - **Turns between organizations (a trial).** Slots say how many decisions are in hand, not whose
   runs next: a process serves its capacity with about one at a time, so an organization with
   sixteen in hand still makes another's wait among them. `MENDARI_TURNS` set to 1 is meant to
-  bound that for one process beside its database, and is measured by a trial of the `load`
-  workflow whose result is not in: leave it 0 otherwise. What it does not do: it is each
+  bound that for one process beside its database. In its trial (30 pairs on CI's machines) the
+  busy organization slowed the other's slowest decisions by a median of 1.28 times with it and
+  17.8 times without, which misses the trial's 20% margin: it stays off by default, and setting
+  it is your choice for such a process. What it does not do: it is each
   process's own, so organizations served by two processes still meet at the database;
   evaluations, jobs, a draft's tests and connection checks take no turn; and a database 1 to
   5 ms away, or a machine short of processor time, leaves 1 too few to do the work the process

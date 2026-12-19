@@ -3,8 +3,9 @@
 2026-12-19. [Engineering standard, row 5](../../../docs/engineering-standard.md) **stays open**.
 This note says why a busy organization (A) slows a lightly loaded one (B), what was built for it,
 what was rejected, and the rule of the trial that decides. What was built is **off** unless
-`MENDARI_TURNS` is set, and no default changes. The trial has not run on GitHub's runners. Every
-figure below is from one Mac and is an indication only.
+`MENDARI_TURNS` is set, and no default changes: [its trial](#the-trials-verdict-not-shown) on
+GitHub's runners ended `not shown`. Every other figure below is from one Mac and is an indication
+only.
 
 ## Why B is slow
 
