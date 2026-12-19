@@ -319,6 +319,23 @@ def test_a_template_that_is_the_releases_own_layout_is_what_every_child_reads(
         suite.check_children(run, templates["later"].summary())
 
 
+def test_a_store_nobody_was_seen_to_make_is_refused_only_beside_another_layout(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template], this_release: Document
+) -> None:
+    """The limit of the check, as docs/engineering-standard.md states it (row 8). On a template
+    at another layout, a store at the release's own layout that nothing shows anyone made is
+    refused. On one at the release's own, as 0.6.0's is, the same evidence is the template's."""
+    stray = tmp_path / "stray.db"
+    AuditStore(stray).close()  # by this process, with no ledger nor report that says so
+    at = launch(reports, WRITE.format(path=str(stray)))
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    with pytest.raises(ValueError, match="no child of the test made, nor a parent"):
+        suite.check_children(run, templates["later"].summary())
+    same = templates["own"].summary()
+    assert all(this_release[kind] == same[kind] for kind in ("stores", "combined"))
+    assert suite.check_children(run, same)["classes"] == {"template": 1}
+
+
 def test_a_child_on_another_layout_fails_the_run(
     reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
 ) -> None:

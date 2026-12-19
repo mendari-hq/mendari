@@ -769,10 +769,11 @@ def check_children(run: Document, wanted: Document) -> Document:
     `no-python`), and names the program it ran and why; so does one that read a catalog that
     is neither the template nor, at the release's own layout, a store a child of the same test
     made or one a parent of the reader was seen to make for it (`_parents`: `parent`), except
-    in a cohort the tag names for making its own catalogs. An in-memory database is the reading
-    process's own. A launch that read no catalog but connected to a database outside a store's
-    backend is `connected`, never `nothing`. The declared reasons stay beside what was observed,
-    as a cross-check."""
+    in a cohort the tag names for making its own catalogs. Where the template is the release's
+    own layout, a store at it is the template's whoever made it. An in-memory database is the
+    reading process's own. A launch that read no catalog but connected to a database outside a
+    store's backend is `connected`, never `nothing`. The declared reasons stay beside what was
+    observed, as a cross-check."""
     evidence, report = run.get("children"), run["layout"]
     if not isinstance(evidence, dict) or evidence.get("format") != CHILDREN:
         raise ValueError("missing child process reports")

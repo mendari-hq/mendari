@@ -1145,6 +1145,8 @@ Use each once what it says has happened, and not before.
   whole default suite passed on the catalog this tree makes, on SQLite and on the paired
   databases, twice each and in one attempt, every launch accounted for by what its processes
   reported or executed, and `verify` accepted it (run RUN, `notes/plans/e6-previous-suite.md`)."
+  Keep the sentence that says who made a store is not checked for 0.6.0: it holds until the
+  template is another layout than the release's own.
   Take the sentences on that proof out of "Still to hold".
 - **Row 8, the published facts**, when the places above are filled and the job `older-releases`
   passed. Take the first sentence out of "Still to hold", and add to "Held by": "The signed 0.6.0

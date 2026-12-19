@@ -251,7 +251,9 @@ marks of this tree, so its suite can run on this tree's catalog and nothing is f
 layout, so the proposed template is that layout, as this tree makes it. What the proof
 would show is that the release's whole default suite passes on the catalog this tree makes, and
 that its children read that catalog. On a template equal to the release's own layout a child's read
-of either is `template`: the two cannot be told apart, and nothing depends on it
+of either is `template`: the two cannot be told apart. So the refusal of a store at the release's
+own layout that neither a child nor a parent was seen to make cannot fire for 0.6.0: such a store is
+accepted whoever made it. Its catalog is the one proposed, so what the proof would show stands
 (`tests/test_previous_suite_children.py`). The distinction counts again at the next revision or
 mark.
 

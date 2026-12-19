@@ -89,7 +89,7 @@ after recording the new image, after recording rollback and after requesting
 startup. Its trail verified at 88 events. These tests covered an engine site
 without a registry. The database needed no migration or restore. To reproduce
 this specific two-image test, use the tag's original pin and supply the
-0.5.2 index above. The development branch now starts from 0.5.2.
+0.5.2 index above. The development branch now starts from 0.6.0.
 
 ### Local 0.5.2 candidate
 
@@ -112,11 +112,12 @@ store, migration or restore, and used a local candidate image.
 
 `tests/test_upgrade_rehearsal.py`, as it stands up to the tag `v0.5.2`, ran the
 wrapper with Docker from the published images to the tree's build and back.
-Since the raise to `/6` it rehearses that instead
-([the plan](e6-engine-6.md), batch 7).
+At the tag `v0.6.0` it rehearses the raise from `/5` to `/6` instead
+([the plan](e6-engine-6.md), batch 7). Since 0.6.0 is the pinned predecessor it goes from 0.6.0
+to the tree's build and back, at the same marks (batch 8).
 It is opt-in (`MENDARI_SITE_E2E=1`) and no CI job runs it. Run of 2026-12-14
 (US Eastern), one arm64 Mac under other load, synthetic work, all five tests
-passed in 18.6 minutes. The rehearsal now starts from the sole published
+passed in 18.6 minutes. The rehearsal then started from the sole published
 baseline. The results for the earlier releases below are historical.
 
 | Image | Digest |
