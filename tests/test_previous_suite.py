@@ -1183,6 +1183,11 @@ DRAIN = (
     "tests/test_read_back_after_the_drain.py::"
     "test_reads_back_past_the_drain_answer_as_while_serving[postgres]"
 )
+JOBS = tuple(
+    "tests/test_job_steps.py::"
+    f"test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[{backend}]"
+    for backend in ("sqlite", "postgres")
+)
 REFUSALS = "Counter({'answered': 151, 'StoreBusy(connection)': 7, 'StoreBusy(statement)': 2})"
 
 
@@ -1214,6 +1219,20 @@ def refused(said: str = REFUSALS, line: int = 89) -> str:
         "E         Use -v to get more diff\n"
         "\n"
         f"tests/test_read_back_after_the_drain.py:{line}: AssertionError"
+    )
+
+
+def paused(said: str = "The previous step ended without confirmation", line: int = 830) -> str:
+    """The end of pytest's text when a slice's read and its claim's release were both refused, as
+    0.5.2's test reports it (CI run 50438698989, paired-ordinary-2)."""
+    return (
+        "                if paused is not None:\n"
+        "                    if step is None:\n"
+        ">                       raise paused\n"
+        f"E                       mendari.errors.JobPaused: {said}. Advancing may repeat paid "
+        "calls. Check the job and confirm before trying again.\n"
+        "\n"
+        f"src/mendari/evals/store_jobs.py:{line}: JobPaused"
     )
 
 
@@ -1365,8 +1384,8 @@ def tagged_line(node: str, line: int) -> str:
     return shown.stdout.decode().splitlines()[line - 1].strip()
 
 
-def test_two_rules_are_reviewed_each_for_its_own_test() -> None:
-    assert [rule.node for rule in suite.RERUNS] == [STALLS, DRAIN]
+def test_three_races_are_reviewed_each_for_its_own_test() -> None:
+    assert [rule.node for rule in suite.RERUNS] == [STALLS, DRAIN, *JOBS]
     assert tagged_line(STALLS, 344).startswith("assert max(late, default=0.0) >= 0.1")
 
 
@@ -1441,6 +1460,41 @@ def test_the_drain_signature_is_that_assertion_of_that_test_alone(change: str) -
     stalls["reports"]["local"][STALLS] = []
     failing(stalls, STALLS, text=refused())
     assert suite.rerun_rule(stalls) is None
+
+
+@pytest.mark.parametrize("node", JOBS)
+def test_the_paused_job_rule_names_the_unconfirmed_step_of_the_pinned_release(node: str) -> None:
+    rule = reviewed(node)
+    assert rule.release == LATEST.version == "0.5.2" and rule.attempts == 3
+    assert "839477cc" in rule.reason and "50438698989" in rule.reason
+    assert tagged_line("src/mendari/evals/store_jobs.py", 830) == "raise paused"
+    run = session()
+    run["reports"]["local"][node] = []
+    failing(run, node, text=paused())
+    run["failures"][0]["type"] = "mendari.errors.JobPaused"
+    assert suite.rerun_rule(run) is rule
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["another pause", "another line", "more after it", "another type", "at setup", "another test"],
+)
+def test_the_paused_job_signature_is_that_pause_of_that_test_alone(change: str) -> None:
+    text = {
+        "another pause": paused("The provider refused the previous step"),
+        "another line": paused(line=831),
+        "more after it": paused() + "\nmore",
+    }.get(change, paused())
+    node = DRAIN if change == "another test" else JOBS[0]
+    run = session()
+    run["reports"]["local"][node] = []
+    failing(run, node, text=text)
+    (failure,) = run["failures"]
+    if change != "another type":
+        failure["type"] = "mendari.errors.JobPaused"
+    if change == "at setup":
+        failure["phase"] = "setup"
+    assert suite.rerun_rule(run) is None
 
 
 def two_rules(monkeypatch: pytest.MonkeyPatch) -> tuple[suite.Rerun, suite.Rerun]:
