@@ -1300,8 +1300,9 @@ cmd_rollback() {
     if [ -z "$sure" ]; then
         say "$reason."
         say "This goes back to $previous. The backup $name takes the place of the database in use"
-        say "now, and what was decided since that backup will no longer be in the audit trail. The"
-        say "database as it is now is kept beside it, so nothing is deleted."
+        say "now, and what was decided since that backup will no longer be in the audit trail. What was"
+        say "erased since that backup is in the database again until you erase it again. The database"
+        say "as it is now is kept beside it, so nothing is deleted."
         printf 'Type the word restore to go on: '
         read -r typed || typed=
         [ "$typed" = restore ] || die "not rolled back. Nothing was changed."
@@ -1489,7 +1490,8 @@ cmd_restore() {
     backup_named "$file"
     if [ -z "$sure" ]; then
         say "This puts the backup $name in place of the database that is running now."
-        say "Decisions made since that backup will no longer be in the audit trail. The database"
+        say "Decisions made since that backup will no longer be in the audit trail. What was"
+        say "erased since that backup is in the database again until you erase it again. The database"
         say "as it is now is kept beside it, so nothing is deleted."
         printf 'Type the word restore to go on: '
         read -r typed || typed=
@@ -1757,6 +1759,13 @@ EOF
     say "      $(kept_export '')"
     say "  - The database as it was is kept as $before. When the incident is closed:"
     say "    ./mendari-site forget $before"
+    say "  - backups/$name still holds what was erased since it was made."
+    if [ "$(upgrade_note backup || true)" = "$name" ]; then
+        say "    No age expires it: the jobs keep it until another upgrade backs up with writers"
+        say "    stopped. Delete it yourself to end that sooner, once nobody will restore it."
+    else
+        say "    The jobs delete it after BACKUP_KEEP_DAYS, as any other backup."
+    fi
 }
 
 # How the continuous archive is doing, in one line.

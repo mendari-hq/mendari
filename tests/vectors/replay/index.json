@@ -1,44 +1,6 @@
 {
-  "coverage": {
-    "branches": {
-      "policy": 1218,
-      "refused": 2,
-      "unreadable": 2
-    },
-    "caps": {},
-    "reasons": {
-      "action_disabled": 390,
-      "auto": 652,
-      "below_review": 3,
-      "hold": 8,
-      "label": 6,
-      "refused": 2,
-      "review": 386,
-      "rule": 177,
-      "unreadable": 4
-    }
-  },
-  "format": "mendari.replay-corpus/1",
-  "readme_sha256": "27d49d6f1a785c262601f58ea5c3a93ef37d92457bdd2a9ad2ac0820b72f736f",
-  "record": "mendari.decision-record/2",
-  "revisions": {
-    "arithmetic": [
-      "compensated64/1",
-      "left64/1"
-    ],
-    "engine": [
-      "0.5.2"
-    ],
-    "format": [
-      "mendari.policy-replay/1"
-    ],
-    "policy": [
-      "mendari.policy/1"
-    ],
-    "spec": [
-      "0.4"
-    ]
-  },
+  "format": "mendari.replay-corpus/2",
+  "readme_sha256": "1c87c8ba39523bafd7b47fc97871a2911b9f4a1c9c606f182acc6f9a937331fc",
   "sets": {
     "0.5.2": {
       "files": {
@@ -80,6 +42,72 @@
       "frozen": true
     },
     "candidate": {
+      "coverage": {
+        "branches": {
+          "policy": 1374,
+          "refused": 4,
+          "unavailable": 4,
+          "unreadable": 4
+        },
+        "caps": {
+          "calibration": 8,
+          "check": 6,
+          "repeat": 6
+        },
+        "causes": {
+          "operator": 8,
+          "origin_unapproved": 6,
+          "origin_unavailable": 2,
+          "origin_unknown": 2,
+          "origin_untrusted": 2,
+          "origin_withdrawn": 2,
+          "quota": 4,
+          "shadow": 16,
+          "unavailable": 2
+        },
+        "omissions": {
+          "bounds": 2,
+          "no_basis": 2
+        },
+        "reasons": {
+          "absent": 4,
+          "action_composite": 2,
+          "action_disabled": 394,
+          "action_effect": 8,
+          "action_free_text": 6,
+          "action_invalid": 2,
+          "action_undeclared": 2,
+          "auto": 754,
+          "below_review": 5,
+          "calibration_cap": 8,
+          "canned": 8,
+          "canned_block": 2,
+          "check_cap": 6,
+          "governance": 4,
+          "hold": 36,
+          "label": 10,
+          "limit": 12,
+          "limited_block": 2,
+          "provider": 4,
+          "recommendation": 2,
+          "refused": 4,
+          "repeat_cap": 6,
+          "review": 402,
+          "risk": 8,
+          "rule": 209,
+          "translated": 8,
+          "translated_block": 2,
+          "unapproved_block": 2,
+          "unreadable": 6,
+          "variant": 2,
+          "workflow_blocked": 26,
+          "workflow_blocked_more": 2,
+          "workflow_other": 8,
+          "workflow_other_more": 2,
+          "workflow_waits": 20,
+          "workflow_waits_more": 2
+        }
+      },
       "files": {
         "candidate/compensated64-1/demo.jsonl": {
           "cases": [
@@ -684,15 +712,97 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "5f6961c28841fe2bb0d68e78289025325ecebd94ea18c509e8953d631df125f4"
+          "sha256": "7c6fb2863a667b7b5c5b482b036af9a6581d04270842d65c83aefc5a017a0625"
         },
         "candidate/compensated64-1/fixtures.jsonl": {
           "cases": [
             "ordinal-zero",
             "pre-policy-refused",
-            "pre-policy-unreadable"
+            "pre-policy-unreadable",
+            "provider-failed",
+            "provider-capped",
+            "on-hold",
+            "after-held",
+            "omitted-bounds",
+            "omitted-no-basis",
+            "auto-at-threshold",
+            "auto-under-threshold",
+            "review-at-threshold",
+            "review-under-threshold",
+            "label-threshold",
+            "label-at-threshold",
+            "label-never",
+            "rule-bounds",
+            "rule-under-confidence",
+            "rule-over-score",
+            "rule-noted",
+            "rule-abstains",
+            "no-recommendation",
+            "absent",
+            "failure-elsewhere",
+            "failure-partial",
+            "cap-calibration",
+            "cap-repeat",
+            "cap-check",
+            "variant-other",
+            "variant-required",
+            "risk-1",
+            "risk-2",
+            "risk-2-approved",
+            "risk-2-refused",
+            "risk-3",
+            "risk-3-approved",
+            "risk-4-approved",
+            "site-code",
+            "not-offered",
+            "canned",
+            "canned-uncapped",
+            "hold-operator",
+            "hold-unavailable",
+            "over-quota",
+            "origin-unapproved",
+            "origin-unapproved-words",
+            "origin-unavailable",
+            "origin-withdrawn",
+            "origin-untrusted",
+            "origin-unknown",
+            "block-stands",
+            "block-site-code",
+            "block-not-offered",
+            "block-canned",
+            "block-unapproved",
+            "action-undeclared",
+            "action-invalid",
+            "action-composite",
+            "action-disabled",
+            "action-disabled-draft",
+            "action-order",
+            "action-free-text",
+            "action-disputed",
+            "actions-released",
+            "actions-held",
+            "other-version",
+            "after-settled",
+            "after-blocked",
+            "after-other",
+            "block-after-blocked",
+            "other-waits-1",
+            "other-waits-2",
+            "other-waits-3",
+            "other-waits-4",
+            "after-many-waiting",
+            "many-blocked-2",
+            "many-blocked-3",
+            "many-blocked-4",
+            "after-many-blocked",
+            "shadow-automates",
+            "shadow-after-automates",
+            "shadow-on-hold",
+            "pre-policy-noted",
+            "pre-policy-unread-noted",
+            "every-stop"
           ],
-          "sha256": "c9330a039c023dfe1ebebd207135a1bc55fef5fe62f613af5aa9570dda0d5061"
+          "sha256": "59eed1102f17799d7e0d2aca444d1fc99148cf0bd9631e2f953b1e8cc481e67a"
         },
         "candidate/compensated64-1/seed-0.jsonl": {
           "cases": [
@@ -701,7 +811,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "fae35d55ab1a7606fcdb4c01249f0ff9f952417323e96e657c63bc963d3fae17"
+          "sha256": "50ba40753d01717203dce325fa5d3cc5b63dc7069a7f25c7591f311698e885c1"
         },
         "candidate/compensated64-1/seed-2.jsonl": {
           "cases": [
@@ -710,11 +820,11 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "9eced94f52e29a8e6f55437c279a790103bfdc6d92725a27254933b2fa9ce60e"
+          "sha256": "97a7238335d924d32b09e301d54a192ca4c1f03b9e1400bcee9b6f3bfc173a43"
         },
         "candidate/expected.json": {
           "cases": [],
-          "sha256": "7d2784597b4bcb65b95a44576ee9a9547e1726700695256ffc26175d60ef98ed"
+          "sha256": "2d37b27ae4aca986c105fe989050e6d5177cbca3b3e7098b7daf2fa57a1f13b7"
         },
         "candidate/left64-1/demo.jsonl": {
           "cases": [
@@ -1319,15 +1429,97 @@
             "demo-0599",
             "demo-0600"
           ],
-          "sha256": "1dd3be2d8f2670a6b6892caeb392c4bc0b33d86a641b9ff76fda60e49d29542c"
+          "sha256": "8f4bd5de8411397d78b2d645c61008db374a406aa739aedd4655dd92d099d617"
         },
         "candidate/left64-1/fixtures.jsonl": {
           "cases": [
             "ordinal-zero",
             "pre-policy-refused",
-            "pre-policy-unreadable"
+            "pre-policy-unreadable",
+            "provider-failed",
+            "provider-capped",
+            "on-hold",
+            "after-held",
+            "omitted-bounds",
+            "omitted-no-basis",
+            "auto-at-threshold",
+            "auto-under-threshold",
+            "review-at-threshold",
+            "review-under-threshold",
+            "label-threshold",
+            "label-at-threshold",
+            "label-never",
+            "rule-bounds",
+            "rule-under-confidence",
+            "rule-over-score",
+            "rule-noted",
+            "rule-abstains",
+            "no-recommendation",
+            "absent",
+            "failure-elsewhere",
+            "failure-partial",
+            "cap-calibration",
+            "cap-repeat",
+            "cap-check",
+            "variant-other",
+            "variant-required",
+            "risk-1",
+            "risk-2",
+            "risk-2-approved",
+            "risk-2-refused",
+            "risk-3",
+            "risk-3-approved",
+            "risk-4-approved",
+            "site-code",
+            "not-offered",
+            "canned",
+            "canned-uncapped",
+            "hold-operator",
+            "hold-unavailable",
+            "over-quota",
+            "origin-unapproved",
+            "origin-unapproved-words",
+            "origin-unavailable",
+            "origin-withdrawn",
+            "origin-untrusted",
+            "origin-unknown",
+            "block-stands",
+            "block-site-code",
+            "block-not-offered",
+            "block-canned",
+            "block-unapproved",
+            "action-undeclared",
+            "action-invalid",
+            "action-composite",
+            "action-disabled",
+            "action-disabled-draft",
+            "action-order",
+            "action-free-text",
+            "action-disputed",
+            "actions-released",
+            "actions-held",
+            "other-version",
+            "after-settled",
+            "after-blocked",
+            "after-other",
+            "block-after-blocked",
+            "other-waits-1",
+            "other-waits-2",
+            "other-waits-3",
+            "other-waits-4",
+            "after-many-waiting",
+            "many-blocked-2",
+            "many-blocked-3",
+            "many-blocked-4",
+            "after-many-blocked",
+            "shadow-automates",
+            "shadow-after-automates",
+            "shadow-on-hold",
+            "pre-policy-noted",
+            "pre-policy-unread-noted",
+            "every-stop"
           ],
-          "sha256": "1492a3a1f3d67064a5b16bcbf15050d8d246d162846cba7cfaa93a8316d5983a"
+          "sha256": "2e526d072bcf6118051f28a3d0f8ea9a5847046bc4a940acf8588e59cf0fdbcf"
         },
         "candidate/left64-1/seed-0.jsonl": {
           "cases": [
@@ -1336,7 +1528,7 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "dc789dc1348b71d703dd761d2dbc428ba6793981983073d24ae50052f00c7106"
+          "sha256": "1a6dccfdf9668b06afa3fbab4d982ea6ea6838b5904e4c7f25ec4c87e0f6ab3d"
         },
         "candidate/left64-1/seed-2.jsonl": {
           "cases": [
@@ -1345,10 +1537,29 @@
             "stacked",
             "shadow"
           ],
-          "sha256": "2aa024e7d7e1864d010f1c3d7081fd7532a4b4f152f462dce5fb15bf6755b9e4"
+          "sha256": "43641e349a4e7a4a5fcfa97b54eb804b1bff847225cff6049db9066e12cb663f"
         }
       },
-      "frozen": false
+      "frozen": false,
+      "record": "mendari.decision-record/2",
+      "revisions": {
+        "arithmetic": [
+          "compensated64/1",
+          "left64/1"
+        ],
+        "engine": [
+          "0.5.2"
+        ],
+        "format": [
+          "mendari.policy-replay/1"
+        ],
+        "policy": [
+          "mendari.policy/1"
+        ],
+        "spec": [
+          "0.4"
+        ]
+      }
     }
   }
 }

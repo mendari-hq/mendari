@@ -2503,6 +2503,44 @@ def test_a_rollback_across_a_migration_asks_before_it_changes_anything(tmp_path:
 
 
 @posix
+def test_a_restore_says_what_erased_data_it_brings_back_and_what_still_holds_it(
+    tmp_path: Path,
+) -> None:
+    """The backup holds what was erased after it was made. The question says so, and the last
+    message names both copies that still do, with what ends each: the upgrade's own backup is
+    the one the daily jobs never delete for its age."""
+    site = rolled_forward(tmp_path)
+    back = "erased since that backup is in the database again"
+    declined = site.run("rollback", "--restore", f"backups/{KEPT}", stdin="no\n")
+    assert back in " ".join(declined.stdout.split())
+    done = site.run("rollback", "--restore", f"backups/{KEPT}", stdin="restore\n")
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    told = " ".join(done.stdout.split())
+    held = told.split("lists the hold;", 1)[1]
+    assert f"backups/{KEPT} still holds what was erased" in held
+    assert "No age expires it: the jobs keep it until another upgrade" in held
+    # It may be deleted sooner: nothing that follows needs it.
+    (site.backups / KEPT).unlink()
+    again = site.run("rollback")
+    assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
+    assert site.settings()["MENDARI_IMAGE"] == NEW
+
+
+@posix
+def test_a_restore_of_a_daily_backup_says_when_that_backup_expires(tmp_path: Path) -> None:
+    daily = "mendari-20261126T030000Z.dump"
+    site = Site(tmp_path, image=NEW, writers=ACROSS, copies={daily: "3.0"})
+    (site.backups / daily).write_bytes(b"a daily backup")
+    declined = site.run("restore", f"backups/{daily}", stdin="no\n")
+    assert "erased since that backup is in the database again" in " ".join(declined.stdout.split())
+    done = site.run("restore", f"backups/{daily}", "--yes")
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    told = " ".join(done.stdout.split())
+    assert f"backups/{daily} still holds what was erased" in told
+    assert "The jobs delete it after BACKUP_KEEP_DAYS" in told and "No age expires it" not in told
+
+
+@posix
 @pytest.mark.parametrize(
     "failing",
     [

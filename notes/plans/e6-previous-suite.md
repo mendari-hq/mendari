@@ -6,7 +6,7 @@ The collector runs the predecessor's own default tests twice. **0.5.2's suite ha
 the `/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
 one attempt that `verify` accepted** ([the passing run](#the-passing-run)). Engineering
 statement 8 stays open for what that run cannot show: what the child processes without a report
-of their own opened, and the rehearsal with signed images when a writer mark changes. **Each
+of their own opened, and the rehearsal across the mark with both images signed ([one is](#the-signed-release-across-the-mark)). **Each
 child now reports what it opened from inside itself, and `verify` accepts a launch only by that
 report** ([Child processes, observed from inside](#child-processes-observed-from-inside)); no
 dispatch has run it yet, so the first part stays open until one passes. The results before it are under
@@ -381,10 +381,41 @@ used a 16.x dump client and failed its two Postgres backup cases. Both those
 cases and the full rerun passed with 18.7 dump and restore clients.
 
 The signed image kept engine `/5` and registry `/4`. This is a layout change
-within one writer generation. A signed migration across writer marks is
-still required when a new generation is proposed. The synthetic registry
+within one writer generation. The migration across writer marks is the next
+section's. The synthetic registry
 had no external signing history. This exercise cannot establish off-machine
 recovery time, loss limits or permission to restore a live registry.
+
+### The signed release across the mark
+
+The engine's mark rose to `/6`, so `tests/test_previous_layout.py` refuses the
+release's version without a second proof,
+[`signed-crossing.json`](e6-trials/released-0.5.2/signed-crossing.json). The
+published 0.5.2 image writes both stores, at each of its two layouts. With an
+engine of it still open, a local build of this tree migrates them. The open
+engine's next write is refused by the database, a new one is refused at open,
+and a restore of the dump made before serves 0.5.2 again with its exact rows
+and chains. This writes the proof, from a clean checkout, with Docker, Cosign
+and the locked dependencies.
+
+```sh
+MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider \
+  tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark
+```
+
+It is bound to both pairs of marks and to the digest of each file that
+migrates, recognises or fences a store (`SOURCES` in
+`tests/support/signed_crossing.py`): the marks, migrations and catalogs, the
+engine's hook and flag, the mark each chained row names, and `cli.py`, whose
+`mendari migrate` was run. `tests/test_previous_layout.py` reads the code for
+those names and fails on a file that is neither bound nor listed as apart with
+a reason. Change a bound file and the release needs the proof made again. It names the commit it was made at for information only: the squash
+merge and the version change make another. The candidate in it is signed by
+nobody, and it says so. Both images signed are rehearsed after publication
+(`MENDARI_REHEARSAL_DIGEST`).
+
+Where Cosign is not installed, Sigstore's own image of it can stand in through
+a `cosign` on the path that runs `docker run --rm -i` on it, by digest.
 
 ## The proof on GitHub
 

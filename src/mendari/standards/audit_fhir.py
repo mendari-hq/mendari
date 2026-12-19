@@ -24,8 +24,8 @@ is an identifier.
 
 Like evaluation reports, the export carries identifiers and codes, never case text: notes
 (review, feedback) stay in the store, and inputs are referred to by hash. A note's erasure
-(`note.erased`) is exported with its reason, a code. Narratives are built from the same codes,
-ids and times.
+(`note.erased`) is exported with the note's id and its reason, a code. Narratives are built from
+the same codes, ids and times.
 
 Both are immutable entries with deterministic ids, so each is version `1`, last updated when it
 was recorded. The subtype stays a Mendari code (`terminology.py` publishes the CodeSystem): a
@@ -107,7 +107,8 @@ _DETAILS = {
     "review.resolved": ("final_label", "human_override"),
     "outcome.recorded": ("final_label",),
     "feedback.recorded": ("rating", "expected"),
-    "note.erased": ("reason",),
+    # The note's id too: after a restore, it is erased again by that id, read from the export.
+    "note.erased": ("note_id", "reason"),
     "input.erased": ("reason",),
     # What a clinician did with a CDS Hooks card (LP-23f): codes and ids, never a comment.
     "card.feedback": ("service", "outcome", "accepted_suggestions", "override_reason"),
