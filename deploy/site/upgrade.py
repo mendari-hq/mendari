@@ -212,7 +212,7 @@ def snapshot(name: str = "") -> Iterator[tuple[Any, str, str, bool]]:
     if not name:
         name = live
     if name != live:
-        if not re.fullmatch("mendari_restore_[0-9]+", name):
+        if not re.fullmatch("mendari_(?:restore|before)_[0-9]+", name):
             raise Refused("invalid database name")
         target = url._replace(path="/" + name).geturl()
     with psycopg.connect(

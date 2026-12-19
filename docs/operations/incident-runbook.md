@@ -369,6 +369,8 @@ After a restore, **before serving from it**:
      again over the grades the restored database holds, so its report can differ. It stops and
      erases nothing when the two databases are not the same one's history, or disagree
      (`erasures_unknown`, `erasures_incomplete`);
+     On the one-machine install `restore` and `recover` run it themselves, before they start
+     anything. After `rollback --restore` do it by hand, as next;
    - with no incident's database left, or a release without that command (0.6.0 and earlier):
      erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,
      with the same reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier

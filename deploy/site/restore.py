@@ -14,7 +14,10 @@ import os
 import re
 import secrets
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from importlib.util import find_spec
 from typing import Any
 
 import upgrade as site
@@ -119,6 +122,7 @@ class Plan:
     safety: str = "-"
     safety_sha256: str = "-"
     request: str = "-"
+    again: str = "-"
 
     def __post_init__(self) -> None:
         checked(self.stamp, r"[0-9]{20}")
@@ -164,6 +168,10 @@ class Plan:
             require(self.source != self.target and self.safety != self.name, "invalid safety dump")
         else:
             require(self.safety_sha256 == self.request == "-", "missing safety dump")
+        # Whether the restore erases again what the replaced database had erased since the
+        # backup. A rollback runs the older image, which the newer database's mark refuses.
+        checked(self.again, r"-|erasures")
+        require(self.again == "-" or self.source == self.target, "a rollback cannot erase again")
 
     @property
     def final_log(self) -> str:
@@ -177,16 +185,21 @@ class Plan:
         if self.safety == "-":
             for field in ("safety", "safety_sha256", "request"):
                 del data[field]
+        if self.again == "-":
+            del data["again"]
         return data
 
     @property
     def line(self) -> str:
         tag = "site-restore/2" if self.safety == "-" else "site-restore/3"
-        return tag + " " + " ".join(self.fields.values())
+        if self.again != "-":
+            tag = "site-restore/4"
+        return tag + " " + " ".join(v for k, v in self.fields.items() if k != "again")
 
     @classmethod
     def parse(cls, line: str) -> Plan:
-        plan = cls(*line.split()[1:])
+        tag, *values = line.split()
+        plan = cls(*values, again="erasures" if tag == "site-restore/4" else "-")
         require(plan.line == line, "invalid restore intent")
         return plan
 
@@ -302,6 +315,7 @@ def prepare(
         safety,
         safety_sha256,
         request,
+        "erasures" if source == target and find_spec("mendari.core.recovery") else "-",
     )
     plan.check_files(dump=True)
     site.sync(site.SITE / ".env")
@@ -333,7 +347,17 @@ def load() -> tuple[Plan | Rollback, dict[str, Any]]:
 
 # The next operation follows from the facts read back, including when a command
 # lost its reply. A prior observation cannot be undone by restoring an older DB.
-STEPS = ("swap", "migrate", "reopen", "configure", "hold", "sessions", "checkpoint", "ready")
+STEPS = (
+    "swap",
+    "migrate",
+    "reopen",
+    "configure",
+    "hold",
+    "sessions",
+    "erasures",
+    "checkpoint",
+    "ready",
+)
 
 
 def observe(action: str, line: str, answer: str) -> None:
@@ -352,7 +376,7 @@ def observe(action: str, line: str, answer: str) -> None:
     }
     progress = receipt["progress"]
     finished = action == "finish"
-    plan.check_files(complete=step in STEPS[4:], dump=finished)
+    plan.check_files(complete=step in STEPS[STEPS.index("hold") :], dump=finished)
     site.sync(site.SITE / ".env")
     site.sync(site.SITE)
     if finished:
@@ -367,7 +391,9 @@ def observe(action: str, line: str, answer: str) -> None:
             prior = progress[-1]
             require(
                 STEPS.index(prior["next"]) < STEPS.index(step)
-                or (prior["next"] == step == "migrate" and prior["marks"] == plan.copy),
+                or (prior["next"] == step == "migrate" and prior["marks"] == plan.copy)
+                # Cut between two parts of the erasures: the rest is still to make.
+                or prior["next"] == step == "erasures",
                 "restore evidence changed or went backwards",
             )
             require(prior["hold"] in ("-", hold), "the restore hold changed")
@@ -451,8 +477,40 @@ def capture(name: str) -> str:
     return f"site-cut/2 {key} {marks} {audit} {registry} {origin} {peer}"
 
 
-def next_step(db: Any, plan: Plan, marks: str, engine: str) -> tuple[str, str]:
-    """Only the restore's own exact suffix may extend the staged engine chain.
+def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
+    """Whether the restored database still keeps what the replaced one had erased, and its last
+    event, once every event after the sign-out is one of those erasures. A backup of another
+    database (a new machine's first restore) shares no history with the replaced one, which then
+    says nothing of it: no event may follow the sign-out."""
+    from mendari.core.recovery import erasures
+    from mendari.errors import ErasuresUnproven
+
+    last = db.one("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+    try:
+        erasures.shared(kept, db)
+    except ErasuresUnproven:
+        require(last["seq"] == since, "unexpected event after the restore point")
+        return False, last
+    try:
+        erasures.only_these(kept, db, since)
+        found = erasures.compare(kept, db)
+    except ErasuresUnproven as error:
+        raise Refused(error.args[0]) from None
+    if not found.pending:
+        require(
+            not found.unexplained,
+            f"{len(found.unexplained)} item(s) are erased in the replaced database and no event "
+            "there says how; erase each by hand in the restored one, then resume (mendari recovery "
+            "erasures --check --json lists them)",
+        )
+    return bool(found.pending), last
+
+
+def next_step(
+    db: Any, plan: Plan, marks: str, engine: str, replaced: Any = None
+) -> tuple[str, str]:
+    """Only the restore's own exact suffix may extend the staged engine chain. `replaced` opens
+    the database that was replaced, read-only, for a plan that erases again from it.
 
     Migrations write no engine event. A reopening, hold and session invalidation
     each commit their evidence in the same transaction as their change. Require
@@ -468,6 +526,9 @@ def next_step(db: Any, plan: Plan, marks: str, engine: str) -> tuple[str, str]:
         "WHERE seq > ? ORDER BY seq LIMIT 4",
         (seq,),
     )
+    if plan.again != "-":
+        # The erasures made again follow the sign-out: `erased_again` reads them.
+        rows = rows[: 3 if plan.mode == "keep" else 2]
     if marks != plan.after:
         intermediate = plan.after.split(".")[0] + "." + plan.copy.split(".")[1]
         require(marks in (plan.copy, intermediate) and not rows, "unexpected migration state")
@@ -538,6 +599,11 @@ def next_step(db: Any, plan: Plan, marks: str, engine: str) -> tuple[str, str]:
         ),
         "sign-out of all restored sessions could not be confirmed",
     )
+    if plan.again != "-":
+        with replaced() as kept:
+            pending, last = erased_again(kept, db, last["seq"])
+        if pending:
+            return "erasures", hold
     checkpoint = db.one("SELECT hash FROM audit_checkpoints WHERE seq = ?", (last["seq"],))
     if not checkpoint:
         return "checkpoint", hold
@@ -573,7 +639,14 @@ def inspect(plan: Plan) -> str:
                 other == {kept: plan.database.split("-")[1]},
                 "the original database is not under its retained name",
             )
-            step, hold = next_step(db, plan, marks, engine)
+
+            @contextmanager
+            def replaced() -> Iterator[Any]:
+                with site.snapshot(kept) as (before, identity, _, _):
+                    require(identity == plan.database, "the replaced database changed")
+                    yield before
+
+            step, hold = next_step(db, plan, marks, engine, replaced)
             audit = head(db, "audit_events")
             hub = "-" if marks.endswith(".0") else head(db, "hub_events")
             return f"site-state/1 {step} {marks} {audit} {hub} {hold}"

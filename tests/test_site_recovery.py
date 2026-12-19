@@ -139,6 +139,8 @@ def closed(site: Site) -> None:
         ("automation hold", True),
         ("access end-sessions", False),
         ("access end-sessions", True),
+        ("recovery erasures --apply", False),
+        ("recovery erasures --apply", True),
         ("audit checkpoint", True),
         ('audit verify --db "$DATABASE_URL"', False),
         ("restore.py finish", False),
@@ -151,6 +153,7 @@ def test_restore_reconciles_each_cut_before_a_normal_start(
     import stat
 
     site = ordinary_restore(tmp_path)
+    site_state(site, erased_since=True)
     site_state(site, rules=[{"when": where, "status": 1, "committed": committed}])
     cut = site.run("restore", KEPT, "--yes")
     assert cut.returncode != 0, cut.stdout
@@ -321,3 +324,98 @@ def test_a_success_reply_without_a_committed_result_never_opens_the_start_gate(
     assert site.run("start").returncode != 0
     assert sum(where in line for line in site.lines()) == 1
     assert site.running() == ["postgres"]
+
+
+def test_a_restore_erases_again_what_the_replaced_database_had_erased(tmp_path: Path) -> None:
+    import json
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, erased_since=True)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    order = [
+        next(n for n, line in enumerate(site.lines()) if word in line)
+        for word in ("jobs swap", "automation hold", "end-sessions", "erasures --apply", "up -d")
+    ]
+    assert order == sorted(order)
+    checkpoint = next(n for n, line in enumerate(site.lines()) if "audit checkpoint" in line)
+    assert order[3] < checkpoint < order[4]
+    (path,) = site.backups.glob(".restore-*.json")
+    receipt = json.loads(path.read_text())
+    assert receipt["plan"]["again"] == "erasures"
+    steps = [one["next"] for one in receipt["progress"]]
+    assert steps[-3:] == ["erasures", "checkpoint", "ready"]
+    assert receipt["progress"][-1]["audit"].startswith("11:")
+    assert "was erased again" in done.stdout and "inputs erased on request" not in done.stdout
+
+
+def test_a_restore_with_nothing_erased_since_goes_straight_to_its_checkpoint(
+    tmp_path: Path,
+) -> None:
+    site = ordinary_restore(tmp_path)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not any("erasures --apply" in line for line in site.lines())
+
+
+def test_a_backup_of_another_database_restores_and_says_nothing_was_erased_again(
+    tmp_path: Path,
+) -> None:
+    """A new machine's first restore replaces a database that shares no history with it."""
+    site = ordinary_restore(tmp_path)
+    site_state(site, unrelated=True)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not any("erasures --apply" in line for line in site.lines())
+    assert "could not be matched" in done.stdout and "inputs erased on request" in done.stdout
+
+
+@pytest.mark.parametrize(
+    "odd", [{"again_by": "dpo@site.example"}, {"again_kind": "note.erased"}, {"again_kind": "x"}]
+)
+def test_an_event_the_replaced_database_does_not_imply_stops_the_restore(
+    tmp_path: Path, odd: dict[str, str]
+) -> None:
+    site = ordinary_restore(tmp_path)
+    site_state(site, erased_since=True, **odd)
+    stopped = site.run("restore", KEPT, "--yes")
+    assert stopped.returncode == 1 and "unexpected event after the restore" in stopped.stderr
+    assert site.running() == ["postgres"]
+
+
+def test_a_rollback_is_not_planned_to_erase_again_and_says_what_to_repeat(tmp_path: Path) -> None:
+    """The older image has no such command, and the newer one's mark is refused there."""
+    import json
+
+    site = site_at(tmp_path)
+    assert site.run("upgrade", "--image", CURRENT).returncode == 0
+    site_state(site, calls=[], erased_since=True)
+    done = site.run("rollback", "--restore", site.note()["backup"], "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not any("recovery erasures" in line for line in site.lines())
+    assert "inputs erased on request" in done.stdout
+    (path,) = site.backups.glob(".restore-*.json")
+    assert "again" not in json.loads(path.read_text())["plan"]
+
+
+def test_a_restore_staged_before_the_step_existed_resumes_without_it(tmp_path: Path) -> None:
+    """Its record keeps the steps it was confirmed with (`site-restore/2`)."""
+    import json
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, erased_since=True)
+    site_state(site, rules=[{"when": "automation hold", "status": 1}])
+    assert site.run("restore", KEPT, "--yes").returncode == 1
+    pending = site.backups / ".restore-pending"
+    older = pending.read_text().replace("site-restore/4", "site-restore/2")
+    assert older != pending.read_text()
+    pending.write_text(older)
+    (path,) = site.backups.glob(".restore-*.json")
+    receipt = json.loads(path.read_text())
+    assert receipt["plan"].pop("again") == "erasures"
+    path.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
+    site_state(site, rules=[], calls=[])
+    resumed = site.run("restore", "--resume")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert not any("recovery erasures" in line for line in site.lines())
+    assert "inputs erased on request" in resumed.stdout

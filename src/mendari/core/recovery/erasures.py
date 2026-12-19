@@ -311,6 +311,62 @@ def _written(
                 lost.append(Erasure("written_item", key, subject, kind, *facts))
 
 
+# -- what a restore may add ---------------------------------------------------------------------
+
+
+def _told_gone(kept: Session, kind: str, subject: str, note_id: str) -> bool:
+    """Whether the kept rows say that what this event erased is erased there."""
+    if kind == INPUT_ERASED:
+        made = kept.one("SELECT id FROM decisions WHERE id = ?", (subject,))
+        held = kept.one("SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (subject,))
+        return made is not None and held is None
+    if kind == NOTE_ERASED:
+        row = kept.one(
+            "SELECT id FROM notes WHERE id = ? AND decision_id = ? AND sealed IS NULL",
+            (note_id, subject),
+        )
+        return row is not None
+    row = kept.one(
+        "SELECT id FROM written_items WHERE round_id = ? AND body IS NULL LIMIT 1",
+        (subject.removeprefix("written:"),),
+    )
+    return kind == ROUND_CLOSED and row is not None
+
+
+def only_these(kept: Session, restored: Session, since: int) -> tuple[int, str]:
+    """That every event the restored chain holds after `since` is an erasure the kept one implies:
+    one it chained too, made again as `mendari:restore`, or one a person made by hand of an item
+    the kept rows say is erased and no event there explains. Returns the restored chain's last
+    event. An `ErasuresUnproven` for anything else."""
+    seq, _ = shared(kept, restored)
+
+    def name(kind: str, subject: str, payload: dict[str, Any]) -> tuple[str, str, str]:
+        return kind, subject, str(payload.get("note_id")) if kind == NOTE_ERASED else ""
+
+    told = {name(kind, subject, payload) for kind, subject, payload in _erasing(kept, seq)}
+    while True:
+        rows = restored.all(
+            "SELECT seq, decision_id, event, payload FROM audit_events WHERE seq > ? "
+            "ORDER BY seq LIMIT ?",
+            (since, PAGE),
+        )
+        for row in rows:
+            kind, subject = str(row["event"]), str(row["decision_id"])
+            payload = _payload(row["payload"])
+            one = name(kind, subject, payload)
+            by = payload.get("erased_by", payload.get("by", RESTORE_ID))
+            if one in told:
+                expected = by == RESTORE_ID
+            else:
+                expected = by != RESTORE_ID and _told_gone(kept, kind, subject, one[2])
+            if not expected:
+                raise ErasuresUnproven("unknown", "unexpected event after the restore point")
+        if len(rows) < PAGE:
+            break
+        since = int(rows[-1]["seq"])
+    return _head(restored)
+
+
 # -- making them again -------------------------------------------------------------------------
 
 
@@ -361,4 +417,13 @@ def apply(store: AuditStore, lost: Sequence[Erasure]) -> Applied:
     )
 
 
-__all__ = ["PAGE", "RESTORE_ID", "Applied", "Comparison", "apply", "compare", "shared"]
+__all__ = [
+    "PAGE",
+    "RESTORE_ID",
+    "Applied",
+    "Comparison",
+    "apply",
+    "compare",
+    "only_these",
+    "shared",
+]

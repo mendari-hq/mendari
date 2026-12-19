@@ -2105,7 +2105,7 @@ if ARGS[0] == "compose":
             state["staged_id"] = "123-43"
             state["copy_origin"] = settings().get("MENDARI_LOG_ORIGIN", "original.example/log")
         if service == "jobs" and asked.startswith("swap "):
-            state["marks"] = state["restored"]
+            state["kept_marks"], state["marks"] = state["marks"], state["restored"]
             state["kept_id"] = state["database_id"]
             state["kept_name"] = rest[3]
             state["database_id"] = state["staged_id"]
@@ -2132,11 +2132,21 @@ if ARGS[0] == "compose":
                 db.marks = state["restored"] if name else state["marks"]
                 db.history = state.get("copy_history" if name else "history", "unsigned")
                 key = state["staged_id"] if name else state["database_id"]
+                replaced = name.startswith("mendari_before_")
+                if replaced:  # what the swap put aside: no event of the restore
+                    key, db.marks = state["kept_id"], state["kept_marks"]
                 c.executescript('''
                     CREATE TABLE pg_database(datname, oid);
                     CREATE TABLE settings(name, value);
                     CREATE TABLE hub_meta(key, value);
-                    CREATE TABLE audit_events(seq, event, payload, hash);
+                    CREATE TABLE audit_events(seq, event, payload, hash, decision_id);
+                    CREATE TABLE decisions(id);
+                    CREATE TABLE decision_inputs(decision_id);
+                    CREATE TABLE notes(id, decision_id, sealed);
+                    CREATE TABLE written_rounds(id, state);
+                    CREATE TABLE written_items(id, round_id, body, erased_at);
+                    INSERT INTO decisions VALUES('d-1'), ('d-2');
+                    INSERT INTO decision_inputs VALUES('d-2');
                     CREATE TABLE hub_events(seq, hash);
                     CREATE TABLE log_leaves(leaf, seq);
                     CREATE TABLE log_heads(note);
@@ -2156,11 +2166,27 @@ if ARGS[0] == "compose":
                         identity = state["kept_id" if label == "kept" else "staged_id"]
                         c.execute("INSERT INTO pg_database VALUES(?,?)",
                                   (state[label + "_name"], identity.split("-")[1]))
-                def event(seq, kind="", **payload):
-                    digest = f"{seq:064x}"
-                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?)",
-                              (seq, kind, json.dumps(payload), digest))
+                def event(seq, kind="", on="", salt=0, **payload):
+                    digest = f"{salt}{seq:063x}"
+                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?,?)",
+                              (seq, kind, json.dumps(payload), digest, on))
+                if replaced:
+                    if not state.get("unrelated"):
+                        event(7)
+                    # An input erased after the backup, as the replaced database holds it.
+                    if state.get("erased_since"):
+                        event(8, "input.erased", "d-1", 1, reason="request", erased_by="dpo")
+                    else:
+                        event(8, "decision.reviewed", "d-1", 1)
+                        c.execute("INSERT INTO decision_inputs VALUES('d-1')")
+                    try:
+                        yield db, key, "", False
+                    finally:
+                        c.close()
+                    return
                 event(7)
+                if not state.get("erased_again"):
+                    c.execute("INSERT INTO decision_inputs VALUES('d-1')")
                 fresh = state["opens_log"] and not db.marks.startswith(state["writers"][image][0])
                 if image not in state.get("logless", []) and not fresh:
                     origin = state.get("new_origin", state["copy_origin"])
@@ -2176,8 +2202,14 @@ if ARGS[0] == "compose":
                     c.execute("INSERT INTO smart_sessions VALUES('member')")
                 if state.get("ended"):
                     event(10, "sessions.ended", reason=restore.REASON, kinds=restore.KINDS)
+                last = 10
+                if state.get("erased_again"):
+                    last = 11
+                    event(11, state.get("again_kind", "input.erased"), "d-1", reason="request",
+                          erased_by=state.get("again_by", "mendari:restore"))
                 if state.get("checkpoint"):
-                    c.execute("INSERT INTO audit_checkpoints VALUES(10, ?)", (f"{10:064x}",))
+                    c.execute("INSERT INTO audit_checkpoints VALUES(?, ?)",
+                              (last, f"{last:064x}"))
                 try:
                     yield db, key, "", not name
                 finally:
@@ -2239,6 +2271,10 @@ if ARGS[0] == "compose":
             state["held"] = state["hold_event"] = True
         if "access end-sessions" in asked:
             state["sessions"], state["ended"] = False, True
+        if "recovery erasures --apply" in asked:
+            state["erased_again"] = True
+        if "recovery erasures --check" in asked and state.get("unrelated"):
+            done(status=2, err="erasures_unknown")
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":

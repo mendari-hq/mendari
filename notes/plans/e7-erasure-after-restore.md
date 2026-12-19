@@ -23,7 +23,7 @@ to its section.
 | Step | State |
 |---|---|
 | 1. Re-application from a kept database, and the command | Built: `core/recovery/erasures.py`, `mendari recovery erasures`, `tests/test_erasure_restore.py` on SQLite and Postgres, each restore a real one |
-| 2. The site's step | Not built |
+| 2. The site's step | Built: `deploy/site/restore.py` (`site-restore/4`), `mendari-site`; `tests/test_site_recovery.py` offline, `tests/test_erasure_restore.py` on real rows |
 | 3. Detection and refusal | Not built |
 | 4. The journal's erasure lane | Not built |
 | 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
@@ -38,6 +38,16 @@ Where the code differs from this page, the code's facts were followed:
 - **`--anchor` is `SEQ:HASH`**, the form the site's restore already records, not a bare hash.
 - **A round whose close is refused again** is put in the state `closing` that exists, which hands no
   text to a grader, and a settings row marks it. No route had to change.
+
+- **The site passes no anchor.** The restore's own anchor may not be in the replaced database: a
+  backup taken before an earlier restore belongs to a history that restore left. So the last
+  event both hold is searched for, which is the anchor wherever it is shared.
+- **A backup that shares no event with the replaced database still restores**, as today (a new
+  machine's first restore). Nothing can be erased again from that database, and the last message says so.
+- **`next_step` reads the replaced database itself**, through the same module the command uses, and not
+  through the command's JSON: one read-only snapshot decides, with no shell between.
+- **An erasure by hand after the sign-out is accepted** only for an item the replaced database's rows
+  say is erased and no event there explains. Without that, such a restore could never end.
 
 What needs the mark after `/6`, and is not built:
 

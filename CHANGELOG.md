@@ -15,6 +15,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   event both hold and erases again every input, note and graded text the restored one still
   keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
   only counts. A second run changes nothing. No one may use `mendari:restore` as a name.
+  The one-machine install's `restore` and `recover` do it themselves before they start anything,
+  under the hold and before the restore's checkpoint, and can be resumed in the middle of it.
+  `rollback --restore` still prints what to erase again by hand: the older image has no such
+  command. A restore staged by an earlier copy of the scripts resumes with the steps it had.
 
 ## 0.6.0
 

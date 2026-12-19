@@ -278,10 +278,12 @@ For a supported restore, run
 
 It asks first. Then it restores the backup into a new database, **verifies the restored audit
 trail before using it**, puts it in place while keeping the database as it was beside it, holds
-all automation, signs everyone out, and starts. Nothing is deleted. It ends by saying what to do
-next: what was done after that backup (people or keys removed, approvals revoked, inputs
-erased) must be done again, as the [incident runbook](../operations/incident-runbook.md)
-describes. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
+all automation, signs everyone out, **erases again what was erased since that backup**, and
+starts. It reads those erasures from the database it replaced. The audit trail names them
+`mendari:restore`. No other data is deleted. It ends by saying what to do next: what else was done
+after that backup (people or keys removed, approvals revoked) must be done again, as the
+[incident runbook](../operations/incident-runbook.md) describes. Where the replaced database
+could not be matched to the backup, it says so, and the erasures are yours to make again. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
 drop the kept database with `./mendari-site forget <name>` when the incident is closed.
 
 The wrapper needs the original database to check the registry history. A fresh,
@@ -568,9 +570,9 @@ image both refuse that switch. Prefer forward repair. If a restore is necessary,
 pause admission and queues and follow the [cutover precautions](#crossing-from-050-or-earlier-to-051-or-later)
 first.
 
-**Restoring loses work since the backup, and brings back what was erased since.** An input or
-a note erased after the backup is in the restored database until you erase it again, and stays
-in the backup file. Read [what a restore brings back](../operations/upgrades.md#what-a-restore-brings-back)
+**Going back with a restore loses work since the backup, and brings back what was erased since.**
+The older image cannot erase it again by itself, as `restore` does. An input or a note erased after
+the backup is in the restored database until you erase it again, and stays in the backup file. Read [what a restore brings back](../operations/upgrades.md#what-a-restore-brings-back)
 before you choose. A restore is unavailable
 for a signed registry or uncertain signing history. Only the dump named
 by the upgrade, with its original checksum, can be used. Keep the exact two images.

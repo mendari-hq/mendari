@@ -6,7 +6,11 @@ files, `pg_dump` and `pg_restore`. Synthetic data, sealed under keys made for th
 from __future__ import annotations
 
 import json
+import runpy
+import shutil
+import sys
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +19,7 @@ import pytest
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
 from mendari.core import written as written_store
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.recovery import erasures
 from mendari.core.recovery.records import RESTORE_ID, Erasure
 from mendari.core.written import CLOSED, CLOSING, WrittenStore
@@ -25,6 +30,7 @@ from mendari.providers.judge import Judge
 from tests.conftest import encrypt_mode, encrypted_store, message
 from tests.support.data_lifetime_scan import inspect_store
 from tests.test_data_lifetime_media import _backups
+from tests.test_deploy import SITE
 from tests.test_held_texts import ARGUMENT, LETTER, REPLY, writing
 from tests.test_written_store import CLINIC, MINI, RUBRIC, graders
 
@@ -42,6 +48,23 @@ def the_run(writer_agent: Agent) -> WrittenRun:
     dataset = resolve_dataset(writer_agent, "written")
     judge = Judge(writer_agent, RUBRIC, mode="canned")
     return written.run(Decision(writer_agent, origin_cap=False), dataset, RUBRIC, judge=judge)
+
+
+IMAGE = "registry.example/mendari-engine@sha256:" + "5" * 64
+
+
+def site_scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`deploy/site/restore.py` as the site runs it, with `upgrade.py` beside it."""
+    folder = tmp_path / "site"
+    folder.mkdir()
+    for name in ("restore.py", "upgrade.py"):
+        shutil.copyfile(SITE / name, folder / name)
+    monkeypatch.syspath_prepend(str(folder))
+    monkeypatch.delitem(sys.modules, "upgrade", raising=False)
+    try:
+        return runpy.run_path(str(folder / "restore.py"))
+    finally:
+        sys.modules.pop("upgrade", None)
 
 
 class Filled:
@@ -365,3 +388,98 @@ def test_the_command_checks_applies_and_says_what_is_left(
         assert "still to erase again: nothing" in capsys.readouterr().out
         erase = ["phi", "erase", "--db", copy, "--decision", filled.letter, "--reason", "request"]
         assert main([*erase, "--by", RESTORE_ID]) == 1
+
+
+@pytest.mark.parametrize("what", ["input", "round", "retention"])
+def test_the_sites_restore_reads_the_erasures_made_again_from_real_rows(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+) -> None:
+    """`deploy/site/restore.py` `next_step`, on a real backup: the step `erasures` follows the
+    sign-out, its events are accepted, and the checkpoint is at the last of them. An erasure the
+    replaced database does not imply is refused."""
+    restore = site_scripts(tmp_path, monkeypatch)
+    with _backups(db_target, tmp_path) as copies:
+        by_hand(what)(filled)
+        with encrypted_store(copies[0]) as restored, filled.store._db.snapshot() as kept:
+
+            @contextmanager
+            def replaced() -> Iterator[Any]:
+                yield kept
+
+            with restored._db.snapshot() as db:
+                marks = f"{ENGINE_SCHEMA.version}.0"
+                head = restore["head"](db, "audit_events")
+                origin = restore["site"].commitment("origin", restore["engine_origin"](db))
+            plan = restore["Plan"](
+                stamp="20261212000000123456",
+                name="mendari-20261212T000000Z.dump",
+                source=IMAGE,
+                target=IMAGE,
+                source_id="sha256:" + "5" * 64,
+                target_id="sha256:" + "5" * 64,
+                database="123-42",
+                staged="123-43",
+                before=marks,
+                copy=marks,
+                after=marks,
+                mode="keep",
+                origin="site.example/reopened",
+                engine_log="-." + origin,
+                registry_log="-",
+                audit=head,
+                registry="-",
+                old_origin=origin,
+                registry_origin="-",
+                sha256="6" * 64,
+                upgrade="-",
+                again="erasures",
+            )
+            assert plan.line.startswith("site-restore/4 ")
+            assert restore["Plan"].parse(plan.line) == plan
+
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(restore["next_step"](db, plan, marks, plan.final_log, replaced)[0])
+
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            assert step() == "sessions"
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
+            assert step() == "erasures"
+            erasures.apply(restored, compared(filled.store, restored).lost)
+            assert step() == "checkpoint"
+            assert restored.record_checkpoint()["ok"]
+            assert step() == "ready"
+            if what == "input":
+                restored.erase_input(filled.letter, erased_by="operator", reason="request")
+                with pytest.raises(restore["Refused"], match="unexpected event"):
+                    step()
+
+
+def test_an_item_nothing_explains_is_erased_by_hand_and_accepted(
+    filled: Filled, db_target: str, tmp_path: Path
+) -> None:
+    """The way out where the two databases disagree: a person erases it, and only that."""
+    with _backups(db_target, tmp_path) as copies:
+        with filled.store._db.session(exclusive=True) as db:
+            db.all("DELETE FROM decision_inputs WHERE decision_id = ?", (filled.case,))
+            db.all("UPDATE notes SET sealed = NULL WHERE decision_id = ?", (filled.case,))
+        with encrypted_store(copies[0]) as restored:
+            since = int(chain(restored)[-1]["seq"])
+
+            def accepted() -> tuple[int, str]:
+                with filled.store._db.snapshot() as kept, restored._db.snapshot() as db:
+                    return erasures.only_these(kept, db, since)
+
+            restored.erase_input(filled.case, erased_by="operator", reason="request")
+            last = chain(restored)[-1]
+            assert accepted() == (last["seq"], last["hash"])
+            assert not compared(filled.store, restored).unexplained
+            restored.erase_input(filled.letter, erased_by="operator", reason="request")
+            with pytest.raises(ErasuresUnproven, match="unexpected event"):
+                accepted()

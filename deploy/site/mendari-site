@@ -65,6 +65,7 @@ VERIFY='mendari audit verify --db "$DATABASE_URL"'
 rollback_from=
 resume_rollback=
 retry_cut=
+again=
 # The way on when a resume of a change of mark, or the check after its backup, finds a writer
 # or a client, at the old marks: the backup can lack what it wrote.
 mark_advice="A writer or client since the upgrade's backup may have written what that backup lacks. Nothing was migrated. Stop it, then run ./mendari-site upgrade --resume, which takes a new backup."
@@ -1609,6 +1610,7 @@ EOF
     case $tag in
     site-restore/2) ;;
     site-restore/3) retry_cut=reverse ;;
+    site-restore/4) again=erasures ;;
     *) die "incomplete restore intent." ;;
     esac
     [ -n "$reserved" ] || die "incomplete restore intent."
@@ -1690,6 +1692,14 @@ EOF
             in_engine 'mendari access end-sessions --kind all --reason "restored from a backup" --db "$DATABASE_URL"' ||
                 die "sign-out of all restored sessions was not confirmed."
             ;;
+        erasures)
+            # What the replaced database had erased since the backup is back: erase it again, from
+            # there, before anything serves it. A second run does only what is left.
+            engine_options="-e REPLACED=$before"
+            in_engine 'mendari recovery erasures --apply --db "$DATABASE_URL" --from "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${REPLACED}"' ||
+                die "what was erased since the backup could not all be erased again."
+            engine_options=
+            ;;
         checkpoint)
             # Never sign another statement for a day already published.
             engine_options="-e MENDARI_CHECKPOINT_KEY="
@@ -1711,10 +1721,16 @@ EOF
                 in_engine 'mendari registry verify --db "$DATABASE_URL"' >/dev/null ||
                     die "the restored registry no longer verifies."
             fi
+            if [ "$again" = erasures ]; then
+                engine_options="-e REPLACED=$before"
+                in_engine 'mendari recovery erasures --check --db "$DATABASE_URL" --from "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${REPLACED}"' >/dev/null ||
+                    again=unrelated
+                engine_options=
+            fi
             writers_stopped
             if [ "$retry_cut" = reverse ]; then require_idle_database "$staged"; fi
-            again=$(restore_read inspect "$plan") || die "the final restore check failed."
-            if [ "$again" != "$ready" ] || ! restore_record finish "$plan" "$again" || restoring; then
+            checked_again=$(restore_read inspect "$plan") || die "the final restore check failed."
+            if [ "$checked_again" != "$ready" ] || ! restore_record finish "$plan" "$checked_again" || restoring; then
                 die "could not confirm a verified, durable restore. Check ./mendari-site status."
             fi
             if recovering; then
@@ -1749,9 +1765,23 @@ EOF
     say "  - Everyone was signed out and signs in again."
     say "  - If you keep the daily signed checkpoints outside this machine, verify the restored"
     say "    trail against the last one from before the backup (the runbook says how)."
-    say "  - Do again what was done after that backup: keys and people removed since, approvals"
-    say "    revoked, inputs erased on request (docs/operations/incident-runbook.md says what"
-    say "    each takes). The database that was kept lists them; in this folder:"
+    case $again in
+    erasures)
+        say "  - What was erased after that backup was erased again, from the database that was kept."
+        say "  - Do again what else was done after it: keys and people removed since, approvals"
+        say "    revoked (docs/operations/incident-runbook.md says what each takes)."
+        ;;
+    *)
+        if [ "$again" = unrelated ]; then
+            say "  - The database that was kept could not be matched to the backup's history: what was"
+            say "    erased after the backup is back until you erase it again."
+        fi
+        say "  - Do again what was done after that backup: keys and people removed since, approvals"
+        say "    revoked, inputs erased on request (docs/operations/incident-runbook.md says what"
+        say "    each takes)."
+        ;;
+    esac
+    say "    The database that was kept lists them; in this folder:"
     if [ -n "$rollback_from" ]; then
         say "    (with $rollback_from, the image that wrote the newer database and its retry records)"
     fi
