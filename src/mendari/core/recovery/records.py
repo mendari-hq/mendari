@@ -4,8 +4,9 @@ facts of the first erasure's event, never a text. Below the audit store, which t
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 # Who an erasure made again names: a person is refused it (`AuditStore.erase_note`,
 # `erase_input`, `WrittenStore.close`). Releases through 0.6.0 take it as a person's.
@@ -14,6 +15,10 @@ RESTORE_ID = "mendari:restore"
 # The `settings` row that marks a round whose close could not be made again (+ its id, and when):
 # the round stays `closing`, so no grader is shown a text of it, and the restore may go on.
 WITHHELD = "recovery.round_withheld:"
+
+# The `settings` row of a store whose erasures a recovery journal keeps: the deployment's id and
+# the journal's generation (`lane.py`). A store that has it is refused without its journal.
+ENROLMENT = "recovery.enrolment"
 
 What = Literal["input", "note", "written_item"]
 
@@ -24,6 +29,39 @@ WRITTEN_ERASED = "written.erased"
 ROUND_CLOSED = "written.round_closed"
 # The kinds an erasure is chained under. `retention.purged` only counts them.
 ERASURE_KINDS = (INPUT_ERASED, INPUT_PURGED, NOTE_ERASED, WRITTEN_ERASED, ROUND_CLOSED)
+
+
+Kind = Literal["input", "note", "round", "written_item"]
+Target = tuple[Kind, str]  # what the recovery journal names by a tag
+Fact = tuple[str, str]  # how it was asked: all the journal says of it, and only to its tag key
+Asked = tuple[Fact, Sequence[Target]]
+
+
+def requested(reason: str) -> Fact:
+    return "reason", reason
+
+
+def aged(days: int) -> Fact:
+    return "retention_days", str(days)
+
+
+CLOSING_A_ROUND: Fact = ("round_closed", "")
+
+
+class Recorded:
+    """What an erasure under way may take, as the journal took it, and the last event it
+    chained. With no journal: everything the store finds."""
+
+    def __init__(self, targets: Iterable[Target] | None = None):
+        self._targets = None if targets is None else frozenset(targets)
+        self.after: str | None = None  # the hash before the last event it chained
+
+    def covers(self, kind: Kind, key: object) -> bool:
+        return self._targets is None or (kind, str(key)) in self._targets
+
+    def chained(self, events: Sequence[Mapping[str, Any]]) -> None:
+        if events:
+            self.after = str(events[-1]["prev_hash"])
 
 
 @dataclass(frozen=True)

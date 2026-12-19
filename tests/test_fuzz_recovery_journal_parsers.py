@@ -92,6 +92,16 @@ def test_open_generation(value: bytes) -> None:
     assert value == OPENED
 
 
+LINES = OPENED.splitlines(keepends=True)
+
+
+@fuzz(near(LINES[0]) | document(LINES[0][:-1]).map(lambda data: data + b"\n"), rj.JournalRefused,
+      examples=(LINES[0], b"", b"\n"))  # fmt: skip
+def test_batch_sent_to_a_custodian(value: bytes) -> None:
+    taken = rj.check_batch(value, rj.read_trusted(OPEN.trusted().encode()))
+    assert value == LINES[0] and taken.lane == ORDINARY
+
+
 def signed_lane(statement: Any) -> bytes:
     signatures = writer.FIRST.sign(statement, rj.JOURNAL)
     return encoded({"statement": statement, "signatures": signatures}) + b"\n"

@@ -390,6 +390,8 @@ _VARIANTS = {
         "hash_epoch:{id}",
         "monitor_reported:{day}",
         "registry.log-pin.{sha}.{sha}",
+        "recovery.enrolment",
+        "recovery.round_withheld:{uuid}",
         "log.archive.{sha}.{sha}",
     },
     "hub_meta.value": {
@@ -448,6 +450,7 @@ def variant(rules: dict[Key, Rule], table: str, key: str) -> str:
         for tag, part in (
             ("id", "[a-f0-9]{16}"),
             ("sha", "[a-f0-9]{64}"),
+            ("uuid", "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
             ("day", "[0-9]{4}-[0-9]{2}-[0-9]{2}"),
         ):
             pattern = pattern.replace(re.escape("{" + tag + "}"), part)

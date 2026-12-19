@@ -35,7 +35,7 @@ from mendari.core.audit._schema import (
     ROTATION_TARGET,
 )
 from mendari.core.log import ENGINE, REGISTRY
-from mendari.core.recovery.records import WITHHELD
+from mendari.core.recovery.records import ENROLMENT, WITHHELD
 from tests.conftest import ROOT
 from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
 
@@ -392,6 +392,8 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
     # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
     LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
+    # The recovery journal's generation, with every writer stopped or at its renewal (ADR-0042).
+    ENROLMENT: ("mendari.core.recovery.lane:ErasureLane._mark",),
     "log.archive.": ("mendari.core.log.archive_session:project",),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and

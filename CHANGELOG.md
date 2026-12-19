@@ -20,6 +20,18 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   `rollback --restore` still prints what to erase again by hand: the older image has no such
   command. A restore staged by an earlier copy of the scripts resumes with the steps it had.
 
+- **A recovery journal, off unless configured, records each erasure on a second machine before
+  it is made.** `mendari recovery custodian` keeps it there, over TLS and behind a token; the
+  engine signs it and writes tags, never an id, a name or a text. Once a store is enrolled
+  (`mendari recovery enrol`, with the engine stopped) an erasure the custodian did not take is
+  refused and nothing is erased, and `mendari recovery erasures --check` and `--apply` need no
+  `--from`: a restored database is known by the last event the journal names, and what was
+  erased is erased again from the journal alone. A journal that is missing, altered, older than
+  the store or unreachable is an error, never "nothing was erased"; a person can end one that is
+  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. Six settings
+  (`MENDARI_RECOVERY_*`, [every setting](docs/deploying-with-phi.md)). With none of them
+  set, an erasure does what it did.
+
 ## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A

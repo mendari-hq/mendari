@@ -647,7 +647,7 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "41c4049fd891", "through": [
+          "notes.erased_at": {"code": "6cb2ae5736b1", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
@@ -3109,6 +3109,8 @@
             "log.origin": "Engine log identity",
             "log.root": "First verifier key",
             "log.alive": "Integrator heartbeat, replaced on update",
+            "recovery.enrolment": "Recovery journal's deployment id and generation, replaced with each",
+            "recovery.round_withheld:{uuid}": "When a round's close could not be made again after a restore",
             "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
             "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
           },

@@ -25,7 +25,7 @@ to its section.
 | 1. Re-application from a kept database, and the command | Built: `core/recovery/erasures.py`, `mendari recovery erasures`, `tests/test_erasure_restore.py` on SQLite and Postgres, each restore a real one |
 | 2. The site's step | Built: `deploy/site/restore.py` (`site-restore/4`), `mendari-site`; `tests/test_site_recovery.py` offline, `tests/test_erasure_restore.py` on real rows |
 | 3. Detection and refusal | Not built |
-| 4. The journal's erasure lane | Not built |
+| 4. The journal's erasure lane | Built before step 3, which needs the journal to say what is missing: the format and its verifier (`core/recovery/journal.py`), the custodian's interface, its folder and its service for a second machine (`core/recovery/custodian.py`, `server/custodian.py`), the lane (`core/recovery/lane.py`), `mendari recovery enrol`, `custodian` and `erasures`; `tests/test_recovery_lane.py` on SQLite and Postgres |
 | 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
 
 Where the code differs from this page, the code's facts were followed:
@@ -48,6 +48,27 @@ Where the code differs from this page, the code's facts were followed:
   through the command's JSON: one read-only snapshot decides, with no shell between.
 - **An erasure by hand after the sign-out is accepted** only for an item the replaced database's rows
   say is erased and no event there explains. Without that, such a restore could never end.
+
+- **An intent names each item, never a cutoff.** Retention reads what is past its age before the
+  intent, names those rows, and the transaction erases only what was named. A note made after the
+  request was recorded is left, and the next run takes it.
+- **Aborted on every refusal.** An error of Mendari's own proves that nothing was committed
+  (`core/db.py` raises an unknown COMMIT as the driver's), so a busy store ends the intent as
+  `aborted`. Only the driver's error, or a stopped process, leaves it open.
+- **An intent left open past 120 s is completed, not cancelled**: what it names that is still kept
+  is erased as `mendari:restore`, because a person asked for it.
+- **One end for each operation is the custodian's rule** (`410`): two processes settling one late
+  intent would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
+- **A carried erasure has a `state:` witness**: the next generation says the history that begins there
+  has it, with no event of its own.
+- **The horizon is a setting** (`MENDARI_RECOVERY_HORIZON_DAYS`), 0 unless given: no backup job reports
+  how old its oldest copy is, so nothing is left out until a person says so.
+- **No cut is published as a document of its own.** The custodian's marks and the lanes are read
+  together and verified to agree.
+- **The folder custodian is not write-once.** Whoever administers that machine can delete the
+  journal. A deleted or an older one is refused, never read as "nothing was erased": the store's
+  row names the generation it expects.
+- **The log's export is not read for what is missing** (layer 2): the journal names the last event.
 
 What needs the mark after `/6`, and is not built:
 

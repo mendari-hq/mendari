@@ -237,10 +237,11 @@ def test_a_backlog_is_erased_again_in_parts_and_a_cut_run_finishes(
                     lost: Sequence[Erasure],
                     parts: list[int] = parts,
                     whole: Any = whole,
+                    **given: bool,
                 ) -> int:
                     if len(parts) == 2:
                         raise KeyboardInterrupt
-                    parts.append(whole(store, lost))
+                    parts.append(whole(store, lost, **given))
                     return parts[-1]
 
                 monkeypatch.setattr(AuditStore, "erase_again", cut)

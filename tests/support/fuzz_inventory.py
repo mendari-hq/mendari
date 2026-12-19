@@ -123,6 +123,9 @@ THROUGH: dict[str, str] = {
     # A decision's input, read by `Decision.decide`: the agent's input schema, its rules'
     # keywords on the input's texts, and the canonical JSON it is hashed and sealed as.
     "core/canonical.py": "core/decision.py",
+    # What a recovery journal's custodian is sent, and its client is answered: the journal's own
+    # verifier reads both.
+    "core/recovery/custodian.py": "core/recovery/journal.py",
     "core/input_schema.py": "core/decision.py",
     "providers/base.py": "core/decision.py",
     "providers/rules.py": "core/decision.py",
@@ -160,6 +163,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/app.py",
     "server/archive_job.py",  # scheduler authentication before a request-scoped identity
     "server/connection_routes.py",
+    "server/custodian.py",  # a service of its own, whose bodies the journal's verifier reads
     "server/decide_routes.py",
     "server/errors.py",
     "server/feedback_routes.py",
@@ -245,6 +249,7 @@ OWN: tuple[str, ...] = (
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
     "core/recovery/__init__.py",
+    "core/recovery/lane.py",  # the store's own rows; the journal it reads is the verifier's
     "core/recovery/erasures.py",  # two databases' rows, the deployment's own
     "core/recovery/records.py",
     "core/log/__init__.py",

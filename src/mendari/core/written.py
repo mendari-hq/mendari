@@ -63,7 +63,13 @@ from mendari.core.audit import (
 )
 from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.idempotency import KeyRow, Replay
-from mendari.core.recovery.records import RESTORE_ID, WITHHELD
+from mendari.core.recovery.records import (
+    CLOSING_A_ROUND,
+    RESTORE_ID,
+    WITHHELD,
+    Asked,
+    Recorded,
+)
 from mendari.errors import LabelError, MendariError, NoAssignment, Unavailable
 from mendari.evals import stats, written
 
@@ -703,6 +709,7 @@ class WrittenStore:
         org: str | None = None,
         resamples: int = stats.RESAMPLES,
         restoring: bool = False,
+        taken: Recorded | None = None,
     ) -> dict[str, Any]:
         """Close an open round: end its open assignments, compute the report
         (`evals/written.py` `report`) from the round's ledger and the grades given (each
@@ -727,7 +734,8 @@ class WrittenStore:
         and the id its making chained both rewritten pass on floors between the two, and break
         `audit verify`. The bootstrap's seed is the round's own, chained when it was made:
         closing takes none. `restoring` is `close_again`'s alone: the name it closes under is
-        refused a person."""
+        refused a person. With a recovery journal the close is recorded there first (`taken`, what
+        it took: this calls itself with it)."""
         problem = written.resamples_problem(resamples)
         if problem is not None:
             raise MendariError(problem)
@@ -737,6 +745,17 @@ class WrittenStore:
             raise MendariError(f"{RESTORE_ID} is Mendari's own name for a round closed again")
         if not _is_uuid(round_id):
             raise NoRound(NO_ROUND)
+        if taken is None:
+
+            def asked(db: Session) -> list[Asked]:
+                if self._round(db, round_id, org)["state"] == CLOSED:
+                    raise MendariError(f"round {round_id} is already closed")
+                return [(CLOSING_A_ROUND, [("round", round_id)])]
+
+            with self.store.recording(asked) as taken:
+                return self.close(
+                    round_id, by=by, org=org, resamples=resamples, restoring=restoring, taken=taken
+                )
         decision = f"written:{round_id}"
         reads = [
             _round_read(round_id),
@@ -863,7 +882,9 @@ class WrittenStore:
                 "by": by,
             }
             chained = self.store._bound(payload, owner)
-            self.store._append(db, decision, "written.round_closed", chained)
+            taken.chained(
+                self.store._append_many(db, "written.round_closed", [(decision, chained)])
+            )
             writes = []
             if erased:
                 writes.append(
@@ -893,14 +914,19 @@ class WrittenStore:
             "report": report,
         }
 
-    def close_again(self, round_id: str) -> Literal["closed", "done", "withheld"]:
+    def close_again(
+        self, round_id: str, *, recorded: bool = False
+    ) -> Literal["closed", "done", "withheld"]:
         """Close a round whose close a restore undid (ADR-0042, the owner's decision 10), under
         `RESTORE_ID`: its report is over the grades this store holds, so it can differ from the
         one lost. `done`: it was closed already. A close refused by the round's own rules leaves
         this round alone `withheld`: in the state `closing`, in which no grader is shown a text,
-        until a person closes it or retention erases what it keeps."""
+        until a person closes it or retention erases what it keeps. `recorded`: as
+        `AuditStore.erase_again`'s."""
         try:
-            self.close(round_id, by=RESTORE_ID, restoring=True)
+            self.close(
+                round_id, by=RESTORE_ID, restoring=True, taken=Recorded() if recorded else None
+            )
         except Unavailable:
             raise
         except MendariError:

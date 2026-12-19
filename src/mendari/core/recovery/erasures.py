@@ -166,7 +166,7 @@ def _facts(kind: str, payload: dict[str, Any]) -> tuple[str | None, int | None] 
 # -- what is kept here and erased there --------------------------------------------------------
 
 
-def _live(db: Session, sql: str, key: str = "id") -> Iterator[list[dict[str, Any]]]:
+def live_rows(db: Session, sql: str, key: str = "id") -> Iterator[list[dict[str, Any]]]:
     """Pages of `sql`'s rows, by `key` (read as `id`): it ends where the key's condition goes."""
     last = ""
     while True:
@@ -217,7 +217,7 @@ def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comp
         else:
             lost.append(Erasure(what, key, subject, kind, *facts))
 
-    for page in _live(
+    for page in live_rows(
         restored, "SELECT decision_id AS id FROM decision_inputs WHERE", "decision_id"
     ):
         ids = [str(row["id"]) for row in page]
@@ -231,7 +231,9 @@ def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comp
                 unexplained.append(("input", key))
             else:
                 add("input", key, key, *told)
-    for page in _live(restored, "SELECT id, decision_id FROM notes WHERE sealed IS NOT NULL AND"):
+    for page in live_rows(
+        restored, "SELECT id, decision_id FROM notes WHERE sealed IS NOT NULL AND"
+    ):
         found = _among(
             kept,
             "SELECT id, sealed IS NOT NULL AS live FROM notes WHERE id",
@@ -264,7 +266,7 @@ def _written(
     """The grading items, a round at a time. Their events name a round and a count, so a round's
     items, in the order they were erased, are shared out among its events in theirs."""
     rounds: dict[str, list[str]] = defaultdict(list)
-    for page in _live(
+    for page in live_rows(
         restored, "SELECT id, round_id FROM written_items WHERE body IS NOT NULL AND"
     ):
         held = _among(
@@ -399,16 +401,18 @@ def _parts(items: Sequence[Erasure]) -> Iterable[Sequence[Erasure]]:
         yield part
 
 
-def apply(store: AuditStore, lost: Sequence[Erasure]) -> Applied:
+def apply(store: AuditStore, lost: Sequence[Erasure], *, recorded: bool = False) -> Applied:
     """Erase again what `compare` found, a part at a time, each part one write, then close again
     each round whose close was undone. Cut anywhere, the next run finds what is left: it chains
-    nothing for what is done."""
+    nothing for what is done. `recorded`: a recovery journal holds these erasures already
+    (`lane.py`), and is not told of them anew."""
     from mendari.core.written import WrittenStore
 
     closing = sorted({one.round_id for one in lost if one.kind == ROUND_CLOSED})
     items = sorted((one for one in lost if one.kind != ROUND_CLOSED), key=lambda one: one.subject)
-    erased = sum(store.erase_again(part) for part in _parts(items))
-    ended = {round_id: WrittenStore(store).close_again(round_id) for round_id in closing}
+    erased = sum(store.erase_again(part, recorded=recorded) for part in _parts(items))
+    rounds = WrittenStore(store)
+    ended = {one: rounds.close_again(one, recorded=recorded) for one in closing}
     store.truncate_wal(wait=True)
     return Applied(
         erased,
@@ -424,6 +428,7 @@ __all__ = [
     "Comparison",
     "apply",
     "compare",
+    "live_rows",
     "only_these",
     "shared",
 ]
