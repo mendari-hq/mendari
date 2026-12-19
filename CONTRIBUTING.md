@@ -120,6 +120,10 @@ hand:
   fails until every Postgres image they name is the one recorded, a pull request of
   Dependabot's that moves only the compose files among them; and the suite, wherever it runs on
   Postgres, stops unless the server says it is that one.
+- **Where CI's images come from:** a job that needs one from Docker Hub first runs
+  `scripts/ci_docker_mirror.sh`, so Docker asks Google's public cache (`mirror.gcr.io`) and then
+  Docker Hub, whose limit one change's CI can spend. The digest decides what Docker accepts from
+  either. `tests/test_workflow_safety.py` fails a job that pulls without it.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves

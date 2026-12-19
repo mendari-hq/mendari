@@ -1129,3 +1129,38 @@ def test_changed_files_map_to_their_agent(tmp_path: Path) -> None:
         "agents/removed",
         "agents/renamed",
     ]
+
+
+def test_ci_pulls_docker_hub_s_images_from_a_public_cache_first() -> None:
+    """One change's CI pulls more often than one Docker Hub account may: a job that needs an
+    image asks the cache first. The image's digest decides what Docker accepts, from either."""
+    mirror = "bash scripts/ci_docker_mirror.sh"
+    pulls = re.compile(r"docker build |docker compose .*(?:build|up)|\b(?:postgres:\d|edoburu/)")
+    covered = set()
+    for path in WORKFLOWS:
+        if path.name == "release.yml":
+            continue  # a release's few pulls, on the settings its evidence was made with
+        for name, job in _workflow(path)["jobs"].items():
+            steps = job.get("steps", [])
+            first = [
+                at
+                for at, step in enumerate(steps)
+                if pulls.search(step.get("run", ""))
+                or step.get("uses", "").startswith(("docker/login-action@", "docker/setup-buildx"))
+            ]
+            if not first:
+                continue
+            (at,) = [i for i, step in enumerate(steps) if step.get("run") == mirror]
+            assert at < first[0], (path.name, name)
+            assert not {"if", "continue-on-error"} & set(steps[at]), (path.name, name)
+            covered.add(f"{path.name} {name}")
+    assert {"ci.yml test-run", "ci.yml log-verifiers", "ci.yml image-sbom"} <= covered
+    assert {"load.yml load", "previous-suite.yml expanded", "conformance.yml smart-client"} <= (
+        covered
+    )
+    # BuildKit's own builder pulls by itself, without the daemon's settings.
+    sbom = _workflow(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["image-sbom"]
+    builder = _named(sbom, "docker/setup-buildx-action@")["with"]["buildkitd-config-inline"]
+    assert builder == '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n'
+    script = (ROOT / "scripts" / "ci_docker_mirror.sh").read_text()
+    assert re.findall(r'"registry-mirrors" = (\[.*?\])', script) == ['["https://mirror.gcr.io"]']
