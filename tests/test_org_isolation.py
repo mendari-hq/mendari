@@ -32,6 +32,8 @@ from tests.test_matched_cap import overload_part as _overload_part
 
 Found = dict[str, Any]
 NOT_ISOLATED = {"alone": 0.040, "strangers": 0.045, "beside": 0.049, "stopped": 0.050}
+# As the shipped server does: far over the margin, in every run of the matched cap trial.
+AS_SHIPPED = {"alone": 0.040, "strangers": 0.045, "beside": 0.400, "stopped": 0.410}
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +52,8 @@ def overload_part(arm: str = "turns1", **changed: Any) -> Found:
 
 
 def orgs_part(arm: str = "turns1", **changed: Any) -> Found:
-    return _orgs_part(**{"turns": said_turns(arm), **changed})
+    shipped = {"b_p99_s": AS_SHIPPED} if arm == "default" else {}
+    return _orgs_part(**{"turns": said_turns(arm), **shipped, **changed})
 
 
 def refusing_b(arm: str = "turns1", phase: str = "strangers") -> Found:
@@ -96,6 +99,9 @@ def test_the_counts_the_rule_asks_for_are_the_chances_it_says() -> None:
 
     assert round(1 - at_most(trial.MISSED - 1, 0.05), 3) == 0.016
     assert round(at_most(trial.SPARE, 0.05), 2) == 0.81
+    # With both readings: as often as one and the other fire, were they never together.
+    assert round(1 - at_most(trial.MISSED - 1, 2 / 60), 3) == 0.003
+    assert round(at_most(trial.SPARE, 0.05 + 2 / 60), 2) == 0.54
     assert at_most(trial.SPARE, 0.23) <= 0.025 < at_most(trial.SPARE, 0.22)
 
 
@@ -136,7 +142,8 @@ def test_a_server_counts_its_waits_for_a_turn(monkeypatch: pytest.MonkeyPatch) -
 def test_an_arm_that_held_everything_records_it(arm: str) -> None:
     found = record(arm)
     assert (found["rule"], found["arm"], found["harness"]) == (trial.RULE, arm, [])
-    assert found["broken"] == found["isolation"] == [] and found["refused"] == {}
+    assert found["broken"] == [] and found["broke"] == found["refused"] == {}
+    assert bool(found["isolation"]) is (arm == "default")
     assert found["failed"] == {"overload": [], "orgs": [], "answered": []}
     assert (found["accepted"], found["a_beside"]) == (6000, 1500)
     assert found["waits"]["orgs"]["waited"] == (300 if arm == "turns1" else 0)
@@ -200,16 +207,83 @@ def test_the_order_alternates_by_repeat_and_a_pair_out_of_it_is_spoiled() -> Non
         assert trial.reading(1, pair)["outcome"] == "spoiled"
 
 
-def test_a_pair_is_held_where_the_candidate_isolated_b_whatever_the_shipped_server_did() -> None:
-    noisy = {"orgs": orgs_part("default", b_p99_s=NOT_ISOLATED)}
-    for default in (None, noisy):
-        read = trial.reading(1, a_pair(default=default))
-        assert (read["outcome"], read["behind"], read["ahead"]) == ("held", False, False)
-    missed = trial.reading(
-        1, a_pair(default=noisy, turns1={"orgs": orgs_part(b_p99_s=NOT_ISOLATED)})
-    )
+def b_p99(alone: float, beside: float) -> Found:
+    return {"alone": alone, "strangers": alone, "beside": beside, "stopped": beside}
+
+
+def b_at(alone: float, beside: float, arm: str = "turns1") -> dict[str, Found]:
+    return {"orgs": orgs_part(arm, b_p99_s=b_p99(alone, beside))}
+
+
+def test_a_pair_misses_where_the_candidate_did_not_isolate_b() -> None:
+    held = trial.reading(1, a_pair())
+    assert (held["outcome"], held["behind"], held["ahead"]) == ("held", False, False)
+    missed = trial.reading(1, a_pair(turns1={"orgs": orgs_part(b_p99_s=NOT_ISOLATED)}))
     assert missed["outcome"] == "missed" and missed["isolated"] is False
     assert "over B's alone" in missed["why"]
+
+
+def test_a_slow_b_alone_hides_no_slow_b_beside_a() -> None:
+    """The ratio inside one run passes where turns slowed B alone: B beside A is read against B
+    alone as shipped too, by the job's own margin, which 1.20 exactly holds."""
+    shipped = b_at(0.020, 0.200, "default")
+    read = trial.reading(1, a_pair(default=shipped, turns1=b_at(0.200, 0.230)))
+    assert (read["outcome"], read["isolated"], read["as_quick_as_shipped"]) == (
+        "missed",
+        True,
+        False,
+    )
+    assert "as shipped: B's p99 with A beside it 230.0 ms, over B's alone 20.0 ms" in read["why"]
+    for alone, beside, outcome in (
+        (0.020, 0.024, "held"),
+        (0.023, 0.0241, "missed"),
+        (0.200, 0.017, "held"),  # B alone slow by itself, and no slower beside A
+    ):
+        pair = a_pair(default=shipped, turns1=b_at(alone, beside))
+        assert trial.reading(1, pair)["outcome"] == outcome
+
+
+def test_a_pair_where_the_shipped_server_isolated_b_tested_nothing() -> None:
+    quiet = trial.reading(1, a_pair(default=b_at(0.060, 0.050, "default")))
+    assert quiet["outcome"] == "spoiled" and "nothing to show" in quiet["why"]
+
+
+def breaking(arm: str, part: str = "overload", **changed: Any) -> dict[str, Found]:
+    return {part: {"overload": overload_part, "orgs": orgs_part}[part](arm, **changed)}
+
+
+ODD: dict[str, Any] = {"misanswered": {**LATE, "late": 0, "neither": 1}}
+
+
+@pytest.mark.parametrize(
+    ("default", "turns1", "broke"),
+    [
+        ({}, breaking("turns1", unrecorded=1), True),
+        (breaking("default", unrecorded=1), breaking("turns1", unrecorded=500), True),
+        (breaking("default", **ODD), breaking("turns1", unrecorded=500), True),
+        (breaking("default", **ODD), breaking("turns1", verified=False), True),
+        (breaking("default", "orgs", unrecorded=1), breaking("turns1", unrecorded=1), True),
+        (breaking("default", unrecorded=1), breaking("turns1", unrecorded=1), False),
+        (breaking("default", unrecorded=2), breaking("turns1", unrecorded=1), False),
+    ],
+)
+def test_what_the_shipped_server_broke_excuses_no_other_break(
+    default: dict[str, Found], turns1: dict[str, Found], broke: bool
+) -> None:
+    read = trial.reading(1, a_pair(default=default, turns1=turns1))
+    assert (read["outcome"], read["broke"], read["broken"]) == ("missed", broke, True)
+    assert not trial.reading(1, a_pair(default=default))["broken"]
+
+
+def test_every_break_of_the_matched_cap_trials_is_counted() -> None:
+    every: dict[str, Any] = {
+        "unrecorded": 2,
+        "verified": False,
+        **ODD,
+        "strangers_misanswered": ODD["misanswered"],
+    }
+    found = record("turns1", orgs=orgs_part(**every))
+    assert len(found["broke"]) == len(found["broken"]) == 4
 
 
 FAILS: dict[str, dict[str, Found]] = {
@@ -225,7 +299,11 @@ FAILS: dict[str, dict[str, Found]] = {
 
 def as_default(parts: dict[str, Found]) -> dict[str, Found]:
     """The same parts, made by the shipped server."""
-    return {name: {**part, "turns": said_turns("default", 0)} for name, part in parts.items()}
+    shipped = {"overload": {}, "orgs": {"b_p99_s": AS_SHIPPED}}
+    return {
+        name: {**part, "turns": said_turns("default", 0), **shipped[name]}
+        for name, part in parts.items()
+    }
 
 
 @pytest.mark.parametrize("kind", FAILS)
@@ -283,6 +361,8 @@ KINDS: dict[str, dict[str, Any]] = {
         "default": as_default({"overload": overload_part(unrecorded=1)}),
         "turns1": {"overload": overload_part(unrecorded=1)},
     },
+    "slow alone": {"turns1": b_at(0.200, 0.230)},
+    "quiet": {"default": b_at(0.060, 0.050, "default")},
     "slow": {"turns1": {"overload": overload_part(successes=5000)}},
 }
 
@@ -314,7 +394,13 @@ def of(**kinds: int) -> list[dict[int, trial.Pair]]:
         ({"refused": 1}, "not shown"),
         ({"spoiled_and_refused": 1}, "not shown"),
         ({"broke": 1}, "not shown"),
-        ({"both_broke": 1}, "shown"),
+        ({"both_broke": 1}, "undecided"),
+        ({"slow_alone": 2}, "shown"),
+        ({"slow_alone": 1, "missed": 2}, "undecided"),
+        ({"slow_alone": 5}, "not shown"),
+        ({"slow_alone": 30}, "not shown"),
+        ({"quiet": 2}, "shown"),
+        ({"quiet": 30}, "undecided"),
         ({"behind": 2}, "shown"),
         ({"behind": 3}, "undecided"),
         ({"behind": 5, "ahead": 3}, "shown"),
@@ -395,9 +481,12 @@ def test_every_dispatch_is_read_in_order(
     assert trial.main(argv) == 0
     said = capsys.readouterr().out
     assert "Organization isolation pairs: shown" in said and said in summary.read_text() + "\n"
-    assert "Isolation held by the shipped server in 30 run(s) and with turns in 29" in said
+    assert "Isolation held by the shipped server in 0 run(s) and with turns in 29" in said
     assert said.count("| held |") == 29 and said.count("| missed |") == 1
-    assert "| 1.18 / 1.23 | 1.12 / 1.12 |" in said and "0 (0) / 300 (0)" in said
+    assert (
+        "| 40.0 / 40.0 | 400.0 / 49.0 | 10.00 / 1.23 | 1.12 / 1.12 |" in said
+        and "0 (0) / 300 (0)" in said
+    )
 
 
 def test_one_dispatch_alone_says_it_is_no_verdict(

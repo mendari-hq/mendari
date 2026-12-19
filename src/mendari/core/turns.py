@@ -7,21 +7,28 @@ here returns at once.
 A process serves its capacity with about one decision at a time (the interpreter's lock, two
 processors), and the slots (`server/capacity.py`) admit 32. So a busy organization's admitted
 decisions all run together, and another's waits among them at every round trip. With turns, while
-two organizations are at work, the busy ones run at most `each` pieces at once between them, and
-start none while a lightly loaded one runs. The rest wait their turn. Nothing is refused here.
+two organizations are at work, the busy ones start no more than `each` pieces at once between them,
+and none while a lightly loaded one runs. The rest wait their turn. Nothing is refused here,
+but where a piece mostly waits (a starved machine, a database far away) so few at once do less work
+in all, and the slots fill and refuse sooner, a lightly loaded organization's too.
 
 - **A piece** is one request for a decision (`server/capacity.py` `takes_turn`): the decide
   routes and CDS Hooks. Evaluations, job slices, draft tests and connection checks take no turn.
 - **A stretch** is a piece's work in this process, its database sessions included. The time it
   waits for a remote call (`away`) or for its caller's body (`Turns.receiving`) is not.
+- **At work**: an organization with a piece running or waiting, or that had one in the last
+  `HOLD_S`. One alone is never limited, so another's request limits it for `HOLD_S` at most.
 - **Light or busy**, as a piece asks: the organizations seen in the last `REMEMBER_S` share `each`
   by max-min. In order of demand (the pieces each has had in hand, averaged over `TAU_S`), one
   that asks for no more than an equal part of what is left is light, and the first that asks for
   more makes itself and every one after it busy. A new organization counts as busy until its
-  demand is seen to be small.
-- **The rule.** One organization alone is never limited. A light one starts at once. A busy one
-  starts while fewer than `each` busy stretches run, no light one does and nobody waits. As a
-  stretch ends, the organization granted least recently is next, what resumes before what starts.
+  demand is seen to be small. The average is slow to see a burst after a pause, so a light
+  organization's piece is light only while fewer than `each` of its own run and none waits: the
+  rest of them wait as a busy one's do.
+- **The rule.** A light piece starts at once. A busy one starts while fewer than `each` busy
+  stretches run, no light one does and nobody waits. As a stretch ends, a new organization is
+  next, then one whose demand is light, then the one granted least recently, what resumes before
+  what starts.
 - **A busy piece steps aside** as it opens a database session (`step`), where a light one runs or
   more than `each` do while another organization waits: never while it holds a session, so that no
   wait here holds a connection, a row or the chain's lock.
@@ -62,7 +69,11 @@ WAIT_S = 1.0
 PIECE_WAIT_S = 5.0
 KEEP_S = 0.010
 TAU_S = 2.0
+# How long an organization's demand is remembered, and how long after its last piece it still
+# limits the busy ones: several times the pause between a lightly loaded one's requests, and no
+# longer, since they lose throughput meanwhile.
 REMEMBER_S = 60.0
+HOLD_S = 2.0
 # The organizations remembered, at most, but for those with a piece in hand.
 ORGS_MOST = 256
 
@@ -76,10 +87,11 @@ Wake = Callable[[], None]
 class _Org:
     """What is known of one organization's pieces."""
 
-    __slots__ = ("back", "demand", "granted", "n", "new", "seen")
+    __slots__ = ("back", "demand", "granted", "n", "new", "running", "seen")
 
     def __init__(self, now: float, demand: float) -> None:
         self.n = 0  # its pieces running or waiting for a turn
+        self.running = 0  # those running
         self.demand = demand  # the mean of `n`, as of `seen`
         self.seen = now  # when `n` last changed
         self.granted = 0  # the place of its last turn in the order turns were given
@@ -314,9 +326,11 @@ class Turns:
             )
             if not (self._light or (self._heavy > self.each and others)):
                 return
+            org = self._orgs[turn.org]
             self._heavy -= 1
+            org.running -= 1
             turn.state, turn.wake = "waiting", granted.set
-            self._orgs[turn.org].back.appendleft(turn)
+            org.back.appendleft(turn)
             woken = self._next()
         _wake(woken)
         self._wait_on_thread(turn, granted, "session")
@@ -330,14 +344,21 @@ class Turns:
                 return True
             org = self._org(turn.org, now)
             org.moved(now, 1)
-            light = self._is_light(turn.org, now)
+            limited = self._limited(now)
+            light = (
+                limited
+                and org.running < self.each
+                and not (org.back or org.new)
+                and org.demand_at(now) <= self._light_most(now)
+            )
             if (
-                light is not False
+                light
+                or not limited
                 or turn.kept
                 or self.opened
                 or (self._room() and not any(each.back or each.new for each in self._orgs.values()))
             ):
-                self._grant(turn, light=light is True)
+                self._grant(turn, light=light)
                 return True
             turn.state, turn.wake = "waiting", wake
             (org.new if at == "start" else org.back).append(turn)
@@ -353,22 +374,22 @@ class Turns:
             org = self._orgs[name] = _Org(now, float(self.each))
         return org
 
-    def _is_light(self, name: str, now: float) -> bool | None:
-        """Whether `name` is lightly loaded beside the others; None where there is no other."""
-        for other, org in list(self._orgs.items()):
+    def _limited(self, now: float) -> bool:
+        """Whether two organizations are at work, forgetting those not seen for long."""
+        for name, org in list(self._orgs.items()):
             if not org.n and now - org.seen >= REMEMBER_S:
-                del self._orgs[other]
-        if len(self._orgs) < 2:
-            return None
+                del self._orgs[name]
+        return sum(org.n > 0 or now - org.seen < HOLD_S for org in self._orgs.values()) > 1
+
+    def _light_most(self, now: float) -> float:
+        """The most an organization's demand may be for it to be light, by max-min."""
         left, many = float(self.each), len(self._orgs)
-        for demand, other in sorted((org.demand_at(now), k) for k, org in self._orgs.items()):
-            if demand > left / many:
-                return False
-            if other == name:
-                return True
+        for demand in sorted(org.demand_at(now) for org in self._orgs.values()):
+            if demand > left / many or many == 1:
+                break
             left -= demand
             many -= 1
-        return False  # pragma: no cover - `name` is one of them
+        return left / many
 
     def _room(self) -> bool:
         return self._heavy < self.each and not self._light
@@ -380,7 +401,9 @@ class Turns:
         else:
             self._heavy += 1
         self._given += 1
-        self._orgs[turn.org].granted = self._given
+        org = self._orgs[turn.org]
+        org.running += 1
+        org.granted = self._given
 
     def _unqueue(self, turn: Turn) -> None:
         org = self._orgs[turn.org]
@@ -392,24 +415,33 @@ class Turns:
         if turn.state == "out":
             return []
         woken: list[Wake] = []
+        org = self._orgs[turn.org]
         if turn.state == "waiting":
             self._unqueue(turn)
             woken.append(turn.wake)
-        elif turn.light:
-            self._light -= 1
         else:
-            self._heavy -= 1
+            org.running -= 1
+            if turn.light:
+                self._light -= 1
+            else:
+                self._heavy -= 1
         turn.state = "out"
-        self._orgs[turn.org].moved(clock.monotonic(), -1)
+        org.moved(clock.monotonic(), -1)
         return [*woken, *self._next()]
 
     def _next(self) -> list[Wake]:
         """Who runs now that there may be room."""
         woken: list[Wake] = []
+        now = clock.monotonic()
+
+        def place(org: _Org) -> tuple[bool, bool, int]:
+            return org.granted > 0, org.demand_at(now) > light_most, org.granted
+
         while waiting := [org for org in self._orgs.values() if org.back or org.new]:
-            if not (self.opened or len(self._orgs) < 2 or self._room()):
+            if not (self.opened or self._room() or not self._limited(now)):
                 break
-            org = min(waiting, key=lambda each: each.granted)
+            light_most = self._light_most(now)
+            org = min(waiting, key=place)
             turn = (org.back or org.new).popleft()
             woken.append(turn.wake)  # called once the lock is given back
             self._grant(turn, light=False)

@@ -467,8 +467,8 @@ Read from the code and measured on 2026-11-28:
      and a hook takes one of the rest when its own are taken.
    - A slot bounds how many decisions are in hand, not whose runs next. A trial, off unless
      `MENDARI_TURNS` is set (`core/turns.py`), makes a busy organization's decisions wait their
-     turn while another's run. It refuses nothing, each wait is bounded (1 s, and 5 s over
-     one decision), and the decision's deadline moves by it.
+     turn while another's run. It refuses nothing itself (the slots may fill sooner), each wait
+     is bounded (1 s, and 5 s over one decision), and the decision's deadline moves by it.
    - A slot is given back when its work ends, however the request ends: answered, as its
      answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
      cut. A client that goes away does not end it: a thread cannot be stopped, so the slot

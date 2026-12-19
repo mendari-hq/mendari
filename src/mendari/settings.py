@@ -254,7 +254,7 @@ def max_decisions_per_org(total: int, threads: int) -> int | None:
 
 
 def turns(total: int, threads: int) -> int:
-    """How many pieces of busy organizations' work run at once while two organizations ask for
+    """How many pieces of busy organizations' work start at once while two organizations ask for
     decisions ($MENDARI_TURNS; 0, off: `core/turns.py`): a trial's. Never more than the work at
     once (`total`), or than it could be where that has no bound."""
     most = total or threads - THREADS_KEPT

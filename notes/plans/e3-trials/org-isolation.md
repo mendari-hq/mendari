@@ -38,11 +38,18 @@ successes, in ms (`load_job.py --diagnostics`, engine and Postgres on the same t
 While two organizations are at work in a process, the busy ones work on at most `MENDARI_TURNS`
 decisions at once between them, and start none while a lightly loaded one's runs. The rest wait
 their turn. `src/mendari/core/turns.py` says the rule in full, and `tests/test_turns.py` holds it.
-Slots, shares and refusals are untouched: nothing is refused for a turn, and no outcome, cap,
-record or event changes but the times in them.
+Slots, shares and their rules are untouched: nothing is refused for want of a turn, and no outcome,
+cap, record or event changes but the times in them. The slots can fill sooner, though
+([below](#a-starved-machine-turns-refuse-b)).
 
+- **At work** is a decision running or waiting, or one in the last 2 s. One organization alone is
+  never limited.
 - **Light or busy** is measured by max-min over each organization's recent demand. A new
-  organization is busy until seen to be light.
+  organization is busy until seen to be light. A light one's decision starts at once only while
+  it has fewer than `MENDARI_TURNS` running and none waiting: the rest of a burst waits as a busy
+  one's does.
+- **Who is next**: a new organization, then one whose demand is light, then the one that had its
+  turn longest ago.
 - **A turn is given up** for a remote call, for a caller slow to send its body, and, by a busy
   decision, before it opens a database session while a light one runs. It is never waited for with
   a connection, a row or the chain's lock held.
@@ -70,7 +77,30 @@ record or event changes but the times in them.
 processes still meet at the database. Evaluations, job slices, a draft's tests and connection
 checks take no turn. On SQLite no decision steps aside at a session. With the database 1 to 5 ms
 away, 1 leaves the processor idle during round trips and A slower: do not set it there before a
-trial of larger values. After a second organization is seen, the limit stays for up to 60 s.
+trial of larger values.
+
+**What a busy organization can tell, and lose.** The limit stays for 2 s after another
+organization's last decision. So an organization can tell from its own speed that another sent this
+process a decision in the last 2 s: not which, how many or what. Slots tell it only that a second
+was ever seen. Any rule that holds one organization back for another tells it something of the kind,
+and 2 s keeps it as short as the demand's own average. One decision every 2 s keeps the limit on.
+One a minute costs a busy organization 2 s in 60. A light organization that asks less often than
+every 2 s finds the busy one's decisions already running: its own starts at once, and they step
+aside at their next session. How much slower that makes it is **not measured**.
+
+## What the review changed
+
+2026-12-19, before any dispatch, so the trial's rule keeps its name:
+
+1. **A burst after a pause ran freely.** Demand is an average over 2 s, so after 7 to 60 s of quiet
+   an organization's 16 decisions at once were all light, and a new organization waited behind all
+   of them. Now only the first is light, the rest take turns, and a new organization is next.
+2. **The limit stayed for 60 s** after one request of another's, so one decision a minute held a
+   busy organization back for good. Now 2 s. Demand is still remembered for 60 s.
+3. **The trial could say `shown` falsely**, three ways. A break by the shipped server excused any
+   by turns: now each kind is counted, and turns may break nothing. B slow alone with turns made
+   the ratio pass: now B beside A is read against B alone as shipped too. A pair where A did not
+   slow B as shipped counted as held: now it is spoiled.
 
 **The diagnosis's figures**, from a prototype, with an idle-priority spinner on the two processors
 (below), 60 s a run:
@@ -86,7 +116,7 @@ trial of larger values. After a second organization is seen, the limit stays for
 | Turns, with `--diagnostics` | 9.8 to 12.7, 9.1 to 12.5 | 1.29, 1.38 | 147 to 148 |
 
 So turns took B from 10 to 18 times its p99 alone to between 1.1 and 1.5, and A lost nothing there
-(it did [on the Mac itself](#local-runs-of-what-was-built)). They
+(it did [on the Mac itself](#local-runs-of-what-was-built-before-the-review)). They
 met 1.2 in two of six runs. **They are not expected to hold 1.2 in every run.** With an agent's
 service 300 ms away B's p99 was 353 ms with turns, 496 as shipped and 332 alone.
 
@@ -122,9 +152,10 @@ order the repeat sets. Ten pairs make a dispatch and three dispatches at one com
 
 | Read | Needs, for `shown` | Alone makes it `not shown` |
 |---|---|---|
-| Isolation with turns: the job's own check, 20% | Missed, spoiled or lost in 2 pairs of 30 at most | Missed in 5 or more |
+| Isolation with turns: the job's own check, 20%, against B alone in the same run | With the line below: missed, spoiled or lost in 2 pairs of 30 at most | Missed in 5 or more |
+| The same check, against B alone as shipped in the same pair | As above | Missed in 5 or more |
 | B refused with turns, in any phase | Never | Once |
-| Something broken that the shipped server did not break | Never | Once |
+| Something broken with turns (a decision lost, a chain that does not verify, a wrong answer) | Never, whatever the shipped server broke | Once more often than the shipped server did, by kind and part |
 | The job's other checks (overload, orgs, requests unanswered), and each pair's floors | Behind the shipped server in at most 2 more pairs than ahead | Behind more often than a fair coin gives 2.5% of the time |
 | Decisions accepted in the overload, all pairs | 95% of the shipped server's | Under it |
 | A's decisions accepted beside B, all pairs | 50% of the shipped server's | Under it |
@@ -132,7 +163,11 @@ order the repeat sets. Ten pairs make a dispatch and three dispatches at one com
 Anything else is `undecided`. The job's other checks are read against the shipped server's, since
 that fails `overload` by itself now and then (3 of 30 runs in the matched cap trial). Isolation is
 not: beside nobody the check fires in about 1 run of 20, and a server that quiet passes 81% of the
-time, while one that misses in 23% of its runs or more passes 2.5% of the time at most. The two
+time, while one that misses in 23% of its runs or more passes 2.5% of the time at most. The second
+check makes that 54% or more: in the matched cap trial's 30 pairs, B alone was over the margin of B
+alone in the pair's other run 2 times in 60. A pair where the shipped server isolated B too is
+spoiled: it did so in none of those 60 runs, and where it does (the trap above) every rule passes.
+The table gives B's p99 alone and beside A in ms, beside their ratio. The two
 floors are the draft ones of the admission note, which the owner has not approved. Every pair's
 p99 ratio beside the strangers is in the table too: it is the cost of arrivals alone.
 
@@ -152,7 +187,7 @@ Do not run a lost repeat again (the rule counts it as lost), and change none of 
 reader hashes between the dispatches. `shown` would not close row 5. It would hold for one process
 beside its database with the setting on, and the owner decides the default.
 
-## Local runs of what was built
+## Local runs of what was built, before the review
 
 2026-12-19, on a 10-core Mac with one idle-priority spinner, Postgres in Docker's virtual machine,
 other work on the host (load 3 to 7). They prove that the harness works, and nothing else.
@@ -188,3 +223,41 @@ turns), and two of the diagnosis's prototype, to compare it with what was built:
   engine's own two processors, saw no loss. Round trips into the virtual machine leave the
   processor idle, and one decision at a time cannot fill it. That is the cost the limits above
   expect of a database further away. It is over the 50% floor, and the owner should know of it.
+
+## After the review
+
+The same day and Mac, the `orgs` part alone at the local baseline's offers (B 19.5 a second), one
+spinner, the arms in alternation. "Before" is the build the review read (`d482e9c8`).
+
+**A quiet host** (load 4 to 7 as each began). B was refused in no run:
+
+| Run | B's p99 alone (ms) | Beside A (ms) | Writer stopped (ms) | A's accepted beside B |
+|---|---|---|---|---|
+| Shipped | 36.4, 21.3 | 228.2, 264.5 | 267.5, 253.3 | 1,547, 1,406 |
+| `MENDARI_TURNS=1`, before | 22.7, 22.6 | 23.0, 24.6 | 17.3, 22.7 | 1,114, 1,185 |
+| `MENDARI_TURNS=1`, now | 21.6, 21.5 | 19.2, 20.3 | 20.5, 23.1 | 1,142, 1,134 |
+
+So the review's changes cost B nothing here, and A still accepts about three quarters.
+
+### A starved machine: turns refuse B
+
+With thirty more busy processes on the ten cores (load about 45 while they ran):
+
+| Run | B's p99 beside A (ms) | B refused, of 293 | A's accepted beside B |
+|---|---|---|---|
+| Shipped | 710, 620 | 0, 0 | 606, 683 |
+| `MENDARI_TURNS=1`, before | none: over 1 in 100 refused | 102, 65 | 184, 214 |
+| `MENDARI_TURNS=1`, now | none: over 1 in 100 refused | 71, 68 | 222, 218 |
+
+The whole trial job met the same by accident, as other work came to load the host (36 to 45): with
+turns B was refused 149 and 210 times beside A. The shipped runs before and after them, on a host
+less loaded, refused it never.
+
+**Why.** One decision at a time then does about half the work in all that sixteen do, since each
+spends most of its time waiting for a processor or for Postgres. B's own decisions take more than
+half of that, so B is no longer light. It alternates with A, its decisions queue, and its slots run
+out. A database some milliseconds away should do the same, for the same reason (not measured).
+**Turns help only where one decision at a time nearly fills the process's capacity.** The trial's
+rule already ends at `not shown` with one refusal of B, so it can tell if a GitHub runner is such a
+machine. Nothing here makes the number of turns follow the machine. That would be the next design
+step, before any default.

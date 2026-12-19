@@ -18,12 +18,16 @@ and share of 16. The offers are the job's in both. Odd repeats run `default` fir
 
 **What is read of each run**, with the job's own functions and margins (none is this module's):
 
-- `isolation`: `load_job.isolation`, B's p99 beside A within 20% of its p99 alone.
+- `isolation`: `load_job.isolation`, B's p99 beside A within 20% of its p99 alone. Of `turns1`
+  it is read twice: against B alone in the same run, and against B alone on `default` in the same
+  pair (`slower`), by the same function and margin. A ratio inside one run passes as well where B
+  alone was slow, so it shows isolation only with the second.
 - `refused`: B's requests answered with anything but a success, in any phase.
 - `overload`, `orgs` and `answered`: every other comparison of the job, as the matched cap trial
   reads them (`matched_cap.py`), B's refusals in `orgs` too.
 - what the server **broke** (`matched_cap._broken`): a decision answered and not recorded, a chain
-  that does not verify, an answer neither a success nor a refusal with `Retry-After`.
+  that does not verify, an answer neither a success nor a refusal with `Retry-After`. Each kind
+  is counted in each part, so that one odd answer of `default`'s excuses nothing of `turns1`'s.
 
 **Useful throughput**, as shares of what `default` accepted in the same pairs, read over the sums
 of all the pairs that are neither spoiled nor lost (one run's count moves by more than the floor's
@@ -33,10 +37,12 @@ B. Both are the owner's draft floors (notes/plans/e3-admission-fairness.md).
 
 **A pair** is one of:
 
-- `held`: `turns1` held isolation, B was not refused and nothing broke. `missed`: not so.
+- `held`: `turns1` held isolation both ways, B was not refused and `turns1` broke nothing, whatever
+  `default` broke. `missed`: not so.
 - `spoiled`: the harness did not do what it says in either run (the matched cap trial's reasons),
-  a server ran with other slots or turns than its arm's, or no decision of `turns1`'s waited for a
-  turn in `orgs` (the trial then tested nothing).
+  a server ran with other slots or turns than its arm's, or the trial tested nothing: no decision
+  of `turns1`'s waited for a turn in `orgs`, or B beside A was within the margin on `default` too,
+  which no run of the matched cap trial's was (a machine where B alone is slow passes every rule).
 - `lost`: a report missing, or its repeat run again (not read).
 
 Beside that, an arm is **behind** the other where it failed `overload`, `orgs` or `answered`,
@@ -49,18 +55,20 @@ dispatched at, in the order made, each read only by the code it was made with (`
 seen in the pairs ends it sooner or later. Then:
 
 - `not shown`, where any of these is so:
-  - `turns1` refused B in any phase of any run, a spoiled one's too, or broke what `default` did
-    not in the same pair;
-  - it missed isolation in `MISSED` pairs (5) or more. Beside nobody the check fires in about 1 run
-    of 20 (`mendari-isolation-aa/1`), and a server as quiet as that misses five of thirty 1.6% of
-    the time;
+  - `turns1` refused B in any phase of any run, a spoiled one's too, or broke something more times
+    than `default` did in the same part of the same pair;
+  - it missed isolation in `MISSED` pairs (5) or more, by either reading. Beside nobody the check
+    fires in about 1 run of 20 (`mendari-isolation-aa/1`), and a server as quiet as that misses
+    five of thirty 1.6% of the time. B alone was over the margin of B alone in the pair's other run
+    2 times in 60 (the matched cap trial's thirty pairs, each way): 0.3%;
   - either floor is missed over all the pairs;
   - `behind` is shown among the pairs where one arm alone is (at most 2.5% for a fair coin:
     `late_refusal_pairs.shown`).
 - `shown`: none of those, and
-  - the pairs that missed isolation, were spoiled or were lost are `SPARE` (2) at most: a server
-    that misses isolation in 23% of its runs or more passes this 2.5% of the time at most, and one
-    as quiet as beside nobody 81% of the time;
+  - the pairs that missed isolation by either reading, were spoiled or were lost are `SPARE` (2) at
+    most: a server that misses in 23% of its pairs or more passes this 2.5% of the time at most, and
+    one as quiet as beside nobody 81% of the time by the first reading, and 54% or more by both;
+  - `turns1` broke nothing at all;
   - `behind` is at most `SPARE` more than `ahead`. The job's other checks fail by themselves now
     and then on these runners (the shipped server's `overload` in 3 of 30 runs of the matched cap
     trial), so neither arm is asked for none.
@@ -149,6 +157,18 @@ def _refused(orgs: Found) -> dict[str, int]:
     return {phase: count for phase, count in by_phase.items() if count}
 
 
+def _broke(parts: Mapping[str, Found]) -> dict[str, int]:
+    """How often each part did each thing no load excuses (`matched_cap._broken` says them)."""
+    counts: dict[str, int] = {}
+    for name in PARTS:
+        found = parts[name]
+        counts[f"{name}: unrecorded"] = found["unrecorded"]
+        counts[f"{name}: a chain that does not verify"] = int(not found["verified"])
+        for key in cap.MISANSWERED:
+            counts[f"{name}: {key}, neither"] = found.get(key, {}).get("neither", 0)
+    return {kind: count for kind, count in counts.items() if count}
+
+
 def _waits(parts: Mapping[str, Found], name: str) -> dict[str, int]:
     """The waits for a turn a part's servers counted, and those that ran out."""
     said = [each or {} for each in parts[name].get("turns") or []]
@@ -198,6 +218,7 @@ def run_found(parts: Mapping[str, Found], arm: str, started: float) -> Found:
         "started": started,
         "harness": harness,
         "broken": [f"{name}: {each}" for name in PARTS for each in cap._broken(parts[name])],
+        "broke": _broke(parts),
         "refused": _refused(orgs),
         "isolation": isolation,
         "failed": {
@@ -239,7 +260,25 @@ def _spoiled(repeat: int, pair: Pair) -> str | None:
         return "its runs were on two processors"
     if one["phase_s"] != two["phase_s"]:
         return "its phases were not of one length"
+    if not pair["default"]["isolation"]:
+        return "the shipped server held isolation: there was nothing to show"
     return None
+
+
+def _more_broken(candidate: Found | None, default: Found | None) -> list[str]:
+    """What the candidate broke more times than the shipped server did, by part and kind."""
+    ours, theirs = (each["broke"] if each else {} for each in (candidate, default))
+    return [
+        f"{kind} {count} time(s), the shipped server {theirs.get(kind, 0)}"
+        for kind, count in ours.items()
+        if count > theirs.get(kind, 0)
+    ]
+
+
+def _slower(candidate: Found, default: Found) -> list[str]:
+    """The job's isolation check, of B beside A with turns against B alone as shipped."""
+    phases = {"alone": default["b_p99_s"]["alone"], "beside": candidate["b_p99_s"]["beside"]}
+    return [f"as shipped: {each}" for each in job.isolation({"b_p99_s": phases})]
 
 
 def reading(repeat: int, pair: Pair) -> Found:
@@ -247,7 +286,8 @@ def reading(repeat: int, pair: Pair) -> Found:
     candidate, default = pair.get(CANDIDATE), pair.get("default")
     read: Found = {
         "refused": bool(candidate and candidate["refused"]),
-        "broke": bool(candidate and candidate["broken"]) and not (default and default["broken"]),
+        "broke": bool(more := _more_broken(candidate, default)),
+        "broken": bool(candidate and candidate["broke"]),
         "behind": False,
         "ahead": False,
     }
@@ -264,13 +304,15 @@ def reading(repeat: int, pair: Pair) -> Found:
     behind = _short(candidate, default) or bool(lost)
     ahead = _short(default, candidate) or bool(won)
     read.update(behind=behind and not ahead, ahead=ahead and not behind)
+    slower = _slower(candidate, default)
     why = [
         *candidate["isolation"],
+        *slower,
         *(
             f"B refused {n} time(s) {job.PHASES[phase]}"
             for phase, n in candidate["refused"].items()
         ),
-        *(["it broke what the shipped server did not"] if read["broke"] else []),
+        *(more or [f"it broke as the shipped server did: {each}" for each in candidate["broken"]]),
     ]
     beside = [
         *(f"failed {name}, which the shipped server held" for name in sorted(lost)),
@@ -280,7 +322,14 @@ def reading(repeat: int, pair: Pair) -> Found:
     ]
     said = "; ".join([*(why or ["isolation held"]), *beside])
     outcome = "missed" if why else "held"
-    return {**read, "outcome": outcome, "why": said, "isolated": not candidate["isolation"]}
+    isolated, beside_shipped = not candidate["isolation"], not slower
+    return {
+        **read,
+        "outcome": outcome,
+        "why": said,
+        "isolated": isolated,
+        "as_quick_as_shipped": beside_shipped,
+    }
 
 
 def _useful(pairs: Sequence[Pair]) -> dict[str, Any]:
@@ -312,10 +361,16 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
                 compared.append(pair)
         used += 1
     counted = Counter(each["outcome"] for each in read)
-    behind, ahead, refused, broke = (
-        sum(each[key] for each in read) for key in ("behind", "ahead", "refused", "broke")
+    behind, ahead, refused, broke, broken = (
+        sum(each[key] for each in read) for key in ("behind", "ahead", "refused", "broke", "broken")
     )
     missed = sum(each.get("isolated") is False for each in read)
+    slower = sum(each.get("as_quick_as_shipped") is False for each in read)
+    either = sum(
+        not (each["isolated"] and each["as_quick_as_shipped"])
+        for each in read
+        if "isolated" in each
+    )
     unread = counted["spoiled"] + counted["lost"]
     useful = _useful(compared)
     floors = all(each["met"] for each in useful.values())
@@ -326,8 +381,9 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
     else:
         against = {
             f"B was refused in {refused} run(s)": bool(refused),
-            f"it broke what the shipped server did not in {broke}": bool(broke),
+            f"it broke more than the shipped server in {broke}": bool(broke),
             f"isolation missed in {missed} pairs, {MISSED} or more": missed >= MISSED,
+            f"B beside A slower than B alone as shipped in {slower}": slower >= MISSED,
             "under a floor over all the pairs": bool(compared) and not floors,
             f"behind the shipped server in {behind} pairs and ahead in {ahead}": shown(
                 behind, behind + ahead
@@ -336,15 +392,16 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
         reasons = [each for each, so in against.items() if so]
         if reasons:
             said = "not shown"
-        elif missed + unread <= SPARE and behind - ahead <= SPARE:
+        elif not broken and either + unread <= SPARE and behind - ahead <= SPARE:
             said = "shown"
         shares = ", ".join(str(each["share"]) for each in useful.values())
         why = (
             (f"{'; '.join(reasons)}. " if reasons else "")
-            + f"Of {len(read)} pairs, isolation was missed in {missed}, {counted['spoiled']} were "
-            f"spoiled and {counted['lost']} lost; B refused in {refused}; behind in {behind} and "
-            f"ahead in {ahead}; useful throughput {shares} of the shipped server's (the overload, "
-            "A beside B)"
+            + f"Of {len(read)} pairs, isolation was missed in {missed}, and in {slower} against B "
+            f"alone as shipped ({either} by either); {counted['spoiled']} were spoiled and "
+            f"{counted['lost']} lost; B refused in {refused}; something broken in {broken}; "
+            f"behind in {behind} and ahead in {ahead}; useful throughput {shares} of the shipped "
+            "server's (the overload, A beside B)"
         )
     return {
         "rule": RULE,
@@ -354,8 +411,10 @@ def verdict(dispatches: Sequence[Mapping[int, Pair]]) -> Found:
         "dispatches_read": used,
         "counted": dict(counted),
         "missed": missed,
+        "slower": slower,
         "refused": refused,
         "broke": broke,
+        "broken": broken,
         "behind": behind,
         "ahead": ahead,
         "useful": useful,
@@ -408,10 +467,17 @@ def _ratio(found: Found, phase: str) -> str:
     return f"{then / alone:.2f}"
 
 
-# What the table shows of each arm's run, by column: B's p99 beside A over alone, the same beside
+def _ms(found: Found, phase: str) -> str:
+    return f"{found['b_p99_s'][phase] * 1000:.1f}"
+
+
+# What the table shows of each arm's run, by column: B's p99 itself, alone and beside A (a ratio
+# says nothing where B alone was slow), then beside A over alone, the same beside
 # the strangers (who take no turn: their cost is in B's beside A too), what was accepted, the waits
 # for a turn in `orgs` and those that ran out, and the other comparisons held.
 SHOWN = {
+    "B alone (ms)": lambda found: _ms(found, "alone"),
+    "B beside A (ms)": lambda found: _ms(found, "beside"),
     "B beside A over alone": lambda found: _ratio(found, "beside"),
     "B beside strangers over alone": lambda found: _ratio(found, job.STRANGERS),
     "Accepted a second": lambda found: str(found["accepted_per_s"]),

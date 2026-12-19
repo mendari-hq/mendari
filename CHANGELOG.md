@@ -30,8 +30,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 - **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
   organization's decisions wait their turn while another organization's run in the same
-  process, so that the first does not slow the second. Nothing is refused for it, each wait is
-  bounded, and it never automates a decision.
+  process, so that the first does not slow the second. No decision is refused for want of a turn,
+  each wait is bounded, and it never automates a decision. On a machine short of processor time it
+  lowers what the process can do, and both organizations are then refused sooner.
   Unset, nothing waits and nothing is different. Its trial
   (`tests/support/org_isolation.py`) has not run on CI's runners yet, so it is not recommended.
   See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
+import socket
 import threading
 import time
 from collections.abc import Callable, Coroutine, Iterator
@@ -20,6 +22,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -36,7 +39,9 @@ from mendari.errors import MendariError, ProviderError
 from mendari.providers import deadline, http
 from mendari.server.app import create_app
 from mendari.server.capacity import model_work, takes_turn
+from mendari.server.idempotency import Idempotency
 from mendari.server.readiness import Stop
+from mendari.standards import fhir_client
 from tests.conftest import POSTGRES_URL, TRIAGE_DIR, message, postgres_target
 from tests.support.otel_capture import Capture
 from tests.test_capacity import (
@@ -90,10 +95,12 @@ class Desk:
         return asked.result()
 
     def calm(self, *orgs: str) -> None:
-        """`orgs` seen, and idle long enough since to be light."""
+        """`orgs` seen, then idle long enough to be light, and at work again a moment ago."""
         for org in orgs:
             self.start(org).end()
         self.now += 10
+        for org in orgs:
+            self.start(org).end()
 
     def on_thread(self, turn: Turn, work: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
         """`work` on a thread, for `turn`'s piece, and what it came to."""
@@ -129,6 +136,7 @@ def desk(each: int = 1) -> Iterator[Desk]:
                 thread.join(20)
                 assert not thread.is_alive()
         assert one.turns.counts() == IDLE  # whatever happened, nothing is left behind
+        assert not any(org.running for org in one.turns._orgs.values())
         assert not one.turns._said
     finally:
         one.loop.call_soon_threadsafe(one.loop.stop)
@@ -280,8 +288,12 @@ def test_ten_light_organizations_together_are_busy(patient: None) -> None:
 
 def test_an_organization_not_seen_for_a_minute_is_forgotten(patient: None) -> None:
     with desk() as d:
+        assert module.REMEMBER_S == 60.0
         d.calm("b")
-        d.now += module.REMEMBER_S
+        d.now += module.REMEMBER_S - 1
+        d.start("a").end()
+        assert set(d.turns._orgs) == {"a", "b"}
+        d.now += 1
         mine = [d.start("a") for _ in range(3)]  # alone again
         for turn in mine:
             turn.end()
@@ -337,6 +349,101 @@ def test_a_kept_hook_never_waits_and_counts_as_running(patient: None) -> None:
             turn.end()
 
 
+@pytest.mark.parametrize("pause", [1, 3, 7, 10, 30, 59])
+def test_a_burst_after_a_pause_runs_no_more_at_once_than_the_turns(
+    patient: None, pause: int
+) -> None:
+    """Light is what an organization has asked for lately, and a burst after a pause is not seen
+    in it yet: its first piece alone starts as a light one's."""
+    with desk() as d:
+        d.calm("b")
+        first = [d.ask("a") for _ in range(16)]
+        d.now += 20  # busy all the while
+        for _ in first:
+            next(each for each in first if each.done() and not each.result().ended).result().end()
+            d.settle()
+        d.now += pause
+        d.start("b").end()
+        burst = [d.ask("a") for _ in range(16)]
+        most = 0
+        for _ in burst:
+            running = [each for each in burst if each.done() and not each.result().ended]
+            most = max(most, len(running))
+            running[0].result().end()
+            d.settle()
+        assert most == 1
+
+
+def test_a_burst_after_a_pause_puts_no_other_organization_last(patient: None) -> None:
+    """A new organization's first piece is next, behind the one that runs; a light one's is
+    beside it at once."""
+    with desk() as d:
+        d.calm("a", "b")
+        burst = [d.ask("a") for _ in range(16)]
+        assert [each.done() for each in burst] == [True] + [False] * 15
+        light = d.start("b")
+        assert light.light
+        light.end()
+        new = d.ask("c")
+        assert not new.done()
+        burst[0].result().end()
+        new.result(10).end()
+        for each in burst[1:]:
+            each.result(10).end()
+
+
+def test_a_light_organizations_own_overlap_goes_before_a_busy_ones(patient: None) -> None:
+    with desk() as d:
+        d.calm("b")
+        busy = [d.ask("a") for _ in range(3)]
+        mine = [d.ask("b") for _ in range(3)]
+        assert [each.done() for each in mine] == [True, False, False]
+        mine[0].result().end()
+        busy[0].result(10).end()
+        for each in mine[1:]:
+            each.result(10).end()
+            d.settle()
+        assert [each.done() for each in busy] == [True, True, False]
+        for each in busy[1:]:
+            each.result(10).end()
+
+
+def test_a_light_organizations_next_piece_does_not_pass_the_one_that_waits(patient: None) -> None:
+    with desk() as d:
+        d.calm("b")
+        busy = d.start("a")
+        mine = [d.ask("b"), d.ask("b")]
+        mine[0].result(10).end()
+        mine.append(d.ask("b"))  # A's still runs, so the second waits
+        assert [each.done() for each in mine] == [True, False, False]
+        busy.end()
+        mine[1].result(10).end()
+        mine[2].result(10).end()
+
+
+def test_the_limit_ends_soon_after_the_other_organization_was_last_at_work(
+    patient: None,
+) -> None:
+    """One request of another's holds a busy organization for `HOLD_S`, not for as long as its
+    demand is remembered: nobody can throttle another with a request a minute."""
+    assert module.HOLD_S == 2.0
+    with desk() as d:
+        d.calm("b")
+        mine = [d.ask("a") for _ in range(4)]
+        d.now += module.HOLD_S - 0.01
+        mine[0].result().end()
+        d.settle()
+        assert [each.done() for each in mine] == [True, True, False, False]
+        d.now += 0.01
+        mine[1].result().end()  # nobody else at work: the rest go together
+        rest = [each.result(10) for each in mine[2:]]
+        rest += [d.start("a") for _ in range(12)]
+        light = d.start("b")  # still remembered as light, so in at once
+        assert light.light
+        for turn in (*rest, light):
+            turn.end()
+
+
 # -- away, and back ----------------------------------------------------------------------------
 
 
@@ -369,6 +476,7 @@ def test_a_busy_piece_gives_its_turn_up_for_a_remote_call_and_resumes_first(pati
 def test_a_light_piece_keeps_its_turn_through_a_short_call_and_not_a_long_one(
     patient: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert module.KEEP_S == 0.010
     with desk() as d:
         d.calm("b")
         d.start("a").end()  # so that there is another to be light beside
@@ -498,6 +606,32 @@ def test_post_json_is_away_for_the_call_alone(
         )
         thread.join(10)
         assert (seen, done, turn.state) == (["out"], [{}], "running")
+        turn.end()
+
+
+def test_a_read_from_a_fhir_server_is_away_until_its_body_is_in(patient: None) -> None:
+    with desk() as d:
+        turn = d.start("a")
+        seen = []
+
+        def body() -> Iterator[bytes]:
+            seen.append(turn.state)
+            yield b"{}"
+
+        def handler(_: httpx.Request) -> httpx.Response:
+            seen.append(turn.state)
+            return httpx.Response(
+                200, content=body(), headers={"content-type": "application/fhir+json"}
+            )
+
+        client = fhir_client.GuardedHttp(
+            transport=httpx.MockTransport(handler), allowed={"https://ehr.example"}
+        )
+        thread, done = d.on_thread(
+            turn, lambda: client.get_json("https://ehr.example/fhir/metadata")
+        )
+        thread.join(10)
+        assert (seen, done, turn.state) == (["out", "out"], [{}], "running")
         turn.end()
 
 
@@ -772,7 +906,7 @@ def test_an_error_in_turns_limits_nothing_and_fails_nothing(
     def broken(*_: Any) -> bool:
         raise RuntimeError("org-a, a secret")
 
-    monkeypatch.setattr(turns, "_is_light", broken)
+    monkeypatch.setattr(turns, "_limited", broken)
 
     async def both() -> None:
         with caplog.at_level(logging.ERROR, logger="mendari.turns"):
@@ -944,6 +1078,54 @@ def test_a_server_with_turns_decides_the_same_and_gives_every_turn_back(
         assert http.post(DECIDE, json=[1], headers=headers["org-a"]).status_code == 422
         assert app.state.turns.counts() == IDLE and app.state.model_work.held() == 0
         assert not app.state.turns._said
+
+
+def test_a_served_request_holds_no_turn_while_its_body_is_on_its_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stalled_service(monkeypatch).set()
+    app, headers = two_organizations(tmp_path, monkeypatch)
+    body = json.dumps(message("a refill")).encode()
+    with serving(app) as base:
+        host = urlsplit(base)
+        assert host.hostname and host.port
+        lines = [f"POST {DECIDE} HTTP/1.1", "host: x", "connection: close"]
+        lines += ["content-type: application/json", f"content-length: {len(body)}"]
+        lines += [f"{name}: {value}" for name, value in headers["org-a"].items()]
+        with socket.create_connection((host.hostname, host.port), timeout=30) as caller:
+            caller.sendall("\r\n".join([*lines, "", ""]).encode() + body[:5])
+            until(lambda: app.state.model_work.held() == 1)
+            until(lambda: app.state.turns._given > 0 and app.state.turns.counts() == IDLE)
+            assert app.state.model_work.held() == 1  # its slot, and no turn
+            caller.sendall(body[5:])
+            answered = b"".join(iter(partial(caller.recv, 65536), b""))
+        assert answered.startswith(b"HTTP/1.1 200")
+        until(lambda: app.state.model_work.held() == 0)
+        assert app.state.turns.counts() == IDLE
+
+
+def test_a_replay_gives_its_turn_back_with_its_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before its route, which may wait for the request that holds the key."""
+    stalled_service(monkeypatch).set()
+    app, headers = two_organizations(tmp_path, monkeypatch)
+    keyed = {**headers["org-a"], "idempotency-key": "k-" + "2" * 30}
+    with TestClient(app) as client:
+        first = client.post(DECIDE, json=message("keyed"), headers=keyed)
+        given, seen = app.state.turns._given, []
+        call = Idempotency.__call__
+
+        async def routed(self: Any, scope: Any, receive: Any, send: Any) -> None:
+            seen.append(app.state.turns.counts())
+            await call(self, scope, receive, send)
+
+        monkeypatch.setattr(Idempotency, "__call__", routed)
+        again = client.post(DECIDE, json=message("keyed"), headers=keyed)
+    assert again.headers["Idempotent-Replayed"] == "true"
+    assert again.json()["id"] == first.json()["id"]
+    assert app.state.turns._given > given  # it had one, by its key's hint
+    assert seen == [IDLE]
 
 
 def test_a_decision_waiting_on_its_agents_service_holds_no_turn(
