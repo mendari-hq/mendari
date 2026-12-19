@@ -654,6 +654,11 @@ recorder and 0.6.0's. With every refusal above repaired in the copy, `gather` an
 check pass; there `paired-expanded-2` stood for the half that never ran, and six launches for the
 reports they now make.
 
+**After review.** A fork made during an import, the observer's own `session()` call and a process
+whose test replaces `os.getpid` each have a test that fails without what they need; the recorder
+keeps the true `os.getpid` from its start. Under `coverage run`, a program's own connection is now
+its own: the calling code alone is asked whether it is coverage's, not every frame below it.
+
 **Still to be proven** by a new run: the whole suite, with four workers, on the runner's x86_64
 kernel; the first half of the paired expanded pair; and `verify` on evidence nobody amended.
 

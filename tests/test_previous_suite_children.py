@@ -454,6 +454,25 @@ def test_coverage_measuring_a_child_is_no_connection_of_the_child(
     ]
 
 
+def test_a_program_under_coverage_run_still_reports_its_own_connection(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """`coverage run` runs the program below its own code: what the program connects to is the
+    program's, and only the data file coverage's."""
+    program, reached = tmp_path / "program.py", tmp_path / "reached.db"
+    program.write_text(f"import sqlite3\nsqlite3.connect({str(reached)!r}).close()\n")
+    measured = tmp_path / ".coverage.child"
+    command = ["run", "--rcfile=/dev/null", f"--data-file={measured}", str(program)]
+    at = launch(reports, f"from coverage.cmdline import main\nassert not main({command!r})\n")
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    seen = suite.check_children(run, templates["later"].summary())
+    assert measured.exists() and seen["classes"] == {"connected": 1}
+    (process,) = [p for p in run["children"]["processes"] if not p["session"]]
+    assert process["connects"] == [
+        {"backend": "sqlite", "location": os.path.realpath(reached), "in_open": False}
+    ]
+
+
 def test_a_launch_without_a_report_fails_whatever_its_reason(
     reports: Path, templates: dict[str, hook.Template]
 ) -> None:
@@ -816,6 +835,38 @@ def test_every_python_of_the_environment_reports_through_its_pth_file(
     assert all(entry["process"] for entry in ledger["launches"])
 
 
+def test_the_observers_own_pytest_processes_declare_themselves_the_collectors(
+    tmp_path: Path,
+) -> None:
+    """A real session of the observer, a controller and a worker, on a stand-in of a tag whose
+    environment holds the recorder: each reports itself one of the collector's, with its ledger,
+    and a child its test starts is the test's launch."""
+    root = tmp_path / "tag"
+    environment(root)
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (root / "test_example.py").write_text(
+        "import subprocess, sys\n"
+        "def test_one():\n"
+        "    subprocess.run([sys.executable, '-c', 'pass'], env={}, check=True)\n"
+    )
+    (root / "conftest.py").write_text(
+        "from types import SimpleNamespace\n"
+        "import pytest\n"
+        "import _previous_suite_observer as observer\n"
+        "observer.source = lambda config: {}\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_configure(config):\n"
+        "    hook = SimpleNamespace(owner='collection', nodes={}, spawning=False)\n"
+        "    config.pluginmanager.register(hook, 'layout-hook')\n"
+    )
+    out = tmp_path / "run.json"
+    suite.observe_session(root, out, 1, lambda folder: {}, children=True)
+    found = json.loads(out.read_bytes())["children"]
+    sessions = [p["process"] for p in found["processes"] if p["session"]]
+    assert len(sessions) == 2 and len(found["processes"]) > 2
+    assert sorted(sessions) == sorted(ledger["process"] for ledger in found["ledgers"])
+
+
 def test_the_ledger_reads_an_interpreters_options_before_its_program() -> None:
     assert observe.interpreter_options(["/x/python3.12", "-I", "-S", "a.py", "-S"]) == "IS"
     assert observe.interpreter_options([b"python", "-ISB", "-c", "pass"]) == "BIS"
@@ -845,7 +896,8 @@ def test_the_observer_finds_only_the_recorder_installed_beside_it(
 
 # What a process and those below it do, seen by a recorder: an open before anything is imported, a
 # fork that imports the stores itself, then in the process an open of a store, a write to it, and
-# SQLite's and psycopg's own connections; a fork that does the same with the stores its parent
+# SQLite's and psycopg's own connections; a fork made while that process is importing psycopg, by a
+# finder asked for it, which imports it too; a fork that does the same with the stores its parent
 # wrapped; and a grandchild started with no environment.
 WATCHED = """
 import os, subprocess, sys
@@ -872,8 +924,17 @@ def forked(name):
         finally:
             os._exit(0)
     os.waitpid(pid, 0)
+class Importing:
+    asked = False  # once: two recorders can ask twice
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name == "psycopg" and not cls.asked:
+            cls.asked = True
+            forked("importing")
 open(os.path.join(folder, "first.txt"), "w").close()
 forked("early")
+names = [getattr(finder, "__name__", "") for finder in sys.meta_path]
+sys.meta_path.insert(names.index("PathFinder"), Importing)
 use("here")
 forked("late")
 below = boot + "import sys; open(sys.argv[1], 'w').close()"
@@ -955,10 +1016,10 @@ def test_two_recorders_in_one_process_each_record_the_whole(
         assert theirs_made <= {path.name.split("-")[0]}
     # And alone, a recorder tells what was done: each open, write and connection of each process.
     hows = [how for how, _ in alone["installed"]]
-    assert hows == ["exec", "exec", "fork", "fork"]
-    for _, lines in alone["installed"]:
+    assert hows == ["exec", "exec", "fork", "fork", "fork"]
+    for how, lines in alone["installed"]:
         kinds = Counter(kind for line in lines for kind in json.loads(line))
-        if kinds["open"]:
+        if how == "fork" or kinds["open"]:
             assert (kinds["open"], kinds["opened"]) == (1, 1)
             assert kinds["wrote"] and kinds["read"] and '{"wrote": null}' not in lines
             assert sum('"location": "postgresql://127.0.0.1:1/' in line for line in lines) == 2
@@ -1301,6 +1362,42 @@ def test_a_copy_is_the_parents_only_where_its_maker_read_a_store_a_child_made_fi
     ):
         with pytest.raises(ValueError, match="nor a parent of the reader"):
             suite.check_children(damaged, WANTED)
+
+
+def test_a_process_is_told_by_its_true_pid_whatever_os_getpid_says(
+    reports: Path, tmp_path: Path
+) -> None:
+    """Code under test may replace `os.getpid`: with any other number, one process stays one
+    report; with its parent's, a fork still has its own."""
+    code = (
+        "import os\n"
+        "real = os.getpid\n"
+        "def make(name):\n"
+        f"    open(os.path.join({str(tmp_path)!r}, name), 'w').close()\n"
+        "os.getpid = lambda: 4242\n"
+        "make('replaced')\n"
+        "os.getpid = real\n"
+        "make('restored')\n"
+        "os.getpid = lambda pid=real(): pid\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    make('forked')\n"
+        "    os._exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+    )
+    launch(reports, code, "-I", env={})
+    processes = suite.gather_children(reports)["processes"]
+    # Its own files alone: a recorder that watches this test too makes a report in each process.
+    told = {
+        p["how"][0]: [
+            Path(c["location"]).name
+            for c in p["created"]
+            if Path(c["location"]).parent == tmp_path.resolve()
+        ]
+        for p in processes
+    }
+    assert len(processes) == 2
+    assert told == {"exec": ["replaced", "restored"], "fork": ["forked"]}
 
 
 def test_an_open_of_a_file_already_there_creates_nothing(reports: Path, tmp_path: Path) -> None:

@@ -76,6 +76,8 @@ DEPTH = 32
 # The attribute of a wrapper that holds what it wraps. 0.6.0 names its own the same way.
 MARK = "_wraps"
 WRAPPED = f"{__name__}{MARK}"
+# Bound once: a test may put another in `os`, and a fork is told by the true one.
+_getpid = os.getpid
 
 FOLDER: str | None = None
 ACTIVE = False
@@ -153,9 +155,9 @@ def _begin(how: str) -> None:
     global _fd, STEM, PROCESS, _opens
     assert FOLDER is not None
     now = time.monotonic_ns()
-    process, chain = _ancestry(os.getpid())
+    process, chain = _ancestry(_getpid())
     PROCESS = process
-    STEM = f"{os.getpid()}-{now}"
+    STEM = f"{_getpid()}-{now}"
     _opens = 0
     _backends.clear()
     _created.clear()
@@ -213,7 +215,7 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
     then begins here, and none of it is written as its parent's."""
     if event not in ("open", "sqlite3.connect") or not ACTIVE:
         return
-    if PROCESS[0] != os.getpid():
+    if PROCESS[0] != _getpid():
         _forked()
     if event == "sqlite3.connect" and ACTIVE:
         try:
@@ -222,7 +224,7 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
             if made is None:
                 _taking(sqlite_read(args[0]))
             where = _sqlite_file(args[0])
-            if where is not None and not _measuring(sys._getframe(1)):
+            if where is not None and not _coverages(sys._getframe(1)):
                 _connected("sqlite", where)
         except Exception:
             _lost()
@@ -331,22 +333,14 @@ def sqlite_made(database: "Any") -> str | None:
     return None if where is None or os.path.lexists(where) else where
 
 
-def _measuring(frame: "Any") -> bool:
-    """Whether coverage.py, measuring this process, asks for the connection: its data file is
-    SQLite, and it is the measurement's, never the suite's. Known by the code's file being in the
-    coverage package this process imported, not by a module's name, which any code could take."""
-    package = sys.modules.get("coverage")
-    folder = os.path.dirname(getattr(package, "__file__", None) or "")
-    if not folder:
-        return False
-    folder = os.path.join(folder, "")
-    depth = 0
-    while frame is not None and depth < DEPTH:
-        if frame.f_code.co_filename.startswith(folder):
-            return True
-        frame = frame.f_back
-        depth += 1
-    return False
+def _coverages(caller: "Any") -> bool:
+    """Whether coverage.py, measuring this process, asks for the connection itself: its data file
+    is SQLite, and it is the measurement's, never the suite's. Known by the calling code's file
+    being in the coverage package this process imported, not by a module's name, which any code
+    could take. The caller alone is asked: under `coverage run`, the program's every frame has
+    coverage's below it."""
+    folder = os.path.dirname(getattr(sys.modules.get("coverage"), "__file__", None) or "")
+    return bool(folder) and caller.f_code.co_filename.startswith(os.path.join(folder, ""))
 
 
 def session() -> None:
@@ -368,10 +362,10 @@ def _forked() -> None:
     """A fork of an observed process, or of the collector's pytest, is a process of its own,
     begun once."""
     global ACTIVE, _fd
-    if FOLDER is None or PROCESS[:1] == [os.getpid()]:
+    if FOLDER is None or PROCESS[:1] == [_getpid()]:
         return
     ACTIVE = False  # until it has begun: its own opens are not the parent's to record
-    _finding.clear()
+    _finding.clear()  # what the parent was asking for, the fork may import itself
     try:
         if _fd is not None:
             os.close(_fd)  # the parent's file: the parent keeps writing to it
