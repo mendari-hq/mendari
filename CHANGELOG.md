@@ -8,6 +8,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **The log's second verifier checks an export in memory that does not follow its size.**
+  `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
+  leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It
+  also takes less processor time. It still keeps 32 bytes for each tile of 256 leaves, and
+  each organization's last leaf, each exported head and, on a registry's log, each recall. It
+  gives the same answers and refuses the same first fault. Two test vectors are new: two faults, the
+  later one in an earlier bundle.
 - **Retention follows an erased input, and empties ended invitations.** Each retention run
   (the scheduled route and `mendari phi purge`) now also erases the notes still kept about a
   decision whose input was erased or purged, whatever their age (an action's arguments only

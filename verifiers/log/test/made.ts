@@ -104,6 +104,27 @@ export const logKeys = (key: Signer): string =>
 export const bridge = (): Bytes =>
   encodeLeaf("engine", { type: "bridge", origin: ORIGIN, seq: 0n, time: "", headHash: NO_HASH });
 
+export const NONCE = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+
+/** A bridge and the events after it, of `streams` streams in turn. */
+export function chainOf(size: number, streams = 1): Bytes[] {
+  const hash = (i: number): string => `${i}`.padStart(64, "0");
+  const event = (i: number): Bytes =>
+    encodeLeaf("engine", {
+      type: "event",
+      seq: BigInt(i),
+      time: "1970-01-01T00:00:00.001+00:00",
+      org: `org-${i % streams}`,
+      subject: `d${i}`,
+      kind: "k",
+      orgPrev: BigInt(Math.max(i - streams, 0)),
+      prevHash: hash(i - 1),
+      eventHash: hash(i),
+      nonce: NONCE,
+    });
+  return Array.from({ length: size }, (_, i) => (i === 0 ? bridge() : event(i)));
+}
+
 /** The files of an export of a log under one head, by their paths, less its tiles. */
 export async function exportedHead(
   key: Signer,

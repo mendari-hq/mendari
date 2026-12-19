@@ -4909,6 +4909,22 @@ def in_order(made: Logs) -> None:
     files = exported(astray, keys, [log_head(leaves, 9, time=T0 - 1), log_head(astray, 31)])
     made.refused("leaves-before-times", files, "org_walk", 20)
 
+    # Steps 5 to 7 each go over the whole log: what a later step refuses in the first bundle waits
+    # for what an earlier one refuses in the second.
+    def astray_at(index: int) -> list[Leaf]:
+        one = long[index]
+        assert isinstance(one, Event)
+        return [*long[:index], replace(one, org_prev=index), *long[index + 1 :]]
+
+    first_bundle = astray_at(20)
+    files = exported(first_bundle, keys, [log_head(first_bundle, 271)])
+    files[last] = exported(astray_at(260), keys, heads)[last]
+    made.refused("entries-before-leaves-earlier-bundle", files, "tiles", 260)
+    second_bundle = astray_at(260)
+    late = [log_head(long, 9, time=T0 - 1), log_head(second_bundle, 271)]
+    files = exported(second_bundle, keys, late)
+    made.refused("leaves-before-times-earlier-bundle", files, "org_walk", 260)
+
 
 # -- writing and checking -------------------------------------------------------------------------
 

@@ -1110,6 +1110,7 @@ under 3.
 | Answer | a pending receipt 350 B (compact JSON); a full receipt 1,422 B at 22,116 leaves (11 hashes of proof) | |
 | Export growth | 229.1 MB a million events with the organization `default` (7,834 files), in 10.6 s from SQLite and 15.4 s from Postgres | 2.2 to 2.6 |
 | Verifying an export of a million events before streaming | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
+| The TypeScript `verify-dir` once it streams (2026-12-19) | 93 to 100 MiB at a million leaves and 193 to 220 MiB at ten million, against 84 MiB at ten thousand, 260 at a hundred thousand and 669 to 888 at a million for the build before it, measured beside it; 30 to 44 s of processor time at a million, against 51 to 53 | 9 to 20 |
 | One receipt checked, pending receipt and answer with it | Python 0.198 ms (p99 0.213); TypeScript in Node 0.408 ms (p99 0.629); TypeScript in Chromium 153 0.2 ms (p99 0.6, the page's clock in steps of 0.1 ms); 200 runs each after 20 | 2.8 |
 
 **Streaming verification, 2026-12-12.** We ran the 0.5.0 and streaming Python

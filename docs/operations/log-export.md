@@ -89,9 +89,10 @@ The Python command streams entries and rereads heads and tiles to check that the
 not changed. It keeps the unfinished tree path, stream positions and recalled versions.
 On one synthetic stream, peak memory was 57 MB for 300,001 leaves and 59 MB for
 1,000,001 leaves. Median times were 2.44 and 8.30 seconds on an Apple M2 Pro. Allow
-more memory for many distinct streams or recalls. The TypeScript verifier still loads
-the tree, using 0.48 and 1.07 GB in the earlier trial. Allow about 1.1 GB per million
-leaves for that verifier. See [the measurements](../decisions/ADR-0039-the-log.md).
+more memory for many distinct streams or recalls. The TypeScript verifier streams the folder too:
+93 to 100 MiB for 1,000,000 leaves and 193 to 220 MiB for 10,000,000, the larger figures with 20
+leaves a stream (Node 24, the same model of machine, beside other work).
+See [what it keeps](https://github.com/mendari-hq/mendari/blob/main/verifiers/log/README.md#memory-and-time).
 
 A client of the API
 (`mendari.client`, [Using the API](../guides/api.md)) given the folder's address checks that the
