@@ -80,6 +80,9 @@ ENGINE = "ghcr.io/mendari-hq/mendari-engine"
 RELEASED = f"{ENGINE}:v{LATEST.version}@{check_provenance.IMAGE_DIGEST}"
 WRITES = audit.ENGINE_SCHEMA.version
 LISTED = "SELECT count(*) FROM"
+# The other client a rehearsal connects to the site's database, by its application's name.
+CLIENT = "rehearsal"
+CONNECTED = f"{LISTED} pg_stat_activity WHERE application_name = '{CLIENT}'"
 
 
 def verifier(work: Path) -> verify_release.Verifier:
@@ -333,6 +336,27 @@ class Rehearsal(Install):
         command = ("exec", self.database, "psql", "-XAtq", "-U", "mendari")
         return self.docker(*command, "-d", "mendari", "-v", "ON_ERROR_STOP=1", "-c", statement)
 
+    def client(self) -> str:
+        """A planned script: another client connects and stays, and the script ends only once the
+        database shows it."""
+        psql = "psql -XAtq -U mendari -d mendari -c"
+        return (
+            f"docker exec -d -e PGAPPNAME={CLIENT} {self.database} {psql} 'SELECT pg_sleep(900)'\n"
+            "for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n"
+            f'    [ "$(docker exec {self.database} {psql} "{CONNECTED}")" != 1 ] || exit 0\n'
+            "    sleep 1\ndone\nexit 1"
+        )
+
+    def disconnect(self) -> None:
+        """That client is ended, and gone before anything is asked again."""
+        ended = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = "
+        assert self.sql(f"{ended}'{CLIENT}'") == "t"
+        for _ in range(20):
+            if self.sql(CONNECTED) == "0":
+                return
+            time.sleep(0.5)
+        raise AssertionError("the client is still connected")
+
     def marks(self) -> tuple[str, str]:
         registry = self.sql("SELECT to_regclass('hub_meta')")
         return (
@@ -577,6 +601,7 @@ BACKUP = "jobs upgrade-backup"
 PREPARE = "/site/upgrade.py prepare"
 RENEW = "/site/upgrade.py renew"
 MIGRATE = "-T migrate"
+IDLE = "jobs check-stopped"
 SWITCH = "mendari.install image --dir"
 FINISH = "/site/upgrade.py finish"
 START = "up -d --remove-orphans"
@@ -707,11 +732,8 @@ def test_each_refusal_and_lost_reply_across_the_mark_leaves_one_way_on(
     first = site.note()["backup"]
 
     # A client connects after the resume's own dump, and is refused until it is gone.
-    client = (
-        f"docker exec -d -e PGAPPNAME=rehearsal {site.database} "
-        "psql -XAtq -U mendari -d mendari -c 'SELECT pg_sleep(900)'\nsleep 3"
-    )
-    told = refused("client after the dump", Fault("then", BACKUP, client), command=RESUME)
+    connects = Fault("then", BACKUP, site.client())
+    told = refused("client after the dump", connects, command=RESUME)
     assert "takes a new backup" in told and "upgrade --resume" in told
     at_the_old_mark(site, pending=True)
     second = site.note()["backup"]
@@ -720,8 +742,7 @@ def test_each_refusal_and_lost_reply_across_the_mark_leaves_one_way_on(
         assert "takes a new backup" in site.refused(*command)
         at_the_old_mark(site, pending=True)
     assert site.note()["backup"] == second
-    ended = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = "
-    assert site.sql(ended + "'rehearsal'") == "t"
+    site.disconnect()
 
     # The migration is refused, and the store stays at the old mark: the stale backup. The old
     # engine is started by hand, which reads no pending record, and decides.
@@ -756,9 +777,36 @@ def test_each_refusal_and_lost_reply_across_the_mark_leaves_one_way_on(
     site.done(*RESUME, "--check")
     assert site.pending() and site.recorded() == RELEASED
 
-    # The image is not recorded, then the upgrade is not finished, then it is and the reply lost.
+    # The image is not recorded.
     refused("image not recorded", Fault("refuse", SWITCH), command=RESUME)
     assert site.recorded() == RELEASED and site.pending()
+
+    # It is, and the marks and the clients are asked for once more: a mark that moved meanwhile,
+    # then a client since the check before the migration. Nothing starts, and the backup stays.
+    def switched() -> None:
+        assert site.recorded() == candidate and site.pending()
+        assert site.note()["backup"] == kept
+        stopped(site)
+
+    mark = "UPDATE settings SET value = 'mendari-engine/{}' WHERE name = 'schema'"
+    moved = (
+        f"docker exec {site.database} psql -Xq -v ON_ERROR_STOP=1 -U mendari -d mendari "
+        f'-c "{mark.format(WRITES + 1)}"'
+    )
+    told = refused("mark after the image", Fault("then", SWITCH, moved), command=RESUME)
+    assert "the database changed during the image switch" in told and "--resume" in told
+    switched()
+    site.sql(mark.format(WRITES))
+    later = (Fault("then", IDLE, ":"), Fault("then", IDLE, site.client()))
+    told = refused("client after the migration", *later, command=RESUME)
+    assert "Stop any other client, then run ./mendari-site upgrade --resume" in told
+    switched()
+    told = site.refused(*RESUME)
+    assert f"backups/{kept} stays this upgrade's backup" in told and "new backup" not in told
+    switched()
+    site.disconnect()
+
+    # The upgrade is not finished, then it is and the reply is lost.
     refused("finish refused", Fault("refuse", FINISH), command=RESUME)
     assert site.recorded() == candidate and site.pending()
     assert "an upgrade is unfinished" in site.refused("start")
