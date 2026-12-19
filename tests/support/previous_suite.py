@@ -32,9 +32,9 @@ import pytest
 
 Document = dict[str, Any]
 EXCLUDED = {"browser", "slow", "older"}
-# The module previous_suite_child.py is loaded as, by the line the collector adds to the tag's
-# environment for a run on a template; and the events on which the tag's hook counts a launch.
-CHILD = "_previous_suite_child"
+# The file the collector copies previous_suite_child.py to, beside its copy of this observer, for
+# a run on a template; and the events on which the tag's hook counts a launch.
+RECORDER = "_previous_suite_recorder.py"
 LAUNCHES = frozenset({"subprocess.Popen", "os.posix_spawn", "os.system", "os.fork"})
 # xdist hands execnet ten seconds to terminate a worker after pytest finishes.
 # A full-suite interpreter can still be releasing its objects then. Bound this
@@ -477,9 +477,21 @@ class Ledger:
             }
 
 
+def recorder(observer: str = __file__) -> Any:
+    """The recorder installed for the session of this observer, loaded at this process's start:
+    by its file, the copy beside this one, never by a module's name. The suite under test holds
+    this file too, and an observer its tests import, from its own place, finds no recorder: not
+    the one that watches them."""
+    beside = os.path.join(os.path.dirname(os.path.abspath(observer)), RECORDER)
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("__file__") == beside:
+            return module
+    return None
+
+
 def ledger(config: pytest.Config) -> Ledger | None:
     """On a template with child reports, a ledger over the tag's hook; else none."""
-    child = sys.modules.get(CHILD)
+    child = recorder()
     if child is None or getattr(child, "FOLDER", None) is None:
         return None
     hook = config.pluginmanager.get_plugin("layout-hook")
@@ -700,7 +712,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    child = sys.modules.get(CHILD)
+    child = recorder()
     if child is not None:
         child.session()  # this pytest process is the collector's, not a test's child
     config.pluginmanager.register(OBSERVER)

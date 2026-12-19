@@ -21,13 +21,14 @@ import venv
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 from scripts import previous_suite as suite
 from scripts import previous_suite_execs as execs
+from scripts.check_coverage import git_environment
 
 from mendari import AuditStore
 from tests.conftest import POSTGRES_URL
@@ -126,12 +127,12 @@ def evidence(
 def reports(tmp_path: Path) -> Path:
     folder = tmp_path / "children"
     folder.mkdir()
-    shutil.copyfile(child.__file__, tmp_path / f"{child.NAME}.py")
+    shutil.copyfile(child.__file__, tmp_path / observe.RECORDER)
     return folder
 
 
 def boot(reports: Path) -> str:
-    return child.line(str(reports.parent / f"{child.NAME}.py"), str(reports))
+    return child.line(str(reports.parent / observe.RECORDER), str(reports))
 
 
 def started(command: list[str], owner: str = NODE, **options: Any) -> Document:
@@ -247,7 +248,7 @@ def test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else(
         check=True,
     )
     added = set(eval(seen.stdout)) - set(eval(plain.stdout))  # our own output
-    assert added <= {child.NAME, "time"}
+    assert added <= {child.name(str(reports)), "time"}
     (process,) = suite.gather_children(reports)["processes"]
     assert process["process"][0] != os.getpid() and process["how"] == ["exec"]
     assert process["ancestry"][0][0] == os.getpid()
@@ -450,6 +451,25 @@ def test_coverage_measuring_a_child_is_no_connection_of_the_child(
     (process,) = [p for p in run["children"]["processes"] if not p["session"]]
     assert process["connects"] == [
         {"backend": "sqlite", "location": os.path.realpath(named), "in_open": False}
+    ]
+
+
+def test_a_program_under_coverage_run_still_reports_its_own_connection(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """`coverage run` runs the program below its own code: what the program connects to is the
+    program's, and only the data file coverage's."""
+    program, reached = tmp_path / "program.py", tmp_path / "reached.db"
+    program.write_text(f"import sqlite3\nsqlite3.connect({str(reached)!r}).close()\n")
+    measured = tmp_path / ".coverage.child"
+    command = ["run", "--rcfile=/dev/null", f"--data-file={measured}", str(program)]
+    at = launch(reports, f"from coverage.cmdline import main\nassert not main({command!r})\n")
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    seen = suite.check_children(run, templates["later"].summary())
+    assert measured.exists() and seen["classes"] == {"connected": 1}
+    (process,) = [p for p in run["children"]["processes"] if not p["session"]]
+    assert process["connects"] == [
+        {"backend": "sqlite", "location": os.path.realpath(reached), "in_open": False}
     ]
 
 
@@ -700,7 +720,7 @@ def test_the_hook_is_one_per_environment_and_is_removed_after_its_session(
     installed.unlink()
 
     def interrupted(*args: Any, **kwargs: Any) -> Any:
-        assert (site / f"{child.NAME}.pth").is_file()
+        assert (site / f"{child.PREFIX}.pth").is_file()
         raise subprocess.TimeoutExpired("python", 1)
 
     monkeypatch.setattr(subprocess, "run", interrupted)
@@ -719,7 +739,7 @@ from multiprocessing.process import BaseProcess
 from types import SimpleNamespace
 sys.path.insert(0, {root!r})
 from tests.support import previous_suite as observe
-recorder = sys.modules[observe.CHILD]
+recorder = observe.recorder({observer!r})
 recorder.session()  # as the observer's pytest_configure does in the collector's pytest
 hook = SimpleNamespace(owner="collection", nodes={{}}, spawning=False)
 def count():
@@ -776,6 +796,7 @@ def test_every_python_of_the_environment_reports_through_its_pth_file(
     installed = suite.install_child_hook(root, scratch)
     parent = PARENT.format(
         root=str(ROOT),
+        observer=str(scratch / "observer.py"),
         node=NODE,
         other=OTHER,
         flags=flags,
@@ -814,6 +835,38 @@ def test_every_python_of_the_environment_reports_through_its_pth_file(
     assert all(entry["process"] for entry in ledger["launches"])
 
 
+def test_the_observers_own_pytest_processes_declare_themselves_the_collectors(
+    tmp_path: Path,
+) -> None:
+    """A real session of the observer, a controller and a worker, on a stand-in of a tag whose
+    environment holds the recorder: each reports itself one of the collector's, with its ledger,
+    and a child its test starts is the test's launch."""
+    root = tmp_path / "tag"
+    environment(root)
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (root / "test_example.py").write_text(
+        "import subprocess, sys\n"
+        "def test_one():\n"
+        "    subprocess.run([sys.executable, '-c', 'pass'], env={}, check=True)\n"
+    )
+    (root / "conftest.py").write_text(
+        "from types import SimpleNamespace\n"
+        "import pytest\n"
+        "import _previous_suite_observer as observer\n"
+        "observer.source = lambda config: {}\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_configure(config):\n"
+        "    hook = SimpleNamespace(owner='collection', nodes={}, spawning=False)\n"
+        "    config.pluginmanager.register(hook, 'layout-hook')\n"
+    )
+    out = tmp_path / "run.json"
+    suite.observe_session(root, out, 1, lambda folder: {}, children=True)
+    found = json.loads(out.read_bytes())["children"]
+    sessions = [p["process"] for p in found["processes"] if p["session"]]
+    assert len(sessions) == 2 and len(found["processes"]) > 2
+    assert sorted(sessions) == sorted(ledger["process"] for ledger in found["ledgers"])
+
+
 def test_the_ledger_reads_an_interpreters_options_before_its_program() -> None:
     assert observe.interpreter_options(["/x/python3.12", "-I", "-S", "a.py", "-S"]) == "IS"
     assert observe.interpreter_options([b"python", "-ISB", "-c", "pass"]) == "BIS"
@@ -824,10 +877,166 @@ def test_the_ledger_reads_an_interpreters_options_before_its_program() -> None:
     assert observe.interpreter_options("python") == ""
 
 
-def test_the_observer_keeps_no_ledger_without_the_recorder(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delitem(sys.modules, observe.CHILD, raising=False)
+def test_the_observer_finds_only_the_recorder_installed_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This suite runs under the tool too, as the latest release's: the observer these tests
+    import keeps no ledger over the recorder that watches them, whatever its module's name."""
     config: Any = SimpleNamespace()  # no plugin manager: never asked for
-    assert observe.ledger(config) is None
+    for module, name in ((child.PREFIX, "one"), (child.name(str(tmp_path)), observe.RECORDER)):
+        found = ModuleType(module)
+        found.__file__ = str(tmp_path / name)
+        monkeypatch.setattr(found, "FOLDER", str(tmp_path), raising=False)
+        monkeypatch.setitem(sys.modules, module, found)
+    assert observe.recorder() is None and observe.ledger(config) is None
+    assert observe.recorder(str(tmp_path / "observer.py")) is found
+
+
+# -- a recorder beside another --------------------------------------------------------------------
+
+# What a process and those below it do, seen by a recorder: an open before anything is imported, a
+# fork that imports the stores itself, then in the process an open of a store, a write to it, and
+# SQLite's and psycopg's own connections; a fork made while that process is importing psycopg, by a
+# finder asked for it, which imports it too; a fork that does the same with the stores its parent
+# wrapped; and a grandchild started with no environment.
+WATCHED = """
+import os, subprocess, sys
+folder, boot = sys.argv[1:]
+def use(name):
+    import sqlite3, psycopg
+    from mendari import AuditStore
+    open(os.path.join(folder, name + ".txt"), "w").close()
+    store = AuditStore(os.path.join(folder, name + ".db"))
+    with store._db.session(exclusive=True) as db:
+        db.all("INSERT INTO settings (name, value) VALUES ('child', 'x')")
+    store.close()
+    sqlite3.connect(os.path.join(folder, name + "-raw.db")).close()
+    for connect in (psycopg.connect, psycopg.Connection.connect):
+        try:
+            connect("postgresql://127.0.0.1:1/" + name, connect_timeout=2)
+        except psycopg.OperationalError:
+            pass
+def forked(name):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            use(name)
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+class Importing:
+    asked = False  # once: two recorders can ask twice
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name == "psycopg" and not cls.asked:
+            cls.asked = True
+            forked("importing")
+open(os.path.join(folder, "first.txt"), "w").close()
+forked("early")
+names = [getattr(finder, "__name__", "") for finder in sys.meta_path]
+sys.meta_path.insert(names.index("PathFinder"), Importing)
+use("here")
+forked("late")
+below = boot + "import sys; open(sys.argv[1], 'w').close()"
+subprocess.run([sys.executable, "-c", below, folder + "/below.txt"], env={}, check=True)
+"""
+
+
+def recorder_of(folder: Path, source: str) -> tuple[Path, str]:
+    """A recorder of its own session, from `source`: its reports, and the line that loads it."""
+    folder.mkdir()
+    reports = folder / "children"
+    reports.mkdir()
+    module = folder / "recorder.py"
+    module.write_text(source, encoding="utf-8")
+    loaded = ModuleType("loaded")
+    exec(compile(source, str(module), "exec"), loaded.__dict__)
+    return reports, loaded.line(str(module), str(reports))
+
+
+def watched(folder: Path, boot: str) -> None:
+    folder.mkdir()
+    subprocess.run(
+        [sys.executable, "-c", boot + WATCHED, str(folder), boot],
+        cwd=ROOT,
+        # No bytecode: which run writes an import's first is not a recorder's doing.
+        env={"PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        check=True,
+        timeout=120,
+    )
+
+
+def told(reports: Path, folder: Path) -> list[tuple[str, list[str]]]:
+    """Every line of each report, by how its process began, without what differs between two
+    runs (instants, pids, the folder) or is another recorder's own (its reports, and the /proc
+    it reads)."""
+    found = []
+    for path in reports.iterdir():
+        first, *lines = [json.loads(line) for line in path.read_text().splitlines()]
+        kept = []
+        for line in lines:
+            where = line.get("created", line.get("file_read", ""))
+            if where.startswith("/proc/") or f"{os.sep}children{os.sep}" in where:
+                continue
+            line.pop("at", None)
+            kept.append(json.dumps(line, sort_keys=True).replace(str(folder), "FOLDER"))
+        found.append((first["how"], kept))
+    return sorted(found)
+
+
+@pytest.mark.parametrize("order", ["installed first", "installed last"])
+@pytest.mark.parametrize("other", ["this tree's", "0.6.0's"])
+def test_two_recorders_in_one_process_each_record_the_whole(
+    tmp_path: Path, other: str, order: str
+) -> None:
+    """The suite of a release that holds this tool runs under it: a process its tests start can
+    load the installed recorder first and then the one under test (a command that loads it), or
+    last (an environment of the test's, whose own `.pth` file comes first). Each tells, line for
+    line, what it tells alone, 0.6.0's as published too: nothing twice, nothing as another
+    process's."""
+    ours = Path(child.__file__).read_text(encoding="utf-8")
+    theirs = ours if other == "this tree's" else released_recorder()
+    alone = {}
+    for name, source in (("installed", ours), ("tested", theirs)):
+        reports, line = recorder_of(tmp_path / f"{name}-alone", source)
+        work = tmp_path / f"work-{name}"
+        watched(work, line)
+        alone[name] = told(reports, work)
+    for_session, line = recorder_of(tmp_path / "installed", ours)
+    for_test, tested = recorder_of(tmp_path / "tested", theirs)
+    work = tmp_path / "work"
+    watched(work, line + tested if order == "installed first" else tested + line)
+    assert told(for_session, work) == alone["installed"]
+    assert told(for_test, work) == alone["tested"]
+    # The other's report, named by its process, is made in that process: a fork's own opens are
+    # never written as its parent's, whichever recorder the fork begins first.
+    for path in for_session.iterdir():
+        made = [json.loads(line).get("created", "") for line in path.read_text().splitlines()]
+        theirs_made = {Path(m).name.split("-")[0] for m in made if m.startswith(str(for_test))}
+        assert theirs_made <= {path.name.split("-")[0]}
+    # And alone, a recorder tells what was done: each open, write and connection of each process.
+    hows = [how for how, _ in alone["installed"]]
+    assert hows == ["exec", "exec", "fork", "fork", "fork"]
+    for how, lines in alone["installed"]:
+        kinds = Counter(kind for line in lines for kind in json.loads(line))
+        if how == "fork" or kinds["open"]:
+            assert (kinds["open"], kinds["opened"]) == (1, 1)
+            assert kinds["wrote"] and kinds["read"] and '{"wrote": null}' not in lines
+            assert sum('"location": "postgresql://127.0.0.1:1/' in line for line in lines) == 2
+
+
+def released_recorder() -> str:
+    """0.6.0's recorder, as its tag holds it, or a skip in a clone without the tag."""
+    shown = subprocess.run(
+        ["git", "show", "v0.6.0:tests/support/previous_suite_child.py"],
+        cwd=ROOT,
+        env=git_environment(),
+        capture_output=True,
+        text=True,
+    )
+    if shown.returncode:
+        pytest.skip("v0.6.0 is not in this clone")
+    return shown.stdout
 
 
 # -- a store a parent made for its child to read --------------------------------------------------
@@ -838,7 +1047,7 @@ import json, os, shutil, subprocess, sys
 from types import SimpleNamespace
 sys.path.insert(0, {root!r})
 from tests.support import previous_suite as observe
-recorder = sys.modules[observe.CHILD]
+recorder = observe.recorder({observer!r})
 recorder.session()  # as the observer's pytest_configure does in the collector's pytest
 hook = SimpleNamespace(owner="collection", nodes={{}}, spawning=False)
 def counted(event, args):  # as the tag's hook counts a Python it starts
@@ -910,6 +1119,7 @@ def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
     installed = suite.install_child_hook(root, scratch)
     script = COPYING.format(
         root=str(ROOT),
+        observer=str(scratch / "observer.py"),
         folder=str(folder),
         stray=str(stray),
         node=NODE,
@@ -1152,6 +1362,42 @@ def test_a_copy_is_the_parents_only_where_its_maker_read_a_store_a_child_made_fi
     ):
         with pytest.raises(ValueError, match="nor a parent of the reader"):
             suite.check_children(damaged, WANTED)
+
+
+def test_a_process_is_told_by_its_true_pid_whatever_os_getpid_says(
+    reports: Path, tmp_path: Path
+) -> None:
+    """Code under test may replace `os.getpid`: with any other number, one process stays one
+    report; with its parent's, a fork still has its own."""
+    code = (
+        "import os\n"
+        "real = os.getpid\n"
+        "def make(name):\n"
+        f"    open(os.path.join({str(tmp_path)!r}, name), 'w').close()\n"
+        "os.getpid = lambda: 4242\n"
+        "make('replaced')\n"
+        "os.getpid = real\n"
+        "make('restored')\n"
+        "os.getpid = lambda pid=real(): pid\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    make('forked')\n"
+        "    os._exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+    )
+    launch(reports, code, "-I", env={})
+    processes = suite.gather_children(reports)["processes"]
+    # Its own files alone: a recorder that watches this test too makes a report in each process.
+    told = {
+        p["how"][0]: [
+            Path(c["location"]).name
+            for c in p["created"]
+            if Path(c["location"]).parent == tmp_path.resolve()
+        ]
+        for p in processes
+    }
+    assert len(processes) == 2
+    assert told == {"exec": ["replaced", "restored"], "fork": ["forked"]}
 
 
 def test_an_open_of_a_file_already_there_creates_nothing(reports: Path, tmp_path: Path) -> None:

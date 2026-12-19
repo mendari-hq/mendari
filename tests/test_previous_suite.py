@@ -862,6 +862,8 @@ def test_final_command_status_includes_late_session_finish_failures(
         with pytest.raises(ValueError):
             suite._run(root, output, 1, postgres=False)
     observed = json.loads(output.read_bytes())
+    # On one line: a whole run, indented, is more than the last job reads.
+    assert output.read_bytes().count(b"\n") == 1
     assert observed["exitstatus"] == observed["workers"]["gw0"]["exitstatus"] == 0
     if late == "exception":
         assert observed["worker_returncodes"].get("gw0") is None

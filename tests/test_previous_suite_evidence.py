@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import gzip
 import json
 import subprocess
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 from scripts import check_previous_layout as qualification
 from scripts import previous_suite as collector
 from scripts import previous_suite_evidence as evidence
+from scripts import previous_suite_execs as execs
 
 from tests import test_previous_layout as layouts
 from tests import test_previous_suite as sample
@@ -166,6 +168,27 @@ def test_the_jobs_evidence_becomes_the_four_pairs_one_capture_writes(proof: Docu
     assert found["seals"] == proof["seals"]
     assert found["cells"]["paired-expanded-2"]["run-2.json"]
     assert set(evidence.CELLS) == set(proof["seals"])
+
+
+def test_a_pair_keeps_what_the_exec_observer_printed_beside_each_run(proof: Document) -> None:
+    """The independent check reads each run from the pair's folder, and derives its record of what
+    was executed again from the observer's output: without it there, it refuses every run on a
+    template."""
+    text, root = "begin\t1\nend\t2\n", (5, 6)
+    for number in (1, 2):
+        cell = f"sqlite-expanded-{number}"
+        folder = proof["downloads"] / evidence.artifact(cell)
+        printed, said = execs.raw(folder / f"run-{number}")
+        printed.write_bytes(gzip.compress(text.encode()))
+        said.write_text("")
+        record = execs.read(text, root)
+        _reseal(
+            proof, cell, f"run-{number}.json", lambda run, record=record: run.update(execs=record)
+        )
+    _gather(proof)
+    for number in (1, 2):
+        run = collector.read_run(proof["out"] / "sqlite-expanded", number, evidence.LIMIT)
+        assert run["execs"]["root"] == list(root)
 
 
 @pytest.mark.parametrize(
