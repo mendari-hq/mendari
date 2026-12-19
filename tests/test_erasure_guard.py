@@ -19,7 +19,9 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from mendari.cli import main
 from mendari.core.db import Delete
+from mendari.core.recovery import erasures as recovery_erasures
 from mendari.core.recovery import lane
 from mendari.errors import JournalUnreachable, StoreBusy
 from mendari.mcp import McpServer
@@ -30,7 +32,15 @@ from tests.conftest import DASHBOARD, POSTGRES_URL, encrypt_mode, encrypted_stor
 from tests.support.recovery_custodian import Line
 from tests.test_data_lifetime_media import _backups
 from tests.test_erasure_restore import Filled, by_hand, live, the_run, writer_agent
-from tests.test_recovery_lane import Stop, enrolled, line, small, stops
+from tests.test_recovery_lane import (
+    Stop,
+    confirmation_lost,
+    enrolled,
+    line,
+    small,
+    stopped_before_its_write,
+    stops,
+)
 
 __all__ = ["enrolled", "line", "the_run", "writer_agent"]  # fixtures
 
@@ -304,6 +314,85 @@ def test_what_does_not_answer_in_a_renewal_stops_no_request(
     time.later()
     guard(client).tend()
     assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    assert mine.status(enrolled.store) == lane.Status("ok", "", 2)
+
+
+def test_a_retention_run_on_a_restored_store_does_not_have_it_served(
+    enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """The schedule's own command, beside an engine that refuses: its erasures are the journal's
+    last, and the store has them."""
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(enrolled)
+        client = server(copies[0])
+        refused(client, enrolled.case, PENDING)
+        assert main(["phi", "purge", "--db", copies[0], "--days", "0", "--yes"]) == 0
+        capsys.readouterr()
+        time.later()
+        refused(client, enrolled.case, PENDING)
+        with encrypted_store(copies[0]) as restored:
+            restored.recovery = line.lane()
+            restored.recovery.recover(restored)
+        time.later()
+        assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
+
+
+def test_a_database_put_back_as_a_late_erasure_is_finished_is_refused(
+    enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The item is erased, and the backup is back before the journal hears of it: what it is
+    told names nothing that backup could have."""
+    earlier = put_back(db_target, tmp_path)
+    confirmation_lost(enrolled.store, line, enrolled.case)
+    enrolled.store.close()
+    monkeypatch.setattr(lane, "ERASE_PREPARED_S", -1)
+    again = recovery_erasures.apply
+
+    def then_put_back(*args: Any, **given: Any) -> Any:
+        made = again(*args, **given)
+        earlier()
+        return made
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery_erasures, "apply", then_put_back)
+        client = server(db_target)
+        said = client.get(f"/api/audit/{enrolled.case}")
+    assert said.status_code == 503
+    time.later(erasures.LACKING_S + 1)
+    refused(client, enrolled.case, PENDING)
+    with encrypted_store(db_target) as restored:
+        restored.recovery = line.lane()
+        assert restored.recovery.recover(restored).erased == 2
+    time.later()
+    assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
+
+
+def test_a_renewal_cut_beside_an_erasure_never_ended_refuses_no_request(
+    enrolled: Filled, line: Line, server: Server, db_target: str, time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """Asked for and never made: no restore was made, and the store lacks nothing. It has its
+    time to end, sealed or not, and is then made by the server that goes on with the renewal."""
+    client = server(db_target)
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    stopped_before_its_write(enrolled.store, enrolled.case)
+    mine = enrolled.store.recovery
+    assert mine is not None
+    found = mine.follow()
+    assert found is not None
+    mine._seal(found)
+    for one in (client, server(db_target)):
+        time.later()
+        guard(one).tend()
+        assert one.get(f"/api/audit/{enrolled.letter}").status_code == 200
+        assert enrolled.case in live(enrolled.store)["input"]
+    monkeypatch.setattr(lane, "ERASE_PREPARED_S", -1)
+    time.later()
+    guard(client).tend()
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    assert enrolled.case not in live(enrolled.store)["input"]
     assert mine.status(enrolled.store) == lane.Status("ok", "", 2)
 
 

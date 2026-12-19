@@ -24,8 +24,10 @@ made since the thread last asked, is found at the next time the custodian answer
 **What a stopped process left.** An erasure asked for and not confirmed for longer than one may
 take (`lane.ERASE_PREPARED_S`) is made, if what it names is still kept, before the question is
 answered: a restored store may be one whose erasure was made and its confirmation lost. A younger
-one may be under way; the thread's next turns end it. A lane's renewal that was cut is gone on with
-too, and refuses nothing: the store is asked whether it lacks an erasure, and it does not.
+one may be under way; the thread's next turns end it. The journal's next generation is begun for
+that, as when a lane is renewed. A change of generation that was cut, or waits for an erasure to
+end, is gone on with too, and refuses no request: the store is asked whether it lacks an erasure,
+and it does not.
 
 **A custodian that stops answering** refuses erasures, not the server: what it said before still
 holds while the store's events are the ones seen then. A server that starts without it is refused.
@@ -140,7 +142,8 @@ class ErasureGuard:
             raise ErasuresWaiting(code)
 
     def _whole(self) -> Status:
-        """The whole question; what a stopped process left is ended before it is answered `ok`."""
+        """The whole question; what a stopped process left is ended before it is answered `ok`,
+        and the question is then asked again: the store may be another by now."""
         found = status_of(self._store, self._lane)
         if self._lane is None or found.state != "ok":
             return found
@@ -148,9 +151,10 @@ class ErasureGuard:
             ended = self._lane.settle(self._store)
         except JournalUnreachable:
             return Status("erasures_unknown", "unreachable")
-        if ended:
-            logger.warning("%d erasure(s) a stopped process left were finished", ended)
-        return found
+        if not ended:
+            return found
+        logger.warning("%d erasure(s) a stopped process left were ended", ended)
+        return status_of(self._store, self._lane)
 
     def _question(self) -> Status:
         """`_whole`, where a generation's change that was cut is gone on with first: a store that

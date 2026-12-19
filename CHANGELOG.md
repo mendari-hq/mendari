@@ -25,11 +25,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   engine signs it and writes tags, never an id, a name or a text. Once a store is enrolled
   (`mendari recovery enrol`, with the engine stopped) an erasure the custodian did not take is
   refused and nothing is erased, and `mendari recovery erasures --check` and `--apply` need no
-  `--from`: a restored database is known by the last event the journal names, and what was
-  erased is erased again from the journal alone. A journal that is missing, altered, older than
-  the store or unreachable is an error, never "nothing was erased"; a person can end one that is
-  lost for good (`--acknowledge CODE --by WHO`), which the new journal records. A store
-  that is not enrolled is refused too where the settings name a journal and its custodian has
+  `--from`: a restored database is known by an event the journal names and it lacks, and what was
+  erased is erased again from the journal alone. A journal that is missing, altered, of an older
+  generation than the store's or unreachable is an error, never "nothing was erased"; a person can
+  end one that is lost for good (`--acknowledge CODE --by WHO`), which the new journal records. An
+  older copy of the custodian's folder put back within one generation is not noticed
+  ([what that loses](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
+  A store that is not enrolled is refused too where the settings name a journal and its custodian has
   none, since it may be a backup from before the enrolment: enrol it before you start its engine.
   While a restored
   database still holds what was erased, or while nobody can tell, its engine answers `503` to

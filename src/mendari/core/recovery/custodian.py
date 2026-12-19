@@ -5,8 +5,8 @@ The custodian keeps signed batches and says where each lane ends. It is asked fo
 to take a deployment on (`enrol`), what it holds of it (`trusted`), a lane's bytes (`lane`), and
 to add one batch at the end (`append`). It is never asked to change or delete one, and has no
 call that does. A batch is taken only where its lane ends, so of two writers one is refused
-(`Moved`) and reads again, and only under a fence no lower than the last, so whoever seals a
-generation has stopped every writer before it.
+(`Moved`) and reads again, and only under a fence no lower than the last. Once one lane is sealed
+only the other's seal is taken, so whoever sends the first seal has stopped every writer.
 
 `FolderCustodian` keeps it in a folder. The one-machine install runs it on a second machine,
 behind `server/custodian.py`; used directly, it is the stand-in the tests have. Whoever can write
@@ -126,9 +126,13 @@ class _Held:
         mark = held.marks[batch.lane]
         if (batch.first, batch.predecessor) != (mark.entries, mark.head):
             raise Moved
+        types = [kind for kind, _ in batch.entries]
         if batch.fence < held.fence or batch.lane in self.sealed:
             raise Moved
-        types = [kind for kind, _ in batch.entries]
+        if self.sealed and types != [SEAL]:
+            # One that read the first seal's fence: under it, the other lane's seal is to be the
+            # first (a reader takes no seal whose fence is not above the lane's last).
+            raise Moved
         if (mark.entries == 0 and batch.lane == ORDINARY) != (START in types):
             raise JournalRefused(journal.START, batch.lane, batch.first)
         if batch.end > journal.MAX_LANE_ENTRIES:

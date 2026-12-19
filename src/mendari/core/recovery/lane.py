@@ -5,20 +5,24 @@
 `intent` that names its targets as tags is durable at the custodian before the erasure's
 transaction opens; the transaction erases only what the intent names; then `committed` says the
 event it ended in, or `aborted` that it was refused and can never be made. An intent the journal
-did not take refuses the erasure. One with neither end may have been made, and is read so.
+did not take refuses the erasure. One with neither end may have been made, and is read so, unless
+the store's own row says that it was refused.
 
 **Reading them.** `status` says whether a store may lack an erasure the journal has: its own
-row is of an older generation, the generation is sealed, or the last event the journal knows of
-is not in the store's chain. `recover` is the one way out of a store that lacks one: seal the
+row is of an older generation, the generation is sealed, or an event the journal names is not in
+the store's chain. `recover` is the one way out of a store that lacks one: seal the
 generation (which stops every writer of it), erase again what is live, open the next generation at
 the store's last event with every erasure carried into it, and, once all are, write the store's
 row. A row of an older generation is never written over while anything the journal says was erased
 is live, whatever events the store holds. Each step can be the last one before a stop: run again,
 it goes on from what the custodian and the store hold.
 
-**Renewing one.** A lane nearly full is ended and the next begun the same way (`renew`), by a
-server that serves meanwhile; erasures wait for the row. `finish` goes on with one that was cut,
-in a store that lacks nothing. Only a renewal leaves out what is older than any backup.
+**Beginning the next one while servers serve.** The same steps, where the store lacks nothing: a
+lane nearly full (`renew`), or an intent left with no end (`settle`), whose erasure is then made.
+No later word could end that intent in its own generation: a database put back meanwhile has
+events of its own, and one that had nothing to erase cannot speak for a backup that has.
+Erasures wait for the store's row. `finish` goes on with a change that was cut. Only a renewal
+leaves out what is older than any backup.
 
 **Enrolment** (`enrol`) is a person's: the journal's first entry, then the store's row. From then
 on a store with the row and no journal it can read is refused, never read as "nothing was erased".
@@ -30,6 +34,7 @@ The journal holds tags, instants, counts and digests. Who has the tag key can tr
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -94,12 +99,13 @@ if TYPE_CHECKING:
     from mendari.core.db import Session
 
 # How long an erasure may take from its intent to its end: past it, an intent with neither is
-# one whose process stopped, and is made again wherever its targets are still kept.
+# one whose process stopped, and is made wherever its targets are still kept.
 ERASE_PREPARED_S = 120
 TARGETS = 90  # an intent's, at most: an entry is at most 8 KiB
 FULL = 3 * (journal.MAX_LANE_ENTRIES // 4)  # entries past which a lane is renewed
 ROOM = 1024  # entries a lane keeps for the ends of what is under way, and for its seal
 TRIES = 8  # a batch signed again at the lane's new end, when other writers were first
+EVENTS = 500  # looked up in the store's chain at a time
 MOST_DAYS = 36_500  # settings.MAX_RETENTION_DAYS
 TAIL = 100  # the last events whose links are checked before any is looked up
 
@@ -167,6 +173,27 @@ class _Chain:
         return _Chain(f"{rows[0]['seq']}:{rows[0]['hash']}", linked)
 
 
+@dataclass(frozen=True)
+class _Read:
+    """A generation as last read: what the custodian said of it, what it holds, and what goes on
+    reading it from there, over the same bytes."""
+
+    held: Trusted
+    found: Followed
+    reading: journal.Following
+    seen: dict[str, tuple[int, bytes]]  # each lane's bytes verified: how many, and their SHA-256
+
+
+@dataclass(frozen=True)
+class _Kept:
+    """What a store keeps of what some operations erase, in one snapshot of it."""
+
+    items: list[tuple[Operation, Erasure]]
+    refused: frozenset[str]  # the operations it says were refused: none of their items is there
+    head: str  # its chain's last event
+    enrolled: bool
+
+
 @dataclass
 class ErasureLane:
     """A deployment's hand on its journal. `key` is the Ed25519 seed that signs it and names the
@@ -177,7 +204,10 @@ class ErasureLane:
     tag_key: bytes = field(repr=False)
     # How far back any backup can restore to, in days; 0: not known, and all is carried.
     horizon_days: int = 0
-    _last: tuple[Trusted, Followed] | None = field(default=None, repr=False)
+    _last: _Read | None = field(default=None, repr=False)
+    # The journal's events found in a store's chain, and that chain's last event then: a chain
+    # that has it still has them all.
+    _there: tuple[frozenset[tuple[int, str]], str] = field(default=(frozenset(), "0:-"), repr=False)
     # The last event this process knows the journal to name: its generation, place and hash. A
     # store that lacks it was put back, which can be told with the custodian away.
     witness: tuple[int, int, str] | None = field(default=None, repr=False)
@@ -228,29 +258,33 @@ class ErasureLane:
         return held
 
     def follow(self, generation: int | None = None) -> Followed | None:
-        """A generation, verified up to the custodian's marks. Where a batch lands between the
-        marks' reading and the lanes', they are read again."""
-        refused: JournalRefused | None = None
-        for _ in range(TRIES):
-            held = self._held(generation)
-            if held is None:
-                return None
-            if self._last is not None and self._last[0] == held:
-                return self._last[1]
-            lanes = {
-                lane: io.BytesIO(self.custodian.lane(self.deployment, held.generation, lane))
-                for lane in LANES
-            }
-            try:
-                found = journal.follow(lanes, trusted_text(held))
-                if generation is None:
-                    self._last = held, found  # the same marks are the same bytes
-                return found
-            except JournalRefused as error:
-                refused = error
-                if self._held(generation) == held:
-                    raise
-        raise refused or JournalRefused(journal.FORK)
+        """A generation, verified up to the custodian's marks; None where there is no journal, or
+        one whose first entry was never kept. What was verified is not verified again while its
+        bytes are the same. What other writers add after the marks are read is left for the next
+        reading; what goes past marks that did not move is refused."""
+        held = self._held(generation)
+        if held is None or not _begun(held):
+            return None
+        last, self._last = self._last, None  # whoever else asks meanwhile reads it whole
+        if last is not None and last.held == held:
+            self._last = last
+            return last.found
+        data = {lane: self.custodian.lane(self.deployment, held.generation, lane) for lane in LANES}
+        if last is None or not _goes_on(last, held, data):
+            reading, begins = journal.Following(held), dict.fromkeys(LANES, 0)
+        else:
+            reading, begins = last.reading, {lane: size for lane, (size, _) in last.seen.items()}
+        rest = {lane: io.BytesIO(data[lane][begins[lane] :]) for lane in LANES}
+        found = reading.upto(rest, held)
+        ends = {lane: begins[lane] + rest[lane].tell() for lane in LANES}
+        for lane in LANES:
+            if ends[lane] < len(data[lane]) and self._held(held.generation) == held:
+                raise JournalRefused(journal.FORK, lane, held.marks[lane].entries)
+        seen = {
+            lane: (ends[lane], hashlib.sha256(data[lane][: ends[lane]]).digest()) for lane in LANES
+        }
+        self._last = _Read(held, found, reading, seen)
+        return found
 
     def _batch(self, held: Trusted, lane: str, fence: int, entries: Sequence[Entry]) -> bytes:
         mark = held.marks[lane]
@@ -290,7 +324,7 @@ class ErasureLane:
                 return self._send(generation, self._batch(held, ORDINARY, held.fence, entries))
             except Moved:
                 continue
-        raise JournalUnreachable("other writers were always first")
+        raise JournalUnreachable("other writers were always first, or it is being renewed")
 
     # -- one erasure ---------------------------------------------------------------------------
 
@@ -314,10 +348,14 @@ class ErasureLane:
         ]
         try:
             self._put(generation, intents)
-        except Moved:
-            raise JournalUnreachable("its generation ended meanwhile") from None
-        except JournalRefused as refused:
-            raise JournalUnreachable(f"the journal is refused: {refused.code}") from None
+        except (Moved, JournalRefused, JournalUnreachable) as error:
+            self._keep_refused(store, intents)  # it may hold them, and only its answer be lost
+            if isinstance(error, JournalUnreachable):
+                raise
+            why = "its generation ended meanwhile"
+            if isinstance(error, JournalRefused):
+                why = f"the journal is refused: {error.code}"
+            raise JournalUnreachable(why) from None
         said = Recorded(targets)
         try:
             yield said
@@ -327,8 +365,9 @@ class ErasureLane:
             if not self._end(generation, intents, journal.ABORTED, {}):
                 self._keep_refused(store, intents)
             raise
-        if said.after is None:
-            self._end(generation, intents, journal.ABORTED, {})  # nothing was left to erase
+        if said.after is None:  # nothing was left to erase
+            if not self._end(generation, intents, journal.ABORTED, {}):
+                self._keep_refused(store, intents)
             return
         with store._db.snapshot() as db:
             row = db.one("SELECT seq, hash FROM audit_events WHERE prev_hash = ?", (said.after,))
@@ -374,7 +413,7 @@ class ErasureLane:
         said = [_ending(one["operation"], journal.intent_digest(one), how, more) for one in intents]
         try:
             self._put(generation, said)
-        except Ended:  # whoever settled the late ones was first with one of these
+        except Ended:  # another process told one of these first
             for one in said:
                 with suppress(Ended):
                     try:
@@ -386,34 +425,36 @@ class ErasureLane:
         return True
 
     def _keep_refused(self, store: AuditStore, intents: Sequence[Entry]) -> None:
-        """An erasure was refused and the journal could not be told: the store keeps that, so
-        that what finishes late intents (`settle`) does not make it. Where this fails too, or
-        the process stops before it, the intent is read as any other that may have been made."""
+        """An erasure was refused and the journal was not told, or not heard: the store keeps
+        that, so that nothing makes it later. Where this fails too, or the process stops before
+        it, the intent is read as any other that may have been made."""
         at = str(int(clock.epoch_s()))
         rows = tuple((REFUSED + one["operation"], at) for one in intents)
         with suppress(MendariError), store._db.unchained([]) as db:
             db.commit_with([Insert("settings", ("name", "value"), rows)], "")
 
     def _tell_refused(self, store: AuditStore, found: Followed) -> set[str]:
-        """Tell the journal of the refusals it missed, while it can be; the operations it
-        ended."""
-        if found.sealed:
-            return set()
-        waiting = {one.operation: one for one in found.operations if one.state == "open"}
-        if not waiting:
+        """Tell the journal of the refusals it missed; the operations it ended. A generation that
+        is sealed, or not whole yet, is told by the change under way (`_pairs`). The store's rows
+        go once the journal has the end, or can have no intent of theirs any more."""
+        if found.sealed or self._short(found):
             return set()
         with store._db.snapshot() as db:
-            rows = db.all("SELECT name FROM settings WHERE name LIKE ?", (REFUSED + "%",))
-        kept = {str(row["name"]).removeprefix(REFUSED) for row in rows}
-        for operation in kept & waiting.keys():
-            said = _ending(operation, waiting[operation].intent, journal.ABORTED, {})
+            rows = _refusals(db)
+        if not rows:
+            return set()
+        known = {one.operation: one for one in found.operations}
+        waiting = {name for name in rows if name in known and known[name].state == "open"}
+        for operation in waiting:
+            said = _ending(operation, known[operation].intent, journal.ABORTED, {})
             with suppress(Ended):
                 self._put(found.generation, [said])
-        if kept:  # told now, or ended before
-            gone = tuple((REFUSED + operation,) for operation in kept)
+        bound = clock.epoch_s() - ERASE_PREPARED_S
+        gone = tuple((REFUSED + name,) for name, at in rows.items() if name in known or at < bound)
+        if gone:
             with store._db.unchained([]) as db:
                 db.commit_with([Delete("settings", ("name",), gone)], "")
-        return kept & waiting.keys()
+        return waiting
 
     # -- what a store lacks --------------------------------------------------------------------
 
@@ -462,101 +503,77 @@ class ErasureLane:
             self.witness = max(self.witness or (0, 0, ""), (generation, seq, digest))
 
     def _behind(self, store: AuditStore, found: Followed) -> bool:
-        """Whether the last event the journal knows of is missing from the store's chain. A
-        restored chain is the beginning of the one it was taken from: if it has that event, it
-        has every one before it."""
-        seq, digest = _last_event(found)
-        return not self._holds(store, f"{seq}:{digest}")
+        """Whether an event the journal names is missing from the store's chain: the one its
+        generation began at, or one an erasure ended in. Every one is looked for. The last alone
+        would do for one history; two stores of one generation, a copy and the one it was taken
+        from, each chain their own."""
+        named = _events(found)
+        with store._db.snapshot() as db:
+            known, last = self._there
+            if not _has(db, last):
+                known = frozenset()
+            new = sorted(named - known)
+            for at in range(0, len(new), EVENTS):
+                part = new[at : at + EVENTS]
+                marks = ", ".join("?" for _ in part)
+                rows = db.all(
+                    f"SELECT seq, hash FROM audit_events WHERE seq IN ({marks})",
+                    tuple(seq for seq, _ in part),
+                )
+                if {(int(row["seq"]), str(row["hash"])) for row in rows} != set(part):
+                    return True
+            self._there = named, _Chain.read(db).head
+        return False
 
     @staticmethod
     def _holds(store: AuditStore, event: str) -> bool:
         """Whether the store's chain has this event (`SEQ:HASH`; `0:-` every chain has)."""
-        seq, _, digest = event.partition(":")
-        if not int(seq):
-            return True
         with store._db.snapshot() as db:
-            row = db.one("SELECT hash FROM audit_events WHERE seq = ?", (int(seq),))
-        return row is not None and row["hash"] == digest
+            return _has(db, event)
 
-    def _live(
-        self, store: AuditStore, operations: Iterable[Operation]
-    ) -> list[tuple[Operation, Fact, Erasure]]:
-        """What these operations erase that the store still keeps, each with how it was asked."""
-        named: dict[str, Operation] = {}
-        for one in operations:
-            if one.payload["restriction"] == "erase" and one.state != journal.ABORTED:
-                named.update(dict.fromkeys(one.payload["targets"], one))
-        if not named:
-            return []
-        facts = _Facts(self._facts)
-        found = []
+    def _live(self, store: AuditStore, operations: Iterable[Operation]) -> _Kept:
+        """What these operations erase that the store still keeps, those aside that were
+        refused."""
         with store._db.snapshot(long=True) as db:
-            for kind, key, subject in _kept(db):
+            refused = frozenset(_refusals(db))
+            named: dict[str, Operation] = {}
+            for one in operations:
+                ended = one.state == journal.ABORTED or one.operation in refused
+                if one.payload["restriction"] == "erase" and not ended:
+                    named.update(dict.fromkeys(one.payload["targets"], one))
+            facts = _Facts(self._facts)
+            items = []
+            for kind, key, subject in _kept(db) if named else ():
                 operation = named.get(self._target((kind, key)))
                 if operation is not None:
-                    fact = facts.of(operation)
-                    found.append((operation, fact, _erasure(kind, key, subject, *fact)))
-        return found
+                    erasure = _erasure(kind, key, subject, *facts.of(operation))
+                    items.append((operation, erasure))
+            enrolled = enrolment(db) is not None
+            return _Kept(items, refused, _Chain.read(db).head, enrolled)
 
-    def _wanted(self, store: AuditStore, operations: Iterable[Operation]) -> list[Erasure]:
-        return [erasure for _, _, erasure in self._live(store, operations)]
-
-    def settle(
-        self, store: AuditStore, found: Followed | None = None, *, stopped: bool = False
-    ) -> int:
-        """End the intents whose process stopped: what they name that is still kept is erased,
-        as it was asked, and each is confirmed; one the store says was refused is aborted. How
-        many it ended. Only in a store `status` finds `ok`; several at once end each one once,
-        and one still under way finds its targets gone. `stopped`: every writer is, so an
-        intent is not left its time.
-
-        What is erased long after it was asked has an intent of its own first, of now: a backup
-        from between the two holds the item, and how old an erasure is (`_carried`) is read
-        from its intent."""
+    def settle(self, store: AuditStore, found: Followed | None = None) -> int:
+        """End the intents whose process stopped: how many. One the store says was refused is
+        aborted. For the others the next generation is begun, which erases what they name that is
+        still kept, as it was asked, and says that the history it begins at has them all. Only in
+        a store `status` finds `ok`; ask it again after."""
         found = self.follow() if found is None else found
         if found is None:
             return 0
         refused = self._tell_refused(store, found)
-        now = clock.epoch_s()
-        bound = float("inf") if stopped else now - ERASE_PREPARED_S
         late = [
             one
             for one in found.operations
-            if one.state == "open" and one.operation not in refused and one.payload["at"] < bound
+            if one.state == "open" and one.operation not in refused and not _has_time(one)
         ]
-        if not late:
-            return len(refused)
-        lacking = self._live(store, late)
-        ending = [(one.operation, one.intent) for one in late]
-        # What a turn that was cut asked for anew is not asked for again.
-        asked = {
-            target
-            for one in found.operations
-            if one.state == "open" and one.payload["at"] + ERASE_PREPARED_S >= now
-            for target in one.payload["targets"]
-        }
-        for one, fact in {one.operation: (one, fact) for one, fact, _ in lacking}.values():
-            if not asked.issuperset(one.payload["targets"]):
-                again = self._again(one, fact)
-                self._put(found.generation, [again])
-                ending.append((again["operation"], journal.intent_digest(again)))
-        erasures.apply(store, [erasure for _, _, erasure in lacking], recorded=True)
-        with store._db.snapshot() as db:
-            seq, _, digest = _Chain.read(db).head.partition(":")
-        # Any event at or after the erasure's last is one a restore that undoes it lacks.
-        more = {"witness": f"event:{digest}", "seq": int(seq)}
-        for operation, intent in ending:
-            with suppress(Ended):
-                said = _ending(operation, intent, journal.COMMITTED, more)
-                self._put(found.generation, [said])
+        if late:
+            self._next(store, found)
         return len(refused) + len(late)
 
-    def _again(self, one: Operation, fact: Fact) -> Entry:
-        """An intent for the same targets, asked the same way, as of now."""
-        operation = ids.token_hex(16)
-        facts = self._facts(operation, *fact)
-        payload = {**one.payload, "at": int(clock.epoch_s()), "facts": facts}
-        return {"type": journal.INTENT, "operation": operation, "payload": payload}
+    def _next(self, store: AuditStore, found: Followed, horizon: int = 0) -> bool:
+        """The next generation, beside servers that serve: whether the store lacks nothing."""
+        with suppress(Moved):
+            self._roll(store, found, horizon)
+        return self.finish(store)
 
     def renew(self, store: AuditStore, found: Followed | None = None) -> bool:
         """A lane three quarters full ended and the next begun with what is still carried, as a
@@ -571,39 +588,43 @@ class ErasureLane:
         kept = 1 + 2 * len(self._carried(found, horizon))
         if found.marks[ORDINARY].entries - kept < FULL // 8:
             return False
-        try:
-            self._roll(store, found, horizon)
-        except Moved:
-            return False
-        return self.finish(store)
+        return self._next(store, found, horizon)
 
     def finish(self, store: AuditStore) -> bool:
         """Go on with a generation's change that was cut, beside servers that serve, where the
         store lacks no erasure: whether it lacks none. One that lacks any is `recover`'s, with
-        every writer stopped. Another process doing the same is let do it."""
-        whole = 0  # the generation the store was found to lack nothing of
+        every writer stopped. In the generation the store is of, an erasure with no end is not one
+        it lacks: it has its time to end, sealed or not, and is then made. Another process doing
+        the same is let do it."""
+        judged, kept = 0, None  # the generation the store was found to lack nothing of, and how
         for _ in range(TRIES):
             status, found = self._look(store)
             if status.state == "ok":
                 return True
             if found is None or status.state == "erasures_unknown" or self._behind(store, found):
                 return False
-            head = self._head(store)
             try:
                 if self._tell_refused(store, found):
                     continue
-                if whole != found.generation:
-                    if self._live(store, [*found.operations, *self._left(found)]):
+                if kept is None or judged != found.generation:
+                    kept = self._live(store, [*found.operations, *self._left(found)])
+                    if any(
+                        status.detail != "sealed" or one.state != "open" for one, _ in kept.items
+                    ):
                         return False
-                    whole = found.generation
+                    judged = found.generation
                 if self._short(found):
-                    self._carry(found)
-                elif found.sealed:
-                    self._roll(store, found)
-                else:
-                    self._mark(store, found.generation, head)
+                    self._carry(store, found)
+                elif not found.sealed:
+                    self._mark(store, found.generation, kept.head)
+                elif self._roll(store, found) is None:
+                    return True
             except Moved:
-                return whole == found.generation and self._holds(store, head)
+                return (
+                    kept is not None
+                    and judged == found.generation
+                    and self._holds(store, kept.head)
+                )
         return False
 
     # -- after a restore ------------------------------------------------------------------------
@@ -616,35 +637,36 @@ class ErasureLane:
             status, found = self._look(store)
             if status.state == "erasures_unknown":
                 raise ErasuresUnproven("unknown", UNKNOWN.get(status.detail, status.detail))
-            if status.state in ("off", "ok") or found is None:
-                if found is not None:
-                    self.settle(store, found, stopped=True)
-                return Recovered(
-                    status, done.erased, done.closed, done.withheld, status.generation, done.rolled
-                )
+            assert found is not None  # what is not unknown was read
             try:
-                head = self._head(store)
                 if self._tell_refused(store, found):
                     continue
+                unended = any(one.state == "open" for one in found.operations)
+                if status.state == "ok" and not unended:
+                    return Recovered(
+                        status, done.erased, done.closed, done.withheld, status.generation,
+                        done.rolled,
+                    )  # fmt: skip
                 if self._short(found):
-                    self._carry(found)
-                elif (
-                    found.sealed
-                    or self._behind(store, found)
-                    # The event the generation began at can be one another backup has too, or
-                    # none: what the store keeps is what says whether it lacks an erasure.
-                    or self._live(store, found.operations)
-                ):
-                    made = self._roll(store, found)
-                    done = Recovered(
-                        status,
-                        done.erased + made.erased,
-                        tuple(sorted({*done.closed, *made.closed})),
-                        tuple(sorted({*done.withheld, *made.withheld})),
-                        rolled=True,
-                    )
-                else:  # nothing is lacking: only the store's row is missing or old
-                    self._mark(store, found.generation, head)
+                    self._carry(store, found)
+                    continue
+                # The event the generation began at can be one another backup has too, or none:
+                # what the store keeps is what says whether it lacks an erasure.
+                kept = None
+                if not (unended or found.sealed or self._behind(store, found)):
+                    kept = self._live(store, found.operations)
+                if kept is not None and not kept.items:
+                    self._mark(store, found.generation, kept.head)  # only its row is missing
+                    continue
+                made = self._roll(store, found, stopped=True)
+                assert made is not None  # nothing is waited for
+                done = Recovered(
+                    status,
+                    done.erased + made.erased,
+                    tuple(sorted({*done.closed, *made.closed})),
+                    tuple(sorted({*done.withheld, *made.withheld})),
+                    rolled=True,
+                )
             except Moved:
                 continue  # another controller was first: what it did is read again
         raise JournalUnreachable("another recovery is under way")
@@ -654,36 +676,43 @@ class ErasureLane:
         """Whether the generation does not hold yet all its start says it carries."""
         return len(found.operations) < int(found.start["carried"])
 
-    @staticmethod
-    def _head(store: AuditStore) -> str:
-        with store._db.snapshot() as db:
-            return _Chain.read(db).head
-
-    def _roll(self, store: AuditStore, found: Followed, horizon: int = 0) -> erasures.Applied:
+    def _roll(
+        self, store: AuditStore, found: Followed, horizon: int = 0, *, stopped: bool = False
+    ) -> erasures.Applied | None:
         """The generation sealed, what the store lacks of it erased, and the next one begun.
-        `horizon`: a renewal's alone. Any other carries all: what it erased again was live in
-        this very database until now, and a backup of it can be from then."""
+        None, with nothing erased, while an erasure may be under way that was asked for before the
+        seal: its process may yet refuse it, and the store then says so. `stopped`: every writer
+        is, and none is. `horizon`: a renewal's alone. Any other carries all: what it erased again
+        was live in this very database until now, and a backup of it can be from then."""
         self._seal(found)
         sealed = self.follow(found.generation)  # what landed before the seal is in it
         if sealed is None:
             raise Moved
-        made = erasures.apply(store, self._wanted(store, sealed.operations), recorded=True)
-        anchor = self._head(store)
+        kept = self._live(store, sealed.operations)
+        if not stopped and any(one.state == "open" and _has_time(one) for one, _ in kept.items):
+            return None
+        if not kept.enrolled:
+            # A copy from before the enrolment says from here on whose it is, of no generation
+            # yet: what is erased next, if this is cut, is then known for the journal's.
+            self._mark(store, 0, kept.head)
+        made = erasures.apply(store, [erasure for _, erasure in kept.items], recorded=True)
+        with store._db.snapshot() as db:
+            anchor = _Chain.read(db).head
         carried = self._carried(sealed, horizon)
         start = self._start(anchor, len(carried), horizon, self._ended(found.generation))
         held = self._held(found.generation)
         if held is None:
             raise Moved
         following = opened(held, found.generation + 1)
+        first = next(_batches(self._pairs(carried, anchor, kept.refused)), [])
         self._send(
-            following.generation,
-            self._batch(following, ORDINARY, held.fence, [start, *self._first(carried, anchor)]),
+            following.generation, self._batch(following, ORDINARY, held.fence, [start, *first])
         )
         return made
 
     def _seal(self, found: Followed) -> None:
         """Both lanes' ends. The emergency lane's first, under a fence above every writer's: from
-        then on the custodian takes no batch of theirs."""
+        then on the custodian takes nothing but the other's, which has that same fence."""
         recovery = next(iter(found.sealed.values()), None) or ids.token_hex(16)
         for lane in (EMERGENCY, ORDINARY):
             if lane in found.sealed:
@@ -719,38 +748,43 @@ class ErasureLane:
     @staticmethod
     def _carried(sealed: Followed, horizon: int) -> list[Operation]:
         """What the next generation holds of this one: every erasure but the ones refused, and
-        those made so long ago that no backup is from before them. One made in this generation
-        is as old as its intent (`settle` writes another for what it makes late). One this
-        generation was begun with was made in this history by then at the latest, so it is as
-        old as the first erasure asked for after. Of the journal alone, so that whoever goes on
-        with a cut change reads the same."""
+        those made so long ago that no backup is from before them. One that ended in this
+        generation is as old as its intent: it had `ERASE_PREPARED_S` to. One this generation was
+        begun with was made in this history by then at the latest, so it is as old as the first
+        erasure asked for after. Of the journal alone, so that whoever goes on with a cut change
+        reads the same."""
 
         def old(one: Operation) -> bool:
             return bool(one.payload["at"] + ERASE_PREPARED_S < horizon)
 
-        began = any(old(one) for one in sealed.operations if one.state != "committed" or one.seq)
+        count = int(sealed.start["carried"])
+        before, asked = sealed.operations[:count], sealed.operations[count:]
+        began = any(map(old, asked))
         return [
-            one
-            for one in sealed.operations
-            if one.state != journal.ABORTED
-            and not (one.state == journal.COMMITTED and (old(one) if one.seq else began))
+            *(one for one in before if one.state != journal.ABORTED and not began),
+            *(
+                one
+                for one in asked
+                if one.state == "open" or (one.state == journal.COMMITTED and not old(one))
+            ),
         ]
 
-    def _pairs(self, carried: Sequence[Operation], anchor: str) -> Iterator[list[Entry]]:
+    def _pairs(
+        self, carried: Sequence[Operation], anchor: str, refused: frozenset[str]
+    ) -> Iterator[list[Entry]]:
         """Each carried erasure again as it was, and that this history has made it: by its start,
-        not by an event of its own."""
+        not by an event of its own. One the store says was refused is ended so."""
         for one in carried:
             intent = {
                 "type": journal.INTENT, "operation": one.operation, "payload": one.payload
             }  # fmt: skip
             state = journal.canonical({"anchor": anchor, "intent": one.intent})
-            witness = "state:" + journal.digest("mendari.recovery-state/1", state)
-            said = _ending(one.operation, one.intent, journal.COMMITTED, {"witness": witness})
-            yield [intent, said]
-
-    def _first(self, carried: Sequence[Operation], anchor: str) -> list[Entry]:
-        """As many as one batch has room for beside the start."""
-        return next(_batches(self._pairs(carried, anchor)), [])
+            how, more = journal.COMMITTED, {
+                "witness": "state:" + journal.digest("mendari.recovery-state/1", state)
+            }  # fmt: skip
+            if one.state == "open" and one.operation in refused:
+                how, more = journal.ABORTED, {}
+            yield [intent, _ending(one.operation, one.intent, how, more)]
 
     def _left(self, found: Followed) -> list[Operation]:
         """What this generation's start said it carries and it does not hold yet, read from the
@@ -764,11 +798,13 @@ class ErasureLane:
         there = {one.operation for one in found.operations}
         return [one for one in carried if one.operation not in there]
 
-    def _carry(self, found: Followed) -> None:
+    def _carry(self, store: AuditStore, found: Followed) -> None:
         """The rest of what this generation's start said it carries. No erasure is recorded in
         it before: a store's row names it only once all is there."""
         mark = found.marks[ORDINARY]
-        for part in _batches(self._pairs(self._left(found), found.start["anchor"])):
+        with store._db.snapshot() as db:
+            refused = frozenset(_refusals(db))
+        for part in _batches(self._pairs(self._left(found), found.start["anchor"], refused)):
             held = self._held()
             if held is None or held.generation != found.generation or held.marks[ORDINARY] != mark:
                 raise Moved
@@ -795,15 +831,16 @@ class ErasureLane:
     def enrol(self, store: AuditStore, *, acknowledged: tuple[str, str] | None = None) -> Status:
         """Begin this store's journal, with every writer of the store stopped: the custodian
         first, then the journal's start at the store's last event, then the store's row. Cut
-        anywhere, the same call goes on. `acknowledged` (what could not be established, by whom)
-        is a person's answer to a journal lost for good, and the one way a store with a row is
-        enrolled again."""
+        anywhere, the same call goes on: there is a journal once it has its first entry.
+        `acknowledged` (what could not be established, by whom) is a person's answer to a journal
+        lost for good, and the one way a store with a row is enrolled again."""
         with store._db.snapshot() as db:
             row, chain = enrolment(db), _Chain.read(db)
         if not chain.whole:
             raise ErasuresUnproven("unknown", UNKNOWN["chain"])
         ours = row is not None and row["deployment"] == self.deployment
-        if ours and self._held() is not None:
+        held = self._held()
+        if ours and held is not None and _begun(held):
             if acknowledged is not None:
                 raise MendariError(
                     "this store's journal is there: it is recovered, not acknowledged away. For a "
@@ -823,7 +860,7 @@ class ErasureLane:
         held = self._held()
         if held is None:
             raise JournalUnreachable("the custodian did not keep the enrolment")
-        if held.generation == 1 and held.marks[ORDINARY].entries == 0:
+        if not _begun(held):
             entries = [self._start(chain.head, 0, 0, "0" * 64)]
             if acknowledged is not None:
                 state, by = acknowledged
@@ -852,11 +889,50 @@ class ErasureLane:
         return self.status(store)
 
 
-def _last_event(found: Followed) -> tuple[int, str]:
-    """The last event of the store's chain that the journal names; 0 for none."""
+def _begun(held: Trusted) -> bool:
+    """Whether the custodian has a journal, not only the deployment's name."""
+    return held.generation > 1 or held.marks[ORDINARY].entries > 0
+
+
+def _goes_on(last: _Read, held: Trusted, data: dict[str, bytes]) -> bool:
+    """Whether the lanes are the ones read last, and no shorter."""
+    return last.held.generation == held.generation and all(
+        held.marks[lane].entries >= last.held.marks[lane].entries
+        and hashlib.sha256(data[lane][:size]).digest() == digest
+        for lane, (size, digest) in last.seen.items()
+    )
+
+
+def _has_time(one: Operation) -> bool:
+    """Whether an erasure asked for may still be under way."""
+    return bool(one.payload["at"] + ERASE_PREPARED_S >= clock.epoch_s())
+
+
+def _has(db: Session, event: str) -> bool:
+    """Whether the chain has this event (`SEQ:HASH`; `0:-` every chain has)."""
+    seq, _, digest = event.partition(":")
+    if not int(seq):
+        return True
+    row = db.one("SELECT hash FROM audit_events WHERE seq = ?", (int(seq),))
+    return row is not None and row["hash"] == digest
+
+
+def _refusals(db: Session) -> dict[str, int]:
+    """The operations the store says were refused, and when each was."""
+    rows = db.all("SELECT name, value FROM settings WHERE name LIKE ?", (REFUSED + "%",))
+    return {str(row["name"]).removeprefix(REFUSED): int(row["value"]) for row in rows}
+
+
+def _events(found: Followed) -> frozenset[tuple[int, str]]:
+    """Every event of a store's chain that the journal names, with its place."""
     seq, _, digest = str(found.start["anchor"]).partition(":")
-    made = [(one.seq, one.witness.removeprefix("event:")) for one in found.operations if one.seq]
-    return max([(int(seq), digest), *made])
+    made = {(one.seq, one.witness.removeprefix("event:")) for one in found.operations if one.seq}
+    return frozenset(made | ({(int(seq), digest)} if int(seq) else set()))
+
+
+def _last_event(found: Followed) -> tuple[int, str]:
+    """The last of them; 0 for none."""
+    return max(_events(found), default=(0, "-"))
 
 
 def _ending(operation: str, intent: str, how: str, more: Entry) -> Entry:

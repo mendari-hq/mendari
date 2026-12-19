@@ -391,9 +391,16 @@ view. Enrol only after you have restored one of your backups as a test, on a tes
 
 `restore` and `recover` then ask the journal themselves, before the restored database is served.
 `rollback --restore` does not: the older release has no such command. Whoever administers the second
-machine can delete the journal, though not change it unseen: a missing, altered or older one
-stops the engine from serving, and is never read as "nothing was erased". Back its folder up like
-anything else, apart from the engine's own backups. If it is lost for good, the
+machine can delete the journal, though not change it unseen: a missing or altered one stops the
+engine from serving, and is never read as "nothing was erased".
+
+**An older copy of its folder is not always noticed.** Put back, it stops the engine only if the
+journal has begun a new generation since the copy was made (a restore does that, and a nearly full
+journal). Otherwise what was erased since that copy is in no journal, nothing says so, and a
+backup from before those erasures is served with what they erased. So back the folder up after
+each day's erasures, apart from the engine's own backups, and put a copy back only if the folder is
+lost. Then delete the engine's backups made before its last erasure, or erase again by hand after
+restoring one. If the journal is lost for good, the
 [incident runbook](../operations/incident-runbook.md#backup-and-restore) says how a person ends it.
 
 Say how old your oldest backup can be (`MENDARI_RECOVERY_HORIZON_DAYS`). With that, a nearly full

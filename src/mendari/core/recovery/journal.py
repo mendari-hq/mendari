@@ -793,6 +793,57 @@ class Followed:
     sealed: Mapping[str, str]  # each sealed lane's recovery
 
 
+class Following:
+    """A generation read as it grows: each `upto` goes on from where the last one ended, so that
+    a batch is verified once. One that refuses has no further use."""
+
+    def __init__(self, trusted: Trusted):
+        self.generation = trusted.generation
+        cut = Cut(0, "", {}, _introductions((), trusted))
+        checked, self._held = Operations(), _Held()
+        self._lanes = {
+            name: _Lane(name, trusted, cut, checked, cut.introduced[0].at[name].predecessor)
+            for name in LANES
+        }
+
+    def upto(self, lanes: Mapping[str, IO[bytes]], trusted: Trusted) -> Followed:
+        """What the generation holds at the custodian's marks. Each stream begins where its lane
+        was left, and is read to the mark and no further."""
+        sealed = {}
+        for name, lane in self._lanes.items():
+            lane.trusted, mark = trusted, trusted.marks[name]
+            try:
+                lane.check_mark(lane.first, lane.head)
+                if lane.first > mark.entries:
+                    raise JournalRefused(FORK)
+                while lane.first < mark.entries:
+                    if lane.sealed:
+                        raise JournalRefused(SEALED)
+                    if lane.first >= MAX_LANE_ENTRIES:
+                        raise JournalRefused(BOUND)
+                    for entry in lane.take(lanes[name].readline(MAX_BATCH_BYTES + 1)):
+                        self._held.take(entry)
+                if lane.fence > trusted.fence:
+                    raise JournalRefused(FENCE)
+            except JournalRefused as refused:
+                if refused.lane is not None:
+                    raise
+                raise JournalRefused(refused.code, name, lane.first) from None
+            if lane.sealed:
+                sealed[name] = lane.recovery
+        if self._held.start is None:
+            raise JournalRefused(START, ORDINARY, 0)
+        return Followed(
+            trusted.generation,
+            trusted.fence,
+            trusted.marks,
+            self._held.start,
+            tuple(self._held.operations.values()),
+            tuple(self._held.acknowledged),
+            sealed,
+        )
+
+
 def follow(lanes: Mapping[str, IO[bytes]], trusted: bytes) -> Followed:
     """What a generation holds up to the custodian's marks, sealed or not. Each lane ends exactly
     at its mark: one that is shorter was cut, and one that goes on was not confirmed. There is no
@@ -800,40 +851,11 @@ def follow(lanes: Mapping[str, IO[bytes]], trusted: bytes) -> Followed:
     told = read_trusted(trusted)
     if lanes.keys() != set(LANES):
         raise JournalRefused(LANE)
-    cut = Cut(0, "", {}, _introductions((), told))
-    checked, held, sealed = Operations(), _Held(), {}
+    found = Following(told).upto(lanes, told)
     for name in LANES:
-        lane = _Lane(name, told, cut, checked, cut.introduced[0].at[name].predecessor)
-        try:
-            lane.check_mark(0, lane.head)
-            while lane.first < told.marks[name].entries:
-                if lane.sealed:
-                    raise JournalRefused(SEALED)
-                if lane.first >= MAX_LANE_ENTRIES:
-                    raise JournalRefused(BOUND)
-                for entry in lane.take(lanes[name].readline(MAX_BATCH_BYTES + 1)):
-                    held.take(entry)
-            if lanes[name].read(1):
-                raise JournalRefused(FORK)
-            if lane.fence > told.fence:
-                raise JournalRefused(FENCE)
-        except JournalRefused as refused:
-            if refused.lane is not None:
-                raise
-            raise JournalRefused(refused.code, name, lane.first) from None
-        if lane.sealed:
-            sealed[name] = lane.recovery
-    if held.start is None:
-        raise JournalRefused(START, ORDINARY, 0)
-    return Followed(
-        told.generation,
-        told.fence,
-        told.marks,
-        held.start,
-        tuple(held.operations.values()),
-        tuple(held.acknowledged),
-        sealed,
-    )
+        if lanes[name].read(1):
+            raise JournalRefused(FORK, name, told.marks[name].entries)
+    return found
 
 
 @dataclass

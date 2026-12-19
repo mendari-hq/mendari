@@ -57,26 +57,42 @@ Where the code differs from this page, the code's facts were followed:
   (`core/db.py` raises an unknown COMMIT as the driver's), so a busy store ends the intent as
   `aborted`. Only the driver's error, or a stopped process, leaves it open.
 - **An intent left open past 120 s is completed, not cancelled**: what it names that is still kept
-  is erased as `mendari:restore`, because a person asked for it. A server does this before its first
+  is erased as `mendari:restore`, because a person asked for it. The next generation is begun for
+  it, with the steps of a renewal, and says that the history it begins at has the erasure. No
+  later `committed` could say so: a database put back meanwhile would confirm it with an event of
+  its own, and one with nothing to erase would speak for a backup that has. A server does this
+  before its first
   answer. It cannot for an intent younger than that, which another process may still be making: a
   store restored in those 120 s serves the item until the thread's next turn, a few seconds
   after they pass. The site's restore stops every writer, and waits for nothing.
-- **One end for each operation is the custodian's rule** (`410`): two processes settling one late
-  intent would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
-- **What such an intent erases gets an intent of its own first**, dated then. A backup taken between
-  the request and the erasure holds the item, and an erasure's age is read from its intent.
+- **One end for each operation is the custodian's rule** (`410`): two processes ending one intent
+  would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
+- **So is nothing between a generation's two seals but the second.** An entry taken there has the
+  fence the second seal is to have, and no reader takes that seal.
+- **What such an intent erases is as old as the generation begun for it**, not as its request. A
+  backup taken between the two holds the item.
 - **A refusal the journal could not be told of is kept in the store** (a settings row,
-  `recovery.refused:<operation>`, gone once the journal has the `aborted` entry), so that nothing
-  finishes it later: a round whose close was refused stays open. Where the process stops between
-  the refusal and that row, the intent is read as one that may have been made, and the round is
-  withheld.
+  `recovery.refused:<operation>`, gone once the journal has the `aborted` entry, or after 120 s
+  where it never had the intent), so that nothing finishes it later: a round whose close was refused
+  stays open. An intent whose taking the custodian did not answer is one of them, since its
+  transaction never opened. A change of generation reads these rows, and the next generation says
+  `aborted`. Where the process stops between the refusal and that row, or a database from before
+  it is put back, the intent is read as one that may have been made, and the round is withheld.
+- **Every event the journal names is looked for, not the one with the greatest place.** *Detecting a
+  restore* takes the greatest, which holds for one history. A restored database of the same
+  generation can record an erasure of its own (a scheduled `mendari phi purge` beside an engine that
+  refuses), and that event is then the greatest. Such an erasure is made and recorded, and the
+  store stays refused until it is recovered. What was found is looked for again only where the
+  store lacks the last event it had then.
 - **A store whose row is of an older generation is judged by what it keeps**, never by the event the
   generation began at alone: two backups can both hold that event, and an empty database's
   generation begins at none. Every item it keeps is compared with every erasure the generation
   holds, and what is live is erased again, before its row is written.
 - **A renewal writes the store's row last**, once every carried erasure is in the new generation, so
   that no erasure is recorded between them. One asked for meanwhile is refused. A server whose store
-  lacks no erasure goes on with a renewal that was cut, and refuses no request for it.
+  lacks no erasure goes on with a renewal that was cut, and refuses no request for it. An erasure
+  asked for before the seal, with no end, is not one it lacks: the renewal waits until it is made
+  or refused, 120 s at most, and then makes it.
 - **A lane is renewed only where that frees an eighth of it.** With no horizon nothing is left out, so
   a journal holds about 32,000 erasures and then refuses the next, keeping room for its seal.
 - **A carried erasure has a `state:` witness**: the next generation says the history that begins there
@@ -85,11 +101,17 @@ Where the code differs from this page, the code's facts were followed:
   how old its oldest copy is, so nothing is left out until a person says so. Only a renewal leaves
   any out: what a recovery erases again was in that very database until then. One a generation was begun with is left out
   once the generation is older than the horizon, since only that bounds when it was made.
-- **No cut is published as a document of its own.** The custodian's marks and the lanes are read
-  together and verified to agree.
+- **No cut is published as a document of its own.** The custodian's marks are read, then the lanes
+  up to them. What other writers add in between is left for the next reading. Each process verifies
+  a batch once, and the lane again from its start only where the bytes it read have changed.
+- **A store from before the enrolment is marked before anything is erased in it** (its row, of
+  generation 0), so that a site's restore cut after the erasures knows them for the journal's.
 - **The folder custodian is not write-once.** Whoever administers that machine can delete the
-  journal. A deleted or an older one is refused, never read as "nothing was erased": the store's
-  row names the generation it expects. A store with no row, where the settings name a journal and the
+  journal. A deleted one, or one of an older generation, is refused, never read as "nothing was
+  erased": the store's row names the generation it expects. An older copy of the same generation
+  is not noticed: what was erased since is in no journal, and the guide says what to do then. A
+  mark in the store would take a second write for each erasure, and a restored database would
+  not have it. A store with no row, where the settings name a journal and the
   custodian has none, is refused too (`not_enrolled`): it is not enrolled yet, or it is a copy from
   before the enrolment and the journal is lost, and nothing in either tells which.
 - **The log's export is not read for what is missing** (layer 2, rules 3 and 4 of *Detecting a

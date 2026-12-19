@@ -20,8 +20,9 @@ WITHHELD = "recovery.round_withheld:"
 # the journal's generation (`lane.py`). A store that has it is refused without its journal.
 ENROLMENT = "recovery.enrolment"
 
-# The `settings` row of an erasure that was refused while the journal could not be told (+ its
-# operation, and when): it is never made later. Gone once the journal knows.
+# The `settings` row of an erasure that was refused while the journal could not be told, or did not
+# answer whether it had taken it (+ its operation, and when): it is never made later. Gone once
+# the journal has its end, or can have no intent of it any more.
 REFUSED = "recovery.refused:"
 
 What = Literal["input", "note", "written_item"]

@@ -93,7 +93,9 @@ created only if nothing is there. One predecessor has one successor, and a lane'
 different for each deployment, store scope, generation and lane. Whoever finds the slot taken reads what is
 there and follows it.
 
-**The fence** never goes down within a lane.
+**The fence** never goes down within a lane. The first seal of a generation raises it, and the
+custodian then takes nothing but the other lane's seal: both have the one fence, which is above every
+other batch's.
 
 ## 5. Entries
 
