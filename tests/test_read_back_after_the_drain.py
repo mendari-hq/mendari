@@ -141,10 +141,11 @@ def test_a_decision_recorded_past_the_drain_is_answered_with_its_provenance(
     assert client.post("/fhir/$decide", json=asked).status_code == 200  # its deployment record
     real = AuditStore.record
 
-    def recorded_as_the_drain_ends(self: AuditStore, *args: Any, **kwargs: Any) -> None:
-        real(self, *args, **kwargs)
+    def recorded_as_the_drain_ends(self: AuditStore, *args: Any, **kwargs: Any) -> str:
+        committed = real(self, *args, **kwargs)
         deadline.stop_by(time.monotonic() - 0.01)  # the drain ended as it was recorded
         lend_every_reader(self, 0.5)
+        return committed
 
     monkeypatch.setattr(AuditStore, "record", recorded_as_the_drain_ends)
     answer = client.post("/fhir/$decide", json=asked)
