@@ -59,6 +59,24 @@ class AgentValidationError(MendariError):
         super().__init__(f"Agent {agent!r} is invalid:\n{detail}")
 
 
+class DatasetError(MendariError):
+    """A dataset's file does not read (`evals/harness.py` `load_dataset`): names the file and the
+    line, and what is wrong there, never the line's text. `said` is that sentence."""
+
+    def __init__(self, message: str):
+        self.said = message
+        super().__init__(message)
+
+
+class NotComparable(MendariError):
+    """Two evaluation runs are not paired (`evals/paired.py` `compare`): another dataset, another
+    agent, other questions, or no case in common. `said` is one of its fixed sentences."""
+
+    def __init__(self, message: str):
+        self.said = message
+        super().__init__(message)
+
+
 class AgentNotFoundError(MendariError):
     """An agent reference could not be resolved from any search path."""
 
