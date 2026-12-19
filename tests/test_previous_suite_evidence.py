@@ -402,7 +402,10 @@ def test_a_newer_runner_image_is_told_and_not_refused(
     assert _gather(proof)["runner_images"] == ["2", "20261214.1"]
 
 
-@pytest.mark.parametrize("change", ["accepted", "absent", "another template", "other failure"])
+@pytest.mark.parametrize(
+    "change",
+    ["accepted", "absent", "another template", "other failure", "later accepted", "later unnamed"],
+)
 def test_the_controls_are_judged_again_from_their_record(proof: Document, change: str) -> None:
     def alter(document: Document) -> None:
         case = document["cases"]["postgres-required"]
@@ -412,6 +415,10 @@ def test_the_controls_are_judged_again_from_their_record(proof: Document, change
             del document["cases"]["postgres-required"]
         elif change == "another template":
             document["templates"]["paired-required"] = "0" * 64
+        elif change == "later accepted":  # the fence let 0.5.2 write a store at this tree's mark
+            document["cases"]["sqlite-normal"].update(evidence.expected_control("queue"))
+        elif change == "later unnamed":  # it failed there, but not for the mark
+            document["cases"]["sqlite-normal"]["newer"] = False
         else:
             case["mismatch"] = False
 
@@ -420,21 +427,38 @@ def test_the_controls_are_judged_again_from_their_record(proof: Document, change
         _gather(proof)
 
 
-def test_each_control_names_what_the_published_reader_must_do() -> None:
-    for mode in ("normal", "queue"):
-        assert evidence.expected_control(mode) == {
-            "engine": "passed",
-            "registry": "passed",
-            "mismatch": False,
-            "returncode": 0,
-        }
+def test_each_control_names_what_the_published_reader_must_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    passed = {
+        "engine": "passed",
+        "registry": "passed",
+        "mismatch": False,
+        "newer": False,
+        "returncode": 0,
+    }
+    assert evidence.expected_control("queue") == passed
+    # This tree's own layout is at `/6`: 0.5.2 refuses it, by its mark and not by its catalog.
+    assert evidence.MARK == "mendari-engine/6"
+    assert collector.release()["writers"]["engine"] == "mendari-engine/5"
+    assert evidence.expected_control("normal") == {
+        **passed,
+        "engine": "failed",
+        "newer": True,
+        "returncode": 1,
+    }
     for mode in ("nullable", "required"):
         assert evidence.expected_control(mode) == {
             "engine": "failed",
             "registry": "passed",
             "mismatch": True,
+            "newer": False,
             "returncode": 1,
         }
+    # A release at this tree's mark passes on it.
+    same = {**collector.release(), "writers": {"engine": evidence.MARK}}
+    monkeypatch.setattr(collector, "release", lambda: same)
+    assert evidence.expected_control("normal") == passed
 
 
 @pytest.mark.parametrize("change", ["", "python", "collection"])
@@ -563,24 +587,28 @@ def test_controls_run_the_tags_two_write_tests_on_each_backend_and_template(
         calls.append(f"{backend}-{mode}")
         assert options["cwd"] == tmp_path / "tag"
         assert command[-2:] == evidence.control_nodes(backend)
-        refused = mode in ("nullable", "required") and mode != weakened
+        wanted = evidence.expected_control(mode)
+        refused = wanted["returncode"] == 1 and mode != weakened
         nodes = {
             command[-2]: {"outcome": "failed" if refused else "passed"},
             command[-1]: {"outcome": "passed"},
         }
         _write(Path(env["MENDARI_TEST_LAYOUT_REPORT"]), {"nodes": nodes})
-        text = evidence.REFUSED if refused else "2 passed"
+        later = "(schema mendari-engine/6; this release reads mendari-engine/5)"
+        later = f"This database was made by a newer Mendari {later}: run that release"
+        text = (later if wanted["newer"] else evidence.REFUSED) if refused else "2 passed"
         return SimpleNamespace(returncode=int(refused), stdout=text)
 
     monkeypatch.setattr(subprocess, "run", simulate)
     record = evidence.controls(tmp_path / "tag", tmp_path)
     assert calls == [f"{b}-{m}" for b in ("sqlite", "postgres") for m in evidence.MODES]
     assert url not in json.dumps(record) and "example" not in json.dumps(record)
-    (tmp_path / "controls.json").unlink()
-    weakened = "required"
-    with pytest.raises(ValueError, match="control"):
-        evidence.controls(tmp_path / "tag", tmp_path)
-    assert (tmp_path / "controls.json").is_file()  # what was seen is kept, then refused
+    for mode in ("required", "normal"):
+        weakened = mode
+        (tmp_path / "controls.json").unlink()
+        with pytest.raises(ValueError, match="control"):
+            evidence.controls(tmp_path / "tag", tmp_path)
+        assert (tmp_path / "controls.json").is_file()  # what was seen is kept, then refused
 
 
 # -- the reviewed rerun --------------------------------------------------------------------------
