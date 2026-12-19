@@ -64,6 +64,7 @@ from tests.support.released import (
     postgres,
 )
 from tests.support.timing import time_bound
+from tests.test_bounds import waits_asked
 
 KINDS = ("engine", "registry")
 AGENT_ROUTE = "/api/agents/mendari-test/triage/decide"
@@ -493,11 +494,16 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
         return
     with reading_the_chain(db_target, kind):
         started = time.monotonic()
-        with pytest.raises(MendariError) as waited:
+        with waits_asked() as asked, pytest.raises(MendariError) as waited:
             opener(db_target, migrate=True)
         took = time.monotonic() - started
-        assert 1.0 <= took < time_bound(4.0), took
+        # The bound in force when its wait ran out is the one set, on the server: every bound
+        # sent after the schema's lock's own minute (`SCHEMA_LOCK_WAIT_S`). What it took is then
+        # that one wait and its own work, not that minute nor the reader's end.
+        assert asked.locks[0] == 60_000 and set(asked.locks[1:]) == {1000}, asked.locks
+        assert 1.0 <= took < time_bound(30.0), took
         said = str(waited.value)
+        assert f"The migration of mendari-{kind} waited 1 s for a table" in said
         assert f"another transaction holds {CHAIN[kind]}" in said
         assert f"nothing of mendari-{kind} was changed" in said
         assert "run the migration again" in said

@@ -63,7 +63,7 @@ CANDIDATE = "candidate"
 OBSERVATION = ROOT / "tests" / "contracts" / "releases" / LEGACY / "decisions.json"
 WRITER = Path(__file__).with_name("replay_corpus_writer.py")
 # The index's own digest. Making a set prints the new one to set here.
-INDEX_SHA256 = "88d97edfcc8d8cae56b67a7893b53df8292acc20dcb2c91fa722336a1129891f"
+INDEX_SHA256 = "b344ecff192ac9e47423fbe074b2e52893962a9411e09923de737c6b34b8b56f"
 FORMAT = "mendari.replay-corpus/2"
 RECORD = "mendari.decision-record/2"
 LEFT, COMPENSATED = "left64/1", "compensated64/1"

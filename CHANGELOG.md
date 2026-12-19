@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A
   record is now `mendari.decision-record/2`: beside what it kept before, it holds

@@ -24,6 +24,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
 
@@ -869,11 +870,12 @@ def test_a_client_that_goes_away_leaves_its_slot_held_until_the_work_ends(
         db_path=tmp_path / "gone.db", agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE
     )
     with serving(app) as base:
-        with (
-            httpx.Client(base_url=base, timeout=0.5) as impatient,
-            pytest.raises(httpx.ReadTimeout),
-        ):
-            impatient.post(DECIDE, json=message("a refill please"))
+        impatient = HTTPConnection(base.removeprefix("http://"), timeout=30)
+        body = json.dumps(message("a refill please"))
+        impatient.request("POST", DECIDE, body, {"content-type": "application/json"})
+        held(app, 1)  # its work has begun: it gives up then, however long that took
+        impatient.close()
+        time.sleep(0.5)  # for the server to see it go: a slot given back for that would show
         with httpx.Client(base_url=base, timeout=30) as http:
             assert app.state.model_work.held() == 1  # the work runs on without its client
             refused = http.post(DECIDE, json=message("one more"))

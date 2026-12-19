@@ -447,9 +447,9 @@ def test_redaction_keeps_names_and_drops_what_could_open_something() -> None:
     # A header's neighbours, and the line after an Authorization value, stay readable.
     assert "'accept', 'json'" in observe.redact("[('x-api-key', 'sk'), ('accept', 'json')]")
     assert observe.redact("Authorization: Digest abc\nE  StoreBusy").endswith("\nE  StoreBusy")
-    started = time.perf_counter()
+    started = time.thread_time()
     observe.redact("aB3" * 400_000)  # one long word costs no more than its length
-    assert time.perf_counter() - started < time_bound(5)
+    assert time.thread_time() - started < time_bound(5)
 
 
 def test_failures_are_counted_past_the_limit_and_a_crashed_worker_is_named() -> None:

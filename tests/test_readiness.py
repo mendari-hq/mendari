@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -230,6 +231,23 @@ def server_on(db_target: str, tmp_path: Path) -> Iterator[tuple[TestClient, Any]
     yield TestClient(create_app(db_path=path)), lambda how: break_sqlite(path, how)
 
 
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
+    """What each check from here on gives its read before it answers without it, as it asks
+    (`Thread.join`): the bound itself, whatever the machine takes around it."""
+    asked: list[float | None] = []
+
+    class Read(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            asked.append(timeout)
+            super().join(timeout)
+
+    monkeypatch.setattr(
+        readiness, "threading", SimpleNamespace(**{**vars(threading), "Thread": Read})
+    )
+    return asked
+
+
 # -- the acceptance test -----------------------------------------------------------------------
 
 
@@ -286,7 +304,7 @@ def test_readiness_reads_the_database_once_per_window_whoever_asks(
 
 
 def test_a_read_that_never_returns_is_waited_for_once_and_never_twice(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, waits: list[float | None]
 ) -> None:
     """A database that stops answering without closing the connection (a black hole): the
     check answers unreachable within its bound, and no second read starts while the first one
@@ -298,12 +316,13 @@ def test_a_read_that_never_returns_is_waited_for_once_and_never_twice(
 
     def black_hole(timeout_s: float) -> None:
         calls.append(timeout_s)
-        released.wait(10)
+        released.wait(60)
 
     check = Readiness(black_hole, "ok")
     started = time.monotonic()
     assert check.answer().status_code == 503
-    assert time.monotonic() - started < time_bound(2)
+    assert time.monotonic() - started < time_bound(20)  # not the read's minute
+    assert waits == [0.2 + readiness._MARGIN_S]  # what it was given, and no more
     assert check.answer().body["checks"]["database"] == "unreachable"
     assert calls == [0.2]  # the stuck read is not joined by another
     released.set()
@@ -317,13 +336,16 @@ def test_a_read_that_never_returns_is_waited_for_once_and_never_twice(
 def test_callers_during_a_check_get_the_last_answer_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Twenty callers while a check runs: a caller that waited for it would wait 30 s, its bound
+    here, and they are all answered well before."""
     calls: list[float] = []
     release = threading.Event()
+    monkeypatch.setattr(readiness, "READY_TIMEOUT_S", 30.0)
 
     def slow(timeout_s: float) -> None:
         calls.append(timeout_s)
         if len(calls) > 1:
-            release.wait(5)
+            release.wait(60)
 
     check = Readiness(slow, "ok")
     assert check.answer().status_code == 200  # the first check, quick
@@ -334,7 +356,7 @@ def test_callers_during_a_check_get_the_last_answer_at_once(
         time.sleep(0.01)
     started = time.monotonic()
     answers = [check.answer().status_code for _ in range(20)]
-    assert answers == [200] * 20 and time.monotonic() - started < time_bound(0.5)  # none waited
+    assert answers == [200] * 20 and time.monotonic() - started < time_bound(10)  # none waited
     release.set()
     checking.join(5)
     assert len(calls) == 2  # one read for all of them
@@ -382,7 +404,7 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
     released = threading.Event()
 
     def black_hole(self: Any, sql: str, timeout_s: float) -> None:
-        released.wait(30)
+        released.wait(60)
 
     try:
         with signing_in_with(FakeIdp(), tmp_path, monkeypatch) as client:
@@ -397,9 +419,9 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
                 thread.start()
             started = time.monotonic()
             assert client.get("/api/health").status_code == 200
-            assert time.monotonic() - started < time_bound(2)
+            assert time.monotonic() - started < time_bound(20)  # not the read's minute
             for thread in flood:
-                thread.join(10)
+                thread.join(30)
             assert len(answers) == 60 and set(answers) <= {200, 503}
             assert client.get(READY).status_code == 503
     finally:
@@ -408,11 +430,15 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
 
 @pytest.mark.parametrize("db_target", ["postgres"], indirect=True)
 def test_a_frozen_postgres_is_unreachable_within_the_bound(
-    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    waits: list[float | None],
 ) -> None:
     """Postgres stops answering with its connections open (a black hole): readiness bounds its
-    wait itself, whatever the client's bound on the read (its time and the client's margin,
-    `core/db.py` `_WATCHDOG`, which ends the read later and frees its thread)."""
+    wait itself, whatever the client's bound on the read (its time and the client's margin, a
+    minute here, `core/db.py` `_WATCHDOG`, which ends the read later and frees its thread)."""
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 60.0)
     monkeypatch.setattr(readiness, "READY_SECONDS", 0.0)
     monkeypatch.setattr(readiness, "READY_TIMEOUT_S", 1.0)
     parts = urlsplit(db_target)
@@ -421,11 +447,13 @@ def test_a_frozen_postgres_is_unreachable_within_the_bound(
         client = TestClient(create_app(db_path=relay.url(db_target)))
         assert client.get(READY).status_code == 200
         relay.freeze()
+        waits.clear()
         started = time.monotonic()
         frozen = client.get(READY)
         assert frozen.status_code == 503
         assert frozen.json()["checks"]["database"] == "unreachable"
-        assert time.monotonic() - started < time_bound(3)
+        assert time.monotonic() - started < time_bound(20)  # not the client's margin
+        assert waits == [1.0 + readiness._MARGIN_S]
         assert client.get(READY).status_code == 503  # still out: no second read joins it
     finally:
         relay.restore()

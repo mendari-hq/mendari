@@ -340,9 +340,9 @@ def test_nested_unevaluated_keywords_are_refused_at_load_and_quickly(tmp_path: P
     counted = input_schema._expansion(_graph(schema))
     assert not isinstance(counted, str)
     assert input_schema._nesting(schema) == 29 and counted[:2] == (43, 3)
-    started = time.perf_counter()
+    started = time.thread_time()  # the load's own CPU, whatever else the machine runs
     assert refused(root) == [f"input schema: #/$defs/d0: {UNEVALUATED_AGAIN}"]
-    assert time.perf_counter() - started < time_bound(2)
+    assert time.thread_time() - started < time_bound(2)
 
     def through_a_property(schema: dict[str, Any]) -> None:
         inner: dict[str, Any] = {}
