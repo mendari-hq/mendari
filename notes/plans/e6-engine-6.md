@@ -856,6 +856,57 @@ One change: splitting it would give one mark two meanings.
 - CI refuses **every** policy difference. Build A40's changelog-entry parser with the first
   policy revision that needs it.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
+- **What batch 6 did, 2026-12-18:**
+  - **The writer** (`scripts/replay_corpus_writer.py`) runs in an environment that holds one
+    wheel and the locked dependencies, each by the lock's hash. It refuses to run from a source
+    tree. The wheel's own engine decides each case into a SQLite file in `hash` mode, with fixed
+    ids, time and latency, and each record is read from its row, matched with the digest its
+    event chained. The store must verify, and its own scan must replay every record but the two
+    omissions.
+  - **The set:** 693 records for each profile, 1,386 in all: the demo's 600 cases, the trial's 4
+    under each of two seeds, and 85 fixtures. 1,374 replay `same`, 8 `no_policy`, 4
+    `unavailable`. The files are 4.9 MB; they were 2.5 MB of projected members.
+  - **What the fixtures hold:** every reason code, stop cause, cap, effect, refusal, failure
+    category, risk level and omission code the member's format has, read from the format's own
+    lists by the test. Each stop is in some record the only one, and others sit at a threshold's
+    edge or hold several at once. The script names each fixture's outcome and codes, from the
+    specification, and refuses a wheel that decided one otherwise.
+  - **What that proves:** 34 edits that loosen one condition of the policy each fail on a named
+    fixture (`LOOSER` in the test). The review found the first 9 fixtures let five such edits
+    pass. The set is a sample all the same: a change only a combination outside it would meet
+    passes, and so does a reason reworded with its code unchanged. Two parts of the format are
+    not in it, since neither changes how a decision is judged: a risk approval read again while
+    the decision was recorded (`stored`), and a decision made again under a stop that moved. No
+    stop can be added to `0.6.0/` once it is released.
+  - **`--check`:** index, files and inventory, privacy, each set against its expected results,
+    the frozen sets against the previous release tag, and every record replayed two ways: whole,
+    and its member through the installed command. A change to what the policy decides on any of these records fails.
+  - **The previous tag** is read from git. v0.5.2 froze a legacy set named `0.5.1/`, which `main`
+    replaced by `0.5.2/` when the pin moved. That one set of that one tag is listed as retired,
+    with its reason. So the rule first holds a set at the tag of 0.6.0. Until then the
+    observation and the pinned index hold `0.5.2/`, which this batch leaves unchanged.
+  - **For batch 7:** update the version, build the wheel, then
+    `replay_corpus.py --make 0.6.0 --wheel W --sha256 D --python 3.11 --python 3.12`. It replaces
+    `candidate/` with the frozen `0.6.0/` and prints the index's digest for `INDEX_SHA256`.
+    Nothing else of the corpus, its README, its tests or CI needs an edit: CI's
+    `--compare current` is then that set, until a change to the records calls for a new
+    `candidate/`. If the release commit changes after that, run it again with the new wheel: it
+    is refused only once the tag `v0.6.0` exists, or in a clone with no release tags.
+  - **For batch 8:** `replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11
+    --python 3.12 --python 3.13`, with the published wheel. Another digest is refused before
+    anything is installed, and one other byte fails.
+  - **Rehearsed** in a scratch clone at version 0.6.0: made, made again to the same bytes,
+    checked, then refused past a tag `v0.6.0`; then a new `candidate/` made beside the frozen
+    `0.6.0/`, checked and compared. The test file passed in both states (87 passed). In an
+    earlier copy a wheel with one reason's wording changed was refused (`not what the wheel
+    writes`).
+  - **Proof:** `--compare candidate` with 3.11, 3.12 and 3.13 gives the same 8 files on macOS
+    arm64 (29 s) and on Linux x86-64. `--check` passes on 3.11 and 3.13 under seeds 0 and 2.
+  - **CI's `policy-replay`** builds the wheel and compares on each Python's seed 0 job, and
+    fetches the tags. On this Mac the check takes 6 s, and the corpus's test file 43 s of the
+    job's tests.
+  - **Not changed:** `mendari audit replay --records` reads one member a line, as its page says,
+    so the check gives it the records' members.
 
 ### Batch 7. Site rehearsal, gates and release
 - **The signed return's proof** (`tests/test_previous_layout.py`, which refuses the release
@@ -1037,7 +1088,7 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
 | Predecessor's suite on the expanded catalog | Met for `/5` revision 1 (the queue indexes), in-process opens checked; child processes without reports accepted by declared reason (run 50170957509, `e6-previous-suite.md`, "The passing run") |
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
-| Corpus of an emitting release | Batch 6 makes it, 7 freezes it, 8 checks it |
+| Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
 | Stored decisions compared across releases | Batch 8 |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |
