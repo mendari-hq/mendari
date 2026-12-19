@@ -86,7 +86,16 @@ from mendari.core.db import (
 )
 from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.origin import Origin
-from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    AgentValidationError,
+    DatasetError,
+    HubError,
+    MendariError,
+    NotComparable,
+    ProviderError,
+    StoreBusy,
+    Unavailable,
+)
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -139,6 +148,21 @@ class StorageFull(StoreError):
 
 class DatasetMoved(StoreError):
     """The chain changed between source validation and the guarded write."""
+
+
+def answer_words(error: MendariError, unsaid: str | None = None) -> str:
+    """What an answer says of an error met on an author's behalf: the words of a refusal written
+    for whoever asked (a store's, what is wrong in an agent's files or in a dataset's, why two
+    runs are not compared). Of anything else only its type and a provider's fixed code, after
+    `unsaid` where it is given: its words were written for another reader, and may quote what a
+    library or a service said."""
+    if isinstance(error, StoreError | DatasetError | NotComparable):
+        return error.said
+    if isinstance(error, AgentValidationError):
+        return str(AgentValidationError(error.agent, error.problems))
+    code = f": {error.code}" if isinstance(error, ProviderError) else ""
+    named = f"{type(error).__name__}{code}"
+    return named if unsaid is None else f"{unsaid} ({named})"
 
 
 @dataclass(frozen=True)

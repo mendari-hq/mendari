@@ -113,6 +113,7 @@ from mendari.core.agent_store import (
     StoreError,
     _dataset_evidence,
     _dataset_org,
+    answer_words,
 )
 from mendari.core.audit import AuditStore, Counted, _canonical, _now, _sha, usage_insert
 from mendari.core.db import (
@@ -134,7 +135,6 @@ from mendari.core.db import (
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.errors import (
     AccountRefused,
-    AgentValidationError,
     EvaluationUnrecorded,
     JobCaseUnfinished,
     JobPaused,
@@ -142,7 +142,6 @@ from mendari.errors import (
     MendariError,
     OutOfTime,
     PartlyDone,
-    ProviderError,
     StoreBusy,
     TurnedAway,
     Unavailable,
@@ -944,7 +943,7 @@ class JobStore:
                         if lost is not None:
                             return lost
                     if type(refused) is StoreBusy:
-                        raise _busy_step(refused, done, total, cannot=_reason(error)) from None
+                        raise _busy_step(refused, done, total, cannot=answer_words(error)) from None
                     raise
         except (Exception, CancelledError) as error:
             # Unexpected provider errors and cancellation can interrupt a
@@ -1916,8 +1915,8 @@ class JobStore:
             except Unavailable:
                 raise
             except MendariError as error:
-                cannot = _reason(error)
-                return self._fail(org, job_id, None, cannot, step=step)
+                cannot = answer_words(error)
+                return self._fail(org, job_id, None, _reason(error), step=step)
             try:
                 return self._finish(org, row, order, step=step)
             except StoreError as invalid:
@@ -2255,16 +2254,8 @@ def _found(db: Session) -> Any:
 
 
 def _reason(error: MendariError) -> str:
-    """Why a job ended, as its row keeps it and everyone who may read the job is shown it: the
-    words of a store's refusal, or of an agent's (what is wrong in its files). Of anything else
-    only its type, and a provider's fixed code: its words were written for another reader, and
-    may quote what a library or a service said."""
-    if isinstance(error, StoreError):
-        return error.said
-    if isinstance(error, AgentValidationError):
-        return str(AgentValidationError(error.agent, error.problems))
-    code = f": {error.code}" if isinstance(error, ProviderError) else ""
-    return f"the job could not go on ({type(error).__name__}{code})"
+    """Why a job ended, as its row keeps it and everyone who may read the job is shown it."""
+    return answer_words(error, "the job could not go on")
 
 
 def _refusal(facts: _job_steps.End, row: Mapping[str, Any], done: int) -> Unavailable:

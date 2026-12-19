@@ -35,7 +35,14 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari.core import idempotency, store_admin, upload_lease
 from mendari.core.agent import MANIFEST, Agent
-from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StorageFull, StoreError
+from mendari.core.agent_store import (
+    DRAFT,
+    AgentStore,
+    PhiRejected,
+    StorageFull,
+    StoreError,
+    answer_words,
+)
 from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import CallBudget, Decision, DecisionResult
@@ -680,12 +687,12 @@ def add_store_routes(
             outcomes = run_behaviour_tests(
                 Decision(agent, origin_cap=False, deadline_s=deadline_s), patience=patience
             )
-        except (StoreError, HubError) as error:
+        except StoreError as error:
             raise _refused(error) from None
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, f"the tests cannot run: {error}") from None
+            raise HTTPException(422, f"the tests cannot run: {answer_words(error)}") from None
         accepted: list[dict[str, Any]] = []
         if reader is not None:
             try:
@@ -845,7 +852,7 @@ def add_store_routes(
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, str(error)) from None
+            raise HTTPException(422, answer_words(error, "the job cannot be made")) from None
         security_log.event("store.job.created", actor=by, org=org, ids=[made["id"]])
         return dict(made)
 
@@ -1063,7 +1070,7 @@ def add_store_routes(
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, str(error)) from None
+            raise HTTPException(422, answer_words(error, "the jobs cannot be compared")) from None
 
     # -- the improvement dataset and proposed tests (LP-20i) ---------------------------------
 

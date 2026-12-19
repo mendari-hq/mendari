@@ -5,8 +5,10 @@ alerts 110 to 116, `py/stack-trace-exposure`).
 Each route is met by an exception that holds `SECRET`. One of Python's is the server's fixed 500.
 One of Mendari's own types, whose words were written for another reader, is named by its type:
 in a job's reason to have failed, which is kept on its row and shown to everyone who reads the
-job, and in why an agent does not load. The last test reads the source: a store's refusal quotes
-a caught exception only at the places listed, each with why its words are Mendari's."""
+job, in why a job is not made, why a version's tests do not run and why two jobs are not
+compared, and in why an agent does not load. The last tests read the source: a store's refusal
+quotes a caught exception only at the places listed, each with why its words are Mendari's, and
+the store's jobs and routes quote none but a refusal written for their caller."""
 
 from __future__ import annotations
 
@@ -26,11 +28,14 @@ from mendari.core.agent_store import AgentStore, PhiRejected, StoreError
 from mendari.core.audit import AuditStore
 from mendari.errors import (
     AgentValidationError,
+    DatasetError,
     FhirError,
     HubError,
     MendariError,
+    NotComparable,
     ProviderError,
 )
+from mendari.evals import behaviour_tests, paired
 from mendari.evals.store_jobs import JobStore
 from mendari.server import store_tests
 from tests.conftest import DASHBOARD
@@ -42,7 +47,8 @@ from tests.test_hub_routes import world as adopting
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_job_advance_replay import advance, job, stored
-from tests.test_store_jobs import _author, _copy, _dataset
+from tests.test_job_steps import refused_once
+from tests.test_store_jobs import SERVED, _author, _copy, _dataset, _job, _run
 from tests.test_store_pull_retry import send as pull
 from tests.test_store_uploads import Store
 from tests.test_store_uploads import world as world
@@ -60,6 +66,11 @@ FOREIGN: dict[str, Callable[[], MendariError]] = {
     "hub": lambda: HubError(SECRET),
     "provider": lambda: ProviderError("not_configured", SECRET),
 }
+
+
+def named(kind: str) -> str:
+    """What an answer says of `FOREIGN[kind]`: its type, and a provider's fixed code."""
+    return type(FOREIGN[kind]()).__name__ + (": not_configured" if kind == "provider" else "")
 
 
 def raising(error: BaseException) -> Callable[..., Any]:
@@ -188,11 +199,9 @@ def test_a_job_that_cannot_run_keeps_the_type_of_an_error_written_for_another_re
     world: Store, monkeypatch: pytest.MonkeyPatch, kind: str, keyed: bool
 ) -> None:
     ident = job(world, 1)
-    error = FOREIGN[kind]()
-    monkeypatch.setattr(JobStore, "_agent", raising(error))
+    monkeypatch.setattr(JobStore, "_agent", raising(FOREIGN[kind]()))
     answer = advance(world, ident) if keyed else advance(world, ident, None)
-    named = type(error).__name__ + (": not_configured" if kind == "provider" else "")
-    assert _told_nowhere(world, ident, answer) == f"the job could not go on ({named})"
+    assert _told_nowhere(world, ident, answer) == f"the job could not go on ({named(kind)})"
 
 
 @pytest.mark.parametrize("kind", FOREIGN)
@@ -233,6 +242,95 @@ def test_a_job_still_says_what_is_wrong_in_its_agent(
     assert _told_nowhere(world, ident, advance(world, ident)) == str(problem)
 
 
+@pytest.mark.parametrize("kind", FOREIGN)
+@pytest.mark.parametrize("done", [0, 1])
+def test_a_job_the_busy_store_could_not_end_names_the_type_once(
+    world: Store, monkeypatch: pytest.MonkeyPatch, kind: str, done: int
+) -> None:
+    """The write that ends the job is refused, at a slice (`done` 0) and at the report (1), so
+    the reason goes into the answer itself, inside a sentence that already says the job cannot
+    go on."""
+    ident = job(world, 1)
+    whole = JobStore._agent
+    asked: list[int] = []
+
+    def agent(self: JobStore, *args: Any) -> Any:
+        asked.append(1)
+        if len(asked) > done:
+            raise FOREIGN[kind]()
+        return whole(self, *args)
+
+    monkeypatch.setattr(JobStore, "_agent", agent)
+    refused_once(monkeypatch, JobStore, "_fail")
+    answer = advance(world, ident, None)
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["detail"] == (
+        f"The job keeps the {done} of 1 cases it has decided and cannot "
+        f"{'be reported' if done else 'go on'} ({named(kind)}), and the database was too busy to "
+        "end it. Advanced again, it is ended, with that reason."
+    )
+    ended = advance(world, ident, None)
+    assert _told_nowhere(world, ident, ended) == f"the job could not go on ({named(kind)})"
+
+
+# -- a job not made, tests not run, jobs not compared --------------------------------------------
+
+
+def _is_named(answer: Any, words: str) -> None:
+    assert (answer.status_code, answer.json()["detail"]) == (422, words), answer.text
+    for part in SECRET.split():
+        assert part not in answer.text and part not in str(answer.headers)
+
+
+@pytest.mark.parametrize("kind", FOREIGN)
+def test_a_job_not_made_names_an_error_written_for_another_reader(
+    world: Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(JobStore, "_target", raising(FOREIGN[kind]()))
+    sent = {"agent": SERVED, "dataset": {"name": "critical"}}
+    answer = world.client.post("/api/store/jobs", json=sent, headers=_author(world))
+    _is_named(answer, f"the job cannot be made ({named(kind)})")
+
+
+@pytest.mark.parametrize("kind", FOREIGN)
+def test_tests_that_cannot_run_name_an_error_written_for_another_reader(
+    world: Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    digest = _copy(world)
+    monkeypatch.setattr(behaviour_tests, "run_behaviour_tests", raising(FOREIGN[kind]()))
+    answer = world.client.post(f"/api/store/versions/{digest}/tests", headers=_author(world))
+    _is_named(answer, f"the tests cannot run: {named(kind)}")
+
+
+@pytest.mark.parametrize("kind", FOREIGN)
+def test_jobs_not_compared_name_an_error_written_for_another_reader(
+    world: Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    ran = _run(world, _job(world, agent=SERVED, dataset={"name": "critical"})["id"])["id"]
+    ask = {"draft": ran, "current": ran}
+
+    def compared() -> Any:
+        return world.client.get("/api/store/comparisons", params=ask, headers=_author(world))
+
+    assert compared().status_code == 200
+    monkeypatch.setattr(paired, "compare", raising(FOREIGN[kind]()))
+    _is_named(compared(), f"the jobs cannot be compared ({named(kind)})")
+
+
+def test_a_refusal_written_for_the_caller_keeps_its_words(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is wrong in the caller's agent or dataset, and why two runs are not comparable."""
+    words = "sample.jsonl:3: each case needs an 'input' object"
+    monkeypatch.setattr(JobStore, "_dataset", raising(DatasetError(words)))
+    sent = {"agent": SERVED, "dataset": {"name": "critical"}}
+    answer = world.client.post("/api/store/jobs", json=sent, headers=_author(world))
+    assert (answer.status_code, answer.json()["detail"]) == (422, words)
+    problem = AgentValidationError("clinic-a/router", ["missing file 'rules.yaml'"])
+    for error in (StoreError("no such job", 404), NotComparable("A and B share no case"), problem):
+        assert agent_store.answer_words(error, "unused") == str(error)
+
+
 # -- why an agent does not load ------------------------------------------------------------------
 
 
@@ -256,13 +354,18 @@ QUOTED = {
     ("core/agent_store.py", "_org"): "`check_org_id`'s one sentence",
     ("core/agent_store.py", "admit_pulled"): "`refuse_site_cases`: files and counts",
     ("core/agent_store.py", "add_dataset"): "`load_dataset`: the line and what is wrong with it",
-    ("evals/store_jobs.py", "advance"): "`_reason`, which quotes a store's or an agent's refusal",
 }
 REFUSALS = ("StoreError", "StorageFull", "DatasetMoved", "PhiRejected")
 
 
+NAMED = ("answer_words", "_reason")  # what names an error written for another reader by its type
+
+
 def _quotes(node: ast.AST, name: str) -> bool:
-    """Whether an expression takes anything of the exception `name` but its type's name."""
+    """Whether an expression takes anything of the exception `name` but its type's name, or
+    what `NAMED` makes of it."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func) in NAMED:
+        return False
     if isinstance(node, ast.Attribute) and ast.unparse(node) == f"type({name}).__name__":
         return False
     if isinstance(node, ast.Name) and node.id == name:
@@ -299,5 +402,42 @@ def test_the_reading_of_the_source_tells_a_quote_from_a_type() -> None:
     body = "def f():\n    try:\n        g()\n    except ValueError as error:\n        raise "
     for quoted in ("StoreError(str(error))", 'StoreError(f"no: {error}", 409)'):
         assert _quoting(ast.parse(body + quoted)) == {"f"}
-    for named in ('StoreError(f"no ({type(error).__name__})")', 'StoreError("no")'):
-        assert _quoting(ast.parse(body + named)) == set()
+    for silent in (
+        'StoreError(f"no ({type(error).__name__})")',
+        'StoreError("no")',
+        "StoreError(_reason(error))",
+    ):
+        assert _quoting(ast.parse(body + silent)) == set()
+
+
+def _as_text(tree: ast.Module) -> set[tuple[str, str]]:
+    """Each caught exception turned into text, as (what is caught, how): `str(error)`, or
+    `error` inside an f-string."""
+    found = set()
+    for handler in ast.walk(tree):
+        if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
+            continue
+        for node in ast.walk(handler):
+            text = (
+                node.args[0]
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "str" and node.args
+                else node.value
+                if isinstance(node, ast.FormattedValue)
+                else None
+            )
+            if isinstance(text, ast.Name) and text.id == handler.name:
+                assert handler.type is not None
+                found.add((ast.unparse(handler.type), ast.unparse(node)))
+    return found
+
+
+@pytest.mark.parametrize("path", ["evals/store_jobs.py", "server/store_routes.py"])
+def test_the_stores_jobs_and_routes_never_turn_a_caught_exception_into_text(path: str) -> None:
+    assert _as_text(ast.parse((SRC / path).read_text())) == set()
+
+
+def test_the_reading_of_the_source_finds_an_exception_turned_into_text() -> None:
+    body = "try:\n    g()\nexcept MendariError as error:\n    "
+    for quoted in ("stop(busy, cannot=str(error))", 'raise HTTPException(422, f"no: {error}")'):
+        assert len(_as_text(ast.parse(body + quoted))) == 1
+    assert _as_text(ast.parse(body + "stop(busy, cannot=answer_words(error))")) == set()
