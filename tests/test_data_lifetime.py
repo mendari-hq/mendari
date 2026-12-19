@@ -219,6 +219,7 @@ def test_even_one_missing_or_unknown_nested_path_fails(change: str) -> None:
         ("settings", "schema"),
         ("settings", "phi_key_known:" + "a" * 16),
         ("settings", "log.archive." + "f" * 64 + "." + "b" * 64),
+        ("settings", "log.archive." + "f" * 64 + ".checks"),
         ("hub_meta", "log.root-introduction"),
         ("smart_sessions", "oidc-pending"),
     ],

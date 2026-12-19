@@ -3086,7 +3086,8 @@
         "core/agent_store.py",
         "core/audit/_log.py",
         "core/log/integrator.py",
-        "core/log/archive_session.py"
+        "core/log/archive_session.py",
+        "core/log/archive_checks.py"
       ],
       "owner": "Per key. Includes deployment, membership, organization pin and archive stream",
       "readers": "Key-specific configuration, maintenance and log consumers",
@@ -3115,7 +3116,8 @@
             "log.root": "First verifier key",
             "log.alive": "Integrator heartbeat, replaced on update",
             "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
-            "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
+            "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size",
+            "log.archive.{sha}.checks": "Sealed place of the archive's checks: digests, object names of receipts, counts and times, no organization"
           },
           "proofs": ["rotation_settings"]
         }

@@ -319,7 +319,7 @@ def check_key(
 ) -> None:
     """A row whose kind or name says what its value is: a known one, and one that opens here."""
     case = lifetime.variant(rules, table, row[_TAGS[table]])
-    if case == "log.archive.{sha}.{sha}" or (
+    if case in ("log.archive.{sha}.{sha}", "log.archive.{sha}.checks") or (
         case in SEALED_KINDS and table == "smart_sessions" and row["key_sha256"] not in secrets
     ):
         raise ValueError(f"unreadable fixture envelope in {table}")

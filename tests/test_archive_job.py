@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import base64
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -126,14 +128,192 @@ def test_an_unpublished_head_gets_the_budget_before_more_work_is_signed(
             patch.setattr(archive_writer.Archive, "publish", exhausted)
             first = client.get(JOB, headers={**SECRET, **OIDC}).json()
         assert not first["signed"] and first["more"] and first["alert"] is None
-        assert first["archive"] == {"heads": 0, "more": True, "size": 0, "behind": 5}
+        assert first["archive"] == {
+            "heads": 0,
+            "more": True,
+            "size": 0,
+            "behind": 5,
+            "full_check": None,
+        }
         assert not bucket.list_heads()
         with store._db.snapshot() as db:
             assert len(db.all("SELECT size FROM log_heads")) == 1
         next_run = client.get(JOB, headers={**SECRET, **OIDC}).json()
         assert next_run["signed"] and not next_run["more"]
+        assert next_run["archive"].pop("full_check")["size"] == 6
         assert next_run["archive"] == {"heads": 2, "more": False, "size": 6, "behind": 0}
         assert len(bucket.list_heads()) == 2 and store.verify()["ok"]
+
+
+def test_nothing_is_signed_while_the_archive_is_not_checked_up_to_its_checkpoint(
+    db_target: str,
+    tmp_path: Path,
+    configured: tuple[Bucket, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row is lost, as at the first run after an upgrade. A run whose time ends in the walk
+    signs nothing. One that ends the walk signs, and says when the whole was checked."""
+    bucket, _ = configured
+    walk = archive_writer.Archive._walk
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        for _ in range(3):
+            chained(store, 2)
+            first = client.get(JOB, headers={**SECRET, **OIDC}).json()
+            assert first["signed"] and first["archive"]["full_check"]["size"] == 3
+        with store._db.session(exclusive=False) as db:
+            assert db.all("DELETE FROM settings WHERE name LIKE ? RETURNING name", ("%.checks",))
+        chained(store, 2)
+
+        def late(*args: Any, **options: Any) -> Any:
+            raise s3.ArchiveError("archive_deadline")
+
+        heads = len(bucket.list_heads())
+        with monkeypatch.context() as patch:
+            patch.setattr(archive_writer.Archive, "_walk", late)
+            cut = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert not cut["signed"] and cut["more"] and cut["alert"] is None
+        assert cut["archive"]["full_check"] is None and len(bucket.list_heads()) == heads
+        assert store.runs()["archive"]["outcome"] == "partial"
+        assert archive_writer.Archive._walk is walk
+        done = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert done["signed"] and not done["more"]
+        assert done["archive"]["full_check"]["size"] == 7
+        assert 0 <= done["archive"]["full_check"]["age_s"] < 60
+        began = str(store.runs()["archive"]["detail"]).split(":")[3]
+        assert int(began) > 1_700_000_000
+
+
+def test_a_fault_the_full_check_finds_is_alerted_and_stops_the_signer(
+    db_target: str, tmp_path: Path, configured: tuple[Bucket, list[str]]
+) -> None:
+    bucket, _ = configured
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        for _ in range(2):
+            chained(store, 2)
+            assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        first = bucket.list_heads()[0]
+        note = bucket.objects.pop(first)
+        # A clock that goes on: a heartbeat in the millisecond of the head before it waits.
+        ahead = clock.utc_now() + timedelta(days=8) - timedelta(seconds=time.monotonic())
+        with clock.override(
+            utc=lambda: ahead + timedelta(seconds=time.monotonic()), monotonic=time.monotonic
+        ):
+            found = client.get(JOB, headers={**SECRET, **OIDC}).json()
+            assert found["alert"] == "log.untrusted"
+            assert store.runs()["archive"]["detail"] == "untrusted"
+            heads = len(bucket.list_heads())
+            again = client.get(JOB, headers={**SECRET, **OIDC}).json()
+            assert again["alert"] == "log.untrusted" and not again["signed"]
+            assert len(bucket.list_heads()) == heads
+            bucket.objects[first] = note
+            healed = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert healed["signed"] and healed["alert"] is None
+        assert healed["archive"]["full_check"]["age_s"] < 60
+
+
+@pytest.mark.parametrize(
+    ("error", "alert", "detail"),
+    [
+        (s3.Damaged("archive_invalid"), "log.untrusted", "untrusted"),
+        (s3.ArchiveError("archive_unavailable"), "log.failed", "unavailable"),
+    ],
+)
+def test_an_old_object_s3_refuses_stops_the_signer_at_the_run_that_finds_it(
+    db_target: str,
+    tmp_path: Path,
+    configured: tuple[Bucket, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    alert: str,
+    detail: str,
+) -> None:
+    """S3 says a hidden or replaced object, or one it does not serve, by an error. Each run once
+    signed and published one more head above it, with no end."""
+    bucket, _ = configured
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        for _ in range(2):
+            chained(store, 2)
+            assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        first, get = bucket.list_heads()[0], bucket.get
+
+        def refusing(path: str, *, limit: int) -> Any:
+            if path == first:
+                raise error
+            return get(path, limit=limit)
+
+        ahead = clock.utc_now() + timedelta(days=8) - timedelta(seconds=time.monotonic())
+        with clock.override(
+            utc=lambda: ahead + timedelta(seconds=time.monotonic()), monotonic=time.monotonic
+        ):
+            with monkeypatch.context() as patch:
+                patch.setattr(bucket, "get", refusing)
+                for again in range(5):
+                    said = client.get(JOB, headers={**SECRET, **OIDC}).json()
+                    assert said["alert"] == alert and said["signed"] is not bool(again)
+                    assert store.runs()["archive"]["detail"] == detail
+                    assert len(bucket.list_heads()) == 3
+            healed = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert healed["signed"] and healed["alert"] is None
+        assert healed["archive"]["full_check"]["age_s"] < 60
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_run_another_overtakes_answers_more_and_no_alert(
+    db_target: str,
+    tmp_path: Path,
+    configured: tuple[Bucket, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    lost: bool,
+) -> None:
+    """Another run publishes while this one reads what its signature extends, or leaves its row in
+    place of this one's (`lost`). Nothing is wrong with the archive."""
+    bucket, _ = configured
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        chained(store, 2)
+        assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        log = settings.log_settings()
+        assert log.archive is not None
+        until = clock.monotonic() + 60
+        anchor, recall = archive_writer.Archive.anchor, archive_writer.Archive._recall
+        others: list[dict[str, Any]] = []
+
+        def overtaken(self: archive_writer.Archive) -> Any:
+            monkeypatch.setattr(archive_writer.Archive, "anchor", anchor)
+
+            def between(this: archive_writer.Archive) -> Any:
+                said = recall(this)
+                monkeypatch.setattr(archive_writer.Archive, "_recall", recall)
+                chained(store, 2)
+                others.append(client.get(JOB, headers={**SECRET, **OIDC}).json())
+                return said
+
+            if lost:
+                with archive_session.session(log.archive, TOKEN, until, store) as other:  # type: ignore[arg-type]
+                    row = other._memory
+                    assert row is not None
+                    old = row.load()
+                    others.append(client.get(JOB, headers={**SECRET, **OIDC}).json())
+                    row.doubt(old)
+            else:
+                monkeypatch.setattr(archive_writer.Archive, "_recall", between)
+            return anchor(self)
+
+        chained(store, 1)
+        monkeypatch.setattr(archive_writer.Archive, "anchor", overtaken)
+        said = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert [other["signed"] for other in others] == [True]
+        assert said["alert"] is None and said["more"] and not said["signed"]
+        assert said["archive"]["behind"] == 0 and not said["archive"]["more"]
+        assert store.runs()["archive"]["outcome"] == "ok"
+        assert len(bucket.list_heads()) == 2
+        chained(store, 1)
+        after = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert after["signed"] and not after["more"] and after["alert"] is None
+        assert len(bucket.list_heads()) == 3
 
 
 def test_no_archive_credentials_or_network_before_authentication(
@@ -343,7 +523,10 @@ def test_a_database_writer_cannot_reassign_a_tenant_binding(
         before = client.get(BINDING, headers=north).json()
         assert before["archive"]["count"] == 2
         with store._db.session(exclusive=False) as db:
-            rows = db.all("SELECT name, value FROM settings WHERE name LIKE ?", ("log.archive.%",))
+            rows = db.all(
+                "SELECT name, value FROM settings WHERE name LIKE ? AND name NOT LIKE ?",
+                ("log.archive.%", "%.checks"),
+            )
             assert len(rows) == 2 and before["archive"]["bundle_id"] not in str(rows)
             for i, row in enumerate(rows):
                 db.all(
