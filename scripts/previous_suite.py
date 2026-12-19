@@ -63,6 +63,7 @@ class Rerun:
     reason: str
     signature: str  # the end of pytest's text of the failed call (tests/support/previous_suite.py)
     attempts: int = 3
+    error: str = "AssertionError"  # the type the failed call raised, in full
 
 
 RERUNS = (
@@ -101,6 +102,30 @@ RERUNS = (
             r"(?:E .*\n)*"
             r"\ntests/test_read_back_after_the_drain\.py:89: AssertionError\Z"
         ),
+    ),
+    # The busy store is the test's own, in Python, so the race is the same on either database.
+    *(
+        Rerun(
+            release="0.5.2",
+            node="tests/test_job_steps.py::"
+            f"test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[{backend}]",
+            reason=(
+                "A race in the test: its busy store refuses every sixth session, and when it "
+                "refuses a slice's read and then the release of that slice's claim, the job "
+                "rightly waits for a person to confirm (JobPaused) once the claim runs out. "
+                "0.5.2's test expects it to end unaided (CI run 50438698989, "
+                "paired-ordinary-2). Fixed on main by 839477cc, which confirms."
+            ),
+            error="mendari.errors.JobPaused",
+            signature=(
+                r"\n> +raise paused\n"
+                r"E +mendari\.errors\.JobPaused: The previous step ended without confirmation\. "
+                r"Advancing may repeat paid calls\. "
+                r"Check the job and confirm before trying again\.\n"
+                r"\nsrc/mendari/evals/store_jobs\.py:830: JobPaused\Z"
+            ),
+        )
+        for backend in ("sqlite", "postgres")
     ),
 )
 
@@ -1172,7 +1197,7 @@ def rerun_rule(run: Document) -> Rerun | None:
             and isinstance(failure, dict)
             and failure.get("worker", "local") == worker
             and (failure.get("node"), failure.get("phase"), failure.get("type"))
-            == (rule.node, "call", "AssertionError")
+            == (rule.node, "call", rule.error)
             and isinstance(failure.get("text"), str)
             and re.search(rule.signature, failure["text"])
         ):

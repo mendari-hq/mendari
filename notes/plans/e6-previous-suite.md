@@ -809,9 +809,23 @@ fails a refusal only when it comes before those two seconds. This test reads the
 template's store, but by id: the layout under proof adds only two queue indexes,
 which such a read does not use.
 
+0.5.2's own `tests/test_job_steps.py::test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[sqlite]`
+failed once, in run 50438698989, in `paired-ordinary-2` alone, on the stores 0.5.2
+makes itself. Its busy store, which the test simulates in Python, refuses every
+sixth session. When it refuses a slice's read and then the release of that slice's
+claim, nothing says whether the slice paid, so once the claim runs out the job
+waits for a person to confirm (`JobPaused`), rightly. 0.5.2's test expects it to
+end unaided. `main` fixed the test in 839477cc, which confirms and holds that
+order of refusals in a test of its own. The rule takes that pause alone, raised at
+`src/mendari/evals/store_jobs.py:830`, on either database. The kept text does not
+reach back to the test's own line, so the same pause in the test's first job, on a
+free store, would read alike; that job meets no refusal, and would pause again in
+every attempt.
+
 So `RERUNS` in [previous_suite.py](../../scripts/previous_suite.py), beside the
 reviewed skips, names each test, the release it is for, the reason and its
-signature, the end of pytest's text of a call failed with an `AssertionError`:
+signature, the end of pytest's text of a failed call, and the type it raised (an
+`AssertionError`, but for the paused job's):
 for the stall watch `('server', [], N)` or `('client', [], N)` at
 `tests/test_load_stalls.py:344`; for the read back a `Counter` that holds
 `'answered'` and one or both of `'StoreBusy(connection)'` and
@@ -836,10 +850,10 @@ way, three failed attempts or a missing attempt report fails the cell. The rules
 for 0.5.2 alone: with another release pinned in `tests/support/older.py` the proof
 refuses to run until they are removed.
 
-The rules do not add up: a run in which both tests fail has two failures, and the
+The rules do not add up: a run in which two of the tests fail has two failures, and the
 cell fails, as with any two. Each rule was reviewed for its own race, as a run's
 only failure; a run's attempts, their files and the summary's record are those of
-one test; and the two races are rare apart (once in several runs each), so a run
+one test; and the races are rare apart (once in several runs each), so a run
 with both is better run again whole than passed by two sets of attempts.
 
 ### What the runner must match, and what differs
