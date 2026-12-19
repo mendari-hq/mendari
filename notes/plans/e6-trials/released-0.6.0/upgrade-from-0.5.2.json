@@ -1,0 +1,380 @@
+{
+  "command": "tests/test_upgrade_rehearsal.py at the tag v0.6.0, MENDARI_REHEARSAL_DIGEST set to the published index",
+  "commit": "05a796d26751cf99997bf296b8240bc7e5f67bcc",
+  "cosign": "3.1.7",
+  "date_utc": "2026-12-19",
+  "format": "mendari.signed-upgrade-rehearsal/1",
+  "platform": "linux/arm64",
+  "publication": "https://github.com/mendari-hq/mendari/actions/runs/50487084424/attempts/1",
+  "tag": "v0.6.0",
+  "tests": 8,
+  "transitions": [
+    {
+      "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "transition": "the pin"
+    },
+    {
+      "transition": "the pin's signature and provenance",
+      "verified": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5"
+    },
+    {
+      "contents_sha256": [
+        "c222dd45147a6929edfba90de7898305b5a935dac3064aee08010876fbb17917",
+        "7ba79338baae48cbdd85bafb3045a96f404f3719173468e7752e2c2a32d22cf8",
+        "eb57eea99398be296dee7ffd4f7829025bc78f679110e038ad11701dd5567990"
+      ],
+      "dumps_sha256": [
+        "d2ca841155c175e3e6c32bdec6cff1593fea6b473cc4475a84fc4231b427f59e",
+        "77824c51b45e84ceeccfed932ff258a59d83ad90ce8e118a325fa271dc5a88f6"
+      ],
+      "events": [
+        {
+          "audit_events": 3,
+          "hub_events": 1
+        },
+        {
+          "audit_events": 6,
+          "hub_events": 2
+        },
+        {
+          "audit_events": 9,
+          "hub_events": 3
+        }
+      ],
+      "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "layouts": [
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            1,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ],
+        [
+          [
+            5,
+            0,
+            false
+          ],
+          [
+            4,
+            0,
+            false
+          ]
+        ]
+      ],
+      "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+      "transition": "published queue expansion and return",
+      "version": "0.5.2"
+    },
+    {
+      "commit": "05a796d26751cf99997bf296b8240bc7e5f67bcc",
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "target": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "transition": "published images verified"
+    },
+    {
+      "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+      "runs": [
+        {
+          "contents_sha256": [
+            "e3e8a34e0ac4e9fd1754f3cac1eadd360e8dd70dad2df0ac6810589b3f72cfec",
+            "5d0dca43f864f40f17f1852155d379ef90bfc8e7e16822664379a410fdc28519",
+            "d1a36820bb8ef3fb6a42f347ce0128317282efa5e7fdf2ec1c4f601a3e152c6b"
+          ],
+          "dump_sha256": "f8e3ec4aab74e241a7dbfff6a5f059b2064e1ea56bc5cf4999d7baa306d960a4",
+          "events": [
+            {
+              "audit_events": 3,
+              "hub_events": 1
+            },
+            {
+              "audit_events": 6,
+              "hub_events": 3
+            },
+            {
+              "audit_events": 6,
+              "hub_events": 2
+            }
+          ],
+          "fenced": {
+            "engine": "WriterFenced",
+            "registry": "recorded"
+          },
+          "layouts": [
+            [
+              [
+                5,
+                0,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ],
+            [
+              [
+                6,
+                0,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ],
+            [
+              [
+                5,
+                0,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ]
+          ],
+          "refused": [
+            "audit verify",
+            "migrate"
+          ],
+          "revision": 0,
+          "versions": [
+            "0.5.2",
+            "0.6.0",
+            "0.5.2"
+          ]
+        },
+        {
+          "contents_sha256": [
+            "5d41de59081ad7606cb9cd9038ae526182f7d472c23d89deb0edc8b3848b29df",
+            "0325f267580f01442c4d623ac04eb92961c4306a2299d291156cd366e823fea1",
+            "7b365a3f268c94b7771c8b6e338d54972048504d176f5c8f964fd0edc7ad03b7"
+          ],
+          "dump_sha256": "c826c8a0723cf41c794a5d595be36f3992e9062600b43179820434cd1633a946",
+          "events": [
+            {
+              "audit_events": 3,
+              "hub_events": 1
+            },
+            {
+              "audit_events": 6,
+              "hub_events": 3
+            },
+            {
+              "audit_events": 6,
+              "hub_events": 2
+            }
+          ],
+          "fenced": {
+            "engine": "WriterFenced",
+            "registry": "recorded"
+          },
+          "layouts": [
+            [
+              [
+                5,
+                1,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ],
+            [
+              [
+                6,
+                0,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ],
+            [
+              [
+                5,
+                1,
+                false
+              ],
+              [
+                4,
+                0,
+                false
+              ]
+            ]
+          ],
+          "refused": [
+            "audit verify",
+            "migrate"
+          ],
+          "revision": 1,
+          "versions": [
+            "0.5.2",
+            "0.6.0",
+            "0.5.2"
+          ]
+        }
+      ],
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "target": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "transition": "the signed release across the mark"
+    },
+    {
+      "backups": 6,
+      "events": 117,
+      "marks": [
+        "mendari-engine/5",
+        "mendari-engine/6"
+      ],
+      "refusals": [
+        "stop refused",
+        "stop lost",
+        "stopped trail",
+        "check failed",
+        "backup failed",
+        "marks unconfirmed",
+        "intent refused",
+        "intent lost",
+        "client after the dump",
+        "migration refused",
+        "migration lost",
+        "image not recorded",
+        "mark after the image",
+        "client after the migration",
+        "finish refused",
+        "finish lost"
+      ],
+      "scan": {
+        "authenticated": 12,
+        "counts": {
+          "legacy": 8,
+          "same": 4
+        },
+        "end": "f6c2c876ae901c3acb7dae548ae7e24268e5f1a9e913da7f365ce76078dc4449",
+        "first_tagged": 82,
+        "position": 91,
+        "rows": 12
+      },
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "target": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "transition": "0.5.2 to the candidate, refused at each step"
+    },
+    {
+      "cuts": [
+        "before stop proxy jobs engine",
+        "after stop proxy jobs engine",
+        "before jobs upgrade-backup",
+        "after jobs upgrade-backup",
+        "after /site/upgrade.py prepare",
+        "before /site/upgrade.py renew",
+        "after /site/upgrade.py renew",
+        "before -T migrate",
+        "after -T migrate",
+        "before mendari.install image --dir",
+        "after mendari.install image --dir",
+        "before /site/upgrade.py finish",
+        "after /site/upgrade.py finish",
+        "after up -d --remove-orphans"
+      ],
+      "events": 67,
+      "marks": [
+        "mendari-engine/5",
+        "mendari-engine/6"
+      ],
+      "scan": {
+        "authenticated": 8,
+        "counts": {
+          "legacy": 4,
+          "same": 4
+        },
+        "end": "442c8a58dde2157f182d140a07362c755dcaf62b4ad232b2a56a35a51e1a3b0b",
+        "first_tagged": 39,
+        "position": 48,
+        "rows": 8
+      },
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "target": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "transition": "0.5.2 to the candidate, cut"
+    },
+    {
+      "erased_again": [
+        "input.erased",
+        "note.erased"
+      ],
+      "events": [
+        54,
+        60
+      ],
+      "marks": [
+        "mendari-engine/6",
+        "mendari-engine/5"
+      ],
+      "outage_s": [
+        51.3,
+        65.2
+      ],
+      "refusals": [
+        "a plain rollback",
+        "another backup",
+        "no confirmation"
+      ],
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "target": "ghcr.io/mendari-hq/mendari-engine:v0.5.2@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+      "transition": "the candidate back to 0.5.2 by a restore, and forward again"
+    },
+    {
+      "events": 89,
+      "marks": [
+        "mendari-engine/6",
+        "mendari-registry/4"
+      ],
+      "outage_s": 5.2,
+      "refusals": [
+        "rollback",
+        "rollback --restore",
+        "restore"
+      ],
+      "scan": {
+        "authenticated": 12,
+        "counts": {
+          "legacy": 4,
+          "same": 8
+        },
+        "end": "ba4c8eec8a4e44291e2075d02852bd7cd35f65cb6d5d6f890a88e6200bd0dda5",
+        "first_tagged": 25,
+        "position": 63,
+        "rows": 12
+      },
+      "source": "ghcr.io/mendari-hq/mendari-engine:v0.6.0@sha256:34f48093e8ab4f79f00cfdfbe5c22a41aa303c0bb2559a7622de6776c8dd8b2d",
+      "target": "mendari-engine:repair-64406@sha256:bb895786cb1559c95ac71be32346ea753136e84534544e1ef167ddc52ff73fa4",
+      "transition": "a second build of the new mark in place of the first"
+    }
+  ]
+}

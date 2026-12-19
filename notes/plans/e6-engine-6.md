@@ -1090,72 +1090,27 @@ release builds it:
 - **The rerun rules of 0.5.2 are removed** and 0.6.0 has none
   ([the previous suite](e6-previous-suite.md#no-test-of-060-is-run-again)).
 
-#### What only the publication gives
+#### What the publication gave, 2026-12-19
 
-`git grep -n FILL-0.6.0-` finds each place in a file. Nothing in them was guessed, and while one
-stands the tests that read it fail. First fetch the two public documents:
+0.6.0 was published by [run 50487084424](https://github.com/mendari-hq/mendari/actions/runs/50487084424).
+The wheel PyPI serves is, byte for byte, the one built from the tag before it.
 
-```sh
-curl -fsS https://pypi.org/pypi/mendari/0.6.0/json -o pypi.json
-curl -fsS -H 'Accept: application/vnd.pypi.integrity.v1+json' -o provenance.json \
-  https://pypi.org/integrity/mendari/0.6.0/mendari-0.6.0-py3-none-any.whl/provenance
-jq '.urls[] | select(.packagetype == "bdist_wheel") | .url, .digests.sha256, .upload_time_iso_8601' pypi.json
-```
-
-| Place | Where | What gives it |
-|---|---|---|
-| `WHEEL-URL`, `WHEEL-SHA256`, `WHEEL-UPLOADED` | `tests/support/older.py` and `tests/contracts/releases/0.6.0/index.json` | the three lines `jq` prints, in order |
-| `PIN-SHA256` | `scripts/contract_snapshot.py` | after the three above: the command below the table |
-| `INDEX-SHA256` | `scripts/check_contracts.py` | after the three above: `shasum -a 256 tests/contracts/releases/0.6.0/index.json` |
-| `tests/contracts/releases/0.6.0/provenance/wheel.json` (missing) | the file itself | `provenance.json`, copied byte for byte |
-| `PROVENANCE-SHA256` | `scripts/check_provenance.py` | `shasum -a 256` of that file |
-| `ENGINE-INDEX-DIGEST` | `scripts/check_provenance.py`, `sha256:` included | the engine index digest the job `verify-release` prints (release run 50477987587) |
-| `e6-trials/candidate-0.6.0/postgres-{ordinary,0}.json`, `e6-trials/released-0.6.0/{skips,signed-layout}.json` (missing) | the files | [the previous suite's page](e6-previous-suite.md#version-060), one command each |
-
-```sh
-uv run --frozen python - <<'PY'
-import dataclasses, hashlib, json
-from tests.support.older import LATEST
-text = json.dumps(dataclasses.asdict(LATEST), sort_keys=True, indent=2) + "\n"
-print(hashlib.sha256(text.encode()).hexdigest())
-PY
-```
-
-Then check it against the published release:
-
-```sh
-uv run --frozen python scripts/check_contracts.py
-uv run --frozen python scripts/check_provenance.py   # with cosign
-uv run --frozen python scripts/replay_corpus.py --compare 0.6.0 --wheel WHEEL --sha256 DIGEST \
-  --python 3.11 --python 3.12 --python 3.13          # the wheel PyPI serves: the frozen bytes
-uv run --frozen pytest -m older -rs                  # on SQLite, Postgres and the pooler
-```
-
-#### The words for rows 7 and 8 then
-
-Use each once what it says has happened, and not before.
-
-- **Row 7**, when the corpus was made again and `tests/test_older_replay.py` passed, both with the
-  published wheel. In "Held by", "as the wheel built from 0.6.0's tagged source wrote them"
-  becomes "and the wheel PyPI serves for 0.6.0 writes them again to the same bytes", and "0.6.0's
-  wheel decides" becomes "0.6.0's published wheel decides". "Still to hold" becomes empty, and
-  `STILL_TO_HOLD` in `tests/test_engineering_standard.py` goes down by one. That records made
-  before 0.6.0 are `legacy` goes to the end of "Held by".
-- **Row 8, the previous suite**, when one dispatch on 0.6.0 passed. Add to "Held by": "0.6.0's
-  whole default suite passed on the catalog this tree makes, on SQLite and on the paired
-  databases, twice each and in one attempt, every launch accounted for by what its processes
-  reported or executed, and `verify` accepted it (run RUN, `notes/plans/e6-previous-suite.md`)."
-  Keep the sentence that says who made a store is not checked for 0.6.0: it holds until the
-  template is another layout than the release's own.
-  Take the sentences on that proof out of "Still to hold".
-- **Row 8, the published facts**, when the places above are filled and the job `older-releases`
-  passed. Take the first sentence out of "Still to hold", and add to "Held by": "The signed 0.6.0
-  image restored both stores into fresh databases and refused a catalog it does not know
-  (`tests/test_previous_layout.py`)."
-- **Row 8, the crossing**, when step 10 passed from the tag with the published digest. "was migrated
-  by a local build of this tree on arm64" becomes "was migrated by the signed 0.6.0 image on
-  ARCHITECTURE", and the last sentence of "Still to hold" goes. When nothing is left there,
-  `STILL_TO_HOLD` goes down by one again.
+- **The published facts** are in `tests/support/older.py`, `scripts/check_contracts.py`,
+  `scripts/check_provenance.py` and `tests/contracts/releases/0.6.0/`, the attestation included.
+  Both scripts pass, and `pytest -m older` passes on SQLite, Postgres and the pooler (80 passed, 10
+  skipped until a mark rises).
+- **The corpus** made again with the published wheel is the frozen bytes on Python 3.11, 3.12 and
+  3.13, and `tests/test_older_replay.py` passes with that wheel. Row 7 is held.
+- **The crossing with both images signed** passed from the tag on arm64, all 8 tests:
+  [each transition](e6-trials/released-0.6.0/upgrade-from-0.5.2.json).
+- **The signed image's two restores** passed: [the report](e6-trials/released-0.6.0/signed-layout.json).
+- **The previous suite on 0.6.0** has not passed yet: [what is missing](e6-previous-suite.md#version-060).
+  When one dispatch has, row 8's "Held by" gains: "0.6.0's whole default suite passed on the catalog
+  this tree makes, on SQLite and on the paired databases, twice each and in one attempt, every launch
+  accounted for by what its processes reported or executed, and `verify` accepted it (run RUN,
+  `notes/plans/e6-previous-suite.md`)." The sentence that says who made a store is not checked for
+  0.6.0 stays until the template is another layout than the release's own. Then "Still to hold" is
+  empty and `STILL_TO_HOLD` goes down by one.
 
 ## 9. Left out
 
@@ -1180,7 +1135,7 @@ Use each once what it says has happened, and not before.
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
 | Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
-| Stored decisions compared across releases | Batch 8: built, run with the tag's wheel, not yet with the published one |
+| Stored decisions compared across releases | Met, with the published wheel of 0.6.0 |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |
 

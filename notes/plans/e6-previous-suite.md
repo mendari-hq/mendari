@@ -270,6 +270,8 @@ What is here:
   digest on the ordinary stores and on layout 0. All four reports name one collection. Their
   `source_sha256` is one for each backend, because the source says whether Postgres was configured.
   The two Postgres jobs were cancelled at first and run again, whole, in the run's second attempt.
+- The [signed image's two restores](e6-trials/released-0.6.0/signed-layout.json), run on 19 December
+  2026 on arm64 with the published index, its signature and provenance checked first.
 - The [environment](e6-trials/released-0.6.0/environment.json), whose digest is the one that run
   recorded.
 
@@ -290,16 +292,7 @@ What is not here, and the command that gives it. Each missing file fails a test 
    The cells are the downloaded folders that hold `collection.json` and `run-1.json`. The command
    refuses runs whose results digest is not the one CI recorded. Give it `--reason TEXT` for a
    reason it cannot place. Read the list against 0.5.2's before committing it.
-2. **`e6-trials/released-0.6.0/signed-layout.json`**, the signed image's two restores, once the
-   image is published and its digest is in `scripts/check_provenance.py`:
-
-   ```sh
-   MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_REPORT=/tmp/signed-060.jsonl uv run --frozen pytest \
-     -n0 -p no:cacheprovider tests/test_upgrade_rehearsal.py -k "pin or keeps_both_stores"
-   ```
-
-   The line it reports goes under `runs`. `tests/test_previous_layout.py` names the other fields.
-3. **The proof:** dispatch again, with the two above on `main`, and `verify` must pass
+2. **The proof:** dispatch again, with that list on `main`, and `verify` must pass
    ([what one dispatch must show](#child-processes-observed-from-inside)). Record the run here.
 
 ### Version 0.5.2
