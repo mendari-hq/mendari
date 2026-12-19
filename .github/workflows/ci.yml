@@ -79,6 +79,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -224,6 +226,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -361,6 +365,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: matrix.backend == 'postgres' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -445,6 +451,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -558,6 +566,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -920,6 +930,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; a fork's pulls anonymously)
         # Dependabot's pull requests get no repository secrets: they pull anonymously too.
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
@@ -1071,6 +1083,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "24"
@@ -1505,6 +1519,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; a fork's pulls anonymously)
         # Dependabot's pull requests get no repository secrets: they pull anonymously too.
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
@@ -1549,6 +1565,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; a fork's pulls anonymously)
         # Dependabot's pull requests get no repository secrets: they pull anonymously too.
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
@@ -1561,6 +1579,10 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
         with:
           driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          # BuildKit pulls by itself, without the daemon's settings.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the engine image with its SBOM, then check the image and scan the SBOM, as a release does
         run: |
           skopeo --version
@@ -1578,9 +1600,9 @@ jobs:
 
   older-releases:
     # ADR-0028, point 5, and its note of 2026-12-15: the latest published release alone (the one
-    # tests/support/older.py pins, 0.5.2 now), installed from PyPI (its wheel checked by that
+    # tests/support/older.py pins, 0.6.0 now), installed from PyPI (its wheel checked by that
     # sha256, its dependencies as of its upload, wheels only). Exercise SQLite, direct Postgres
-    # and the pooled retry trials. Both versions write engine /5 and registry /4, so they can
+    # and the pooled retry trials. Both versions write engine /6 and registry /4, so they can
     # take turns on the same database without a migration. The fence scenarios
     # alone (four in test_older_releases.py, one in test_older_registry.py) are skipped until this
     # tree raises that store's mark, and then run in place of the sharing ones; the job's other
@@ -1601,6 +1623,8 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       # A job service pulls before the first step and hits the shared anonymous limit.
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -1685,6 +1709,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
         if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0

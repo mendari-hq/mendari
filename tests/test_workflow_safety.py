@@ -526,7 +526,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         annotated_type,
         annotated_type,
     ]
-    for entry, pattern in zip(config["allowlists"][7:], expected, strict=True):
+    for entry, pattern in zip(config["allowlists"][8:], expected, strict=True):
         assert entry["targetRules"] == ["generic-api-key"]
         assert entry["regexTarget"] == "match"
         assert entry["regexes"] == [pattern]
@@ -538,6 +538,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
         [r"^tests/test_deploy\.py$"],
+        [r"^tests/test_answer_words\.py$"],
         [
             r"^notes/plans/e7-trials/engine-100k-41-postgres\.json$",
             r"^notes/plans/e7-trials/engine-100k-41-sqlite\.json$",
@@ -549,6 +550,10 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/support/bench_data_registry\.py$"],
         [r"^src/mendari/hub/registry\.py$"],
     ]
+    # The invented string tests/test_answer_words.py looks for in every answer, and no other.
+    invented = config["allowlists"][7]
+    assert invented["targetRules"] == ["generic-api-key"] and invented["regexTarget"] == "match"
+    assert invented["regexes"] == [r'^SECRET = "synthetic-secret-4f1d\s*$']
     # This allowance is only the _require_signer parameter's Python type.
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -867,8 +872,8 @@ def test_each_expanded_session_is_observed_by_the_pinned_bpftrace_checked_by_its
         'echo "${BPFTRACE_SHA256}  $file" | sha256sum -c -',
         'sudo -n install -o root -g root -m 0755 "$file" /usr/local/sbin/mendari-bpftrace',
         'echo "${BPFTRACE_SHA256}  /usr/local/sbin/mendari-bpftrace" | sha256sum -c -',
-        'test "$(sudo -n /usr/local/sbin/mendari-bpftrace --version)"'
-        ' = "bpftrace $BPFTRACE_VERSION"',
+        'if said="$(sudo -n /usr/local/sbin/mendari-bpftrace --version)"; then break; fi',
+        'test "$said" = "bpftrace $BPFTRACE_VERSION"',
         'echo "BPFTRACE=/usr/local/sbin/mendari-bpftrace" >> "$GITHUB_ENV"',
     ]
     assert [lines.index(line) for line in order] == sorted(lines.index(line) for line in order)
@@ -1124,3 +1129,38 @@ def test_changed_files_map_to_their_agent(tmp_path: Path) -> None:
         "agents/removed",
         "agents/renamed",
     ]
+
+
+def test_ci_pulls_docker_hub_s_images_from_a_public_cache_first() -> None:
+    """One change's CI pulls more often than one Docker Hub account may: a job that needs an
+    image asks the cache first. The image's digest decides what Docker accepts, from either."""
+    mirror = "bash scripts/ci_docker_mirror.sh"
+    pulls = re.compile(r"docker build |docker compose .*(?:build|up)|\b(?:postgres:\d|edoburu/)")
+    covered = set()
+    for path in WORKFLOWS:
+        if path.name == "release.yml":
+            continue  # a release's few pulls, on the settings its evidence was made with
+        for name, job in _workflow(path)["jobs"].items():
+            steps = job.get("steps", [])
+            first = [
+                at
+                for at, step in enumerate(steps)
+                if pulls.search(step.get("run", ""))
+                or step.get("uses", "").startswith(("docker/login-action@", "docker/setup-buildx"))
+            ]
+            if not first:
+                continue
+            (at,) = [i for i, step in enumerate(steps) if step.get("run") == mirror]
+            assert at < first[0], (path.name, name)
+            assert not {"if", "continue-on-error"} & set(steps[at]), (path.name, name)
+            covered.add(f"{path.name} {name}")
+    assert {"ci.yml test-run", "ci.yml log-verifiers", "ci.yml image-sbom"} <= covered
+    assert {"load.yml load", "previous-suite.yml expanded", "conformance.yml smart-client"} <= (
+        covered
+    )
+    # BuildKit's own builder pulls by itself, without the daemon's settings.
+    sbom = _workflow(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["image-sbom"]
+    builder = _named(sbom, "docker/setup-buildx-action@")["with"]["buildkitd-config-inline"]
+    assert builder == '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n'
+    script = (ROOT / "scripts" / "ci_docker_mirror.sh").read_text()
+    assert re.findall(r'"registry-mirrors" = (\[.*?\])', script) == ['["https://mirror.gcr.io"]']

@@ -339,6 +339,7 @@ NO_INPUT: tuple[str, ...] = (
     "core/slo.py",  # puts a day's service levels together from counts the store read
     "core/status.py",
     "core/tenancy.py",
+    "core/turns.py",  # whose decision runs next, from its organization's name and the clock
     "hub/__init__.py",
     "hub/badge.py",
     "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out

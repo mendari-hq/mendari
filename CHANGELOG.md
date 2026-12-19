@@ -27,6 +27,40 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   to an earlier state is now refused. `mendari log rotate-key` works as before: run
   it once the export has caught up. No table, event or writer mark changes:
   [the full check](docs/operations/log-export.md#the-full-check).
+- **Retention follows an erased input, and empties ended invitations.** Each retention run
+  (the scheduled route and `mendari phi purge`) now also erases the notes still kept about a
+  decision whose input was erased or purged, whatever their age (an action's arguments only
+  once its decision no longer awaits a review), the improvement datasets that hold such an
+  input, and the address of an invitation that ended more than 30 days ago. Each is counted in
+  the answer (`later_notes`, `erased_datasets`, `invitation_addresses`), named when it fails,
+  and leaves the rest of the run to go on. No table, event kind, payload key or writer mark
+  changes: the last two chain no event. **The first run after the upgrade applies
+  to what is already stored, and cannot be undone.** An improvement dataset it erased is listed
+  as `erased`, and an invitation with an empty address.
+- The docs say what is kept: the audit history and signed reports for at least six years, with
+  no automatic deletion, a period a healthcare lawyer confirms before real patient data.
+- **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
+  organization's decisions wait their turn while another organization's run in the same
+  process, so that the first does not slow the second. No decision is refused for want of a turn,
+  each wait is bounded, and it never automates a decision. On a machine short of processor time it
+  lowers what the process can do, and both organizations are then refused sooner.
+  Unset, nothing waits and nothing is different. Its trial
+  (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
+  slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **A failed evaluation job no longer repeats an error written for another reader.** The
+  reason a job of the agent store failed is kept on its row and shown to everyone in the
+  organization who may read the job, and it was the text of any error of Mendari's own, a
+  provider's or a registry's included. It is now a sentence the agent store wrote, what is
+  wrong in the agent's files, or the error's type with a provider's fixed code: `the job could
+  not go on (ProviderError: not_configured)`. The same holds for a job that cannot be made, for
+  a version's tests that cannot run and for two jobs that cannot be compared: what is wrong in
+  the agent's files or the dataset, and why two runs are not comparable, are still said in full,
+  and a provider that is not set up is named by its code, no longer with the setting it lacks.
+  Likewise, a store version that does not load is
+  refused with what is wrong in its files, or with the error's type alone. The reason a job
+  already keeps is not changed. The other answers that code scanning named carried only
+  Mendari's own sentences, and say the same words as before. No decision changes.
 
 ## 0.6.0
 

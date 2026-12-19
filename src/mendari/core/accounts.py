@@ -51,6 +51,9 @@ LABELLER = "labeller"
 CURATING = (ADMIN,)
 INVITE_DAYS = 7
 INVITE_MAX_DAYS = 30
+# How long an ended invitation keeps the address it was made for (the owner's decision of
+# 2026-12): retention then empties it (`core/audit/_retention.py` `erase_invitation_addresses`).
+INVITE_ADDRESS_DAYS = 30
 # Open requests to join one person may have at once (`AuditStore.request_access`): a bound on
 # what any account that signs in can add to the chain.
 OPEN_REQUESTS_MAX = 5

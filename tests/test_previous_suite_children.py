@@ -164,13 +164,14 @@ def launch(
 
 @pytest.fixture
 def templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, hook.Template]:
-    """The queue layout 0.5.2's suite runs on (the `/5` catalog at its revision 1), the same
-    with a column no release knows, and this tree's own layout (`/6`, its only revision). Made
+    """A layout that is not the release's own, as the one proposed to it can be (here the `/5`
+    catalog at its revision 1, the nearest one there is: `/6` has one layout), the same with a
+    column no release knows, and the own layout of the release and of this tree (`/6`). Made
     for each test that uses them: a layout run leaves alone the stores a test named in
     `exact-schema` makes, and a fixture shared between tests would be made in only one of them."""
     folder = tmp_path_factory.mktemp("templates")
     made = {}
-    for name, revision, column in (("queue", 1, ""), ("unknown", 1, "nullable"), ("own", 0, "")):
+    for name, revision, column in (("later", 1, ""), ("unknown", 1, "nullable"), ("own", 0, "")):
         place = folder / name
         place.mkdir()
         made[name] = hook.Template.read(
@@ -181,8 +182,8 @@ def templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, hook.Templa
 
 @pytest.fixture
 def this_release(monkeypatch: pytest.MonkeyPatch, templates: dict[str, hook.Template]) -> Document:
-    """The stand-in children are this tree, which makes `/6` stores, where 0.5.2's make `/5`
-    ones: the release's own layout is this tree's, whatever the template's marks."""
+    """The stand-in children are this tree, which makes `/6` stores, beside a template at `/5`:
+    the release's own layout is this tree's, whatever the template's marks."""
     own = suite.release_catalogs(templates["own"].summary())
     monkeypatch.setattr(suite, "release_catalogs", lambda wanted: own)
     return own
@@ -269,13 +270,13 @@ def test_a_store_the_child_opens_is_named_with_its_catalog_and_without_credentia
 def test_a_child_on_the_prepared_store_reads_the_template(
     reports: Path, tmp_path: Path, templates: dict[str, hook.Template], this_release: Document
 ) -> None:
-    """0.5.2's children write the `/5` template's stores; this tree's open one to read only and
-    write nothing to it (`NotMigrated`), and what they read is the template still."""
+    """This tree's children open the `/5` template's store to read only and write nothing to it
+    (`NotMigrated`), and what they read is the template still."""
     target = tmp_path / "audit.db"
-    prepared(templates["queue"], target)
+    prepared(templates["later"], target)
     at = launch(reports, REFUSED.format(path=str(target)))
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     seen = suite.check_children(run, wanted)
     assert (seen["launches"], seen["classes"], seen["wrote"], seen["connected"]) == (
         1,
@@ -298,6 +299,43 @@ def test_a_child_on_the_prepared_store_reads_the_template(
     assert suite.check_children(other, wanted)["classes"] == {"template": 1}
 
 
+def test_a_template_that_is_the_releases_own_layout_is_what_every_child_reads(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+) -> None:
+    """0.6.0 and this tree make one layout, so the proposed one is the release's own: a store a
+    child made is read afterwards as the template's, like the one the parent prepared."""
+    wanted = templates["own"].summary()
+    assert suite.release_catalogs(wanted)["stores"] == wanted["stores"]
+    target = tmp_path / "audit.db"
+    prepared(templates["own"], target)
+    made = str(tmp_path / "own.db")
+    codes = (WRITE.format(path=str(target)), OPEN.format(path=made), WRITE.format(path=made))
+    launches = [launch(reports, code) for code in codes]
+    run = {"layout": layout({NODE: 3}), "children": evidence(reports, launches)}
+    seen = suite.check_children(run, wanted)
+    assert seen["classes"] == {"own": 1, "template": 2}
+    assert seen["wrote"] == {"own": 1, "template": 2}
+    with pytest.raises(ValueError, match="read another layout"):
+        suite.check_children(run, templates["later"].summary())
+
+
+def test_a_store_nobody_was_seen_to_make_is_refused_only_beside_another_layout(
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template], this_release: Document
+) -> None:
+    """The limit of the check, as docs/engineering-standard.md states it (row 8). On a template
+    at another layout, a store at the release's own layout that nothing shows anyone made is
+    refused. On one at the release's own, as 0.6.0's is, the same evidence is the template's."""
+    stray = tmp_path / "stray.db"
+    AuditStore(stray).close()  # by this process, with no ledger nor report that says so
+    at = launch(reports, WRITE.format(path=str(stray)))
+    run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
+    with pytest.raises(ValueError, match="no child of the test made, nor a parent"):
+        suite.check_children(run, templates["later"].summary())
+    same = templates["own"].summary()
+    assert all(this_release[kind] == same[kind] for kind in ("stores", "combined"))
+    assert suite.check_children(run, same)["classes"] == {"template": 1}
+
+
 def test_a_child_on_another_layout_fails_the_run(
     reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
 ) -> None:
@@ -312,10 +350,10 @@ def test_a_child_on_another_layout_fails_the_run(
     at = launch(reports, code)
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     with pytest.raises(ValueError, match=f"a launch of {NODE} read another layout"):
-        suite.check_children(run, templates["queue"].summary())
+        suite.check_children(run, templates["later"].summary())
     # In a cohort the tag names for making its own catalogs, the same read is that cohort's.
     run["layout"] = layout({NODE: 1}, cohort="broken-catalog")
-    assert suite.check_children(run, templates["queue"].summary())["classes"] == {"own-catalog": 1}
+    assert suite.check_children(run, templates["later"].summary())["classes"] == {"own-catalog": 1}
 
 
 def test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not(
@@ -325,7 +363,7 @@ def test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not(
     first = launch(reports, OPEN.format(path=str(target)))
     # Another child of the test reopens what the first made, and writes to it.
     second = launch(reports, WRITE.format(path=str(target)))
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     run = {"layout": layout({NODE: 2}), "children": evidence(reports, [first, second])}
     seen = suite.check_children(run, wanted)
     assert seen["classes"] == {"own": 2} and seen["wrote"] == {"own": 2}
@@ -358,7 +396,7 @@ def test_a_child_that_opens_nothing_is_accepted_by_its_report(
 ) -> None:
     at = launch(reports, "print('no store')\n", "-I", env={})
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    assert suite.check_children(run, templates["queue"].summary())["classes"] == {"nothing": 1}
+    assert suite.check_children(run, templates["later"].summary())["classes"] == {"nothing": 1}
 
 
 def test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing(
@@ -368,7 +406,7 @@ def test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing(
     psycopg's to a database that is not there: no store's backend opened either, and no catalog
     was checked, yet the report names both, the second without who connected or how."""
     target = tmp_path / "audit.db"
-    prepared(templates["queue"], target)
+    prepared(templates["later"], target)
     code = (
         "import sqlite3, psycopg\n"
         f"sqlite3.connect({target.as_uri() + '?mode=ro'!r}, uri=True).close()\n"
@@ -380,7 +418,7 @@ def test_a_child_that_connects_outside_a_store_is_not_one_that_opened_nothing(
     )
     at = launch(reports, code)
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    seen = suite.check_children(run, templates["queue"].summary())
+    seen = suite.check_children(run, templates["later"].summary())
     assert (seen["classes"], seen["connected"]) == ({"connected": 1}, 1)
     (process,) = [p for p in run["children"]["processes"] if not p["session"]]
     assert process["connects"] == [
@@ -407,7 +445,7 @@ def test_coverage_measuring_a_child_is_no_connection_of_the_child(
     )
     at = launch(reports, code)
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    suite.check_children(run, templates["queue"].summary())
+    suite.check_children(run, templates["later"].summary())
     assert measured.exists()
     (process,) = [p for p in run["children"]["processes"] if not p["session"]]
     assert process["connects"] == [
@@ -424,7 +462,7 @@ def test_a_launch_without_a_report_fails_whatever_its_reason(
     run["layout"]["declared"][NODE][1] = "A process of its own opens no store."
     ran = os.path.basename(sys.executable)
     with pytest.raises(ValueError, match=rf"no report from a launch of {NODE} \({ran} ran"):
-        suite.check_children(run, templates["queue"].summary())
+        suite.check_children(run, templates["later"].summary())
 
 
 def test_a_grandchild_and_a_fork_are_their_launchs(
@@ -433,7 +471,7 @@ def test_a_grandchild_and_a_fork_are_their_launchs(
     """Below the launched process: a Python it starts with no environment, and a fork of it,
     which opens the prepared store. Both are the launch's, and what they read decides it."""
     target = tmp_path / "audit.db"
-    prepared(templates["queue"], target)
+    prepared(templates["later"], target)
     grandchild = boot(reports) + "print('below')\n"
     code = (
         "import os, subprocess, sys\n"
@@ -446,7 +484,7 @@ def test_a_grandchild_and_a_fork_are_their_launchs(
     )
     at = launch(reports, code)
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    seen = suite.check_children(run, templates["queue"].summary())
+    seen = suite.check_children(run, templates["later"].summary())
     assert (seen["launches"], seen["below"], seen["classes"]) == (1, 2, {"template": 1})
     hows = sorted(p["how"][0] for p in run["children"]["processes"] if not p["session"])
     assert hows == ["exec", "exec", "fork"]
@@ -464,7 +502,7 @@ def test_a_python_behind_a_shell_is_the_shells_launch(
         stdout=subprocess.DEVNULL,
     )
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    assert suite.check_children(run, templates["queue"].summary())["classes"] == {"nothing": 1}
+    assert suite.check_children(run, templates["later"].summary())["classes"] == {"nothing": 1}
 
 
 # -- matching launches with reports ---------------------------------------------------------------
@@ -761,7 +799,7 @@ def test_every_python_of_the_environment_reports_through_its_pth_file(
     counts = {owner: n["children"] for owner, n in json.loads(done.stdout).items()}
     assert counts == {NODE: 1, OTHER: 1, SPAWNED: 1}
     run = {"layout": layout(counts), "children": found}
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     if flags == ["-S"]:
         with pytest.raises(ValueError, match=f"no report from a launch of {OTHER}"):
             suite.check_children(run, wanted)
@@ -892,7 +930,7 @@ def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
     counts = {owner: n["children"] for owner, n in json.loads(done.stdout).items()}
     assert counts == {NODE: 2, OTHER: 2, THIRD: 3}
     run = {"layout": layout(counts), "children": suite.gather_children(scratch / "children")}
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     (ledger,) = run["children"]["ledgers"]
     made = {(c["owner"], Path(c["location"]).name) for c in ledger["created"]}
     assert (NODE, "verify.db") in made and (THIRD, "early.db") not in made
@@ -936,7 +974,7 @@ def test_a_store_a_launched_process_made_for_its_own_child_is_the_parents(
     )
     at = launch(reports, code)
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     assert suite.check_children(run, wanted)["classes"] == {"parent": 1}
     # Without the launched process's read of the seed, the copy is of nothing seen.
     without = copy.deepcopy(run)
@@ -1166,7 +1204,7 @@ def test_another_environments_python_reports_only_with_the_line_in_its_site_pack
     scratch.mkdir()
     reports = scratch / "children"
     python = str(root / ".venv/bin/python")
-    wanted = templates["queue"].summary()
+    wanted = templates["later"].summary()
     installed = suite.install_child_hook(root, scratch)
     try:
         at = started([python, "-I", "-c", "pass"], env={})
@@ -1512,6 +1550,49 @@ def test_the_observer_waits_until_its_marker_shows_every_probe_attached(
         stream.close()
     assert marked == [[execs.MARKER]] * 3
     assert execs.read(out.read_text() + "end\t5\n", (1, 0))["watching"] == 4
+
+
+@pytest.mark.parametrize(
+    ("early", "begun", "launched"),
+    [(0, False, 1), (2, False, 3), (execs.LAUNCHES, False, execs.LAUNCHES), (1, True, 1)],
+)
+def test_an_observer_that_ended_before_it_printed_is_launched_again_and_one_that_began_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, early: int, begun: bool, launched: int
+) -> None:
+    """bpftrace's file fails at times to mount itself: nothing was watched, and none is lost."""
+    launches: list[int] = []
+
+    class Launched:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            launches.append(1)
+            self.ended = len(launches) <= early
+            if self.ended:
+                kwargs["stderr"].write(b"open dir error: No such file or directory\n")
+                kwargs["stderr"].flush()
+            if begun or not self.ended:
+                kwargs["stdout"].write(b"begin\t1\n")
+            if not self.ended:
+                kwargs["stdout"].write(b"fork\t2\t1\t1\t50\t2\nexec\t3\t50\t2\ttrue\t/true\n")
+                kwargs["stdout"].write(b"exit\t4\t50\t2\n")
+            kwargs["stdout"].flush()
+
+        def poll(self) -> int | None:
+            return 1 if self.ended else None
+
+        def wait(self, timeout: float) -> int:
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", Launched)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    if early == launched:
+        with pytest.raises(ValueError, match="did not begin"):
+            execs.start("/bpftrace", tmp_path)
+    else:
+        for stream in execs.start("/bpftrace", tmp_path).streams:
+            stream.close()
+        assert (tmp_path / "execs.txt").read_text().count("begin") == 1
+    assert len(launches) == launched
+    assert (tmp_path / "execs.err").read_text().count("open dir error") == early  # each is kept
 
 
 def test_the_observers_own_output_is_kept_and_the_record_is_read_again_from_it(

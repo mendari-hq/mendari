@@ -1,8 +1,9 @@
 # E6 fixture accounting in a private SQLite trial
 
-The latest release, `v0.5.2`, ships the [whole-suite hook](#the-whole-suite-hook)
+Version 0.5.2 was the first release to ship the [whole-suite hook](#the-whole-suite-hook),
 for engine `/5` and registry `/4`. See the [published suite results](e6-previous-suite.md#version-052)
-for its own runs. The original experiment below used the development catalogs
+for its own runs. The predecessor is now [0.6.0](e6-previous-suite.md#version-060), whose hook
+knows engine `/6` too. The original experiment below used the development catalogs
 at `8c539d92` in December 2026. The original two-node trial and the earlier
 ordinary runs provide historical context only.
 

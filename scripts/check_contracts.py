@@ -8,7 +8,7 @@ array order, null versus absent, and false versus zero. No payload is printed.
 After that, a separate gate decides conservatively, for each HTTP operation of the release,
 that its requests are still accepted and that its clients can read the new responses
 (`tests/support/http_inclusion.py`). What it cannot show is listed place by place, with a
-reason, in the file the baseline names (`tests/contracts/http-compatibility-0.5.2.json`).
+reason, in the file the baseline names (`tests/contracts/http-compatibility-0.6.0.json`).
 """
 
 from __future__ import annotations
@@ -49,24 +49,16 @@ class Baseline:
 
 # The latest published release alone: the next one, once reviewed, replaces it here.
 BASELINES = {
-    "0.5.2": Baseline(
-        index_sha256="014b14b17ddaf2aa1e1168ad2c282eda13628c6b108b7070de62fabcc87ea207",
+    "0.6.0": Baseline(
+        index_sha256="dc1a1b43df60d4a08e929015bca7cca49db6b47f46078ea09214bc5b5196207a",
         transitions=(
             (
-                "version-findings-pin.json",
-                "795702908cf97030cd8ea91666fdadb3f429cfe191ef0754619235937904e136",
-            ),
-            (
-                "engine-6-record.json",
-                "07d865767b276fea21c439079aa65ff2ffb62c5224ebc399403d9e27ae917e75",
-            ),
-            (
-                "publication-0.6.0.json",
-                "ce149601a48ee45a1b482d0d02cd40c34ee74415d715a5374187782c8e926628",
+                "invitation-address.json",
+                "1a12639572d505171475c97a6986f12b2d975c4da821907640440ea34a6b22d6",
             ),
         ),
         compatibility=(
-            "http-compatibility-0.5.2.json",
+            "http-compatibility-0.6.0.json",
             "5dc685b95920d3058f34e3162b5a1b6aceee7c0bf8f35e40dd262381e8767a5e",
         ),
     ),

@@ -77,6 +77,16 @@ regexTarget = "match"
 regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
 
 [[allowlists]]
+description = """tests/test_answer_words.py raises errors that carry an invented, secret-looking \
+string and checks that no answer repeats it (commit a04d47a2, line 55). Only that exact string \
+matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_answer_words\.py$''']
+regexTarget = "match"
+regexes = ['''^SECRET = "synthetic-secret-4f1d\s*$''']
+
+[[allowlists]]
 description = """The three synthetic seed-41 results at 17488581 and 9bb529d2 report the same \
 SHA-256 over the ordered surviving key hashes (bench_data_engine._population). Only this \
 aggregate fingerprint in the three archived reports matches."""

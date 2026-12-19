@@ -220,6 +220,10 @@ def _open(
             ):
                 raise ValueError
             return body
+        if row["state"] == "erased":  # its body went with a source's input: nothing is left
+            if (value, row["sealed"], row["size"], row["kind"]) != ("", 0, 0, "improvement"):
+                raise ValueError
+            return []
         text = phi.open("dataset", value, row["id"])[0] if row["sealed"] else value
         if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != row["sha256"]:
             raise ValueError

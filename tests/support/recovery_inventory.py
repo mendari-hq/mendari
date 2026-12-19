@@ -279,6 +279,7 @@ _add(
     intent(ERASED),
     """
     core.audit._retention:_Retention.erase_input
+    core.audit._retention:_Retention.erase_later_notes
     core.audit._retention:_Retention.erase_note
     core.audit._retention:_Retention.purge
     core.audit._retention:_Retention.purge_inputs
@@ -533,6 +534,23 @@ _add(
     ),
     """
     core.agent_store:AgentStore.end_idle_jobs store_jobs
+    """,
+)
+_add(
+    "unchained",
+    derived(
+        "the chain's erased and purged inputs, replayed on the restored copy: the next sweep "
+        "opens each dataset again and erases the ones that hold such an input"
+    ),
+    """
+    core.agent_store:AgentStore.erase_datasets store_datasets
+    """,
+)
+_add(
+    "unchained",
+    derived("the invitation's own times, which the next sweep reads again"),
+    """
+    core.audit._retention:_Retention.erase_invitation_addresses invitations
     """,
 )
 _add(

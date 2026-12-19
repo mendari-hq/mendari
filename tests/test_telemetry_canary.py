@@ -158,6 +158,7 @@ METRIC_ATTRIBUTES = {
     "mendari.db.outcome",
     "mendari.store.wait",
     "mendari.shed.reason",
+    "mendari.turn.at",
     "mendari.idempotency.state",
     "mendari.provider.event",
     "mendari.replay.cause",
@@ -177,6 +178,9 @@ INSTRUMENTS = {
     "mendari.db.sessions": "counter",
     "mendari.store.busy": "counter",
     "mendari.decide.shed": "counter",
+    "mendari.turns.waited": "counter",
+    "mendari.turns.forced": "counter",
+    "mendari.turns.wait_ms": "histogram",
     "mendari.db.lock_held_ms": "histogram",
     "mendari.decision.rebuilt": "counter",
     "mendari.lock.bytes_over": "counter",
@@ -198,6 +202,7 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
         "http.response.status_class",
         "mendari.store.wait",
         "mendari.shed.reason",
+        "mendari.turn.at",
         "mendari.idempotency.state",
         "mendari.provider.event",
         "mendari.replay.cause",
@@ -302,6 +307,7 @@ def test_with_nobody_listening_a_hook_reads_no_clock_and_makes_nothing(
     assert telemetry.db_session("sqlite", True) is None
     telemetry.count_provider_draw("a/b", "slot", "remote", "ok", 1)
     telemetry.count_breaker("close")
+    telemetry.turn_waited("start", 0.1, forced=True)
     with telemetry.UNOBSERVED as seen:
         seen.answered(200)
         seen.decided("AUTO", "routine")
@@ -324,6 +330,7 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
                     telemetry.lock_held("sqlite", 1.0)  # as an exclusive session ends
             seen.decided("AUTO", "routine")
         telemetry.count_shed("slots")
+        telemetry.turn_waited("start", 0.1, forced=True)
         telemetry.count_rebuilt("sqlite")
         telemetry.count_bytes_over("sqlite")
         telemetry.count_replay("size")
@@ -1590,6 +1597,9 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         "mendari.provider.attempts",
         "mendari.provider.breaker",
         "mendari.decide.shed",
+        "mendari.turns.waited",  # only where MENDARI_TURNS is set (tests/test_turns.py)
+        "mendari.turns.forced",
+        "mendari.turns.wait_ms",
         "mendari.decision.rebuilt",  # only when a stop moves while a decision is made
         "mendari.lock.bytes_over",  # only when an invariant is broken
         "mendari.replay.unavailable",  # only when a scan could not replay a record

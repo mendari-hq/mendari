@@ -7,7 +7,7 @@ and ownership of recycled reservations. Migrating the registry from
 unchanged.
 
 *`tests/test_retry_predecessor.py` uses the latest published release alone, currently
-0.5.2. It retains this tree's retry protocol. The 0.5.0 trials below are historical.*
+0.6.0. It retains this tree's retry protocol. The 0.5.0 trials below are historical.*
 
 ## What survived a restart
 

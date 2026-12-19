@@ -16,6 +16,7 @@ import pytest
 from scripts import check_contracts, check_layout_suite, check_provenance
 from scripts import check_previous_layout as qualification
 from scripts import previous_suite as collector
+from scripts import previous_suite_evidence as jobs
 
 import mendari
 from tests import test_previous_suite as sample
@@ -23,30 +24,55 @@ from tests.support import layout_hook, signed_crossing, writer_pin
 from tests.support.e6_fixture_inventory import AUDIT, MEMORY, REGISTRY
 from tests.support.previous_suite import digest
 
+TRIALS = qualification.ROOT / "notes/plans/e6-trials"
+MARK = "mendari-engine/6"  # the released engine's, and this tree's
+# The last release before this mark, whose crossing to it and proofs at its own two layouts stay as
+# they were recorded. Nothing here is made again.
+CROSSED: dict[str, Any] = {
+    "tag": "v0.5.2",
+    "commit": "78deca9089889ac4dfa856f52879fe4f69db2b14",
+    "version": "0.5.2",
+    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
+    "image": "ghcr.io/mendari-hq/mendari-engine:v0.5.2"
+    "@sha256:62e0c1aac34c8ad82e5fc295f3532854da68077bb197d9d625b521cfa58cacc5",
+}
 
-def test_the_signed_return_is_bound_to_the_release_and_current_writer_marks() -> None:
+
+def _release() -> dict[str, Any]:
+    release = collector.release()
+    digest = check_provenance.IMAGE_DIGEST
+    image = f"ghcr.io/mendari-hq/mendari-engine:{release['tag']}@{digest}"
+    return {**release, "image": image}
+
+
+@pytest.mark.parametrize("which", ["crossed", "pinned"])
+def test_the_signed_return_is_bound_to_the_release_and_its_writer_marks(which: str) -> None:
     """The release's own proof, at its own marks, is bound to it, and stands for no other: a
     same-mark rehearsal is never carried forward as proof of a signed migration, which the next
     test holds."""
     root = qualification.ROOT
-    release = collector.release()
-    path = root / "notes/plans/e6-trials" / f"released-{release['version']}" / "signed-layout.json"
-    evidence = check_contracts.read(path)
+    release = CROSSED if which == "crossed" else _release()
+    evidence = check_contracts.read(
+        TRIALS / f"released-{release['version']}" / "signed-layout.json"
+    )
     assert evidence["format"] == "mendari.signed-layout-rehearsal/1"
     assert evidence["tag"] == release["tag"] and evidence["commit"] == release["commit"]
     engine, registry = (
         int(release["writers"][name].split("/")[1]) for name in ("engine", "registry")
     )
-    image = f"ghcr.io/mendari-hq/mendari-engine:{release['tag']}@{check_provenance.IMAGE_DIGEST}"
     postgres = check_contracts.read(root / "tests/baselines/postgres.json")["image"]
     seen: set[str] = set()
     assert evidence["runs"]
     for run in evidence["runs"]:
         assert run["version"] == release["version"]
-        assert run["image"] == image and run["postgres"] == postgres
+        assert run["image"] == release["image"] and run["postgres"] == postgres
+        # `/5` had two layouts and went to the second and back. `/6` has one.
         assert run["layouts"] == [
-            [[engine, revision, False], [registry, 0, False]] for revision in (0, 1, 0)
+            [[engine, revision, False], [registry, 0, False]]
+            for revision in ((0, 1, 0) if which == "crossed" else (0, 0, 0))
         ]
+        if which == "pinned":
+            assert run["refused"] == ["audit verify", "migrate"]
         assert len(run["dumps_sha256"]) == 2 and len(run["contents_sha256"]) == 3
         for fingerprint in run["dumps_sha256"] + run["contents_sha256"]:
             assert collector.SHA256.fullmatch(fingerprint) and fingerprint not in seen
@@ -160,20 +186,27 @@ def test_the_signed_crossing_names_the_platform_docker_ran_and_not_this_pythons(
         signed_crossing.ran_on("arm64", "amd64")
 
 
-def test_the_signed_crossing_fenced_refused_and_restored_the_release_at_both_its_layouts() -> None:
-    release = collector.release()
+@pytest.mark.parametrize("which", ["crossed", "pinned"])
+def test_the_signed_crossing_fenced_refused_and_restored_the_release_at_each_layout(
+    which: str,
+) -> None:
+    """What proved 0.5.2's stores across to `/6`, as it was recorded, and the same of the pinned
+    release once this tree's marks are past its."""
+    release = CROSSED if which == "crossed" else _release()
     evidence = _crossing(release)
     if evidence is None:
+        assert which == "pinned"
         assert writer_pin.marks() == release["writers"] or (
             mendari.__version__ == release["version"]
         )
         return
     assert evidence["format"] == signed_crossing.FORMAT
     assert (evidence["tag"], evidence["commit"]) == (release["tag"], release["commit"])
-    image = f"ghcr.io/mendari-hq/mendari-engine:{release['tag']}@{check_provenance.IMAGE_DIGEST}"
     baseline = check_contracts.read(qualification.ROOT / "tests/baselines/postgres.json")
-    assert evidence["image"] == image and evidence["postgres"] == baseline["image"]
+    assert evidence["image"] == release["image"] and evidence["postgres"] == baseline["image"]
     assert evidence["writers"]["from"] == release["writers"]
+    if which == "crossed":
+        assert evidence["writers"]["to"] == _release()["writers"]
     assert evidence["platform"] in ("linux/amd64", "linux/arm64")
     candidate = evidence["candidate"]
     assert candidate["signed"] is False and candidate["image_digest"].startswith("sha256:")
@@ -184,7 +217,9 @@ def test_the_signed_crossing_fenced_refused_and_restored_the_release_at_both_its
 
     old, new = numbers(evidence["writers"]["from"]), numbers(evidence["writers"]["to"])
     seen: set[str] = set()
-    assert [run["revision"] for run in evidence["runs"]] == [0, 1]
+    newest = qualification.newest(release["writers"]["engine"])
+    assert newest == (which == "crossed")
+    assert [run["revision"] for run in evidence["runs"]] == list(range(newest + 1))
     for run in evidence["runs"]:
         its_own = [[old[0], run["revision"], False], [old[1], 0, False]]
         assert run["layouts"] == [its_own, [[new[0], 0, False], [new[1], 0, False]], its_own]
@@ -200,28 +235,30 @@ def test_the_signed_crossing_fenced_refused_and_restored_the_release_at_both_its
 
 
 def test_release_controls_distinguish_a_new_catalog_from_a_broken_expansion() -> None:
+    """The tag's own two write tests on each template, the same on both databases."""
     release = collector.release()
-    folder = qualification.ROOT / "notes/plans/e6-trials" / f"released-{release['version']}"
-    controls = check_contracts.read(folder / "published-controls.json")
-    assert controls["format"] == "mendari.published-controls/1" and controls["release"] == release
-    cases = controls["cases"]
-    assert len(cases) == 6
-    digests = set()
-    for mode in ("queue", "nullable", "required"):
-        sqlite = cases[f"sqlite-{mode}"]
-        assert sqlite == cases[f"postgres-{mode}"]
-        assert collector.SHA256.fullmatch(sqlite["template_sha256"])
-        digests.add(sqlite["template_sha256"])
-        assert sqlite["registry"] == "passed"
-        assert sqlite["engine"] == ("passed" if mode == "queue" else "failed")
-        assert sqlite["mismatch"] is (mode != "queue")
-        assert sqlite["returncode"] == int(mode != "queue")
-    assert len(digests) == 3
+    controls = check_contracts.read(
+        TRIALS / f"released-{release['version']}" / "published-controls.json"
+    )
+    assert controls["format"] == jobs.CONTROLS and controls["release"] == release
+    assert controls["cases"] == {
+        f"{backend}-{mode}": jobs.expected_control(mode)
+        for backend in ("sqlite", "postgres")
+        for mode in jobs.MODES
+    }
+    templates = controls["templates"]
+    assert set(templates) == {f"{b}-{m}" for b in jobs.BACKENDS for m in jobs.MODES}
+    assert all(collector.SHA256.fullmatch(found) for found in templates.values())
+    for backend in jobs.BACKENDS:
+        # At equal marks the proposed layout is the one this tree makes itself.
+        assert templates[f"{backend}-normal"] == templates[f"{backend}-proposed"]
+        assert len({templates[f"{backend}-{mode}"] for mode in jobs.MODES}) == 3
 
 
 def test_supplemental_command_results_cannot_stand_in_for_the_full_release_suite() -> None:
-    release = collector.release()
-    folder = qualification.ROOT / "notes/plans/e6-trials" / f"released-{release['version']}"
+    """0.5.2's commands, seen by a hook put beside its tag. 0.6.0 ships the hook and these tests, so
+    its own suite holds them (`check_layout_suite.py`)."""
+    folder = TRIALS / f"released-{CROSSED['version']}"
     required = set(check_layout_suite.SHARED_COMMANDS) | set(check_layout_suite.MOUNTED_COMMANDS)
     for revision in (0, 1):
         trial = check_contracts.read(folder / f"commands-layout-{revision}.json")
@@ -250,16 +287,18 @@ def test_supplemental_command_results_cannot_stand_in_for_the_full_release_suite
         assert set(result["nodes_without_child_reports"]) == set(check_layout_suite.SHARED_COMMANDS)
 
 
-def test_checker_requires_the_exact_installed_queue_and_the_unchanged_registry() -> None:
+def test_checker_requires_the_exact_installed_layout_of_both_stores() -> None:
+    assert qualification.newest(CROSSED["writers"]["engine"]) == 1
+    assert qualification.newest(MARK) == 0
     for paired in (False, True):
         document = qualification.expected(paired)
-        assert document["engine"]["layout"] == "1"
+        assert document["engine"]["layout"] is None
         assert document["registry"]["layout"] is None
         for store in document.values():
             assert ("postgres" in store) is paired
         for key, value in (
-            ("layout", None),
-            ("mark", "mendari-engine/6"),
+            ("layout", "1"),
+            ("mark", "mendari-engine/5"),
             ("sqlite", {"objects": {}}),
         ):
             wrong = copy.deepcopy(document)
@@ -291,8 +330,6 @@ def _cell(folder: Path, expanded: bool = False) -> dict[str, Any]:
         }
         first = layout["nodes"][sample.FIRST]
         first["opens"][registry] = first["catalogs"][registry] = layout["opens"][registry] = 2
-        template["stores"]["engine-sqlite"]["layout"] = "1"
-        layout["catalogs"][sample.CATALOG]["marks"]["settings"] = ["1", "mendari-engine/5"]
     else:
         template = None
     _write(folder / "collection.json", reference)
