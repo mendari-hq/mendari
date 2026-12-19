@@ -8,7 +8,8 @@
   "revision": 1,
   "marks": [
    4,
-   5
+   5,
+   6
   ]
  },
  "type": "object",
@@ -45,7 +46,8 @@
   "writer": {
    "enum": [
     4,
-    5
+    5,
+    6
    ]
   },
   "payload": {

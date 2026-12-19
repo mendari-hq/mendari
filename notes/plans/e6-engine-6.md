@@ -235,7 +235,7 @@ same guards at each of these places:**
 | 789-795 | On resume with a recorded backup, refuse a running writer or another client **before** any stop |
 | 947 | Do not stop writers again after that check, which would hide one |
 | 958-961 | Verify the stopped trail |
-| 988 | Check again, after the dump, that nothing is connected. `upgrade-backup` already checks before the dump (`deploy/site/jobs.sh:668-691`). What is open is the time from the dump to the migration |
+| 988 | Check again, after the dump, that nothing is connected. `upgrade-backup` already checks before the dump (`deploy/site/jobs.sh:668-691`). What is open is the time from that check to the migration: a client there is seen only while it is still connected |
 | 1010-1014 | Check marks and clients again after the image is recorded |
 
 **A stale backup.** The upgrade takes backup B, the migration fails, and the store is still
@@ -252,8 +252,12 @@ and leaves the old dump in place. A cut during `renew` leaves the old record, an
 resume renews again. This also covers writes that are not chained, which comparing chain
 heads would miss. A same-mark retry cutover is unchanged. If the migration's reply was lost
 and the store is already `/6`, B stays: 0.5.2 can write no chained event after the commit.
-What remains open is a 0.5.2 started by hand between the check at 988 and that commit. Its
-decisions stay in the live trail, and only a restore of B would drop them.
+What remains open is a 0.5.2 started by hand after `upgrade-backup`'s own check, before the dump,
+that has exited by the check at 988, or one started after that check and before the commit. No
+check after the dump compares the database with what the dump holds, and a writer that came and
+went leaves nothing an idle check can see. Its decisions stay in the live trail, and only a
+restore of B would drop them. The install guide tells the operator to start nothing by hand while
+an upgrade runs or is pending.
 
 **A failure after the stop and before the intent has one outcome.** Today 958-961 ends with
 every service stopped, nothing pending and no instruction. Only a failed backup starts the
@@ -764,6 +768,83 @@ One change: splitting it would give one mark two meanings.
   (`core/log/identity.py`).
 - **Proof:** `pytest -m older -rs` on Postgres 16 and 18, direct and pooled, every skip
   explained.
+- **What batch 5 did, but the site** (the site's rows are another branch's):
+  - **The layout run** (`scripts/check_layout_suite.py`, `layout_hook.py`, the cohorts, CI
+    `layout-run`): modes `ordinary` and `0`. The hook's revision 1 is now the `/5` catalog at its
+    revision 1 (this release's statements, the fence at 5), which only 0.5.2's own suite and
+    `scripts/check_previous_layout.py` use; `check_coverage` keeps mode `1` for that run alone.
+  - **Frozen rows** (`test_audit_store_rows.py`, `test_store_rows.py`, `test_e7_row_trial.py`)
+    are compared with the references `/5` wrote, which stay as they are, but for what `/6`
+    changes: `writer`, the record's two keys, and the digests and hashes that follow from them
+    (`tests/support/rows_at_six.py`, which checks each key's value before it takes it out).
+  - **Queue and later-mark tests** start from a store this release made and took back to `/5`
+    (`queue_layout.five`), and the later mark is a fictional `/7` against `/6`.
+  - **The E6 fixture tools are retired:** the observer, its runner, the prepared templates, the
+    inventory script and their three test files. The 0.5.2 tag keeps them for its two layouts.
+    The reviewed list (`tests/support/e6_fixture_inventory.py`) stays: the layout hook reads it
+    and `test_previous_layout.py` names its nodes.
+  - **The engine-six bench measures at `/6`:** a `/6` record is written by this release's
+    writer, the decision's member passed as its own `replay`, and a `/5` one as `/5` wrote it, as
+    a migrated store keeps its earlier rows. Its `indexes` and `rates` stages are retired: they
+    compared stores without the queue indexes, which `/6` has no layout for its writer to write.
+    Their figures, the run's evidence (sha256 `85abcc14...`) and the owner's decision of
+    2026-12-17 are batch 0's, above; the plan's table keeps their rows and the tool holds the
+    others. `bench_chain.py --queue-indexes` now only counts the entries of indexes every
+    database holds.
+  - **Three opening rows of `tests/baselines/lock_rows.json` rose,** each a catalog read of the
+    two indexes, or of the `/5` catalog a migration to `/6` finds: measured test by test on main
+    and here, written in `tests/baselines/README.md`.
+  - **`test_bench_mounted.py` was not `git`'s** (the table above): on main it passes on this
+    Mac, and its three failures and five errors here were `tests/support/data_inventory.py`'s
+    `MARKS`, which held the engine at `/5`. It now names `/6`, whose pin holds the same columns.
+  - **Proof, 2026-12-17:** `pytest -m older -rs`, direct and through PgBouncer, 76 passed and 6
+    skipped on Mendari's Postgres 16.16 test server and on a disposable Postgres 18.7 (its own
+    PgBouncer; `pg_dump` and `pg_restore` 18 run inside its container, the Mac's client being
+    16). The skips, two of each: the registry's fence (0.5.2 writes this tree's registry mark),
+    and the two sharing cases of `test_older_releases.py` (0.5.2 writes `/5`). The whole suite on
+    Postgres 16, direct and pooled, under `MENDARI_LOCK_RATCHET=check`: every lock figure holds.
+  - **The signed return's proof**
+    (`test_previous_layout.py::test_the_signed_return_is_bound_to_the_release_and_current_writer_marks`).
+    Its saved proof is bound to 0.5.2 and the marks `/5` and `/4`, and batch 7's signed
+    rehearsal is the one that can replace it (`e6-previous-suite.md`). It failed here from the
+    raise on, which would have kept batches 4 and 5 from `main` (section 8: they reach it before
+    batch 7). It now refuses new writer marks at the commit that makes them a release: one whose
+    `__version__` is not the release's (it stays `0.5.2` until batch 7's release commit), with
+    the same message, and its three other cases hold the rule's edges. Until that commit the
+    saved proof is still held to 0.5.2's tag, commit, image and marks.
+
+- **The site's part, section 6** (`deploy/site/mendari-site`, `deploy/site/upgrade.py`, tests
+  first in `tests/test_site_cutover.py`, 2026-12-17). Stand-in images of 0.5.2 (writer 5.4) and
+  the next release (writer 6.4), 5.0 to 6.0 and 5.4 to 6.4. Before the fix the new tests gave
+  31 failed, 96 passed; after it the file and `test_site_upgrade.py` give 190 passed, 1 skipped.
+  - **The guards of a change of mark** are the retry cutover's, at section 6's places: a resume
+    with a recorded backup refuses a running writer or a client before any stop and stops nothing
+    again; the stopped trail is verified; nothing may be connected after the dump or after the
+    image is recorded.
+  - **The stale backup.** A resume that finds the old marks of a change of mark takes a new
+    stopped backup. `upgrade.py renew` verifies the pending record against the old backup, keeps
+    its `prior`, writes the note and then the pending record, and leaves the old dump in place.
+    A cut between the two is accepted by the next resume, which restores the old note and renews
+    again. A same-mark retry cut and a store that already moved keep their backup.
+  - **Each row of the table** has a case. Two choices made there: a check for forks that fails
+    once writers are stopped counts as a trail that does not verify (the jobs' `forks` exits 1
+    both for a fork and for a database it could not read, and staying stopped is the safer
+    reading); and when the probe of the old image itself fails, the message is the probe's own,
+    which says nothing was switched.
+  - `test_site_upgrade.py`: the lost reply at the old marks and the repaired note publication now
+    resume on a renewed record; the lost reply runs for 5.3 to 5.4, 5.0 to 6.0 and 5.4 to 6.4.
+    The install guide and `docs/operations/upgrades.md` no longer say a resume keeps its dump.
+  - **Review of the site's part, 2026-12-17.** A resume refused for a writer or a client at
+    the new marks (or the engine's alone) gave the old marks' advice ("Nothing was migrated", a
+    new backup), both false once a store moved: `across_advice` now names the backup the upgrade
+    keeps, a case for each refusal first failing. The install guide said a same-mark retry
+    cutover takes a new backup; it keeps it. A superseded dump stays in `backups/` only until
+    the daily jobs prune it after `BACKUP_KEEP_DAYS`, which the guide, the upgrade page and the
+    renew message now say. The window a writer that came and went can use starts at
+    `upgrade-backup`'s check, not at 988 (above). The stopped trail's report is printed when it
+    fails.
+  - The real-Docker site E2E and the rehearsal did not run: batch 7 rehearses section 6 with
+    published images by digest.
 
 ### Batch 6. The corpus, still a candidate
 - **Tests first:** `tests/test_replay_corpus.py` refuses an edited, missing or extra file, a
@@ -777,6 +858,9 @@ One change: splitting it would give one mark two meanings.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
 
 ### Batch 7. Site rehearsal, gates and release
+- **The signed return's proof** (`tests/test_previous_layout.py`, which refuses the release
+  commit of new marks without it since batch 5): bound again to this release's writer marks by
+  the signed migration, refusal and restore below, before the version becomes 0.6.0.
 - **Rehearse** 0.5.2 by digest to the local image in `tests/test_upgrade_rehearsal.py`: each
   row of section 6, the stale backup, plain rollback refused with nothing changed, restore,
   restore refused on a signed registry, forward repair. Its "Nothing needed migrating" case

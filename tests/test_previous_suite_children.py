@@ -164,18 +164,28 @@ def launch(
 
 @pytest.fixture
 def templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, hook.Template]:
-    """The queue layout, and the same with a column this release does not know. Made for each
-    test that uses them: a layout run leaves alone the stores a test named in `exact-schema`
-    makes, and a fixture shared between tests would be made in only one of them."""
+    """The queue layout 0.5.2's suite runs on (the `/5` catalog at its revision 1), the same
+    with a column no release knows, and this tree's own layout (`/6`, its only revision). Made
+    for each test that uses them: a layout run leaves alone the stores a test named in
+    `exact-schema` makes, and a fixture shared between tests would be made in only one of them."""
     folder = tmp_path_factory.mktemp("templates")
     made = {}
-    for name, column in (("queue", ""), ("unknown", "nullable")):
+    for name, revision, column in (("queue", 1, ""), ("unknown", 1, "nullable"), ("own", 0, "")):
         place = folder / name
         place.mkdir()
         made[name] = hook.Template.read(
-            hook.write(place / "t.json", hook.build(place, revision=1, column=column))
+            hook.write(place / "t.json", hook.build(place, revision=revision, column=column))
         )
     return made
+
+
+@pytest.fixture
+def this_release(monkeypatch: pytest.MonkeyPatch, templates: dict[str, hook.Template]) -> Document:
+    """The stand-in children are this tree, which makes `/6` stores, where 0.5.2's make `/5`
+    ones: the release's own layout is this tree's, whatever the template's marks."""
+    own = suite.release_catalogs(templates["own"].summary())
+    monkeypatch.setattr(suite, "release_catalogs", lambda wanted: own)
+    return own
 
 
 def prepared(template: hook.Template, path: Path, *, refused: bool = False) -> None:
@@ -198,6 +208,20 @@ WRITE = (
     "store = AuditStore({path!r})\n"
     "with store._db.session(exclusive=True) as db:\n"
     "    db.all(\"INSERT INTO settings (name, value) VALUES ('child', 'x')\")\n"
+    "store.close()\n"
+)
+# The same write on a store at an older mark: this tree opens it to read only, and refuses it.
+REFUSED = (
+    "from mendari import AuditStore\n"
+    "from mendari.errors import NotMigrated\n"
+    "store = AuditStore({path!r})\n"
+    "try:\n"
+    "    with store._db.session(exclusive=True) as db:\n"
+    "        db.all(\"INSERT INTO settings (name, value) VALUES ('child', 'x')\")\n"
+    "except NotMigrated:\n"
+    "    pass\n"
+    "else:\n"
+    "    raise SystemExit('a store at an older mark was written')\n"
     "store.close()\n"
 )
 
@@ -243,23 +267,26 @@ def test_a_store_the_child_opens_is_named_with_its_catalog_and_without_credentia
 
 
 def test_a_child_on_the_prepared_store_reads_the_template(
-    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template], this_release: Document
 ) -> None:
+    """0.5.2's children write the `/5` template's stores; this tree's open one to read only and
+    write nothing to it (`NotMigrated`), and what they read is the template still."""
     target = tmp_path / "audit.db"
     prepared(templates["queue"], target)
-    at = launch(reports, WRITE.format(path=str(target)))
+    at = launch(reports, REFUSED.format(path=str(target)))
     run = {"layout": layout({NODE: 1}), "children": evidence(reports, [at])}
     wanted = templates["queue"].summary()
     seen = suite.check_children(run, wanted)
     assert (seen["launches"], seen["classes"], seen["wrote"], seen["connected"]) == (
         1,
         {"template": 1},
-        {"template": 1},
+        {},
         0,
     )
     (process,) = [p for p in run["children"]["processes"] if not p["session"]]
     (opened,) = process["opens"]
-    assert opened["location"] == str(target) and opened["raised"] is False and opened["wrote"]
+    assert opened["location"] == str(target) and opened["raised"] is False
+    assert not opened["wrote"] and not opened["migrated"]
     states = {suite.child_state(r, wanted, suite.release_catalogs(wanted)) for r in opened["reads"]}
     assert states == {"template"}
     # The same open, held to a template of another layout, is not accepted.
@@ -292,16 +319,21 @@ def test_a_child_on_another_layout_fails_the_run(
 
 
 def test_a_store_a_child_makes_is_its_own_and_one_no_child_made_is_not(
-    reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
+    reports: Path, tmp_path: Path, templates: dict[str, hook.Template], this_release: Document
 ) -> None:
     target = tmp_path / "own.db"
-    code = OPEN.format(path=str(target))
-    first = launch(reports, code)
-    second = launch(reports, code)  # another child of the test reopens what the first made
+    first = launch(reports, OPEN.format(path=str(target)))
+    # Another child of the test reopens what the first made, and writes to it.
+    second = launch(reports, WRITE.format(path=str(target)))
     wanted = templates["queue"].summary()
     run = {"layout": layout({NODE: 2}), "children": evidence(reports, [first, second])}
     seen = suite.check_children(run, wanted)
-    assert seen["classes"] == {"own": 2} and seen["wrote"].get("own", 0) >= 1
+    assert seen["classes"] == {"own": 2} and seen["wrote"] == {"own": 2}
+    (writer,) = [
+        p for p in run["children"]["processes"] if not p["session"] and p["at"] > second["at"]
+    ]
+    (opened,) = writer["opens"]
+    assert opened["location"] == str(target) and opened["wrote"] and not opened["migrated"]
     states = [
         suite.child_state(read, wanted, suite.release_catalogs(wanted))
         for p in run["children"]["processes"]
@@ -820,6 +852,7 @@ def alone(run: Document, owner: str) -> Document:
     return found
 
 
+@pytest.mark.usefixtures("this_release")
 def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
     tmp_path: Path, templates: dict[str, hook.Template]
 ) -> None:
@@ -883,6 +916,7 @@ def test_a_store_the_tests_own_process_made_for_its_child_is_the_parents(
         suite.check_children(alone(run, NODE), wanted)
 
 
+@pytest.mark.usefixtures("this_release")
 def test_a_store_a_launched_process_made_for_its_own_child_is_the_parents(
     reports: Path, tmp_path: Path, templates: dict[str, hook.Template]
 ) -> None:

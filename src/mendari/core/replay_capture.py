@@ -12,12 +12,13 @@ from __future__ import annotations
 import math
 import struct
 from collections.abc import Iterable, Sequence
+from dataclasses import InitVar, dataclass
 from typing import Any
 
 from mendari import __version__
 from mendari.core import replay_arithmetic as math64
 from mendari.core import replay_wire as wire
-from mendari.core import workflow_runs
+from mendari.core import telemetry, workflow_runs
 from mendari.core.actions import Checked
 from mendari.core.agent import Agent
 from mendari.core.canonical import canonical, text_keyed
@@ -28,10 +29,50 @@ from mendari.core.replay_basis import Basis as Basis
 from mendari.core.spec import AgentManifest, Outcome
 from mendari.providers.signals import KINDS
 
+# Why a decision's record holds no member a scan can replay, as the counter and the log line say
+# it (one closed cause each, never an exception's words; notes/plans/e6-engine-6.md, section 3).
+# The record keeps `bounds` in place of a member for the first four: `size`, a limit of the
+# member's format; `arithmetic_profile`, an interpreter whose addition the reader has no profile
+# for (Python 3.14's `native`); `inconsistent`, facts that do not agree with the decision made;
+# `internal`, a defect. The last, `envelope`, keeps its member, in a record the reader cannot
+# hold whole (found and counted by the store).
+CAUSES = telemetry.REPLAY_CAUSES
+# The reader's refusals that are a limit of the format, not a disagreement (`replay_wire.read`).
+_LIMITS = frozenset({"size", "member size", "string", "depth", "values", "unicode"})
 
-def _require(condition: bool) -> None:
+
+_SEAL = object()
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """What a decision's record keeps of its replay (record /2), as only `recorded` makes it: the
+    member's canonical bytes, which its reader took, or the omission `bounds` with its cause (one
+    of `CAUSES` but `envelope`, which the store finds). `AuditStore.record` takes nothing else as
+    `replay`: no caller of the store puts bytes capture did not check in a chained record, which
+    no erasure removes, nor a cause in its own words in a log line or a count. Frozen: kept as
+    made."""
+
+    data: bytes
+    cause: str | None
+    seal: InitVar[object]
+
+    def __post_init__(self, seal: object) -> None:
+        if seal is not _SEAL:
+            raise TypeError("a decision's replay member is made by replay_capture.recorded")
+
+
+class Omission(ValueError):
+    """Capture stopped: `cause` is one of `CAUSES`."""
+
+    def __init__(self, cause: str):
+        super().__init__(cause)
+        self.cause = cause
+
+
+def _require(condition: bool, cause: str = "inconsistent") -> None:
     if not condition:
-        raise ValueError("incomplete replay basis")
+        raise Omission(cause)
 
 
 def _positions(names: Sequence[str]) -> dict[str, int]:
@@ -322,14 +363,15 @@ def _capture(
     _require(basis.shadow == (result.held_from is not None))
     _require(bool(basis.rejections) == result.rejected)
     _require((result.actions is not None) == bool(m.actions or checked))
-    _require(len(checked) <= 512 and len(m.questions) <= 256 and len(p.rules) <= 512)
-    _require(len(result.limitations) + len(result.signals.caps) <= 2048)
-    _require(sum(len(r.when.labels) for r in p.rules) <= 8192)
-    _require(all(len(q.labels) <= 255 for q in m.questions.values()))
-    _require(sum(len(q.labels) for q in m.questions.values()) <= 16_384)
-    _require(len(m.providers) <= 256 and len(result.outputs) <= 8)
+    _require(math64.native_profile() in (math64.LEFT, math64.COMPENSATED), "arithmetic_profile")
+    _require(len(checked) <= 512 and len(m.questions) <= 256 and len(p.rules) <= 512, "size")
+    _require(len(result.limitations) + len(result.signals.caps) <= 2048, "size")
+    _require(sum(len(r.when.labels) for r in p.rules) <= 8192, "size")
+    _require(all(len(q.labels) <= 255 for q in m.questions.values()), "size")
+    _require(sum(len(q.labels) for q in m.questions.values()) <= 16_384, "size")
+    _require(len(m.providers) <= 256 and len(result.outputs) <= 8, "size")
     _require(len(result.actions or ()) == len(checked))
-    _require(sum(len(v) for v in p.automation_requires.values()) <= 4096)
+    _require(sum(len(v) for v in p.automation_requires.values()) <= 4096, "size")
     trace = PolicyView(p, m.risk)
     upstream, after = _links(result, trace)
     limits = list(range(len(result.limitations)))
@@ -403,7 +445,12 @@ def _capture(
         },
     }
     data = text_keyed(doc).encode()  # every key above is written here: as `canonical(doc)`
-    wire.read(data)  # The reader checks the exact arithmetic and every allowed field and bound.
+    try:
+        wire.read(data)  # The reader checks the exact arithmetic and every allowed field and bound.
+    except wire.Unsupported:
+        raise Omission("inconsistent") from None
+    except ValueError as refused:
+        raise Omission("size" if str(refused) in _LIMITS else "inconsistent") from None
     return data
 
 
@@ -413,30 +460,52 @@ def from_attempt(agent: Agent, result: DecisionResult) -> bytes:
     Names are used transiently by the policy kernel. Undeclared names have no position and
     never enter the private snapshot or the wire representation.
     """
-    saved = result._replay
-    if saved is None:
+    if result._replay is None:
         return _unavailable("no_basis")
-    if saved.checks is None or len(saved.checks) != len(result.actions or ()):
-        return _unavailable("bounds")
+    return recorded(agent, result).data
+
+
+def recorded(agent: Agent, result: DecisionResult) -> Kept:
+    """The member a decision's record keeps (`Decision._record`, once for each result made or
+    rebuilt), and why it is the omission `bounds`, if it is: one of `CAUSES`. No error here
+    loses or changes a decision whose model calls were paid for: whatever capture meets becomes
+    a cause, and an exception's words go nowhere."""
+    try:
+        return Kept(_attempted(agent, result), None, seal=_SEAL)
+    except Omission as stopped:
+        cause = stopped.cause
+    except (KeyError, IndexError):
+        cause = "inconsistent"  # a name or position the decision's facts do not hold
+    except (OverflowError, RecursionError):
+        cause = "size"
+    except Exception:
+        cause = "internal"
+    return Kept(_unavailable("bounds"), cause, seal=_SEAL)
+
+
+def _attempted(agent: Agent, result: DecisionResult) -> bytes:
+    saved = result._replay
+    _require(saved is not None and saved.checks is not None)
+    assert saved is not None and saved.checks is not None
+    _require(len(saved.checks) == len(result.actions or ()))
     checked = []
     names = tuple(agent.manifest.actions)
     for check, act in zip(saved.checks, result.actions or (), strict=True):
         index = check.position
         if index is None:
-            if check.declared is not None or act.declared:
-                return _unavailable("bounds")
-        elif (
-            not 0 <= index < len(names)
-            or names[index] != act.name
-            or check.declared is None
-            or check.declared.effect != act.effect
-            or check.declared.free_text != act.free_text
-        ):
-            return _unavailable("bounds")
+            _require(check.declared is None and not act.declared)
+        else:
+            _require(
+                0 <= index < len(names)
+                and names[index] == act.name
+                and check.declared is not None
+                and check.declared.effect == act.effect
+                and check.declared.free_text == act.free_text
+            )
         checked.append(
             CheckedView(Proposal(act.name, check.disputed), check.declared, check.refusal)
         )
-    return capture(agent, result, basis=saved.basis, checked=checked)
+    return _capture(agent, result, saved.basis, checked)
 
 
 def _unavailable(code: str) -> bytes:

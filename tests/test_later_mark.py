@@ -7,11 +7,13 @@ not exist: one that writes the mark after each of this release's (`tests/support
   through the hosted entry point: the server reads it, says `not_migrated` and names the step. An
   empty database is still made. A deployment by hand of a release that raised the mark must not
   migrate the production database on its own: only the named step does, after a backup.
-- **The named step takes either layout of this mark to one exact catalog:** the indexes that are
-  missing are made, those that are there are kept, the `layout` row goes with the mark it
-  described, and the store opens again.
+- **The named step takes this mark's store to one exact catalog:** what the later mark adds is
+  made, what is there is kept, a `layout` row goes with the mark it described, and the store opens
+  again. (`/6` has one layout, revision 0, which holds the queue's indexes. The real step from
+  each `/5` layout to `/6` is `tests/test_engine_six.py`'s.)
 - **It is whole or it is nothing:** a failure at each statement, or before the commit, leaves the
   older store as it was.
+- **The fast queue read follows the verified catalog,** never a revision's number.
 
 SQLite and Postgres."""
 
@@ -45,9 +47,17 @@ from mendari.errors import NotMigrated
 from mendari.hub.registry import RegistryStore
 from mendari.server.app import create_app
 from tests.conftest import ROOT, TRIAGE_DIR, message, postgres_target, security_lines
-from tests.support.later_mark import Described, describe, later, released, saved
+from tests.support.later_mark import LATER, Described, describe, later, released, saved
 from tests.support.queue_layout import prepare
-from tests.support.released import BASELINES, catalog, contents, execute, mark_of, postgres
+from tests.support.released import (
+    BASELINES,
+    catalog,
+    contents,
+    downgrade,
+    execute,
+    mark_of,
+    postgres,
+)
 
 AGENT_ROUTE = "/api/agents/mendari-test/triage/decide"
 Empty = Callable[[], str]
@@ -74,15 +84,13 @@ def next_release(empty: Empty) -> Described:
     return describe({"engine": empty(), "registry": empty()})
 
 
-def populated(target: str, triage_agent: Any, *, revision: int = 0) -> None:
-    """Both stores of this release, with events in each, at either layout of the engine's mark."""
+def populated(target: str, triage_agent: Any) -> None:
+    """Both stores of this release, with events in each, at the engine's one layout."""
     with AuditStore(target) as store:
         for body in ("refill please", "chest pain since last night"):
             Decision(triage_agent, store=store)(message(body))
     with RegistryStore(target) as registry:
         registry.create_namespace("acme", "community", "Acme")
-    if revision:
-        prepare(target)
 
 
 def state(target: str) -> tuple[Any, Any]:
@@ -96,7 +104,7 @@ def layout_rows(target: str) -> list[str]:
 # -- the named step --------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("marker", [None, "0", "1"])
+@pytest.mark.parametrize("marker", [None, "0"])
 def test_both_layouts_of_this_mark_reach_one_catalog(
     db_target: str,
     triage_agent: Any,
@@ -105,7 +113,9 @@ def test_both_layouts_of_this_mark_reach_one_catalog(
     marker: str | None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    populated(db_target, triage_agent, revision=marker == "1")
+    """`/6` has one layout: with no `layout` row, and with one that names its revision 0."""
+    assert REVISIONS == [0]
+    populated(db_target, triage_agent)
     if marker == "0":
         execute(db_target, "INSERT INTO settings (name, value) VALUES ('layout', '0')")
     assert len(layout_rows(db_target)) == (marker is not None)
@@ -143,10 +153,9 @@ def test_a_failure_at_any_statement_leaves_the_older_store_whole(
     next_release: Described,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One failure after each statement of the migration's script in turn (the indexes, the
-    `layout` row, the fence), then one after the mark is set, before the commit."""
-    populated(db_target, triage_agent, revision=1)
-    execute(db_target, "DELETE FROM settings WHERE name = 'layout'", *DROP_QUEUE)
+    """One failure after each statement of the migration's script in turn (the index the later
+    mark adds, the `layout` row, the fence), then one after the mark is set, before the commit."""
+    populated(db_target, triage_agent)
     execute(db_target, "INSERT INTO settings (name, value) VALUES ('layout', '0')")
     before = state(db_target)
     ran: list[str] = []  # the statements this attempt reached, whole
@@ -180,14 +189,9 @@ def test_a_failure_at_any_statement_leaves_the_older_store_whole(
                 AuditStore(db_target, migrate=True)
             assert state(db_target) == before, at
             at += 1
-        assert at > len(ran) >= 5
+        assert at > len(ran) >= 4
         script = " ".join(ran)
-        for part in (
-            "pending_org ",
-            "pending_org_agent ",
-            "'layout'",
-            "TRIGGER audit_events_writer",
-        ):
+        for part in (f"{LATER} ", "'layout'", "TRIGGER audit_events_writer"):
             assert part in script, part
         with AuditStore(db_target) as store:
             assert isinstance(store.writes_refused, NotMigrated) and store.verify()["ok"]
@@ -195,9 +199,6 @@ def test_a_failure_at_any_statement_leaves_the_older_store_whole(
         with AuditStore(db_target, migrate=True) as store:
             assert store.migrated == (later("engine").version - 1, later("engine").version)
         assert layout_rows(db_target) == []
-
-
-DROP_QUEUE = ("DROP INDEX decisions_pending_org", "DROP INDEX decisions_pending_org_agent")
 
 
 def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
@@ -210,9 +211,8 @@ def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
     migrated, it would match no catalog and no release could open it. Refused before any change,
     and said so already by `--check` and the preflight, which an operator runs first."""
     without = describe({"engine": empty()}, queue=False)
-    with AuditStore(db_target) as store:
+    with AuditStore(db_target) as store:  # `/6`: its revision 0 holds both
         Decision(triage_agent, store=store)(message("refill please"))
-    prepare(db_target)
     before = state(db_target)
     capsys.readouterr()
     with released(without):
@@ -229,20 +229,27 @@ def test_a_mark_that_does_not_hold_an_installed_addition_refuses_the_store(
     assert state(db_target) == before
 
 
-@pytest.mark.parametrize("marked", ["this", "later"])
-@pytest.mark.parametrize("revision", [0, 1])
+@pytest.mark.parametrize(
+    ("found", "fast"),
+    [("5 at revision 0", False), ("5 at revision 1", True), ("this", True), ("later", True)],
+    ids=["five-0", "five-1", "this", "later"],
+)
 def test_the_fast_queue_read_needs_both_indexes_in_the_verified_catalog(
     db_target: str,
     triage_agent: Any,
     next_release: Described,
     monkeypatch: pytest.MonkeyPatch,
-    marked: str,
-    revision: int,
+    found: str,
+    fast: bool,
 ) -> None:
-    """Whatever the revision's number: the later mark's revision 0 holds both indexes, this mark's
-    does not, and a store left at this mark is read by what it holds, not by what the release
-    that opened it would install."""
-    populated(db_target, triage_agent, revision=revision)
+    """Whatever the revision's number: `/5` holds both indexes at its revision 1 and not at its
+    revision 0, `/6` and the later mark at their revision 0. A store left at an older mark is read
+    by what it holds, not by what the release that opened it would install."""
+    populated(db_target, triage_agent)
+    if found.startswith("5"):
+        downgrade(db_target, "engine", to=5)
+        if found.endswith("1"):
+            prepare(db_target)
     statements: list[str] = []
     for session in (db_module.SqliteSession, db_module.PostgresSession):
         ran = session.all
@@ -252,16 +259,17 @@ def test_the_fast_queue_read_needs_both_indexes_in_the_verified_catalog(
             return ran(self, sql, params)
 
         monkeypatch.setattr(session, "all", all_rows)
-    with released(next_release):
-        if marked == "later":
+    with ExitStack() as later_release:
+        if found == "later":
+            later_release.enter_context(released(next_release))
             AuditStore(db_target, migrate=True).close()
         with AuditStore(db_target) as store, tenancy.acting_for("default"):
-            assert (store.writes_refused is None) == (marked == "later")
+            assert (store.writes_refused is None) == (not found.startswith("5"))
             statements.clear()
             pending = store.query(review_status="pending", agent_id="mendari-test/triage")
     assert pending
-    fast = "left(agent_id, 256)" if postgres(db_target) else "INDEXED BY decisions_pending_org"
-    assert any(fast in sql for sql in statements) == (marked == "later" or revision == 1)
+    quick = "left(agent_id, 256)" if postgres(db_target) else "INDEXED BY decisions_pending_org"
+    assert any(quick in sql for sql in statements) == fast
 
 
 def test_the_two_stores_still_tell_their_logs_apart_beside_a_later_mark(
@@ -354,7 +362,8 @@ def test_a_server_of_a_later_mark_told_to_migrate_migrates_nothing(
     caplog: pytest.LogCaptureFixture,
     revision: int,
 ) -> None:
-    populated(db_target, triage_agent, revision=revision)
+    assert revision == 0  # `/6` has one layout
+    populated(db_target, triage_agent)
     before = state(db_target)
     monkeypatch.setenv("MENDARI_MIGRATE", "on")
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
@@ -437,7 +446,7 @@ def test_the_hosted_start_of_a_later_mark_never_migrates_the_database_it_finds(
         status, checks = json.loads(line.removeprefix("READY "))
         return status, checks, ran.stderr
 
-    populated(db_target, triage_agent, revision=REVISIONS[-1])
+    populated(db_target, triage_agent)
     before = state(db_target)
     status, checks, errors = start(db_target)
     assert (status, checks["database"], checks["registry"]) == (503, "not_migrated", "not_migrated")

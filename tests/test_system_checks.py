@@ -58,9 +58,17 @@ def health(**changes: Any) -> dict[str, Any]:
             "limits": {"decide": "600/min:100", "signin": "300/min:120"},
         },
         "org_quotas": {"daily_limits": {}, "used_today": {}},
+        "replay_members": replay(),
     }
     shown.update(changes)
     return shown
+
+
+def replay(decisions: int = 1200, envelope: int = 0, **omitted: int) -> dict[str, Any]:
+    """The operator's `replay_members` (`telemetry.replay_tally`): this instance's decisions."""
+    share = round(sum(omitted.values()) / decisions, 6) if decisions else 0.0
+    shown = {"decisions": decisions, "omitted": omitted, "omitted_share": share}
+    return {**shown, "envelope": envelope}
 
 
 def healthy(**changes: Any) -> Deployment:
@@ -117,6 +125,7 @@ KEYS = [
     "checkpoint",
     "checkpoint_signing",
     "log",
+    "replay",
     "scheduled_jobs",
     "backup",
     "alerts",
@@ -353,6 +362,23 @@ CASES: list[Case] = [
         "1,500 events behind the audit trail, the oldest chained 7300 seconds (2 hours) ago",
     ),
     ("log", {"health": health(log=None)}, "not_applicable", "does not report its log"),
+    # Each decision's replay member (notes/plans/e6-engine-6.md, section 3): this instance's.
+    ("replay", {}, "ok", "recorded 1,200 decisions, each with the facts to replay its policy"),
+    ("replay", {"health": health(replay_members=replay(0))}, "ok", "recorded no decision yet"),
+    (
+        "replay",
+        {"health": health(replay_members=replay(4, envelope=1, size=1))},
+        "ok",
+        "recorded 4 decisions: 1 keeps no replay member (25%: size 1). 1 keeps its member in a "
+        "record a reader cannot hold whole (envelope)",
+    ),
+    (
+        "replay",
+        {"health": health(replay_members=replay(400, internal=2, inconsistent=1))},
+        "attention",
+        "3 keep no replay member (0.75%: inconsistent 1, internal 2)",
+    ),
+    ("replay", {"health": health(replay_members=None)}, "not_applicable", "Not counted here"),
     # The scheduled jobs.
     ("scheduled_jobs", {}, "ok", "and the drift check ran"),
     (
@@ -690,6 +716,7 @@ def test_every_state_of_every_check_is_covered() -> None:
         "checkpoint": {"ok", "attention", "not_set"},
         "checkpoint_signing": {"ok", "attention", "not_set"},
         "log": {"ok", "attention", "not_set", "not_applicable"},
+        "replay": {"ok", "attention", "not_applicable"},
         "scheduled_jobs": {"ok", "attention", "not_set"},
         "backup": {"ok", "attention", "not_set"},
         "alerts": {"ok", "attention", "not_set"},
@@ -726,7 +753,7 @@ def test_the_answer_counts_the_states_and_says_whether_setting_up_is_finished() 
     answered = system.answer(healthy(), version="9.9.9")
     assert answered.format == "mendari.system-checks/1" and answered.version == "9.9.9"
     assert answered.checked_at == "2026-11-23T12:00:00+00:00"
-    assert answered.summary == {"ok": 20, "attention": 0, "not_set": 1, "not_applicable": 0}
+    assert answered.summary == {"ok": 21, "attention": 0, "not_set": 1, "not_applicable": 0}
     assert sum(answered.summary.values()) == len(KEYS)
     # In use (a decision made, an agent adopted): not a fresh install, whatever is unset.
     assert answered.setup.fresh is False and answered.setup.finished is False

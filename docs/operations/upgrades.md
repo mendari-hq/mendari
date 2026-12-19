@@ -14,7 +14,7 @@ first and keep the backup. The sections below record what was checked at release
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
-`schema` (`mendari-engine/5`; 0.4.0 to 0.4.2 wrote `/4`), and the registry's `hub_meta` row `schema`
+`schema` (`mendari-engine/6`; 0.5.0 to 0.5.2 wrote `/5`, 0.4.0 to 0.4.2 `/4`), and the registry's `hub_meta` row `schema`
 (`mendari-registry/4` with the registry log, `/3` on 0.4.0 through 0.5.0). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
@@ -28,7 +28,7 @@ Each store marks its schema in the transaction that makes it: the engine's `sett
 another, or none, as an older release's does: a trigger before insert on the chain's table
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
-database was migrated to mendari-engine/5: stop this engine and run the release that writes
+database was migrated to mendari-engine/6: stop this engine and run the release that writes
 that mark`.
 
 So an engine of the release before that is still running when the database is migrated makes
@@ -48,12 +48,12 @@ agree. The check includes columns, indexes and the trigger that enforces the
 writer mark. A mounted engine and registry share a rate table but have separate
 marks.
 
-New stores and ordinary upgrades use layout zero. The engine also recognizes
-one exact layout at `mendari-engine/5`, revision 1, with two additional
-indexes for an organization's pending queue. It can read a prepared catalog
-on SQLite or Postgres. It never adds those indexes or changes a layout
-marker on startup or during ordinary migration. Expansion requires a
-separate release and compatibility checks.
+New stores and ordinary upgrades use layout zero. At `mendari-engine/6` that
+layout holds two indexes for an organization's pending queue. A
+`mendari-engine/5` store had them only at its revision 1, a prepared catalog
+on SQLite or Postgres. Migrating a `/5` store to `/6`, by name, adds whichever
+index it lacks and deletes its layout marker, so both `/5` layouts reach
+one catalog. A start never adds them.
 
 An equal mark with a missing index or a changed trigger now stops the open.
 The check does not rebuild objects as a side effect. Use `mendari migrate
@@ -230,7 +230,9 @@ original command and migration container have exited, run
 The script checks the pending record, image identities, database, marks, original
 backup and public log identities. An interrupted note publication can be completed
 from the pending record before migration. It accepts only the original pair, the engine advanced first, or the final
-pair. It migrates only what is left and keeps the first backup. It will refuse to start
+pair. It migrates only what is left. Once a store has moved it keeps the first backup.
+While neither has, it takes a new stopped backup and records it in place of the first,
+which stays in `backups/` until the daily jobs prune it after `BACKUP_KEEP_DAYS`. It will refuse to start
 or switch releases while the upgrade is pending. See
 [Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
 

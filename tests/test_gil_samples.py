@@ -192,12 +192,15 @@ def test_sampled_runs_are_kept_apart_from_judged_ones(
             return {"py_spy": gil.version(), "windows": {}, "samples": [], "harness": []}
 
     monkeypatch.setattr(gil, "Sampler", Sampled)
-    found, asked, _ = _overload(
+    found, asked, offers = _overload(
         monkeypatch, tmp_path, move_callers=True, gil_samples=tmp_path, py_spy="/tool/py-spy"
     )
     ((py_spy, pids, began, folder),) = taken
     assert (py_spy, pids, folder) == ("/tool/py-spy", [4242], tmp_path)
-    assert began == asked["moved_at"] - job.MOVE_S
+    # The stream's own start, and the move 30 s after it, as the job computes it: `moved_at`
+    # less 30 is not always that start in floating point (243.91260471 + 30 - 30 is not).
+    (_, (stream_began, _)) = offers[3]
+    assert began == stream_began and asked["moved_at"] == began + job.MOVE_S
     assert found["failures"] == [] and found["gil_sampling"]["py_spy"] == "0.4.1"
     # Never a judged run, nor one of a trial's: neither reader takes it.
     assert found["late_refusal_runs"]["rule"] is None and "late_refusal_trial" not in found

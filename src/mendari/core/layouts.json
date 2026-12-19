@@ -398,6 +398,25 @@
       "sha256": "bd35691ae6857fb965a74bbc5dfbdcf487501e78e349d27c149cefdd24055c83"
     }
   },
+  "mendari-engine/6": {
+    "postgres": {
+      "definitions": {
+        "function audit_events_writer": "eb8abe917b94e49642bb44a56efe6410d67d97526673970c443b41f11b6578c2",
+        "index decisions.decisions_pending_org": "17b1e97b0c1613cd18dbbbf513060b0b77597dc1f40248ed6e17956f922fb706",
+        "index decisions.decisions_pending_org_agent": "8e8c39a4b060889751b5be27795608ad3494f2cf7b00c2a22ce7f46e042a9be1"
+      },
+      "sha256": "fcd24c6b9a746e61577cb47d57843cbc35afa5484535d378fd5ed4988a2af514"
+    },
+    "revision": 0,
+    "sqlite": {
+      "definitions": {
+        "index decisions.decisions_pending_org": "89799bd0f12283bc2f019fc0297ba900e25510ea9003496bf038bf1b75d70980",
+        "index decisions.decisions_pending_org_agent": "0869845a55c3ef7a1228f4831efad3c02d5bbb8ade4505e3962ecb619fa93a67",
+        "trigger audit_events.audit_events_writer": "6f1fc4e59f6380480a560f0ff56a0ee62bee51a06a2d0abb6c7f64de5493fdf4"
+      },
+      "sha256": "00bf6f094dc2fc42cafe175c973aa7a272ee558737fdb0625fc933fdafe0fc29"
+    }
+  },
   "mendari-registry/1": {
     "postgres": {
       "definitions": {

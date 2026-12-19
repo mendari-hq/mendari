@@ -65,6 +65,9 @@ VERIFY='mendari audit verify --db "$DATABASE_URL"'
 rollback_from=
 resume_rollback=
 retry_cut=
+# The way on when a resume of a change of mark, or the check after its backup, finds a writer
+# or a client, at the old marks: the backup can lack what it wrote.
+mark_advice="A writer or client since the upgrade's backup may have written what that backup lacks. Nothing was migrated. Stop it, then run ./mendari-site upgrade --resume, which takes a new backup."
 # Set by a recovery for the restore it runs.
 recover_run=
 
@@ -848,11 +851,14 @@ upgrade_to() {
                 die "the installed image and the stores disagree. A partly migrated database needs its original backups/.upgrade record and ./mendari-site upgrade --resume. Nothing was changed."
             fi
             backup_made=$(upgrade_note backup) || die "the original upgrade record is missing."
-            if [ -n "$retry_cut" ] && [ "$backup_made" != - ]; then
-                # A writer after the dump could have changed reservations
-                # without moving either mark. Do not hide it with another stop.
-                writers_stopped
-                require_idle_database "$database"
+            if [ -n "$resume" ] && [ "$backup_made" != - ]; then
+                # A writer after the dump could have changed reservations, or
+                # decisions, without moving either mark. Refuse it before any
+                # stop: another stop would hide it.
+                advice=
+                [ "$before_marks" = "$after_marks" ] || advice=$(across_advice)
+                writers_stopped "$advice"
+                require_idle_database "$database" "$advice"
             fi
             # Engine first, registry second. No other intermediate pair is possible.
             case $seen in
@@ -992,6 +998,45 @@ upgrade_stopped() {
     exit 1
 }
 
+# The version before, started again once both stores are confirmed at the marks it writes:
+# after a failed check or backup of a change of mark, with nothing migrated or pending.
+# $1 says what failed.
+start_original() {
+    unset MENDARI_IMAGE
+    check_images
+    expect_marks "$current" "$before_marks" "$before_marks" ||
+        die "$1 failed and the original database could not be confirmed. Nothing was started."
+    up_and_wait ||
+        die "$1 failed, and $current did not start again (the lines above say why). Nothing was migrated: once that is put right, './mendari-site start' starts $current."
+    die "$1 failed (the lines above say why), so nothing was migrated: $current serves again, and .env still names it."
+}
+
+# The way on for a writer or a client found by a change of mark ($seen: the marks the stores hold).
+# Once a store has moved, the version before can chain nothing, and the backup stays the upgrade's.
+across_advice() {
+    if [ "$seen" = "$before_marks" ]; then
+        printf '%s' "$mark_advice"
+    else
+        printf '%s' "A store was already migrated, so backups/$backup_made stays this upgrade's backup. Stop it, then run ./mendari-site upgrade --resume to finish what is left."
+    fi
+}
+
+# The audit trail, checked again with every writer stopped: 0 when it verifies, 1 when it does
+# not (or holds a fork, or the check for forks could not read it), 2 when the verifier itself
+# failed. Its JSON says which: `"ok": false` is a trail that does not verify. A failure leaves the
+# verifier's report on stderr, and the check for forks says its own there.
+stopped_trail() {
+    if trail=$(in_engine "$VERIFY"); then
+        in_jobs forks >/dev/null || return 1
+        return 0
+    fi
+    printf '%s\n' "$trail" >&2
+    if printf '%s\n' "$trail" | grep -Eq '^  "ok": false,?$'; then
+        return 1
+    fi
+    return 2
+}
+
 upgrade_across() {
     upgrade_step "Stopping the version running ($current); the database stays up"
     if [ -n "$retry_cut" ]; then
@@ -1004,47 +1049,85 @@ upgrade_across() {
             fi
         fi
     fi
-    if [ -z "$retry_cut" ] || [ "$backup_made" = - ]; then
-        stop_writers || die "the version running could not be stopped. Check every writer before resuming."
+    # A resume with a recorded backup found every writer stopped and no other client, before
+    # anything was stopped. Another stop now would hide a writer started since.
+    if [ -z "$resume" ] || [ "$backup_made" = - ]; then
+        if ! stop_writers; then
+            if pending; then
+                die "the version running could not be stopped. Check every writer before resuming."
+            fi
+            die "the version running could not be stopped. Nothing was migrated and nothing is pending. Check each writer, then run the upgrade again."
+        fi
+    else
+        say "Nothing is stopped again: every writer was found stopped, and no other client."
     fi
     writers_stopped
     expect_marks "$image" "$seen" "$after_marks" ||
         die "the database changed during the checks. Keep the services stopped and investigate."
     upgrade_step "A backup, with nothing writing to the database"
-    if [ -n "$resume" ] && [ "$backup_made" != - ]; then
+    # A resume that finds the old marks never reuses its backup: a writer started since, and
+    # exited, which no check can see, may have written what it lacks. Once a store has moved
+    # the version before can chain nothing, and a same-mark retry cut keeps its backup.
+    renewing=
+    if [ -n "$resume" ] && [ "$backup_made" != - ] && [ "$before_marks" != "$after_marks" ] &&
+        [ "$seen" = "$before_marks" ]; then
+        renewing=$backup_made
+    fi
+    if [ -n "$resume" ] && [ "$backup_made" != - ] && [ -z "$renewing" ]; then
         say "Keeping backups/$backup_made, made with writers stopped."
     else
-        if [ -n "$retry_cut" ]; then
-            in_engine "$VERIFY" >/dev/null && in_jobs forks ||
+        checked=0
+        stopped_trail || checked=$?
+        if [ "$checked" != 0 ]; then
+            if [ -n "$retry_cut" ] && [ -z "$renewing" ]; then
                 die "the stopped audit trail could not be verified. Nothing was switched."
-            writers_stopped
+            fi
+            if pending; then
+                die "the audit trail could not be verified with every writer stopped. Nothing was migrated. Keep the services stopped and backups/.upgrade-pending. If it does not verify, follow docs/operations/incident-runbook.md. Once it does, run ./mendari-site upgrade --resume."
+            fi
+            if [ "$checked" = 2 ]; then
+                start_original "the check of the stopped audit trail"
+            fi
+            die "the audit trail does not verify with every writer stopped. Nothing was migrated and nothing is pending: keep the services stopped and follow docs/operations/incident-runbook.md. Once it is put right, ./mendari-site start starts $current again."
         fi
-        if ! backup_made=$(in_jobs upgrade-backup "$database"); then
+        writers_stopped
+        if ! made=$(in_jobs upgrade-backup "$database"); then
             if [ -n "$retry_cut" ]; then
                 die "the stopped backup was not confirmed. No migration or image switch was requested. Keep all writers stopped."
             fi
+            if [ -n "$renewing" ]; then
+                die "the new stopped backup was not confirmed. Nothing was migrated. Keep the services stopped and run ./mendari-site upgrade --resume."
+            fi
             # No migration was requested. Still prove the original image opens
             # both stores before letting it (and its jobs) run again.
-            unset MENDARI_IMAGE
-            check_images
-            expect_marks "$current" "$before_marks" "$before_marks" ||
-                die "the backup failed and the original database could not be confirmed. Nothing was started."
-            up_and_wait ||
-                die "the backup failed, and $current did not start again (the lines above say why). Nothing was migrated: once that is put right, './mendari-site start' starts $current."
-            die "the backup failed (the lines above say why), so nothing was migrated: $current serves again, and .env still names it."
+            start_original "the backup"
         fi
+        backup_made=$made
         writers_stopped
         expect_marks "$image" "$seen" "$after_marks" ||
             die "the database changed during the stopped backup. Nothing was switched."
-        if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
-            ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
-            die "the backup or upgrade intent could not be saved durably in backups/.upgrade. No migration was requested. Keep the services stopped and inspect the backup. If pending, run ./mendari-site upgrade --resume."
+        if [ -n "$renewing" ]; then
+            if ! record_forward renew || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
+                ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
+                die "the new backup could not replace backups/$renewing in the upgrade record. Nothing was migrated. Keep the services stopped, both backups and backups/.upgrade-pending, and run ./mendari-site upgrade --resume."
+            fi
+            say "backup: $backup_made, in place of backups/$renewing, which the daily jobs prune after BACKUP_KEEP_DAYS"
+        else
+            if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
+                ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
+                die "the backup or upgrade intent could not be saved durably in backups/.upgrade. No migration was requested. Keep the services stopped and inspect the backup. If pending, run ./mendari-site upgrade --resume."
+            fi
+            say "backup: $backup_made"
         fi
-        say "backup: $backup_made"
     fi
     check_images
     writers_stopped
-    if [ -n "$retry_cut" ]; then require_idle_database "$database"; fi
+    # Nothing may connect between the dump and the migration.
+    if [ "$before_marks" = "$after_marks" ]; then
+        require_idle_database "$database"
+    else
+        require_idle_database "$database" "$(across_advice)"
+    fi
     upgrade_step "The database, brought up to date by the new version"
     if [ -n "$due" ]; then
         expect_marks "$image" "$seen" "$after_marks" ||
@@ -1070,6 +1153,10 @@ upgrade_across() {
         expect_marks "$image" "$after_marks" "$after_marks" ||
             die "the database changed during the image switch. Keep admission paused."
         require_idle_database "$database"
+    else
+        expect_marks "$image" "$after_marks" "$after_marks" ||
+            die "the database changed during the image switch. Keep the services stopped and run ./mendari-site upgrade --resume."
+        require_idle_database "$database" "Keep the services stopped. Stop any other client, then run ./mendari-site upgrade --resume."
     fi
     if [ "$(setting MENDARI_IMAGE)" != "$image" ] || [ "$(setting MENDARI_IMAGE_PREVIOUS)" != "$current" ] ||
         ! record_forward finish || pending; then
@@ -1270,6 +1357,7 @@ restore_stopped() {
     exit 1
 }
 
+# writers_stopped [ADVICE]: every writer exited, or ADVICE (else: wait for them) is the way on.
 writers_stopped() {
     for writer in proxy jobs engine migrate; do
         # Include one-off jobs and suspended or restarting writers. A
@@ -1280,16 +1368,17 @@ writers_stopped() {
             state=$(docker inspect --format '{{.State.Status}}' "$unit") ||
                 die "could not verify that $writer stopped."
             [ "$state" = exited ] ||
-                die "$writer has not stopped. Wait until all writers and one-off operations have exited."
+                die "$writer has not stopped. ${1:-Wait until all writers and one-off operations have exited.}"
         done
     done
 }
 
+# require_idle_database DATABASE [ADVICE]
 require_idle_database() {
     # PostgreSQL stays up. Confirm no other clients or prepared transactions
     # remain on the expected database, including after an interrupted cut.
     quiet_id=$(in_jobs check-stopped "$1") && [ "$quiet_id" = "$1" ] ||
-        die "cannot confirm quiescence on the recorded database. Keep all writers stopped."
+        die "cannot confirm quiescence on the recorded database. ${2:-Keep all writers stopped.}"
 }
 
 verify_copy() {

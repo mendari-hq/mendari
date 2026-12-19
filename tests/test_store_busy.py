@@ -414,20 +414,35 @@ def test_a_record_s_tries_end_when_the_decision_s_time_does(
     app = create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])
     client = TestClient(app)
     assert client.post(DECIDE, json=message("hello")).status_code == 200  # its deployment
-    short_deadline(monkeypatch, until_s)
+    # Timed from the decision's start, where its deadline is set, to its answer: not from the
+    # asking thread's start, whose scheduling on a loaded machine is no wait of the record's.
+    started: list[float] = []
+
+    def due(_: object) -> float:
+        started.append(time.monotonic())
+        return started[-1] + until_s
+
+    monkeypatch.setattr(decision_module, "due", due)
     answered: list[Any] = []
+    ended: list[float] = []
+
+    def ask() -> None:
+        answered.append(client.post(DECIDE, json=message("a refill please")))
+        ended.append(time.monotonic())
+
     with chain_lock_held_until(db_target, threading.Event()):
-        started = time.monotonic()
-        asking = threading.Thread(
-            target=lambda: answered.append(client.post(DECIDE, json=message("a refill please")))
-        )
+        asking = threading.Thread(target=ask)
         asking.start()
         if ends == "drain":
-            time.sleep(0.2)
+            waited = time.monotonic() + 10
+            while not started and time.monotonic() < waited:  # the stop: 0.2 s into it
+                time.sleep(0.005)
+            assert started, "the decision never began"
+            time.sleep(max(0.0, started[0] + 0.2 - time.monotonic()))
             app.state.stop.begin()
         asking.join(40)
-        took = time.monotonic() - started
     (refused,) = answered
+    took = ended[0] - started[0]  # its first reading of the deadline: the decision's start
     assert refused.status_code == 503 and refused.json()["error"] == "DecisionUnrecorded"
     if ends == "deadline":
         assert 3.0 - 0.2 <= took < time_bound(3.0 + 1.0), took

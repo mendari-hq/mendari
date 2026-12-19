@@ -1,37 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The bridge's fixture obligations. No candidate, selector or observed outcome chooses these."""
+"""The bridge's fixture obligations. No candidate, selector or observed outcome chooses these.
+
+The observer, runner and prepared templates that checked them on 0.5.2's two layouts are retired
+with revision 1 (notes/plans/e6-engine-6.md, batch 5); the 0.5.2 tag keeps them. What stays is the
+reviewed list, which the layout hook reads, and the nodes the previous layout's proof names.
+"""
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
-
-from tests.support.previous_suite import digest
 
 AUDIT = "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]"
 REGISTRY = "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]"
 MEMORY = "tests/test_workflow_run_decisions.py::test_a_decision_after_an_automated_one_can_automate"
 MIGRATE = "tests/test_migrate.py::test_"
 CREATE = MIGRATE + "an_empty_database_is_made_at_the_current_mark_by_whoever_opens_it"
-EMPTY = CREATE + "[sqlite-engine]"
 PURE = MIGRATE + "the_marks_for_this_release"
-SAMPLE = (AUDIT, EMPTY, PURE, REGISTRY, MEMORY)
-FILES = {AUDIT: "engine", REGISTRY: "registry"}
-Document = dict[str, Any]
-Profile = dict[str, list[str]]
-
-
-def inputs(root: Path) -> str:
-    """Bind development observations to actual local inputs without asserting tag provenance."""
-    paths = [root / "pyproject.toml", root / "uv.lock", root / "src/mendari/core/layouts.json"]
-    for area in ("src", "scripts", "tests"):
-        paths.extend((root / area).rglob("*.py"))
-    return digest(
-        {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
-    )
 
 
 @dataclass(frozen=True)
@@ -341,110 +326,3 @@ def _declarations() -> Iterator[Named]:
 
 
 REVIEW = tuple(_declarations())
-
-
-def reviewed(selected: Iterable[str], declarations: Iterable[Named]) -> dict[str, Named]:
-    remaining = set(selected)
-    found = {}
-    for row in declarations:
-        if (
-            row.node not in remaining
-            or row.kind
-            not in {"absent", "broken", "historical", "exact-schema", "no-database", "subprocess"}
-            or not row.reason.strip()
-        ):
-            raise ValueError(f"duplicate, stale or invalid bridge fixture declaration: {row.node}")
-        remaining.remove(row.node)
-        found[row.node] = row
-    return found
-
-
-def classify(node: str, profile: Profile, named: Named | None) -> str:
-    if named:
-        return named.kind
-    # These two actual fixture definitions construct stores. The obligation to observe an
-    # open is not evidence it happened. A bare db_target only yields a path or URL.
-    if node == MEMORY or any(
-        profile.get(name) == ["tests.conftest", name, "function"] for name in ("store", "registry")
-    ):
-        return "ordinary"
-    return "unclassified"
-
-
-def references(function: Any) -> list[str]:
-    """Names in collected Python code are review leads only and never affect classification."""
-    code = getattr(function, "__code__", None)
-    names = {"AuditStore", "RegistryStore", "sqlite3", "Popen", "subprocess"}
-    return sorted(names.intersection(code.co_names)) if code else []
-
-
-def profile_of(item: Any) -> tuple[Profile, str | None, dict[str, list[str]]]:
-    """Use the pinned pytest's resolved fixture closure, including autouse and overrides."""
-    profile = {}
-    leads = {}
-    if names := references(item.obj):
-        leads["test"] = names
-    for name in item.fixturenames:
-        definitions = item._fixtureinfo.name2fixturedefs.get(name)
-        if definitions:
-            definition = definitions[-1]
-            function = definition.func
-            if names := references(function):
-                leads["fixture:" + name] = names
-            profile[name] = [function.__module__, function.__name__, definition.scope]
-    backend = None
-    if profile.get("db_target") == ["tests.conftest", "db_target", "function"]:
-        backend = item.callspec.params["db_target"]
-        if backend not in ("sqlite", "postgres"):
-            raise ValueError("unknown db_target parameter")
-    return profile, backend, leads
-
-
-def build(items: Iterable[Any], *, sample: bool) -> Document:
-    profiles: dict[str, Profile] = {}
-    facts = {}
-    for item in items:
-        profile, backend, leads = profile_of(item)
-        key = digest(profile)
-        profiles[key] = profile
-        facts[item.nodeid] = {"profile": key, "backend": backend, "references": leads}
-    return inventory(facts, profiles, sample=sample)
-
-
-def inventory(
-    facts: Mapping[str, Document], profiles: Mapping[str, Profile], *, sample: bool
-) -> Document:
-    """Reconstruct the declarations even when checking a previously written report."""
-    named = reviewed(facts, (row for row in REVIEW if not sample or row.node in SAMPLE))
-    if (
-        not set(SAMPLE) <= facts.keys()
-        or (sample and set(SAMPLE) != facts.keys())
-        or {fact["profile"] for fact in facts.values()} != profiles.keys()
-        or any(key != digest(profile) for key, profile in profiles.items())
-    ):
-        raise ValueError("missing, extra or changed bridge fixture profile")
-    nodes = {}
-    for node, fact in facts.items():
-        profile = profiles[fact["profile"]]
-        backend = fact["backend"]
-        declared = named.get(node)
-        kind = classify(node, profile, declared)
-        has_target = profile.get("db_target") == ["tests.conftest", "db_target", "function"]
-        if (
-            (backend not in ("sqlite", "postgres") if has_target else backend is not None)
-            or (node in (*FILES, EMPTY) and backend != "sqlite")
-            or (node in FILES and kind != "ordinary")
-            or (
-                kind == "no-database"
-                and (has_target or classify(node, profile, None) == "ordinary")
-            )
-        ):
-            raise ValueError(f"unexpected bridge fixture obligation: {node}")
-        nodes[node] = {
-            "profile": fact["profile"],
-            "references": fact["references"],
-            "backend": backend,
-            "kind": kind,
-            "reason": declared.reason if declared else None,
-        }
-    return {"profiles": profiles, "nodes": nodes}

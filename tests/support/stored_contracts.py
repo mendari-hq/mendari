@@ -33,6 +33,7 @@ import json
 import re
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -279,6 +280,29 @@ def laid_out(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
         _by_tests.update(str(row[at]) for row in rows)
 
 
+_earlier = 0  # how many `earlier_records` are open in this process
+
+
+@contextmanager
+def earlier_records() -> Iterator[None]:
+    """Decisions' records kept as a writer before mendari-engine/6 kept them, with no replay
+    member and no format (`_decisions._with_member`, where the writer adds both, made to add
+    nothing): a store an earlier release wrote, as a test lays it out. The records written
+    meanwhile are the test's, not the product's, and no schema of this mark is asked of them;
+    their events are the product's, and are checked."""
+    from unittest.mock import patch
+
+    from mendari.core.audit import _decisions
+
+    global _earlier
+    _earlier += 1
+    try:
+        with patch.object(_decisions, "_with_member", lambda record, replay: record):
+            yield
+    finally:
+        _earlier -= 1
+
+
 def observe(
     rows: Sequence[tuple[str, str, dict[str, Any]]], *, test: str, staged: bool = False
 ) -> None:
@@ -294,7 +318,7 @@ def observe(
     product = by_the_product()
     for _, table, row in kept:
         if table == "decisions":
-            if product:
+            if product and not _earlier:
                 _observed.append(("engine", RECORD, {"record": row["record"]}, test))
         elif product or staged:
             _observed.append((CHAINS[table], str(row.get("event")), row, test))

@@ -163,8 +163,11 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
     `disposition`), whether a review releases it only by name (`by_name`: `free_text`, `source`),
     which proposal a review answers (`reason`, `effect`), a held text's verdict (`_texts`), a
     confirmed review and a proposal made with the answer (`standards/audit_fhir.py`), a
-    decision's outcome and priority and where its texts stand, and what a member's roles allow
+    decision's outcome and priority and where its texts stand, what its record's format and
+    replay member say they are (mendari-engine/6: the replay scan branches on the format, the
+    branch and an omission's code, `core/replay_wire.py`), and what a member's roles allow
     (`core/accounts.py`)."""
+    from mendari.core import replay_wire
     from mendari.core.accounts import MEMBERSHIP_ROLES
     from mendari.core.actions import Disposition, Reason, Source
     from mendari.core.audit import VERDICTS
@@ -199,6 +202,13 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
                 "workflow_run.upstream[].state": (SETTLED, WAITS, BLOCKED),
                 "workflow_run.upstream[].version": (SAME, OTHER),
                 "written.*.state": None,
+                "record_format": (replay_wire.RECORD,),
+                "policy_replay.format": (replay_wire.FORMAT,),
+                "policy_replay.branch": (
+                    *get_args(replay_wire.Branch),
+                    *get_args(replay_wire.Omitted.model_fields["branch"].annotation),
+                ),
+                "policy_replay.code": get_args(replay_wire.Omitted.model_fields["code"].annotation),
             },
             "memberships.roles": {"[]": MEMBERSHIP_ROLES},
             "invitations.roles": {"[]": MEMBERSHIP_ROLES},

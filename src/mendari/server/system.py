@@ -239,6 +239,7 @@ def checks(deployment: Deployment) -> list[SystemCheck]:
         _checkpoint(deployment),
         _checkpoint_signing(deployment),
         _log(deployment),
+        _replay(deployment),
         _scheduled_jobs(deployment),
         _backup(deployment),
         _alerts(deployment),
@@ -710,6 +711,57 @@ def _checkpoint_signing(d: Deployment) -> SystemCheck:
         f"The checkpoint of {d.statement_day} is signed (key id {key}). Save a copy from the "
         "Audit trail view now and then, outside this machine: it is what proves later that the "
         "trail was not rewritten.",
+    )
+
+
+# The causes of a record with no replay member that are a defect, not a limit (section 3 of
+# notes/plans/e6-engine-6.md): the operator acts on any.
+_REPLAY_DEFECTS = ("inconsistent", "internal")
+
+
+def _replay(d: Deployment) -> SystemCheck:
+    """Each decision's replay member (mendari-engine/6): how many decisions this instance
+    recorded since it started, how many keep the omission `bounds` instead of a member and why,
+    and how many keep theirs in a record a reader cannot hold whole (`replay_members`, the
+    operator's alone: a count over every organization's decisions)."""
+    label = "Replay of decisions"
+    tally = d.health.get("replay_members")
+    if not isinstance(tally, Mapping):
+        return _check("replay", AUDIT, label, "not_applicable", "Not counted here.")
+    decisions = int(tally.get("decisions") or 0)
+    omitted = {str(k): int(n) for k, n in (tally.get("omitted") or {}).items() if n}
+    envelope = int(tally.get("envelope") or 0)
+    alone = " Each instance counts its own decisions, from its own start."
+    if not decisions:
+        return _check(
+            "replay", AUDIT, label, "ok", f"This instance recorded no decision yet.{alone}"
+        )
+    said = f"Since it started, this instance recorded {decisions:,} decisions"
+    if not omitted and not envelope:
+        said += ", each with the facts to replay its policy."
+    else:
+        said += ":"
+    if omitted:
+        many = sum(omitted.values())
+        share = f"{100 * many / decisions:.4g}%"
+        causes = ", ".join(f"{cause} {omitted[cause]:,}" for cause in sorted(omitted))
+        keeps = "keeps" if many == 1 else "keep"
+        said += f" {many:,} {keeps} no replay member ({share}: {causes})."
+    if envelope:
+        keeps = "keeps its member" if envelope == 1 else "keep theirs"
+        said += f" {envelope:,} {keeps} in a record a reader cannot hold whole (envelope)."
+    if not any(cause in omitted for cause in _REPLAY_DEFECTS):
+        return _check("replay", AUDIT, label, "ok", said + alone)
+    return _check(
+        "replay",
+        AUDIT,
+        label,
+        "attention",
+        said + alone,
+        "A defect, not a limit: these decisions were recorded and answered as they would have "
+        "been, but a scan cannot replay them. Report it with this engine's version and the "
+        "server's log lines that say `policy replay omitted`, which name the cause and no "
+        "decision.",
     )
 
 

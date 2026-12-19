@@ -500,10 +500,20 @@ drain without a confirmed dump. A stop request may have failed before any
 writer exited. Check for surviving services and keep admission closed.
 Resume repeats the stop and takes a fresh offline backup. Keep any unconfirmed
 file separate. Never guess from the
-newest filename. Once a dump is recorded, resume checks and keeps that exact
-copy. Resume checks the database for other clients and prepared transactions.
-A writer still running after the recorded backup requires investigation.
-Check for intervening writes before proceeding, even if neither mark changed.
+newest filename. Once a dump is recorded, resume checks that exact copy. Before
+it stops anything, resume checks that every writer has exited and that the
+database has no other clients or prepared transactions. A writer still running
+is refused: stop it, then resume. A retry cutover, where neither mark changes,
+keeps the recorded copy: check for intervening writes before proceeding. So does
+an upgrade that changes a mark once a store has been migrated. While both stores
+of such an upgrade still hold the marks they had before it, resume never reuses
+the copy: a writer that ran and exited since may have written what it lacks.
+Resume takes a new stopped backup and records it in place of the first. The
+first stays in `backups/` until the daily jobs prune it after
+`BACKUP_KEEP_DAYS`: copy it elsewhere to keep it longer. Start nothing by hand,
+such as `docker compose up`, while an upgrade runs or is pending: a writer that
+starts and exits between the backup and the migration is seen by no check, and
+a restore of that backup drops what it wrote.
 
 Resume checks the images, stores, input key and configured log origins, current
 and next public keys and registry acceptance key. If writing

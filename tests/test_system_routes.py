@@ -159,6 +159,19 @@ def test_the_checks_answer_the_operator_from_what_health_and_readiness_say(site:
     assert site.checks()["setup"]["fresh"] is False
 
 
+def test_the_replay_check_is_the_operator_s_and_health_never_shows_it(site: Site) -> None:
+    """How many decisions this instance recorded with no replay member is a count over every
+    organization's: the operator's checks show it (`replay`), and no `/api/health` does, the
+    operator's own included."""
+    decide(site.store, 2)
+    check = site.check("replay")
+    assert check["state"] == "ok" and "decisions" in check["detail"], check
+    other = member(site.store, org="clinic-b", roles=["admin"], sub="other-admin")
+    for headers in (site.operator, other):
+        shown = site.client.get("/api/health", headers=headers)
+        assert shown.status_code == 200 and "replay_members" not in shown.json()
+
+
 def test_nothing_secret_is_in_the_checks_or_in_any_action_s_answer(
     site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

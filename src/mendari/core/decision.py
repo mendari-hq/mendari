@@ -1498,9 +1498,17 @@ class Decision:
         `mendari.decision.rebuilt`) and recorded so, `MAX_REBUILDS` times at most; a third move
         keeps its usage and is `DecisionUnrecorded`, as a busy store's last refusal is. The
         decision recorded is returned: the one made, or the one rebuilt, with its answer's salt
-        (`answering`, the same for every try and rebuild) and its committed event's hash."""
+        (`answering`, the same for every try and rebuild) and its committed event's hash.
+
+        Its record keeps its replay member (record /2): made once for the decision made and
+        once for each rebuilt (`replay_capture.recorded`), and sent alike by every try, so a
+        try that meets an earlier one's commit finds the same record. Whatever capture meets
+        keeps the omission `bounds` with its cause, and the decision is recorded all the same."""
+        from mendari.core import replay_capture  # here: it reads this module's results
+
         store = self.store
         assert store is not None
+        member = replay_capture.recorded(self.agent, result)
         if answering is None:  # drawn once, before the first try: every try and rebuild has it
             answering = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         instant = None if until is None else partial(within_stop, until)
@@ -1518,6 +1526,7 @@ class Decision:
                     stops=stops,
                     answer=answering,
                     attempt=progress if result.usage else None,
+                    replay=member,
                 )
             except DecisionUnrecorded as settled:
                 # Its usage already has a disposition. Carry it past retried(), which
@@ -1543,6 +1552,7 @@ class Decision:
                 progress.pending = True  # rebuilding a definitely refused record
                 telemetry.count_rebuilt(store._db.kind)
                 result, stops = rebuild(result, moved)
+                member = replay_capture.recorded(self.agent, result)
             except DecisionUnrecorded:
                 progress.pending = False
                 raise

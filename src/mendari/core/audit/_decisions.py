@@ -6,12 +6,14 @@ searches of `core/query.py`."""
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari import log_format
-from mendari.core import actions, clock, idempotency, tenancy
+from mendari.core import actions, clock, idempotency, telemetry, tenancy
 from mendari.core import ids as engine_ids
 from mendari.core.audit._base import _canonical, _instant, _now, _record, _scope, _sha_of_canonical
 from mendari.core.audit._chain import _chainable, _hashed, _held
@@ -23,6 +25,8 @@ from mendari.core.audit._schema import (
     ENGINE_SCHEMA,
     HASH_EPOCH,
     KEYS_CHAIN,
+    NO_BASIS,
+    RECORD_FORMAT,
     RESULT_EVENTS,
     TEXT_HELD,
     TEXT_RESOLVED,
@@ -61,6 +65,7 @@ from mendari.errors import InputRefused, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
+    from mendari.core.replay_capture import Kept
 
 
 class _Decisions(_Replays):
@@ -122,6 +127,7 @@ class _Decisions(_Replays):
         stops: Stops | None = None,
         answer: Answering | None = None,
         attempt: RecordAttempt | None = None,
+        replay: Kept | None = None,
     ) -> str:
         """Keep a decision and chain its digest, and return the hash its `decision.created` was
         chained with: the event that committed, where this try met an earlier try's commit (read
@@ -159,12 +165,29 @@ class _Decisions(_Replays):
         `answer` (ADR-0039, point 5) is what the answer is committed to: its salt and whether it
         carries outputs. The `decision.created` payload holds `answer_sha256`, made from the
         result's view (`answer_commitment`) before the lock. None: a salt is drawn here, served
-        to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3)."""
+        to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3).
+
+        `replay` (mendari-engine/6, record /2) is the decision's replay member as
+        `replay_capture.recorded` made it (`Kept`, and nothing else: a TypeError before any
+        write), kept whole as the record's `policy_replay`, with why it is the omission `bounds`
+        if it is. None, a direct call with no basis captured: the record keeps the omission
+        `no_basis`, and nothing is counted. A decision's member is counted once, when its record
+        commits: omitted (by its cause), kept where a reader cannot hold the record whole
+        (`envelope`), or kept."""
+        cause = None if replay is None else _sealed(replay)
         if attempt is not None:
             attempt.pending = True  # still preparing: no write can have left yet
         if answer is None:
             answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
-        prepared = self._prepared(result, inputs, store_input=store_input, answer=answer)
+        prepared = self._prepared(
+            result,
+            inputs,
+            store_input=store_input,
+            answer=answer,
+            replay=None if replay is None else replay.data,
+        )
+        if replay is not None and cause is None and _outside(prepared.decision[10]):
+            cause = "envelope"
         epoch = self._unremembered_epoch()
         marking = self._marking(epoch)
         reads = self._opening_read([prepared], epoch, stops)
@@ -180,18 +203,25 @@ class _Decisions(_Replays):
             if not committed:
                 raise
             wrote()  # its own earlier commit, found first: it was recorded before the stop
+            _counted(replay, cause)
             return committed
         except Exception as error:
             if not unique_violation(error, "decisions"):
+                if attempt is not None and attempt.confirmed is not None:
+                    # Busy after its own confirmed commit: the caller answers with it
+                    # (`Decision._record`) and never tries again, so it is counted here.
+                    _counted(replay, cause)
                 raise
             committed = self._recorded_already(prepared)
             if not committed:
                 raise
             wrote()  # an earlier try's commit, found: the request kept it
+            _counted(replay, cause)
             return committed
         if written.epoch is not None:  # committed: this process need not look again
             self._hash_epoch = written.epoch
         assert written.created is not None  # a decision's write chains its `decision.created`
+        _counted(replay, cause)
         return written.created
 
     def _prepared(
@@ -201,6 +231,7 @@ class _Decisions(_Replays):
         *,
         store_input: Literal["full", "hash"],
         answer: Answering,
+        replay: bytes | None = None,
     ) -> Prepared:
         """What a decision's record writes that does not depend on the chain's head, made
         before its lock, in the caller's thread and context (ADR-0033): its row, its record's
@@ -223,6 +254,7 @@ class _Decisions(_Replays):
         evidence = {} if in_record else _take_evidence(record)
         status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
         org = tenancy.current() or tenancy.DEFAULT_ORG  # the row's, and its events' when bound
+        record = _with_member(record, replay)
         # Serialised once: the row keeps these bytes and the chained digest is of them (`verify`
         # hashes the row's text the same way).
         kept_record = _canonical(record)
@@ -902,6 +934,68 @@ def _decision_found(
     if stops is not None and stops.approval:
         item["stop_chained_at"] = chain_head(db, "audit_events")[1]
     return item
+
+
+_log = logging.getLogger(__name__)
+
+
+def _with_member(record: dict[str, Any], replay: bytes | None) -> dict[str, Any]:
+    """A decision's record as mendari-engine/6 keeps it (record /2): its replay member whole,
+    as `policy_replay` (the omission `no_basis` where none was captured), and its format, added
+    before the record is serialised and hashed. Nothing else of the record changes."""
+    record["policy_replay"] = json.loads(NO_BASIS if replay is None else replay)
+    record["record_format"] = RECORD_FORMAT
+    return record
+
+
+# A surrogate escaped alone in canonical JSON (which writes each character past the BMP as an
+# escaped pair, in lowercase): a high one not followed by a low one, or a low one not after a high.
+_LONE_SURROGATE = re.compile(
+    r"\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}"
+)
+
+
+def _outside(text: str) -> bool:
+    """Whether a reader of replay members cannot hold this record whole (`replay_wire.bounds`'s
+    `Outside`, or past `MAX_RECORD`): its member is kept, but a scan reports it `unavailable`
+    with the evidence `envelope`. Only a record past 2,000,000 characters can hold more values
+    than the reader's, and only one holding a lone surrogate (not a pair, a patient's emoji) one
+    the reader refuses: other records are not read again (an input nests 64 deep at most, so a
+    record 65)."""
+    if len(text) <= 2_000_000 and ("\\ud" not in text or not _LONE_SURROGATE.search(text)):
+        return False
+    from mendari.core import replay_wire  # here: only a record this large or escaped needs it
+
+    if len(text.encode()) > replay_wire.MAX_RECORD:
+        return True
+    try:
+        replay_wire.bounds(text, member=False)
+    except replay_wire.Outside:
+        return True
+    return False
+
+
+def _sealed(replay: Kept) -> str | None:
+    """The cause a capture's member carries, once it is one (`replay_capture.Kept`, which only
+    `replay_capture.recorded` makes): the store keeps no other bytes as a member."""
+    from mendari.core import replay_capture  # loaded already: `Decision._record` made `replay`
+
+    if not isinstance(replay, replay_capture.Kept):
+        raise TypeError("replay: a replay_capture.Kept, as Decision._record passes one")
+    return replay.cause
+
+
+def _counted(replay: Kept | None, cause: str | None) -> None:
+    """A committed decision's member, counted once (`telemetry.count_replay`), and a log line
+    for one a scan will report `unavailable` that says its cause and nothing else: no id, no
+    exception's words."""
+    if replay is None:
+        return
+    telemetry.count_replay(cause)
+    if cause == "envelope":
+        _log.warning("policy replay kept in a record a reader cannot hold whole: envelope")
+    elif cause is not None:
+        _log.warning("policy replay omitted from a decision's record: %s", cause)
 
 
 # Each decision's current ratings (each person's latest), for a rating column.

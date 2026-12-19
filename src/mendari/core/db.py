@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/5`, `mendari-registry/4` now). Every open, read-only included, reads the mark
+(`mendari-engine/6`, `mendari-registry/4` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -2383,6 +2383,10 @@ SEALED_EXPANSION = 4
 # request declares them; its reasons and stamps) in 512 KiB. Held by
 # `tests/test_lock_exemption_bounds.py`, which sends the largest body the limit admits.
 RECORD_BESIDE_INPUT_BYTES = 8 * 8_000 * 12 * 4 // 3 + 512 * 1024
+# A decision's replay member, at most, as its record keeps it (mendari-engine/6, record /2):
+# `replay_wire.MAX_BYTES` (1 MiB, the most capture writes), and its key and delimiters in 1 KiB.
+# Only the record's own write carries it: a key rotation re-seals the input, never the record.
+REPLAY_MEMBER_BYTES = 1024 * 1024 + 1024
 # A written round's making, at most: what `core/written.py` keeps of its items, ledger and
 # header (`MAX_ROUND_BYTES`, 16 MiB, refused past it before the lock), and its items' ids, its
 # events and its usage in 1 MiB (`tests/test_lock_exemption_bounds.py` makes the largest).
@@ -2398,8 +2402,8 @@ def _body_bytes() -> int:
 
 def _record_bytes() -> int:
     """A decision's record's bound in bytes: the request's body, sealed, and what the record
-    keeps beside it (section 2.8)."""
-    return _body_bytes() * SEALED_EXPANSION + RECORD_BESIDE_INPUT_BYTES
+    keeps beside it (section 2.8), with its replay member."""
+    return _body_bytes() * SEALED_EXPANSION + RECORD_BESIDE_INPUT_BYTES + REPLAY_MEMBER_BYTES
 
 
 def _dataset_bytes() -> int:
@@ -2416,8 +2420,9 @@ RESEAL_SPARE_BYTES = 64 * 1024
 def _reseal_bytes() -> int:
     """A key rotation's part's bound in bytes: one value re-sealed alone, the largest the store
     keeps (a kept input with its details, as its record was held to: `_record_bytes`, more than
-    a dataset's `_dataset_bytes`), with its part's event and marks."""
-    return _record_bytes() + RESEAL_SPARE_BYTES
+    a dataset's `_dataset_bytes`), with its part's event and marks. Not a replay member: a
+    rotation never writes a record."""
+    return _body_bytes() * SEALED_EXPANSION + RECORD_BESIDE_INPUT_BYTES + RESEAL_SPARE_BYTES
 
 
 # The sites, as the lock's ratchet names them (`module:qualified name`, a store's open that
@@ -3474,7 +3479,12 @@ class SqliteBackend(Backend):
         first_rows: FirstRows,
     ) -> None:
         """Make, mark or migrate the store's schema, or find it current (`_open_schema`)."""
-        ddl = schema.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
+        ddl = schema.format(
+            real="REAL",
+            serial="INTEGER PRIMARY KEY AUTOINCREMENT",
+            blob="BLOB",
+            pending_agent="agent_id",
+        )
         # IMMEDIATE, the schema lock: one process makes, marks or migrates the schema at a time,
         # and a schema is made and marked (or migrated and marked again) in one transaction or
         # not at all, waited for SCHEMA_LOCK_WAIT_S at most (with the lock's bound on). An older
@@ -4182,6 +4192,7 @@ class PostgresBackend(Backend):
                 real="DOUBLE PRECISION",
                 serial="BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
                 blob="BYTEA",
+                pending_agent="left(agent_id, 256)",
             )
             # The open's first statement takes the schema's lock, waited for SCHEMA_LOCK_WAIT_S
             # at most, and from then on the open's waits for a table are the lock's bound: an

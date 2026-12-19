@@ -23,6 +23,7 @@ import pytest
 
 from mendari import AuditStore
 from mendari.core import db, replay, replay_wire
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.canonical import canonical
 from tests.conftest import POSTGRES_URL, ROOT, postgres_target
 from tests.support import engine_six_bench as bench
@@ -30,24 +31,25 @@ from tests.support import stored_contracts, writer_pin
 from tests.support.bench_scale_limits import Stopped
 from tests.support.child_env import measured
 from tests.support.queue_layout import AGENT, OWNER
-from tests.support.released import execute, postgres
 
 PLAN = ROOT / "notes/plans/e6-engine-6.md"
 BASE = "2026-11-17T12:00:00.000+00:00"
-TINY = bench.Sizes(
-    reads=240, indexes=240, rounds=2, verify_rounds=1, locks=2, inserts=2, builds=2, capture=3,
-    largest=1, chain_runs=1, chain_seconds=0.5, chain_delays=(0.0,),
-)  # fmt: skip
+TINY = bench.Sizes(reads=240, rounds=2, verify_rounds=1, locks=2, capture=3, largest=1)
 
 
 @pytest.fixture(autouse=True)
 def no_writer_wrote_the_other_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The suite holds every record its stores are given to what `mendari-engine/5` writes
-    (`writer_pin`, `stored_contracts`). A record of the other shape is this tool's, in a
-    database of the test's own: it alone is left out, here alone."""
+    """The suite holds every record its stores are given to what `mendari-engine/6` writes
+    (`writer_pin`, `stored_contracts`). A record as `/5` wrote it is this tool's, in a database
+    of the test's own: it alone is left out, here alone."""
 
     def others(rows: list[tuple[str, str, dict[str, Any]]]) -> list[tuple[str, str, Any]]:
-        return [row for row in rows if '"record_format"' not in str(row[2].get("record"))]
+        record = '"record"'
+        return [
+            row
+            for row in rows
+            if record not in str(row[2]) or '"record_format"' in str(row[2].get("record"))
+        ]
 
     pinned, observed = writer_pin.record_rows, stored_contracts.observe
     monkeypatch.setattr(writer_pin, "record_rows", lambda rows: pinned(others(rows)))
@@ -89,7 +91,13 @@ def test_the_plan_and_the_tool_hold_the_same_limits() -> None:
             r"^\| `([a-z0-9_.]+)` \| ([0-9.]+) \|", PLAN.read_text(encoding="utf-8"), re.MULTILINE
         )
     }
-    assert written == {name: float(value) for name, value in bench.LIMITS.items()}
+    # The rows of the two stages `/6` retired (the tool's docstring) stay in the plan's table.
+    kept = {k: v for k, v in written.items() if k.split(".")[0] not in ("indexes", "rates")}
+    assert set(written) - set(kept) == {
+        "indexes.build_s", "indexes.bytes_per_pending", "indexes.page.p95_ms",
+        "indexes.page.rise_p50_ms", "rates.fall", "rates.waiting_fall",
+    }  # fmt: skip
+    assert kept == {name: float(value) for name, value in bench.LIMITS.items()}
 
 
 def _lat(p50: float, p95: float) -> dict[str, float]:
@@ -98,10 +106,6 @@ def _lat(p50: float, p95: float) -> dict[str, float]:
 
 def _arms(one: str, two: str, p50: float = 10.0, p95: float = 12.0, **more: Any) -> dict[str, Any]:
     return {one: _lat(p50, p95), two: _lat(p50, p95), **more}
-
-
-def _fall(figure: str, fall: float, allowed: float | None, limit: str) -> dict[str, Any]:
-    return {"figure": figure, "fall": fall, "allowed": allowed, "limit": limit}
 
 
 def report() -> dict[str, Any]:
@@ -114,12 +118,6 @@ def report() -> dict[str, Any]:
     reads["workflow_last"]["links"] = 199
     reads["workflow_last"]["extra_bytes_per_record"] = 11_825.0
     backend = {"reads": reads, "locks": {op: _arms("five", "six", 1.0, 2.0) for op in bench.LOCKS}}
-    indexed = {
-        "build_s": [2.0, 3.0, 2.5],
-        "bytes_per_pending": 180.0,
-        "page": _arms("plain", "indexed", same=True),
-        "insert": _arms("plain", "indexed", 1.0, 2.0),
-    }
     return {
         "capture": {
             "demo": _lat(0.1, 0.2),
@@ -127,17 +125,6 @@ def report() -> dict[str, Any]:
             "largest": _lat(100.0, 200.0),
         },
         "reads": {name: copy.deepcopy(backend) for name in bench.BACKENDS},
-        "indexes": {
-            "sqlite": copy.deepcopy(indexed),
-            "postgres": {**copy.deepcopy(indexed), "longest_ids": {"inserted": True}},
-        },
-        "rates": {
-            "automated": [
-                _fall("direct, 0 ms, 1 proc, 8", 0.01, 0.05, "rates.fall"),
-                _fall("direct, 1 ms, 1 proc, 1", 0.30, None, "rates.fall"),
-            ],
-            "waiting": [_fall("waiting, 8", 0.01, 0.05, "rates.waiting_fall")],
-        },
     }
 
 
@@ -164,14 +151,6 @@ def test_a_run_inside_every_limit_holds_and_names_each_limit() -> None:
         ("reads.postgres.reads.summary.six.p95_ms", 2000.5, "postgres summary p95"),
         ("reads.sqlite.locks.erasure.six.p50_ms", 1.21, "sqlite erasure lock p50 rise"),
         ("reads.sqlite.locks.review.six.p95_ms", 3.1, "sqlite review lock p95 rise"),
-        ("indexes.sqlite.build_s", [2.0, 120.1, 3.0], "sqlite index builds"),
-        ("indexes.postgres.bytes_per_pending", 401.0, "postgres index size"),
-        ("indexes.postgres.page.indexed.p50_ms", 35.1, "postgres 500-row page p50 rise"),
-        ("indexes.postgres.page.same", False, "postgres 500-row page content"),
-        ("indexes.sqlite.insert.indexed.p50_ms", 1.21, "sqlite pending insert p50 rise"),
-        ("indexes.postgres.longest_ids.inserted", False, "postgres longest ids"),
-        ("rates.automated.0.fall", 0.051, "rates direct, 0 ms, 1 proc, 8"),
-        ("rates.waiting.0.fall", 0.051, "rates waiting, 8"),
         # 2,304 for one record and 56 for each of the 199 decisions the last one follows.
         (
             "reads.sqlite.reads.workflow_last.extra_bytes_per_record",
@@ -204,34 +183,6 @@ def test_the_larger_of_a_share_and_a_floor_bounds_a_lock() -> None:
     held["five"]["p50_ms"], held["six"]["p50_ms"] = 10.0, 10.9  # past 0.2 ms, inside 10%
     held["five"]["p95_ms"], held["six"]["p95_ms"] = 20.0, 23.9  # past 1 ms, inside 20%
     assert _over(measured) == []
-
-
-def test_zero_distance_rates_allow_the_larger_of_five_percent_and_the_plain_runs_spread() -> None:
-    def taken(per_s: dict[str, list[float]], delay: float) -> dict[str, Any]:
-        callers = {
-            n: {"decisions_per_s": sorted(runs)[len(runs) // 2], "decisions_per_s_runs": runs}
-            for n, runs in per_s.items()
-        }
-        row = {"target": "direct", "delay_ms": delay, "processes": 1, "callers": callers}
-        return {"runs": 3, "rows": [row]}
-
-    kept = {"runs": 5, "rows": taken({"8": [1.0]}, 1.0)["rows"]}
-    kept["rows"][0]["callers"]["8"]["tolerance"] = 0.09
-    plain = taken({"1": [50, 50, 50], "8": [90, 100, 110], "28": [99, 100, 101]}, 0.0)
-    after = taken({"1": [20, 20, 20], "8": [85, 85, 85], "28": [94, 94, 94]}, 0.0)
-    judged = {line["figure"]: line for line in bench.falls(plain, after, kept)}
-    assert judged["direct, 0 ms, 1 proc, 1"]["allowed"] is None
-    assert judged["direct, 0 ms, 1 proc, 8"] == {
-        "figure": "direct, 0 ms, 1 proc, 8", "plain": 100, "indexed": 85,
-        "fall": pytest.approx(0.15), "allowed": pytest.approx(0.2), "limit": "rates.fall",
-    }  # fmt: skip
-    assert judged["direct, 0 ms, 1 proc, 28"]["allowed"] == 0.05
-    waiting = bench.falls(plain, after, kept, waiting=True)
-    assert [line["figure"] for line in waiting] == [f"waiting, {name}" for name in judged]
-    assert {line["limit"] for line in waiting} == {"rates.waiting_fall"}
-    assert {line["limit"] for line in judged.values()} == {"rates.fall"}
-    near = bench.falls(taken({"8": [100]}, 1.0), taken({"8": [90]}, 1.0), kept)
-    assert near[0]["allowed"] == 0.09 and near[0]["fall"] == pytest.approx(0.1)
 
 
 # -- what it refuses ------------------------------------------------------------------------
@@ -278,8 +229,7 @@ def test_a_git_that_does_not_answer_is_a_refusal(
 def test_a_smoke_run_is_small_and_never_the_evidence(events: str) -> None:
     with pytest.raises(SystemExit):
         bench.main(["--smoke", events])
-    assert bench.smoke(2_000).indexes == 2_000 < bench.REAL.indexes == 1_000_000
-    assert bench.REAL.reads == 100_000
+    assert bench.smoke(2_000).reads == 2_000 < bench.REAL.reads == 100_000
 
 
 def test_a_smoke_report_judges_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -350,8 +300,9 @@ def test_both_shapes_are_the_same_decisions_and_verify(
         assert {**new, "record": canonical(record)} == old
         assert replay.document(old["record"].encode()).status == "legacy"
     mark = "SELECT value FROM settings WHERE name = 'schema'"
-    assert rows(six, mark) == [{"value": "mendari-engine/5"}]
-    assert {r["writer"] for r in rows(six, "SELECT DISTINCT writer FROM audit_events")} == {5}
+    assert rows(six, mark) == [{"value": f"{ENGINE_SCHEMA.name}/{ENGINE_SCHEMA.version}"}]
+    writers = "SELECT DISTINCT writer FROM audit_events"
+    assert {r["writer"] for target in pair for r in rows(target, writers)} == {6}
     for target in pair:
         with AuditStore(target, phi=bench.PHI, read_only=True) as store:
             checked = store.verify(notes=True)
@@ -404,46 +355,8 @@ def test_every_read_and_lock_is_taken_on_both_shapes(
             assert store.verify(notes=True)["ok"]
 
 
-def test_the_indexes_are_built_compared_and_left_as_the_layout_the_engine_reads(
-    pair: tuple[str, str], templates: bench.Templates
-) -> None:
-    plain, indexed = pair
-    for target in pair:  # the tool clones one store: the same rows either way
-        bench.fill(target, "six", templates, 240, BASE)
-    made = bench.compare_indexes(plain, indexed, templates, TINY, BASE)
-    assert len(made["build_s"]) == 2 and all(s > 0 for s in made["build_s"])
-    assert set(made["bytes"]) == {OWNER, AGENT} and made["bytes_per_pending"] > 0
-    assert made["page"]["same"] is True
-    assert made["page"]["plain"]["samples"] == made["insert"]["indexed"]["samples"] == 2
-    for target, revision in ((plain, 0), (indexed, 1)):
-        with AuditStore(target, phi=bench.PHI, read_only=True) as store:
-            assert store._db.layout_revision == revision
-            assert store.verify()["ok"]
-
-
-@pytest.mark.skipif(not POSTGRES_URL, reason="Postgres's bound on an index entry")
-def test_the_longest_ids_fit_both_indexes(templates: bench.Templates) -> None:
-    with postgres_target() as target:
-        made = bench.longest_ids(target, templates)
-        assert made["inserted"] is True and made["found"] is True
-        assert made["organization_bytes"] == 255 and made["agent_chars"] > 2_000
-        with AuditStore(target, phi=bench.PHI) as store:
-            assert store._db.layout_revision == 1
-
-
-def test_a_page_that_changed_is_not_the_same_page(
-    tmp_path: Path, templates: bench.Templates
-) -> None:
-    targets = [str(tmp_path / name) for name in ("plain.db", "indexed.db")]
-    for target in targets:
-        bench.fill(target, "six", templates, 80, BASE)
-        assert not postgres(target)
-    execute(targets[1], "UPDATE decisions SET latency_ms = latency_ms + 1")
-    made = bench.compare_indexes(targets[0], targets[1], templates, TINY, BASE)
-    assert made["page"]["same"] is False
-
-
-def test_the_benchmark_serves_an_indexed_database_only_when_asked(tmp_path: Path) -> None:
+def test_every_benchmark_database_holds_the_queue_indexes_counted_or_not(tmp_path: Path) -> None:
+    """`--queue-indexes` only counts their entries: `/6` makes both in its revision 0."""
     from tests.test_bench_chain import bench as chain
 
     env = chain.server_settings()
@@ -452,7 +365,8 @@ def test_the_benchmark_serves_an_indexed_database_only_when_asked(tmp_path: Path
             chain._setting("sqlite", "", "", 0.0, env, tmp_path, indexed=indexed) as setting,
             setting.store(setting.straight) as store,
         ):
-            assert store._db.layout_revision == int(indexed)
+            held = (f"index decisions.{name}" for name in (OWNER, AGENT))
+            assert store._db.layout_revision == 0 and store._db.holds(*held)
 
 
 # -- what each figure is taken of ------------------------------------------------------------
@@ -566,37 +480,6 @@ def test_each_read_and_lock_is_timed_on_the_arm_it_names(
     assert asked[:6] == ["five", "six", "five", "six", "six", "five"]
 
 
-def test_each_page_and_insert_is_timed_on_the_layout_it_names(
-    monkeypatch: pytest.MonkeyPatch, clock: Clock, tmp_path: Path, templates: bench.Templates
-) -> None:
-    pair = str(tmp_path / "plain.db"), str(tmp_path / "indexed.db")
-    for target in pair:
-        bench.fill(target, "six", templates, 240, BASE)
-    page, record = bench._page, AuditStore.record
-    held = [0.0]
-
-    def paged(store: AuditStore) -> list[dict[str, Any]]:
-        clock.spend(3 + 4 * store._db.layout_revision)
-        return page(store)
-
-    def recorded(store: AuditStore, *args: Any, **more: Any) -> Any:
-        held[0] = 1.0 + store._db.layout_revision
-        clock.spend(5 * held[0])
-        return record(store, *args, **more)
-
-    def holding(work: Callable[[], object]) -> float:
-        work()
-        return held[0]
-
-    monkeypatch.setattr(bench, "_page", paged)
-    monkeypatch.setattr(AuditStore, "record", recorded)
-    monkeypatch.setattr(bench, "_held_ms", holding)
-    made = bench.compare_indexes(*pair, templates, TINY, BASE)
-    for name, cost in {"page": (3, 7), "insert": (1, 2), "insert_whole": (5, 10)}.items():
-        found = made[name]["plain"]["p50_ms"], made[name]["indexed"]["p50_ms"]
-        assert found == pytest.approx(cost), name
-
-
 @pytest.mark.skipif(not POSTGRES_URL, reason="Postgres's statistics")
 def test_both_stores_have_fresh_statistics_before_the_first_sample(
     monkeypatch: pytest.MonkeyPatch, templates: bench.Templates
@@ -686,7 +569,7 @@ def test_the_stages_fill_each_arm_with_its_own_rows(
 
     monkeypatch.setattr(bench._Run, "job", job)
     run = _run(Worked(tmp_path, lambda _: b""))
-    seed, rebuild, queue = (f"{backend}:{name}" for name in ("seed", "rebuild", "queue"))
+    seed, rebuild = (f"{backend}:{name}" for name in ("seed", "rebuild"))
     quiet = ("open", backend, {"autovacuum": False})
     run.reads(backend)
     assert asked == [
@@ -696,108 +579,6 @@ def test_the_stages_fill_each_arm_with_its_own_rows(
         ("shapes", seed, rebuild, {}),
         ("closed", backend),
     ]
-    asked.clear()
-    run.indexes(backend)
-    longest: list[Any] = [("longest", rebuild, {}), ("drop", "rebuild")]
-    longest = longest if backend == "postgres" else []
-    assert asked == [
-        quiet,
-        ("fill", seed, {"arm": "six", "events": TINY.indexes}),
-        ("indexes", seed, queue, {}),
-        ("drop", "queue"),
-        *longest,
-        ("closed", backend),
-    ]
-
-
-def _chain_report(
-    args: Sequence[str], *, lies: str = "", entries: int | None = None
-) -> dict[str, Any]:
-    """What `bench_chain.py` writes for a command line: 100 decisions a second, or 90 indexed."""
-    indexed, waiting = "--queue-indexes" in args, "--waiting" in args
-    rate = 90.0 if indexed else 100.0
-    callers = {n: {"decisions_per_s": rate} for n in ("1", "8", "28")}
-    pending = 530 if waiting else 0
-    queue = {"pending": pending}
-    if indexed:
-        queue |= dict.fromkeys((OWNER, AGENT), pending if entries is None else entries)
-    row = {
-        "target": "direct", "delay_ms": 0.0, "processes": 1, "callers": callers,
-        "metered": 30, "queue": queue,
-    }  # fmt: skip
-    made = {
-        "format": "mendari-bench-chain/1", "runs": 1, "load": [[1.0, 1.0]], "rows": [row],
-        "queue_indexes": indexed, "waiting": waiting,
-    }  # fmt: skip
-    if lies:
-        made[lies] = not made[lies]
-    return made
-
-
-def _writing(**more: Any) -> Callable[[Sequence[str]], bytes]:
-    def answer(args: Sequence[str]) -> bytes:
-        out = next(arg for arg in args if arg.startswith("--json=")).removeprefix("--json=")
-        Path(out).write_text(json.dumps(_chain_report(args, **more)), encoding="utf-8")
-        return b""
-
-    return answer
-
-
-def _rated(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **more: Any
-) -> tuple[Worked, list[Any], Callable[[], Any]]:
-    asked: list[Any] = []
-    _databases(monkeypatch, asked)
-    monkeypatch.setattr(bench, "settle", lambda target: asked.append(("settle", target)))
-
-    def job(_: bench._Run, name: str, *targets: str, **kw: Any) -> dict[str, Any]:
-        asked.append((name, *targets, kw))
-        return {"pending": 500, "decisions": 2_500}
-
-    monkeypatch.setattr(bench._Run, "job", job)
-    guard = Worked(tmp_path, _writing(**more))
-    run = replace(_run(guard), sizes=replace(TINY, chain_runs=2, chain_delays=(0.0, 1.0)))
-    return guard, asked, run.rates
-
-
-def test_the_rates_are_of_automated_decisions_and_of_ones_that_wait_on_a_filled_store(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    guard, asked, rates = _rated(monkeypatch, tmp_path)
-    made = rates()
-    commands = [args for args, _, _ in guard.asked]
-    flags = [[f for f in ("--waiting", "--queue-indexes") if f in args] for args in commands]
-    indexes, waits = ["--queue-indexes"], ["--waiting"]
-    assert flags == [[], indexes, indexes, [], waits, waits + indexes, waits + indexes, waits]
-    assert all("--delays=0,1" in args for args in commands[:4])
-    # Every run with waiting decisions starts on a copy of one store of the index stage's size.
-    assert all("--delays=0" in args and "--template=seed" in args for args in commands[4:])
-    assert not any(arg.startswith("--template") for args in commands[:4] for arg in args)
-    assert ("fill", "postgres:seed", {"arm": "six", "events": TINY.indexes}) in asked
-    assert [entry[2] for entry in asked if entry[0] == "open"] == [{}, {"autovacuum": False}]
-    for name in ("automated", "waiting"):
-        falls = {line["figure"].rpartition(" ")[2]: line for line in made[name]}
-        assert falls["8"]["fall"] == falls["28"]["fall"] == pytest.approx(0.1)
-        assert falls["8"]["allowed"] == 0.05 and falls["1"]["allowed"] is None
-    assert made["queues"]["waiting"]["indexed"][0] == [{"pending": 530, OWNER: 530, AGENT: 530}]
-    assert made["filled"]["pending"] == 500
-
-
-@pytest.mark.parametrize("lies", ["queue_indexes", "waiting"])
-def test_a_rate_of_another_layout_or_decision_than_asked_for_is_refused(
-    lies: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _, _, rates = _rated(monkeypatch, tmp_path, lies=lies)
-    with pytest.raises(ValueError, match="not the decisions or the layout asked for"):
-        rates()
-
-
-def test_a_rate_whose_indexes_do_not_hold_every_waiting_decision_is_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _, _, rates = _rated(monkeypatch, tmp_path, entries=529)
-    with pytest.raises(ValueError, match="an index does not hold"):
-        rates()
 
 
 def test_each_job_runs_the_measurement_it_names(
@@ -806,14 +587,12 @@ def test_each_job_runs_the_measurement_it_names(
     made = object()
     monkeypatch.setattr(bench, "templates", lambda **_: made)
     monkeypatch.setattr(sys, "addaudithook", lambda _: None)  # it could never be taken back
-    for name in ("measure_capture", "compare_shapes", "fill", "compare_indexes", "longest_ids"):
+    for name in ("measure_capture", "compare_shapes", "fill"):
         monkeypatch.setattr(bench, name, lambda *args, name=name: {"did": name, "with": args})
     kept = {
         "capture": ("measure_capture", (TINY,)),
         "shapes": ("compare_shapes", ("one", "two", TINY)),
         "fill": ("fill", ("one", "six", made, 7, BASE)),
-        "indexes": ("compare_indexes", ("one", "two", made, TINY, BASE)),
-        "longest": ("longest_ids", ("one", made)),
     }
     printed: list[Any] = []
     monkeypatch.setattr(bench.json, "dumps", printed.append)
@@ -882,7 +661,7 @@ def test_the_server_s_disk_is_inspected_around_the_timed_work_and_seldom_during_
         assert given[1]["settings"] == ()
 
 
-def test_a_stage_waits_for_the_last_one_s_load_and_the_rates_come_last(
+def test_a_stage_waits_for_the_last_one_s_load(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     asked: list[Any] = []
@@ -895,24 +674,20 @@ def test_a_stage_waits_for_the_last_one_s_load_and_the_rates_come_last(
 
         return noted
 
-    for name in ("job", "reads", "indexes", "rates"):
+    for name in ("job", "reads"):
         monkeypatch.setattr(bench._Run, name, noting(name))
     stages = list(bench._stages(_run(Worked(tmp_path, lambda _: b""), evidence=True), bench.STAGES))
     assert asked == [
         ("job", "capture"),
         ("quiet", "reads, sqlite"), ("reads", "sqlite"),
         ("quiet", "reads, postgres"), ("reads", "postgres"),
-        ("quiet", "indexes, sqlite"), ("indexes", "sqlite"),
-        ("quiet", "indexes, postgres"), ("indexes", "postgres"),
-        ("quiet", "rates"), ("rates",),
     ]  # fmt: skip
     assert [(stage, whole) for stage, _, whole in stages] == [
         ("capture", True), ("reads", False), ("reads", True),
-        ("indexes", False), ("indexes", True), ("rates", True),
     ]  # fmt: skip
     asked.clear()
-    list(bench._stages(_run(Worked(tmp_path, lambda _: b"")), ("rates",)))
-    assert asked == [("rates",)]
+    list(bench._stages(_run(Worked(tmp_path, lambda _: b"")), ("reads",)))
+    assert asked == [("reads", "sqlite"), ("reads", "postgres")]
 
 
 def _ready(free_gib: float = 90, load: float = 0.5) -> dict[str, Any]:
@@ -1018,29 +793,29 @@ def test_one_stage_is_taken_again_once_beside_the_report_it_repeats(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     measured = report()
-    measured["indexes"]["sqlite"]["build_s"] = [130.0]
+    measured["reads"]["sqlite"]["reads"]["page"]["extra_bytes_per_record"] = 2305.0
     _taking(monkeypatch, measured)
     out = tmp_path / "evidence.json"
     assert bench.main(["--out", str(out)]) == 1
-    _taking(monkeypatch, {"indexes": report()["indexes"]})
-    again = ["--stage", "indexes", "--repeats", str(out)]
+    _taking(monkeypatch, {"reads": report()["reads"]})
+    again = ["--stage", "reads", "--repeats", str(out)]
     assert bench.main(again) == 0
-    kept = json.loads((tmp_path / "evidence.indexes-again.json").read_bytes())
+    kept = json.loads((tmp_path / "evidence.reads-again.json").read_bytes())
     digest = "sha256:" + hashlib.sha256(out.read_bytes()).hexdigest()
     assert kept["repeats"] == {"report": "evidence.json", "digest": digest}
-    assert kept["stages"] == ["indexes"] and "capture" not in kept
+    assert kept["stages"] == ["reads"] and "capture" not in kept
     assert {line["figure"].split()[0] for line in kept["judged"]} == {"sqlite", "postgres"}
     capsys.readouterr()
     assert bench.main(again) == 2  # once
-    second = ["--stage", "indexes", "--repeats", str(tmp_path / "evidence.indexes-again.json")]
+    second = ["--stage", "reads", "--repeats", str(tmp_path / "evidence.reads-again.json")]
     assert bench.main(second) == 2  # and not by way of the second
     monkeypatch.setattr(bench, "_git", lambda *_: "d" * 40)
-    assert bench.main(["--stage", "reads", "--repeats", str(out)]) == 2
+    assert bench.main(["--stage", "capture", "--repeats", str(out)]) == 2
     said = capsys.readouterr().err
     assert "exists" in said and "itself" in said and "another commit" in said
     assert sorted(p.name for p in tmp_path.iterdir()) == [
-        "evidence.indexes-again.json",
         "evidence.json",
+        "evidence.reads-again.json",
     ]
 
 
@@ -1049,7 +824,7 @@ def test_one_stage_is_taken_again_once_beside_the_report_it_repeats(
     "arguments",
     [
         ["--repeats", "one.json"],
-        ["--stage", "reads", "--stage", "rates", "--repeats", "one.json"],
+        ["--stage", "reads", "--stage", "capture", "--repeats", "one.json"],
         ["--stage", "reads", "--repeats", "one.json", "--out", "two.json"],
         ["--stage", "reads", "--repeats", "one.json", "--smoke", "200"],
         ["--stage", "other", "--out", "two.json"],

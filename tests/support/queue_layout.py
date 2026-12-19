@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The candidate's two inert queue indexes. Construct them only in disposable fixtures."""
+"""The pending queue's two indexes: `/6` makes them in its revision 0, `/5` had them only at its
+layout revision 1. Construct that `/5` layout only in disposable fixtures."""
 
 from __future__ import annotations
 
@@ -25,8 +26,19 @@ def indexes(target: str) -> tuple[str, str]:
 
 
 def prepare(target: str) -> None:
-    """No writable open or ordinary migration may create these objects."""
+    """A `/5` store at its layout revision 1, from one at revision 0. No writable open or
+    ordinary migration of `/5` creates these objects (`/6` makes them in its revision 0)."""
     execute(target, "BEGIN", *indexes(target), MARKER, "COMMIT")
+
+
+def five(target: str, revision: int) -> None:
+    """A store this release made, with what it holds, taken back to `/5` at `revision`: 0, without
+    the two indexes, or 1, with them and the marker, as 0.5.2's sites have it."""
+    from tests.support.released import downgrade
+
+    downgrade(target, "engine", to=5)
+    if revision:
+        prepare(target)
 
 
 def settle(target: str) -> None:

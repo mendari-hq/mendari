@@ -426,6 +426,20 @@ def _no_write_past_its_bytes_under_the_lock() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _own_replay_tally() -> Iterator[None]:
+    """The replay tally (`telemetry.replay_tally`, the operator's check `replay`) is a process's
+    count since it started: each test starts its own, as a server process would, so one test's
+    omissions made on purpose never put another's check at `attention`. Not through the test's
+    `monkeypatch`, which a test may undo before it reads its tally."""
+    from mendari.core import telemetry
+
+    before = telemetry._REPLAY_TALLY
+    telemetry._REPLAY_TALLY = telemetry._ReplayTally()
+    yield
+    telemetry._REPLAY_TALLY = before
+
+
+@pytest.fixture(autouse=True)
 def _provider_pools_as_they_were() -> Iterator[None]:
     """The connections each pool of the providers' clients holds is the process's setting
     (`providers/http.py` `size_pools`): a server sets it from its slots as it starts, a command
