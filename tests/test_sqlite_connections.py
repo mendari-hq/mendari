@@ -547,11 +547,14 @@ def test_a_fenced_store_s_kept_connections_refuse_writes(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("own", [False, True])
-def test_a_kept_connection_waits_as_its_session_says(tmp_path: Path, own: bool) -> None:
+def test_a_kept_connection_waits_as_its_session_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
     """The open's connection waits for the schema's lock a minute (`SCHEMA_LOCK_WAIT_S`) and is
     kept; a session taking it inside `within` waits for the write lock until the instant, not
-    the open's minute nor the lock's bound: a busy store (`StoreBusy`), or, where the instant
-    is the work's own time, `OutOfTime`."""
+    the open's minute nor the lock's bound (a minute here too): a busy store (`StoreBusy`),
+    or, where the instant is the work's own time, `OutOfTime`."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "60")
     path = tmp_path / "a.db"
     with AuditStore(path) as store:
         holder = sqlite3.connect(path, isolation_level=None)
@@ -564,7 +567,7 @@ def test_a_kept_connection_waits_as_its_session_says(tmp_path: Path, own: bool) 
                 db_module.within(clock.monotonic() + 0.2, own=own),
             ):
                 chain(store, 1, "waits-")
-            assert time.perf_counter() - started < time_bound(3.0)
+            assert time.perf_counter() - started < time_bound(20.0)  # not a minute
             assert type(refused.value) is expected and refused.value.wait == "lock"
             holder.execute("ROLLBACK")
         finally:

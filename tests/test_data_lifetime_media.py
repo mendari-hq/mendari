@@ -39,6 +39,11 @@ INPUT = "synthetic-entrée-63"
 # What an erasure's attempt to truncate the log is counted as (`core/telemetry.py`).
 WAL, OUTCOME = "mendari.store.wal_truncations", "mendari.wal.outcome"
 ATTEMPT = "mendari.wal.attempt"
+# The lock's bound where nothing may wait for it, and how soon what does not wait ends: half of
+# it. Seconds, since the work writes to disk: a shared runner took 3.35 s over what a quiet
+# machine does in 20 ms, and a wait would take the 30.
+LOCK_WAIT_S = 30.0
+NO_WAIT_S = time_bound(LOCK_WAIT_S / 2)
 
 
 def _escaped(text: str) -> bytes:
@@ -205,7 +210,7 @@ def test_a_reader_s_snapshot_never_stalls_an_erasure(
     truncates the log once the reader is gone."""
     path = tmp_path / "held.sqlite"
     heard = Capture()
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{LOCK_WAIT_S:g}")  # a wait would show
     with (
         AuditStore(path) as store,
         telemetry.override(meter_provider=heard.meter_provider),
@@ -218,7 +223,7 @@ def test_a_reader_s_snapshot_never_stalls_an_erasure(
         reader.execute("SELECT COUNT(*) FROM notes").fetchone()  # its snapshot holds the log
         started = time.perf_counter()
         erased = store.erase_input(case.id, erased_by="operator", reason="request")
-        assert time.perf_counter() - started < time_bound(2.0)
+        assert time.perf_counter() - started < NO_WAIT_S
         assert set(erased) == {
             "decision_id",
             "input",
@@ -291,7 +296,7 @@ def test_a_retry_finishes_what_an_erasure_left_and_never_waits(
     for a log that only writes since (no erasure's) fill."""
     path = tmp_path / "retried.sqlite"
     heard = Capture()
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{LOCK_WAIT_S:g}")  # a wait would show
     with (
         AuditStore(path) as store,
         telemetry.override(meter_provider=heard.meter_provider),
@@ -310,7 +315,7 @@ def test_a_retry_finishes_what_an_erasure_left_and_never_waits(
         for _ in range(2):  # the reader still there: said, at once, and tried again next time
             started = time.perf_counter()
             assert retry.step() is False
-            assert time.perf_counter() - started < time_bound(2.0)
+            assert time.perf_counter() - started < NO_WAIT_S
             assert _held(path, cells)["wal"] == set(cells)
         assert heard.total(WAL, **{OUTCOME: "incomplete", ATTEMPT: "retry"}) == 2
         reader.execute("ROLLBACK")
@@ -428,7 +433,7 @@ def test_the_server_retries_on_a_schedule_of_its_own(
     path = tmp_path / "server.sqlite"
     encrypt_mode(monkeypatch)
     sign_in_env(monkeypatch)
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{LOCK_WAIT_S:g}")  # a wait would show
     monkeypatch.setattr(wal_retry, "RETRY_S", 0.05)
     with (
         TestClient(create_app(db_path=str(path)), base_url="https://mendari.test") as client,
@@ -456,7 +461,7 @@ def test_the_server_retries_on_a_schedule_of_its_own(
             f"/api/agents/{triage_agent.id}/decide", json=message(INPUT), headers=admin
         )
         assert again.status_code == 200, again.text
-        assert time.perf_counter() - started < time_bound(5.0)
+        assert time.perf_counter() - started < NO_WAIT_S
         reader.execute("ROLLBACK")
         until = time.monotonic() + time_bound(10.0)
         while _held(path, cells) != {"main": set(), "wal": set()}:
@@ -521,7 +526,7 @@ def test_an_erasure_on_the_command_line_says_when_the_log_is_held(
     reader kept it; the erasure itself is done either way, and the attempt is counted once."""
     path = tmp_path / "command.sqlite"
     heard = Capture()
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{LOCK_WAIT_S:g}")  # a wait would show
     with AuditStore(path) as store:
         case = Decision(triage_agent, store=store)(message(INPUT))
         store.record_feedback(case.id, rating="up", reporter="rater", note=NOTE)
@@ -539,7 +544,7 @@ def test_an_erasure_on_the_command_line_says_when_the_log_is_held(
         capsys.readouterr()
         started = time.perf_counter()
         assert main(erase) == 0
-        assert time.perf_counter() - started < time_bound(2.0)
+        assert time.perf_counter() - started < NO_WAIT_S
         said = capsys.readouterr()
         assert "erased" in said.out and "could not be truncated yet" in said.err
         assert heard.total(WAL, **{OUTCOME: "incomplete"}) == 1
@@ -590,7 +595,7 @@ def test_another_writer_never_stalls_the_request_path_s_truncation(
     """Another connection holding the write lock keeps a truncating checkpoint from starting:
     the request path's attempt (a busy timeout of 0) gives up at once and says so."""
     path = tmp_path / "writer.sqlite"
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "30")  # a wait would show
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{LOCK_WAIT_S:g}")  # a wait would show
     with (
         AuditStore(path) as store,
         closing(sqlite3.connect(path, isolation_level=None)) as writer,
@@ -598,7 +603,7 @@ def test_another_writer_never_stalls_the_request_path_s_truncation(
         writer.execute("BEGIN IMMEDIATE")
         started = time.perf_counter()
         assert store.truncate_wal(wait=False) is False
-        assert time.perf_counter() - started < time_bound(2.0)
+        assert time.perf_counter() - started < NO_WAIT_S
         writer.execute("ROLLBACK")
         assert store.truncate_wal(wait=False) is True
 

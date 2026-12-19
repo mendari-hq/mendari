@@ -57,6 +57,7 @@ from mendari.providers import deadline
 from mendari.providers.judge import Judge
 from mendari.standards import audit_fhir, fhir_structure
 from tests.conftest import HASH_KEY_B64, PHI_KEY_B64, ROOT, message, set_in_store
+from tests.test_store_busy import time_passes_only_in_waits
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
 ISSUER = "https://idp.example.org"
@@ -1100,10 +1101,9 @@ def test_a_round_that_meets_a_busy_store_is_tried_again_or_said_unkept(
     monkeypatch.setattr(WrittenStore, "create_round", busy)
     create = ("written", "round", "create", str(MINI), "--rubric", RUBRIC, "--dataset", "written")
     if refused == "always":
-        monkeypatch.setattr(deadline, "due", lambda _: time.monotonic() + 1.0)
-    started = time.monotonic()
-    code, out, err = run_cli(capsys, *create, "--org", CLINIC, "--sample", "4", "--db", db)
-    took = time.monotonic() - started
+        monkeypatch.setattr(deadline, "due", lambda _: clock.monotonic() + 1.0)
+    with time_passes_only_in_waits() as now:
+        code, out, err = run_cli(capsys, *create, "--org", CLINIC, "--sample", "4", "--db", db)
     with AuditStore(db, phi=phi) as store:
         kept = WrittenStore(store).rounds(CLINIC)
     if refused == "twice":
@@ -1111,7 +1111,7 @@ def test_a_round_that_meets_a_busy_store_is_tried_again_or_said_unkept(
         assert len(tried) == 3 and [found["id"] for found in kept] == [json.loads(out)["round"]]
         return
     assert code == 1 and "could not be kept" in err, err
-    assert len(tried) >= 3 and took < 1.0 + 1.5 + 2.0, (len(tried), took)
+    assert len(tried) >= 3 and now[0] <= 1.0, (len(tried), now)
     assert kept == []
 
 

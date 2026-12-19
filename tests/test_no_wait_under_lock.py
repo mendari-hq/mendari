@@ -80,12 +80,14 @@ pytestmark = pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="SIGSTOP 
 # tree's `src` (the module's docstring).
 CHILD_SRC = ROOT / "src"
 WRITER = ROOT / "tests" / "support" / "stopped_writer.py"
-# The lock's bound in these tests: a wait for it is plain beside what a statement takes.
-LOCK_WAIT_S = 4
-# A longer one, where a test watches a session wait for a row (`long_lock`).
-LONG_LOCK_S = 20
-# What one statement and its round trip may take here, on a loaded machine.
-STATEMENT_S = time_bound(1.5)
+# The lock's bound in these tests: what a session waits where W is broken, and no other waits it
+# here. Under a statement's own bound (30 s), so that it is the lock's that ends the wait.
+LOCK_WAIT_S = 20
+# What ends within this did not sit that wait out: half of it, which a statement, its round trip
+# and its chained write do not reach on a loaded machine (they take milliseconds).
+STATEMENT_S = time_bound(LOCK_WAIT_S / 2)
+# The bound where a test does sit the wait out.
+SHORT_LOCK_S = 1
 ORG_A, ORG_B = "org-a", "org-b"
 CALLS = Metered(calls=1, priced=1, input_tokens=7, output_tokens=3, cost_usd=0.0013)
 
@@ -116,7 +118,13 @@ def stopped_writer(target: str, table: str, data: bytes = b"") -> Iterator[subpr
     `CHILD_SRC`), stopped (`SIGSTOP`) at the fail point after its write's statement left
     (`db.statement.after`: a statement of its own) or after its write and its `COMMIT` left
     together (`db.commit.sent`). Ended and reaped after."""
-    env = {**os.environ, "MENDARI_DB_LOCK_WAIT_S": str(LOCK_WAIT_S)}
+    # What it holds it holds for the whole of a wait: the server's bound on an idle transaction
+    # (15 s) would free it sooner.
+    env = {
+        **os.environ,
+        "MENDARI_DB_LOCK_WAIT_S": str(LOCK_WAIT_S),
+        "MENDARI_DB_IDLE_S": str(LOCK_WAIT_S * 3),
+    }
     child = subprocess.Popen(
         # -P: its own folder is not put on its path, where a module would shadow a library's.
         [sys.executable, "-P", str(WRITER), str(CHILD_SRC), target, table, data.hex()],
@@ -498,16 +506,8 @@ def waits_behind(url: str, pid: int, work: Callable[[], Any]) -> tuple[threading
     return thread, ended
 
 
-@pytest.fixture
-def long_lock(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A lock's bound of `LONG_LOCK_S` for the stores a test opens after this fixture: room, on
-    a loaded machine, to see a session wait for a row and another write meanwhile."""
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", str(LONG_LOCK_S))
-    return pg_url
-
-
 def test_an_uploads_held_row_makes_its_part_wait_outside_the_lock_and_b_writes_as_ever(
-    long_lock: str, monkeypatch: pytest.MonkeyPatch
+    pg_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`add_part` is an unchained transaction (release N+1, batch 3b): it locks its upload's row
     in its opening and, holding no lock of the chain's, waits for it. Held outside, the part
@@ -515,28 +515,28 @@ def test_an_uploads_held_row_makes_its_part_wait_outside_the_lock_and_b_writes_a
     is kept. Held past the lock's bound, the part is refused then (`StoreBusy("row")`)."""
     data = b"part"
     held = "SELECT id FROM store_uploads WHERE id = %s"
-    with AuditStore(long_lock) as audit:
+    with AuditStore(pg_url) as audit:
         store = AgentStore(audit)
         upload = store.begin_upload(
             ORG_A, by="user:a", size=len(data), sha256=hashlib.sha256(data).hexdigest()
         )["upload"]
-        with held_row(long_lock, held, (upload,)) as pid:
+        with held_row(pg_url, held, (upload,)) as pid:
             thread, ended = waits_behind(
-                long_lock, pid, lambda: store.add_part(ORG_A, upload, 0, data)
+                pg_url, pid, lambda: store.add_part(ORG_A, upload, 0, data)
             )
             assert b_writes(audit) < STATEMENT_S
             assert not ended  # still waiting for the row
-        thread.join(LONG_LOCK_S)
+        thread.join(LOCK_WAIT_S)
         (kept,) = ended
         assert isinstance(kept, dict) and kept["received"] == len(data), kept
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", str(LOCK_WAIT_S))
-    with AuditStore(long_lock) as audit, held_row(long_lock, held, (upload,)):
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", str(SHORT_LOCK_S))
+    with AuditStore(pg_url) as audit, held_row(pg_url, held, (upload,)):
         started = time.monotonic()
         with pytest.raises(StoreBusy) as busy:
             AgentStore(audit).add_part(ORG_A, upload, 0, data)
         took = time.monotonic() - started
     assert busy.value.wait == "row", busy.value.wait
-    assert took >= LOCK_WAIT_S * 0.9, took  # waited for the lock's bound, then refused
+    assert took >= SHORT_LOCK_S * 0.9, took  # waited for the lock's bound, then refused
 
 
 def test_a_stale_uploads_held_rows_are_passed_over_or_waited_for_outside_the_lock(
@@ -745,7 +745,7 @@ def world(pg_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Itera
 
 
 def test_a_jobs_held_row_makes_its_slice_wait_outside_the_lock_and_b_writes_as_ever(
-    long_lock: str, world: Store
+    pg_url: str, world: Store
 ) -> None:
     """A job's slice (`advance`, `_keep`, `_release`, `_fail`) is an unchained transaction
     (release N+1, batch 3b) that locks the job's row in its opening and waits for it, holding no
@@ -755,13 +755,13 @@ def test_a_jobs_held_row_makes_its_slice_wait_outside_the_lock_and_b_writes_as_e
     dataset = _dataset(world, digest).json()
     job = _job(world, version=digest, dataset={"id": dataset["id"]})
     advance = f"/api/store/jobs/{job['id']}/advance"
-    with held_row(long_lock, "SELECT id FROM store_jobs WHERE id = %s", (job["id"],)) as pid:
+    with held_row(pg_url, "SELECT id FROM store_jobs WHERE id = %s", (job["id"],)) as pid:
         thread, ended = waits_behind(
-            long_lock, pid, lambda: world.client.post(advance, headers=_author(world))
+            pg_url, pid, lambda: world.client.post(advance, headers=_author(world))
         )
         assert b_writes(world.db) < STATEMENT_S
         assert not ended  # still waiting for the row
-    thread.join(LONG_LOCK_S)
+    thread.join(LOCK_WAIT_S)
     (answer,) = ended
     assert answer.status_code == 200, answer.text
     assert _run(world, job["id"])["state"] == "done"

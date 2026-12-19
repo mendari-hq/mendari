@@ -150,6 +150,9 @@ def test_a_job_client_can_distinguish_a_new_step_from_a_pending_key(
         return httpx.Response(status, headers=headings, json={"detail": "synthetic"})
 
     monkeypatch.setattr(retrying, "_pause", lambda _: pytest.fail("unexpected retry"))
+    # The client's clock stands still: its tenth of a second is too short for any wait named
+    # here, and never runs out under the one answer.
+    monkeypatch.setattr(retrying, "_now", lambda: 0.0)
     with (
         Client(
             HTTPS,

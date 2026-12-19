@@ -669,15 +669,17 @@ def test_a_call_that_always_arrives_last_is_answered_in_its_turn(
     the run is cut, and thrown away, for one thread having been slow. In its turn it is sent
     alone at the opening, and answered, however late it arrives.
 
-    However slow the machine, too: the account has turned a call away before the workers
-    start, so each of their calls is sent in its turn from its first try, alone, and is turned
-    away once at the most (sent into a window already full); and one call at a time lasts the
-    real minute after each refusal (`WINDOW_S` as it is), so no stall of the machine ends it.
-    Nothing here but a call's own bounds is measured in quarters of a second."""
+    However slow the machine, too: the account has turned a call away before the workers start (no
+    time passes for it until it has, so the second call meets a full window), so each of their calls
+    is sent in its turn from its first try, alone, and is turned away once at the most (sent into a
+    window already full); and one call at a time lasts the real minute after each refusal
+    (`WINDOW_S` as it is), so no stall of the machine ends it. Nothing here but a call's own bounds
+    is measured in quarters of a second."""
     minute = 0.25
     for name in ("TOLD_WAIT_S", "TOLD_WAITS_S", "BACKOFF_S"):
         monkeypatch.setattr(pace, name, getattr(pace, name) * minute / 60)
     account = Account(time.monotonic, 1, window_s=minute)
+    account.clock = lambda: time.monotonic() if account.refused else account.opened
 
     def last_in(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["n"] < 10:  # the first worker's calls: after the others'
@@ -751,7 +753,7 @@ def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(
 
 @pytest.mark.usefixtures("no_stop")
 def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
-    monkeypatch: pytest.MonkeyPatch, turn: Queued
+    monkeypatch: pytest.MonkeyPatch, clock: Clock, turn: Queued
 ) -> None:
     """A call that looked for a turn to take just before the account turned another call away
     found none, and then finds the account closed. It takes its turn before it waits: left to
@@ -759,7 +761,9 @@ def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
     holds the turn, and one of the two loses that window (where the account admits one call a
     window, each such call costs the holder one wait more, towards the bound that cuts the
     run). The order is held here as it happens: the early call's first look is kept from
-    returning until the account has turned the other away."""
+    returning until the account has turned the other away, and the account's time (the test's
+    clock) does not pass for the other until the early call has found the account closed, or a
+    thread slow to look would find it open again, and rightly be sent."""
     looked, inside, release = threading.Event(), threading.Event(), threading.Event()
     lock = threading.Lock()
     had: list[int] = []
@@ -775,6 +779,14 @@ def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
                 time.sleep(0.001)
         return found
 
+    found_closed = threading.Event()
+
+    def sleep(seconds: float) -> None:
+        if threading.current_thread() is early:
+            found_closed.set()  # it waits a step: the account is closed to it
+        assert found_closed.wait(60), "the early call never found the account closed"
+        clock.sleep(seconds)
+
     def handler(request: httpx.Request) -> httpx.Response:
         n = json.loads(request.content)["n"]
         with lock:
@@ -788,6 +800,7 @@ def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
         return httpx.Response(200, json={})
 
     monkeypatch.setattr(pace.Pace, "in_turn", looked_just_before)
+    monkeypatch.setattr(pace, "_sleep", sleep)
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with measuring(waits=True) as run:
         context = contextvars.copy_context()

@@ -189,21 +189,29 @@ def pg_target() -> Iterator[str]:
 
 
 def test_the_lock_is_held_while_the_reads_run(pg_store: AuditStore) -> None:
-    """A watcher finds the backend running the opening's read (a read that sleeps 300 ms) and,
-    while it runs, the chain's advisory lock granted to that backend in `pg_locks`."""
+    """A watcher finds the backend running the opening's read (a read that waits for a lock the
+    watcher holds until it has looked) and, while it runs, the chain's advisory lock granted to
+    that backend in `pg_locks`."""
+    backend = pg_store._db
+    assert isinstance(backend, PostgresBackend)
+    backend.bounds = Bounds(lock_s=20.0)
     seen: dict[str, Any] = {}
-    done = threading.Event()
+    held, done = threading.Event(), threading.Event()
+    key = backend.lock_key + 1  # the watcher's, not the chain's
+    reading = f"SELECT 1 AS one FROM pg_advisory_xact_lock({key})"
 
     def watch() -> None:
         with psycopg.connect(POSTGRES_URL, autocommit=True) as watcher:
+            watcher.execute("SELECT pg_advisory_lock(%s)", (key,))
+            held.set()
             ends = time.monotonic() + 10
             while not done.is_set() and time.monotonic() < ends:
                 row = watcher.execute(
                     "SELECT a.pid, EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid "
                     "AND l.locktype = 'advisory' AND l.granted) AS locked "
                     "FROM pg_stat_activity a WHERE a.pid <> pg_backend_pid() "
-                    "AND a.state = 'active' AND a.query LIKE %s",
-                    ("%pg_sleep(0.3)%",),
+                    "AND a.state = 'active' AND a.wait_event_type = 'Lock' AND a.query LIKE %s",
+                    (f"%{reading}%",),
                 ).fetchone()
                 if row is not None:
                     seen["pid"], seen["locked"] = row
@@ -213,9 +221,8 @@ def test_the_lock_is_held_while_the_reads_run(pg_store: AuditStore) -> None:
     watcher = threading.Thread(target=watch)
     watcher.start()
     try:
-        with pg_store._db.session(
-            exclusive=True, reads=[Read("SELECT 1 AS one FROM pg_sleep(0.3)")]
-        ) as db:
+        assert held.wait(30)
+        with backend.session(exclusive=True, reads=[Read(reading)]) as db:
             pid = db.opened["pid"] if db.opened else None
     finally:
         done.set()
@@ -268,10 +275,10 @@ def test_a_refused_lock_leaves_the_connection_clean_and_the_pool_whole(
 
 def test_a_row_another_holds_is_refused_at_once_as_busy(pg_store: AuditStore) -> None:
     """A locked read (`FOR UPDATE NOWAIT`) meets a row another transaction holds: refused at
-    once, `StoreBusy("row")`, well within the lock's bound (5 s), the transaction rolled back;
+    once, `StoreBusy("row")`, well within the lock's bound (20 s), the transaction rolled back;
     the next session, the row released, reads it locked."""
     backend = pg_store._db
-    backend.bounds = Bounds(lock_s=5.0)
+    backend.bounds = Bounds(lock_s=20.0)
     locked = [Read("SELECT k FROM probe_rows WHERE k = ?", ("r1",), lock=True)]
     with psycopg.connect(POSTGRES_URL, autocommit=False) as holder:
         with backend.session(exclusive=False) as db:
@@ -284,7 +291,7 @@ def test_a_row_another_holds_is_refused_at_once_as_busy(pg_store: AuditStore) ->
             with pytest.raises(StoreBusy) as refused, backend.session(exclusive=True, reads=locked):
                 pass
             assert refused.value.wait == "row"
-            assert time.monotonic() - asked < time_bound(2.0)
+            assert time.monotonic() - asked < time_bound(10.0)  # half the lock's bound
         # The chain's lock was granted before the row was refused: timed as held, from the
         # refusal's answer to its rollback, its wait the server's (the lock's grant).
         with (
@@ -329,11 +336,35 @@ def test_a_table_lock_waited_for_by_an_unlocked_read_is_the_lock_s_wait(
 # -- the lock's wait, measured on the server ----------------------------------------------------
 
 
+# How long the lock is held once a session waits for it.
+HELD_S = 1.0
+
+
+def waiting_behind(watcher: psycopg.Connection[Any], holder: psycopg.Connection[Any]) -> bool:
+    """Whether a session waits for what `holder`'s holds, as the server says."""
+    row = watcher.execute(
+        "SELECT count(*) FROM pg_locks l WHERE NOT l.granted AND %s = ANY(pg_blocking_pids(l.pid))",
+        (holder.info.backend_pid,),
+    ).fetchone()
+    return row is not None and row[0] > 0
+
+
 def waited_ms(store: AuditStore, reads: Any) -> float:
-    """What `_lock_timed` reads of the lock's wait, the lock held 400 ms by a watcher."""
+    """What `_lock_timed` reads of the lock's wait, the lock held for `HELD_S` from when the
+    server says the session waits for it, however long the session took to begin."""
     with psycopg.connect(POSTGRES_URL, autocommit=True) as holder:
         holder.execute("SELECT pg_advisory_lock(%s)", (store._db.lock_key,))  # type: ignore[attr-defined]
-        release = threading.Timer(0.4, lambda: holder.execute("SELECT pg_advisory_unlock_all()"))
+
+        def let_go() -> None:
+            with psycopg.connect(POSTGRES_URL, autocommit=True) as watcher:
+                until = time.monotonic() + 30
+                while not waiting_behind(watcher, holder) and time.monotonic() < until:
+                    time.sleep(0.01)
+            time.sleep(HELD_S)
+            holder.execute("SELECT pg_advisory_unlock_all()")
+
+        store._db.bounds = Bounds(lock_s=20.0)
+        release = threading.Thread(target=let_go)
         release.start()
         try:
             with timing_the_lock() as times, store._db.session(exclusive=True, reads=reads):
@@ -349,14 +380,14 @@ def test_the_lock_s_wait_is_read_from_the_server_s_stamps(
     pg_store: AuditStore, opening: str
 ) -> None:
     reads: Any = reads_of(2) if opening == "converted" else "SELECT 1 AS one"
-    assert waited_ms(pg_store, reads) >= 350
+    assert waited_ms(pg_store, reads) >= HELD_S * 1000 * 0.95
 
 
 def test_a_pipeline_stamped_after_the_lock_is_caught(
     pg_store: AuditStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Planted: `arrived` sent after the lock, so the stamps hold no wait: the figure reads
-    about 0 where the lock was waited 400 ms, which the test above refuses."""
+    about 0 where the lock was waited `HELD_S`, which the test above refuses."""
     statements = db_module._opening_statements
 
     def stamped_after(*args: Any) -> Any:
@@ -368,4 +399,4 @@ def test_a_pipeline_stamped_after_the_lock_is_caught(
         return listed
 
     monkeypatch.setattr(db_module, "_opening_statements", stamped_after)
-    assert waited_ms(pg_store, reads_of(2)) < time_bound(0.1) * 1000
+    assert waited_ms(pg_store, reads_of(2)) < time_bound(HELD_S / 2) * 1000

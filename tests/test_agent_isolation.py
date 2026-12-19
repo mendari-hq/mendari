@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -186,9 +185,10 @@ def test_an_agent_whose_content_raises_while_loading_is_listed_and_the_others_de
     Vercel cold start included, so no agent was served."""
     outside = tmp_path / "outside"
     agent = _outsider(outside, edit).resolve()
-    started = time.perf_counter()
-    client = TestClient(create_app(db_path=tmp_path / "o.db", agents_paths=[outside, AGENTS]))
-    assert time.perf_counter() - started < time_bound(10)
+    with cpu_time() as spent:
+        app = create_app(db_path=tmp_path / "o.db", agents_paths=[outside, AGENTS])
+    assert spent() < time_bound(10)
+    client = TestClient(app)
     invalid = client.get("/api/health").json()["invalid"]
     assert list(invalid) == [str(agent)]
     assert problem in invalid[str(agent)] and "Traceback" not in invalid[str(agent)]
@@ -584,10 +584,9 @@ def test_a_number_is_bounded_before_it_is_built_in_every_base(
     shutil.copytree(TRIAGE_DIR, root)
     _append("agent.yaml", f"\nx_count: {value}\n")(root)
     lines = (root / "agent.yaml").read_text().count("\n")
-    started = time.perf_counter()
-    with pytest.raises(AgentValidationError) as raised:
+    with cpu_time() as spent, pytest.raises(AgentValidationError) as raised:
         load_agent(root)
-    assert time.perf_counter() - started < time_bound(2)
+    assert spent() < time_bound(2)
     assert raised.value.problems == [f"agent.yaml: {reason} (line {lines}, column 10)"]
     assert main(["validate", str(root)]) == 1
     err = capsys.readouterr().err

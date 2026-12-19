@@ -453,20 +453,26 @@ def test_a_lost_read_is_started_again_and_one_reads_at_a_time(tmp_path: Path) ->
 
     def fetch(registry: str) -> list[dict[str, Any]]:
         calls.append(registry)
-        gate.wait(5)
+        gate.wait(60)
         return []
+
+    def reads(started: int) -> int:
+        """How many reads began: once `started` have, and time for one more to."""
+        until = time.monotonic() + 30
+        while len(calls) < started and time.monotonic() < until:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        return len(calls)
 
     watch = RecallWatch(
         [agent], fetch=fetch, fetch_key=no_key, clock=clock, check_s=300, stale_s=3600
     )
     for _ in range(5):
         watch.held(agent)  # one background read in flight, however many decisions
-    time.sleep(0.2)
-    assert len(calls) == 1
+    assert reads(1) == 1
     clock.now += 61  # that read is taken as lost: another starts
     watch.held(agent)
-    time.sleep(0.2)
-    assert len(calls) == 2
+    assert reads(2) == 2
     gate.set()
 
 

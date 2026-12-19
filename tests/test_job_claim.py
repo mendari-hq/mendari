@@ -48,7 +48,6 @@ from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
 from mendari.server import app as app_module
-from tests.support.timing import time_bound
 from tests.test_account_pace import Clock, steadied
 from tests.test_rate_limit_cost import (  # noqa: F401 (`as_it_comes`: the file's own setting)
     CASES,
@@ -94,18 +93,6 @@ def slice_time() -> float:
     return float(store_jobs.SLICE_REQUEST_S)
 
 
-class Slow(Account):
-    """A model account that answers every call, each after `seconds` of real time."""
-
-    def __init__(self, limit: int, seconds: float) -> None:
-        super().__init__(limit)
-        self.seconds = seconds
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        time.sleep(self.seconds)
-        return super().__call__(request)
-
-
 class FirstHeld:
     """A model account that answers every call, the first once the test lets it go: the slice
     that sent it is alive, deciding its case, for as long as the test says."""
@@ -138,13 +125,13 @@ def test_a_live_slice_whose_case_runs_past_a_short_claim_is_not_decided_again(
     """Re-check 7's reproduction (R7-1), kept, scaled so that it takes seconds: the claim a
     slice took was one second (`CLAIM_SECONDS`, set here where it is: on the code before the fix
     the slice's case outlived it and the second call decided the case again, paying for its call
-    twice), a slice of one case, a model call of 1.5 s, and a second call at 1.1 s, as a console
-    asks once that claim has run out. A claim is no figure of its own any more: it is the
-    slice's time, which no case outlasts, so the second call finds the slice held and the case
-    is paid for once."""
+    twice), a slice of one case, a model call that lasts until the second call has its answer,
+    and that second call, as a console asks, 1.1 s into it, once that claim has run out. A claim
+    is no figure of its own any more: it is the slice's time, which no case outlasts, so the
+    second call finds the slice held and the case is paid for once."""
     monkeypatch.setattr(store_jobs, "CLAIM_SECONDS", 1, raising=False)
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    account = Slow(1000, 1.5)
+    account = FirstHeld()
     gateway(monkeypatch, account)
     jobs = jobs_on(world, deadline_s=15)
     job_id = a_job(jobs, world)
@@ -156,11 +143,13 @@ def test_a_live_slice_whose_case_runs_past_a_short_claim_is_not_decided_again(
 
     first = threading.Thread(target=advance, args=("first",))
     first.start()
-    time.sleep(1.1)  # past the claim a slice took before; its case is still being decided
-    second = threading.Thread(target=advance, args=("second",))
-    second.start()
-    first.join(30)
-    second.join(30)
+    try:
+        assert account.arrived.wait(30), "the first slice never sent its case's call"
+        time.sleep(1.1)  # past the claim a slice took before; its case is still being decided
+        advance("second")
+    finally:
+        account.go.set()
+        first.join(30)
     job = jobs.job(ORG_A, job_id)
     assert answers["second"]["done"] == 0 and answers["second"]["held_s"] > 0  # held: nothing done
     assert answers["first"]["done"] == job["done"] == 1
@@ -441,7 +430,7 @@ def test_a_wait_for_the_account_leaves_the_case_a_first_try_of_a_wait_after_it(
 
 
 def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
     """Each wait of a slice on its database is given what the slice's time leaves after the
     case under way's agent side and its last steps' room: its reads before its first case, and
@@ -451,7 +440,7 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
     bound only. A slice of one case here, so that the job's report, a step of its own that
     holds no claim, is not due."""
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    gateway(monkeypatch, Slow(1000, 1.0))  # each call a second of the agent's side
+    gateway(monkeypatch, Timed(minute, 1.0))  # each call a second of the agent's side
     given: dict[str, list[float | None]] = {"read": [], "count": []}
     version = type(world.client.app.state.agent_store).version  # type: ignore[attr-defined]
     consume_call = AuditStore.consume_call
@@ -464,14 +453,12 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
         given["count"].append(db_module._left())
         return consume_call(self, *args, **kwargs)
 
-    jobs = jobs_on(world, deadline_s=270, calls_a_case=2)
+    jobs = jobs_on(world, deadline_s=270, calls_a_case=2, clock=minute)
     job_id = a_job(jobs, world)
     monkeypatch.setattr(type(jobs.agents), "version", read)
     monkeypatch.setattr(AuditStore, "consume_call", count)
-    began = time.monotonic()
     with tenancy.acting_for(ORG_A):
         shown = jobs.advance(ORG_A, job_id)
-    took = time.monotonic() - began
     assert shown["done"] >= 1
     # Before any case: what the slice's time leaves its last steps (290 s less 8.5 s).
     assert given["read"] and all(left is not None for left in given["read"]), given
@@ -479,15 +466,16 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
     # Before each call: what is left once its agent's whole deadline is set aside (270 s).
     assert given["count"] and all(left is not None for left in given["count"]), given
     room = slice_time() - store_jobs.SAVE_ROOM_S - 270
-    assert all(0 < left <= room for left in given["count"]), (given["count"], room, took)  # type: ignore[operator]
+    assert all(0 < left <= room for left in given["count"]), (given["count"], room)  # type: ignore[operator]
     # The case's second call comes after a second of the agent's side: what the agent is owed is
     # a second less, so the store's waits are given what they were (that second was not theirs).
+    # On the test's clock, which the machine's own slowness between the two does not move.
     first, second = given["count"]
     assert abs(first - second) < 0.5, given["count"]  # type: ignore[operator]
 
 
 def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
     """A call of a slice that reaches its organization's quota posts the quota's alert on its
     path (`server/app.py` `quota_alert`), a wait of Mendari's own. A webhook that says nothing
@@ -498,31 +486,40 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
     thread of its own, and is recorded when it ends. The slice keeps its case."""
     from mendari import alerts as alerts_module
 
-    gateway(monkeypatch, Account(1000))
+    gateway(monkeypatch, Timed(minute, 1.0))  # so that the slice's time is past after its case
     posted = threading.Event()
     let_go = threading.Event()
 
     def silent(url: str, **kwargs: Any) -> httpx.Response:
         posted.set()
-        let_go.wait(10)
+        let_go.wait(30)
         raise httpx.ReadTimeout("said nothing")
 
+    waited: list[float | None] = []  # how long the call is ready to wait for the post
+    join = threading.Thread.join
+
+    def joined(self: threading.Thread, timeout: float | None = None) -> None:
+        if self.name == "mendari-quota-alert":
+            waited.append(timeout)
+        join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", joined)
     monkeypatch.setattr(alerts_module, "post_within", silent)
     alert = app_module.quota_alert(AlertSettings("https://alerts.example.org/hook"), world.db)
-    jobs = jobs_on(world, deadline_s=277, quota=1, on_quota=alert)
+    jobs = jobs_on(world, deadline_s=277, quota=1, on_quota=alert, clock=minute)
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # one case: the quota's one call
     job_id = a_job(jobs, world)
-    began = time.monotonic()
     try:
         with tenancy.acting_for(ORG_A):
             shown = jobs.advance(ORG_A, job_id)
-        took = time.monotonic() - began
     finally:
         let_go.set()
     assert posted.is_set() and shown["done"] == 1
     # The slice's time, 290 s, less its last steps' room, 8.5 s, less the deadline, 277 s: 4.5 s,
-    # of which the post is waited for 2 s, a first try of a wait (2.5 s) kept after it.
-    assert 1.5 < took < time_bound(3.5), f"the call waited {took:.1f} s for the alert, of 2 s"
+    # of which the post is waited for 2 s, a first try of a wait (2.5 s) kept after it. What the
+    # call was ready to wait, on the test's clock: the slice's own work, however slow, is not it.
+    assert len(waited) == 1 and waited[0] is not None, waited
+    assert waited[0] == pytest.approx(2.0, abs=0.25)
     assert slice_time() - store_jobs.SAVE_ROOM_S - 277 - db_module.WAIT_ROOM_S == 2.0
     for _ in range(200):  # the post, let go, ends on its thread and is recorded
         if world.db.alert_deliveries():

@@ -831,20 +831,29 @@ def test_a_registry_is_asked_over_https_only_and_none_is_no_registry() -> None:
 
 
 def test_a_slow_registry_never_holds_the_checks_for_long() -> None:
+    """What a caller gives the first answer, as it asks; and both callers are answered well
+    before the registry, which takes a minute."""
     release = threading.Event()
+    given: list[float | None] = []
 
     def slow(url: str) -> None:
-        release.wait(30)
+        release.wait(60)
+
+    class Answered(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            given.append(timeout)
+            return super().wait(timeout)
 
     probe = RegistryProbe("https://registry.example.org", ask=slow)
+    probe._done = Answered()
     try:
         waited = datetime.now(UTC)
         state = probe.state()
         assert state.reachable is None  # not known yet: the check says it did not answer
-        assert (datetime.now(UTC) - waited).total_seconds() < time_bound(system.REGISTRY_WAIT_S + 2)
-        waited = datetime.now(UTC)
-        assert probe.state().reachable is None  # a second caller does not wait at all
-        assert (datetime.now(UTC) - waited).total_seconds() < time_bound(1)
+        assert given == [system.REGISTRY_WAIT_S]
+        assert probe.state().reachable is None
+        assert given == [system.REGISTRY_WAIT_S]  # a second caller does not wait at all
+        assert (datetime.now(UTC) - waited).total_seconds() < time_bound(20)
     finally:
         release.set()
 
