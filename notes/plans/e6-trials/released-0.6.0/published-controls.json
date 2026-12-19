@@ -1,0 +1,84 @@
+{
+  "cases": {
+    "postgres-normal": {
+      "engine": "passed",
+      "mismatch": false,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 0
+    },
+    "postgres-nullable": {
+      "engine": "failed",
+      "mismatch": true,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 1
+    },
+    "postgres-proposed": {
+      "engine": "passed",
+      "mismatch": false,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 0
+    },
+    "postgres-required": {
+      "engine": "failed",
+      "mismatch": true,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 1
+    },
+    "sqlite-normal": {
+      "engine": "passed",
+      "mismatch": false,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 0
+    },
+    "sqlite-nullable": {
+      "engine": "failed",
+      "mismatch": true,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 1
+    },
+    "sqlite-proposed": {
+      "engine": "passed",
+      "mismatch": false,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 0
+    },
+    "sqlite-required": {
+      "engine": "failed",
+      "mismatch": true,
+      "newer": false,
+      "registry": "passed",
+      "returncode": 1
+    }
+  },
+  "format": "mendari.previous-suite-controls/2",
+  "release": {
+    "commit": "05a796d26751cf99997bf296b8240bc7e5f67bcc",
+    "layout_hook": true,
+    "lock_sha256": "0850fa88c96483d6dd7f1acb6c1c97a9ba406af23cce71ef631433604810262b",
+    "tag": "v0.6.0",
+    "tag_object": "219fdd78ce3dc4e3a61e3b5bc6c4bab8fa2ed858",
+    "tree": "cb704e4e4395ab51c1ed9d5250a1cec3bc61dc7d",
+    "version": "0.6.0",
+    "writers": {
+      "engine": "mendari-engine/6",
+      "registry": "mendari-registry/4"
+    }
+  },
+  "templates": {
+    "paired-normal": "f0bdc3de21fadcd0dbff5eba55754fc8cfdedcd43d56e6b83d424f5f0cb8ebeb",
+    "paired-nullable": "5636a81e86f4c5086476c234661e970c12210aeebd8bbc80ff3d28f80a839339",
+    "paired-proposed": "f0bdc3de21fadcd0dbff5eba55754fc8cfdedcd43d56e6b83d424f5f0cb8ebeb",
+    "paired-required": "d05c12089a2b16b4332cf90c13cfad6862510afda064c609fbc1dcf41ddb728e",
+    "sqlite-normal": "d1002383f458b6c8c4466247f16007b2d1c0c444a7a26f06ce7058a130163979",
+    "sqlite-nullable": "69e66af9c7a6e4170729f18f44b0062b1bfd6ba828a6ff1a303336e0ac57dd11",
+    "sqlite-proposed": "d1002383f458b6c8c4466247f16007b2d1c0c444a7a26f06ce7058a130163979",
+    "sqlite-required": "a57c6fbe82f22bcf3915289d8e2a2c87c7fd5b753d8c08332c2fd327ef52a7e7"
+  }
+}

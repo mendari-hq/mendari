@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rehearse two changes of a database with the signed, published image (`rehearse`: the two queue
-indexes of its own mark's revision 1, and back; `cross`: the candidate's raise of the mark, after
-which the release is refused, fenced, and served again only by a restore).
+"""Rehearse the signed, published image on a database of its own (`rehearse`: what it writes, its
+restores, and a catalog it does not know, refused and then put right; `cross`: a candidate's raise
+of the mark, after which the release is refused, fenced, and served again only by a restore).
 
 A fresh Postgres owns a loopback-only network namespace. Each probe starts in a new
 copy of the released image in that namespace. No host mount or host port is needed.
@@ -167,49 +167,45 @@ def _extends(stages: list[dict[str, Any]]) -> None:
             assert len(chain) > len(prefix) and chain[: len(prefix)] == prefix
 
 
-def rehearse(image: str, postgres: str, version: str) -> dict[str, Any]:
-    """The caller checks the release's signature and provenance before starting the trial."""
-    from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes
-
+def rehearse(image: str, postgres: str, version: str, *, marks: tuple[int, int]) -> dict[str, Any]:
+    """The caller checks the release's signature and provenance before starting the trial. Its
+    marks have one layout each, so every stage is at it."""
     with _server(postgres) as server:
 
-        def probe(layout: int, stage: str = "", database: str = "mendari_test") -> dict[str, Any]:
+        def probe(stage: str = "", database: str = "mendari_test") -> dict[str, Any]:
             seen = _probed(server, image, stage, database)
             assert seen["version"] == version
-            assert seen["layouts"] == [[5, layout, False], [4, 0, False]]
+            assert seen["layouts"] == [[mark, 0, False] for mark in marks]
             return seen
 
-        def restore(stage: str, layout: int, before: dict[str, Any]) -> str:
+        def restore(stage: str, before: dict[str, Any]) -> str:
             # All writers have exited.
             backup, name = _dump(server), f"restored_{stage}"
             _restored(server, backup, name)
-            assert probe(layout, database=name) == before
+            assert probe(database=name) == before
             return hashlib.sha256(backup).hexdigest()
 
-        original = probe(0, "original")
-        first = restore("original", 0, original)
-        _execute(server, "BEGIN", *indexes("postgresql://"), MARKER, "COMMIT")
-        assert probe(1) == {**original, "layouts": [[5, 1, False], [4, 0, False]]}
-        expanded = probe(1, "expanded")
-        second = restore("expanded", 1, expanded)
-        # End the connection without committing the first index removal.
-        _execute(server, "BEGIN", f"DROP INDEX {OWNER}")
-        assert probe(1) == expanded
-        _execute(
-            server,
-            "BEGIN",
-            f"DROP INDEX {OWNER}",
-            f"DROP INDEX {AGENT}",
-            "DELETE FROM settings WHERE name='layout' AND value='1'",
-            "COMMIT",
-        )
-        assert probe(0) == {**expanded, "layouts": original["layouts"]}
-        returned = probe(0, "returned")
-        stages = [original, expanded, returned]
+        original = probe("original")
+        first = restore("original", original)
+        unknown = "ALTER TABLE decisions ADD COLUMN synthetic_unknown TEXT"
+        # End the connection without committing the change of the catalog.
+        _execute(server, "BEGIN", unknown)
+        assert probe() == original
+        _execute(server, unknown)
+        for command in (("audit", "verify"), ("migrate",)):
+            told = _refused(server, image, *command)
+            assert f"mendari-engine/{marks[0]} layout mismatch" in told, told
+        _execute(server, "ALTER TABLE decisions DROP COLUMN synthetic_unknown")
+        assert probe() == original
+        extended = probe("extended")
+        second = restore("extended", extended)
+        returned = probe("returned", "restored_extended")
+        stages = [original, extended, returned]
         _extends(stages)
         return {
             "version": version,
             "dumps_sha256": [first, second],
+            "refused": ["audit verify", "migrate"],
             "contents_sha256": [s["contents"] for s in stages],
             "events": [{k: len(v) for k, v in s["chains"].items()} for s in stages],
             "layouts": [s["layouts"] for s in stages],
@@ -239,25 +235,19 @@ def cross(
     *,
     old: tuple[int, int],
     new: tuple[int, int],
-    revision: int,
 ) -> dict[str, Any]:
-    """The raise of a mark, on the two stores `released` (verified by the caller) wrote at
-    `revision` of its own mark: the candidate migrates them by name under a release still open
+    """The raise of a mark, on the two stores `released` (verified by the caller) wrote at its
+    marks' one layout: the candidate migrates them by name under a release still open
     on them, which is fenced; the release then refuses them cold; and a dump taken before
     returns every row to it. Each open is a process of its own, in the image it names."""
-    from tests.support.queue_layout import MARKER, indexes
-
     with _server(postgres) as server:
 
         def probe(image: str, stage: str = "", database: str = "mendari_test") -> dict[str, Any]:
             return _probed(server, image, stage, database)
 
-        before = [[old[0], revision, False], [old[1], 0, False]]
+        before = [[old[0], 0, False], [old[1], 0, False]]
         after = [[new[0], 0, False], [new[1], 0, False]]
         original = probe(released, "original")
-        if revision:
-            _execute(server, "BEGIN", *indexes("postgresql://"), MARKER, "COMMIT")
-            original = probe(released)
         assert original["layouts"] == before
 
         writer = subprocess.Popen(
@@ -305,7 +295,7 @@ def cross(
         _extends([original, returned])
         stages = [original, newer, returned]
         return {
-            "revision": revision,
+            "revision": 0,
             "versions": [s["version"] for s in stages],
             "layouts": [s["layouts"] for s in stages],
             "fenced": fenced,

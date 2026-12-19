@@ -45,11 +45,11 @@ class Reviewed:
 # The release this tree is held to, the latest one published. A newer pin is refused until it is
 # reviewed here, where it replaces the one before it.
 PREDECESSORS = {
-    "0.5.2": Reviewed(
-        tag_object="e19864f1911423d20cd0bdadbf6e167759bb60d0",
-        commit="78deca9089889ac4dfa856f52879fe4f69db2b14",
-        tree="5045bac90bf902a204143736e832910832ecd60a",
-        pin_sha256="a78173fc0a60681294aa9a26fd32083ab9a2a5fedc6a7aecf19c30eec4a5fb40",
+    "0.6.0": Reviewed(
+        tag_object="219fdd78ce3dc4e3a61e3b5bc6c4bab8fa2ed858",
+        commit="05a796d26751cf99997bf296b8240bc7e5f67bcc",
+        tree="cb704e4e4395ab51c1ed9d5250a1cec3bc61dc7d",
+        pin_sha256="FILL-0.6.0-PIN-SHA256",
     ),
 }
 # The tag must supply its own whole-suite hook. The two-case SQLite adapter is separate.

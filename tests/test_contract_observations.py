@@ -23,7 +23,7 @@ def test_genuine_hash_only_decisions_match_the_record_committed_by_their_events(
         kept = case["record"]
         assert kept["outcome"] == outcome
         assert kept["input"] is None
-        assert "policy_replay" not in kept and "record_format" not in kept
+        assert kept["record_format"] == "mendari.decision-record/2" and kept["policy_replay"]
         made = case["events"][0]
         assert made["subject"] == kept["id"] and made["kind"] == "decision.created"
         raw = json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()

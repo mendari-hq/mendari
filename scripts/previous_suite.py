@@ -3,7 +3,7 @@
 or, with `--layout`, on a template of the next release's catalog.
 
 The tag must ship its own tests/support/layout_hook.py to use a template.
-Version 0.5.2 is the first release with that hook. Without a template the
+Version 0.5.2 was the first release with that hook. Without a template the
 summary makes no layout claim."""
 
 from __future__ import annotations
@@ -66,68 +66,9 @@ class Rerun:
     error: str = "AssertionError"  # the type the failed call raised, in full
 
 
-RERUNS = (
-    Rerun(
-        release="0.5.2",
-        node="tests/test_load_stalls.py::"
-        "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen",
-        reason=(
-            "A race in the test: 0.5.2's stall watch (tests/support/load_stalls.py) sets the next "
-            "tick's deadline after taking its samples, so a stop in that gap goes unseen and the "
-            "late list stays empty. Fixed on main by #509 (3619ad69)."
-        ),
-        signature=(
-            r"\nE +AssertionError: \('(?:server|client)', \[\], [0-9]+\)\n(?:E .*\n)*"
-            r"\ntests/test_load_stalls\.py:344: AssertionError\Z"
-        ),
-    ),
-    Rerun(
-        release="0.5.2",
-        node="tests/test_read_back_after_the_drain.py::"
-        "test_reads_back_past_the_drain_answer_as_while_serving[postgres]",
-        reason=(
-            "A read back past the drain is given two seconds for its first try (ADR-0029), and "
-            "0.5.2's test asks all 160 to answer: a Postgres that stalls longer refuses some, "
-            "rightly, as StoreBusy (CI run 50068400391 refused 9 of 160; pausing a server 2.6 s "
-            "does the same). Fixed on main by d21e9ce5, which fails a refusal only before those "
-            "two seconds."
-        ),
-        # The Counter holds `answered` and one or both StoreBusy refusals, in any order (by
-        # count), and nothing else: not `none`, nor another error.
-        signature=(
-            r"\nE +AssertionError: Counter\(\{"
-            r"(?=[^}]*'answered': )(?=[^}]*'StoreBusy\()"
-            r"'(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+"
-            r"(?:, '(?:answered|StoreBusy\((?:connection|statement)\))': [0-9]+){1,2}\}\)\n"
-            r"(?:E .*\n)*"
-            r"\ntests/test_read_back_after_the_drain\.py:89: AssertionError\Z"
-        ),
-    ),
-    # The busy store is the test's own, in Python, so the race is the same on either database.
-    *(
-        Rerun(
-            release="0.5.2",
-            node="tests/test_job_steps.py::"
-            f"test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[{backend}]",
-            reason=(
-                "A race in the test: its busy store refuses every sixth session, and when it "
-                "refuses a slice's read and then the release of that slice's claim, the job "
-                "rightly waits for a person to confirm (JobPaused) once the claim runs out. "
-                "0.5.2's test expects it to end unaided (CI run 50438698989, "
-                "paired-ordinary-2). Fixed on main by 839477cc, which confirms."
-            ),
-            error="mendari.errors.JobPaused",
-            signature=(
-                r"\n> +raise paused\n"
-                r"E +mendari\.errors\.JobPaused: The previous step ended without confirmation\. "
-                r"Advancing may repeat paid calls\. "
-                r"Check the job and confirm before trying again\.\n"
-                r"\nsrc/mendari/evals/store_jobs\.py:830: JobPaused\Z"
-            ),
-        )
-        for backend in ("sqlite", "postgres")
-    ),
-)
+# None: 0.6.0's own suite fixed the races the rules of 0.5.2 named, and no test of 0.6.0 has been
+# reviewed as racing. A failure of its suite fails the proof until a rule here says why it may not.
+RERUNS: tuple[Rerun, ...] = ()
 
 
 def release() -> Document:

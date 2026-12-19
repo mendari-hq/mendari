@@ -8,7 +8,7 @@ test sessions (`cache_dir`: `var/older-releases`, or `MENDARI_OLDER_CACHE`), and
 still imports as that release. The install is repeatable: the release's own wheel is downloaded
 from PyPI and checked against the sha256 pinned here before anything is installed, and its
 dependencies are resolved as of the moment that wheel was uploaded (uv's `--exclude-newer`), from
-PyPI, from wheels only: a dependency released later never changes what "0.5.2" means. The next
+PyPI, from wheels only: a dependency released later never changes what "0.6.0" means. The next
 release published replaces it (`tests/test_older_releases_rule.py`).
 
 **An older engine** (`OlderEngine`) runs in that environment's Python, as a long-lived child the
@@ -88,14 +88,12 @@ class Release:
 # The latest published release, alone (the owner's decision of 2026-12-15, ADR-0028's note): the
 # next one published replaces it here. `tests/test_older_releases_rule.py` holds the rule.
 LATEST = Release(
-    version="0.5.2",
-    wheel="mendari-0.5.2-py3-none-any.whl",
-    url="https://files.pythonhosted.org/packages/ae/dc/"
-    "f82d23fcfff3ccf5fef41012ef76db6d2781701b2355d541baea56326df9/"
-    "mendari-0.5.2-py3-none-any.whl",
-    sha256="7605e75b6edeca2400d132834142253286adaf1797a0a6c86e7244a92896f809",
-    uploaded="2026-12-16T12:17:37.729832Z",
-    mark="mendari-engine/5",
+    version="0.6.0",
+    wheel="mendari-0.6.0-py3-none-any.whl",
+    url="FILL-0.6.0-WHEEL-URL",
+    sha256="FILL-0.6.0-WHEEL-SHA256",
+    uploaded="FILL-0.6.0-WHEEL-UPLOADED",
+    mark="mendari-engine/6",
 )
 # The registry store's mark the same release writes, replaced with it, and checked against the
 # registry it makes (`tests/test_older_registry.py`). It is no field of the pin, whose bytes the

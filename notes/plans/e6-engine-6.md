@@ -1031,7 +1031,9 @@ Publication, by hand, each step the owner's to start or approve:
     `SOURCES` needs the proof of step 0 again. Moving the pin to 0.6.0 makes the marks equal again, so
     `tests/test_upgrade_rehearsal.py`, `tests/test_older_digest.py`,
     `tests/test_layout_releases.py` and `tests/test_retry_predecessor.py` are rewritten with it,
-    and 0.6.0 needs its own `released-0.6.0/` evidence.
+    and 0.6.0 needs its own `released-0.6.0/` evidence. Done on 2026-12-19 but for what the
+    publication gives ([what is left to fill](#what-only-the-publication-gives)). That change merges
+    only after steps 9 and 10.
 
 **TestPyPI is left out above, and is the owner's to add.** The head of `release.yml` asks for a
 rehearsal there first, from a pre-release tag. Only 0.1.0 had one (`v0.1.0rc1`). Every release
@@ -1066,6 +1068,93 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
 - **Control:** a policy altered in the test names exactly the affected decisions and exits 1.
 - Then update row 7, and row 8's migration and restore item.
 
+#### What was done, 2026-12-19
+
+From the tag `v0.6.0` (`05a796d2`), before its publication, with the wheel built from the tag as the
+release builds it:
+
+- **The pin** is 0.6.0 (`tests/support/older.py`), alone, and so are the contract baseline
+  (`scripts/check_contracts.py`, `tests/contracts/releases/0.6.0/`), the provenance check and the
+  previous suite's proof.
+- **The marks are equal again.** The sharing cases run and the fence cases are skipped.
+  `tests/test_upgrade_rehearsal.py` goes to this tree and back with the work of both, and is cut at each durable step.
+- **`/5` stays tested without 0.5.2.** Stores made at `/5`, at each of its two layouts, are
+  migrated by this tree (`tests/test_layout_manifests.py`, `tests/test_site_upgrade.py`), and by
+  0.6.0 and by this tree to the same store (`tests/test_layout_releases.py`). Production writes
+  `/5` until it is converted.
+- **What proved the crossing is evidence now:** `e6-trials/released-0.5.2/signed-crossing.json` and
+  the rehearsal at the tag `v0.6.0`.
+- **`tests/test_older_replay.py`** holds the two tests above and the control. It leaves out two
+  fixtures, `omitted-bounds` and `omitted-no-basis`: they are the two reasons a record
+  keeps no facts, so `unavailable` is the right answer to each, and the corpus holds them.
+- **The rerun rules of 0.5.2 are removed** and 0.6.0 has none
+  ([the previous suite](e6-previous-suite.md#no-test-of-060-is-run-again)).
+
+#### What only the publication gives
+
+`git grep -n FILL-0.6.0-` finds each place in a file. Nothing in them was guessed, and while one
+stands the tests that read it fail. First fetch the two public documents:
+
+```sh
+curl -fsS https://pypi.org/pypi/mendari/0.6.0/json -o pypi.json
+curl -fsS -H 'Accept: application/vnd.pypi.integrity.v1+json' -o provenance.json \
+  https://pypi.org/integrity/mendari/0.6.0/mendari-0.6.0-py3-none-any.whl/provenance
+jq '.urls[] | select(.packagetype == "bdist_wheel") | .url, .digests.sha256, .upload_time_iso_8601' pypi.json
+```
+
+| Place | Where | What gives it |
+|---|---|---|
+| `WHEEL-URL`, `WHEEL-SHA256`, `WHEEL-UPLOADED` | `tests/support/older.py` and `tests/contracts/releases/0.6.0/index.json` | the three lines `jq` prints, in order |
+| `PIN-SHA256` | `scripts/contract_snapshot.py` | after the three above: the command below the table |
+| `INDEX-SHA256` | `scripts/check_contracts.py` | after the three above: `shasum -a 256 tests/contracts/releases/0.6.0/index.json` |
+| `tests/contracts/releases/0.6.0/provenance/wheel.json` (missing) | the file itself | `provenance.json`, copied byte for byte |
+| `PROVENANCE-SHA256` | `scripts/check_provenance.py` | `shasum -a 256` of that file |
+| `ENGINE-INDEX-DIGEST` | `scripts/check_provenance.py`, `sha256:` included | the engine index digest the job `verify-release` prints (release run 50477987587) |
+| `e6-trials/candidate-0.6.0/postgres-{ordinary,0}.json`, `e6-trials/released-0.6.0/{skips,signed-layout}.json` (missing) | the files | [the previous suite's page](e6-previous-suite.md#version-060), one command each |
+
+```sh
+uv run --frozen python - <<'PY'
+import dataclasses, hashlib, json
+from tests.support.older import LATEST
+text = json.dumps(dataclasses.asdict(LATEST), sort_keys=True, indent=2) + "\n"
+print(hashlib.sha256(text.encode()).hexdigest())
+PY
+```
+
+Then check it against the published release:
+
+```sh
+uv run --frozen python scripts/check_contracts.py
+uv run --frozen python scripts/check_provenance.py   # with cosign
+uv run --frozen python scripts/replay_corpus.py --compare 0.6.0 --wheel WHEEL --sha256 DIGEST \
+  --python 3.11 --python 3.12 --python 3.13          # the wheel PyPI serves: the frozen bytes
+uv run --frozen pytest -m older -rs                  # on SQLite, Postgres and the pooler
+```
+
+#### The words for rows 7 and 8 then
+
+Use each once what it says has happened, and not before.
+
+- **Row 7**, when the corpus was made again and `tests/test_older_replay.py` passed, both with the
+  published wheel. In "Held by", "as the wheel built from 0.6.0's tagged source wrote them"
+  becomes "and the wheel PyPI serves for 0.6.0 writes them again to the same bytes", and "0.6.0's
+  wheel decides" becomes "0.6.0's published wheel decides". "Still to hold" becomes empty, and
+  `STILL_TO_HOLD` in `tests/test_engineering_standard.py` goes down by one. That records made
+  before 0.6.0 are `legacy` goes to the end of "Held by".
+- **Row 8, the previous suite**, when one dispatch on 0.6.0 passed. Add to "Held by": "0.6.0's
+  whole default suite passed on the catalog this tree makes, on SQLite and on the paired
+  databases, twice each and in one attempt, every launch accounted for by what its processes
+  reported or executed, and `verify` accepted it (run RUN, `notes/plans/e6-previous-suite.md`)."
+  Take the sentences on that proof out of "Still to hold".
+- **Row 8, the published facts**, when the places above are filled and the job `older-releases`
+  passed. Take the first sentence out of "Still to hold", and add to "Held by": "The signed 0.6.0
+  image restored both stores into fresh databases and refused a catalog it does not know
+  (`tests/test_previous_layout.py`)."
+- **Row 8, the crossing**, when step 10 passed from the tag with the published digest. "was migrated
+  by a local build of this tree on arm64" becomes "was migrated by the signed 0.6.0 image on
+  ARCHITECTURE", and the last sentence of "Still to hold" goes. When nothing is left there,
+  `STILL_TO_HOLD` goes down by one again.
+
 ## 9. Left out
 
 - **Scanning a store before it migrates.** At this upgrade every row is `legacy`. Add it
@@ -1089,7 +1178,7 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
 | Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
-| Stored decisions compared across releases | Batch 8 |
+| Stored decisions compared across releases | Batch 8: built, run with the tag's wheel, not yet with the published one |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |
 
