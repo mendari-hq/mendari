@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The suite in parts, run side by side: `pytest --suite-part 2/6` runs the second of six.
 
-CI's job `coverage-run` runs the default suite under coverage.py, on Python 3.12, on SQLite and
-Postgres, as the job `test` runs it plain: the tracer makes each test about 1.8 times slower
-(21.6 minutes against 12.0 on a GitHub runner, 2026-11-29), so it runs in parts on runners of
-their own, side by side with `test`, and measuring adds no wall-clock time to a pull request.
-The job `coverage` puts the parts' data together.
+CI runs the default suite twice on Python 3.12, on SQLite and Postgres, each time in parts on
+runners of their own: plain in the job `test-run`, and under coverage.py in the job
+`coverage-run`, whose tracer makes it slower and which has more parts. In one job the plain
+suite took 46 to 62 minutes and twice in 12 runs passed its 75 (2026-12-18). The check
+`test (3.12)` waits for every plain part, and the job `coverage` for every measured one, whose
+data it puts together.
 
 A test file belongs to one part, chosen from its path in the repository (its CRC-32, modulo the
 number of parts): every process of a run (each pytest-xdist worker collects for itself) chooses
@@ -16,8 +17,9 @@ parts of a number partition the suite: each file is in exactly one of them.
 
 An option, not an environment variable: the suite starts pytest in subprocesses of its own
 (`tests/test_lock_ratchet.py`), which inherit the environment and would split their own runs.
-A run in parts is not a whole run: the pin of what a writer writes does not ask it for every
-key it holds (`tests/support/writer_pin.py`, `whole_run`).
+A part is not a whole run: the pin of what a writer writes does not ask it for every key it
+holds (`tests/support/writer_pin.py`, `whole_run`). The plain parts each leave what they saw, and
+are asked together (`--part-report`, `tests/support/part_runs.py`).
 """
 
 from __future__ import annotations

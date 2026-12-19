@@ -198,10 +198,10 @@ holds the function's hash too. Then:
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor` fails.
   The floor only rises, and a record the merge base (with the branch the change merges into) did
   not hold must rest on code this change made, or be of a function in a module the merge base did
-  not mutate, where no mutant was made to kill (`unfounded`, `newly_gated`; in the job
-  `test (3.12)`, whose whole suite holds `tests/test_mutation_score.py`, which `test (3.11)` and
-  `test (3.13)` do not run: they run `-m core`). With `--base` (a pull request's run, given its
-  base and main:
+  not mutate, where no mutant was made to kill (`unfounded`, `newly_gated`; in the check
+  `test (3.12)`, one of whose suite's parts holds `tests/test_mutation_score.py`, which
+  `test (3.11)` and `test (3.13)` do not run: they run the core tests). With `--base` (a pull
+  request's run, given its base and main:
   a pull request retargeted runs nothing again, as GitHub documents it, not tried), each record
   the change adds against any of them is listed in the summary, whole, for its reviewer, who
   checks its reason against the code, and each must rest on code changed since each: no machine
