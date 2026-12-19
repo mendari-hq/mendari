@@ -1157,4 +1157,5 @@ def test_ci_pulls_docker_hub_s_images_from_a_public_cache_first() -> None:
     sbom = _workflow(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["image-sbom"]
     builder = _named(sbom, "docker/setup-buildx-action@")["with"]["buildkitd-config-inline"]
     assert builder == '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n'
-    assert "https://mirror.gcr.io" in (ROOT / "scripts" / "ci_docker_mirror.sh").read_text()
+    script = (ROOT / "scripts" / "ci_docker_mirror.sh").read_text()
+    assert re.findall(r'"registry-mirrors" = (\[.*?\])', script) == ['["https://mirror.gcr.io"]']
