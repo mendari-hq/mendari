@@ -271,6 +271,16 @@ def not_the_agents(seconds: float, cpu_s: float = 0.0) -> None:
         _DEADLINE.set(instant + seconds)
 
 
+def waited_its_turn(seconds: float) -> None:
+    """The decision waited `seconds` for its turn at this process's own work
+    (`core/turns.py`, off by default), which is no remote call: its deadline moves by them, so
+    that a turn takes nothing from a call still to come. One decision's waits are 5 s at most in
+    all, and a stop's drain is never moved."""
+    instant = _DEADLINE.get()
+    if instant is not None and seconds > 0:
+        _DEADLINE.set(instant + seconds)
+
+
 def agents_left() -> float | None:
     """What the decision under way still owes its agent's side, in seconds (0 or less once its
     deadline has passed); None outside a deadline. Where only the agent's side counts, a block of

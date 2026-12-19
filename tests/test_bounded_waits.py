@@ -117,6 +117,17 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "a `Prefer: wait` caller's wait for a signed head, on the event loop: inside "
         "`asyncio.wait_for` with the caller's timeout (at most 5 s, its deadline's)",
     ),
+    ("core/turns.py", "Turns._ask_on_loop", "wait", "granted.wait()"): (
+        1,
+        "a decision's wait for its turn, on the event loop: inside `asyncio.timeout` with the "
+        "time of the line below; past it the decision goes on without its turn",
+    ),
+    ("core/turns.py", "Turns._wait_on_thread", "wait", "granted.wait(self._patience(turn))"): (
+        1,
+        "a decision's wait for its turn, on its thread: `WAIT_S` (1 s) at most, `PIECE_WAIT_S` "
+        "(5 s) over all of one decision's, and never past its work's own time "
+        "(tests/test_turns.py)",
+    ),
     ("server/guard.py", "to_its_threads_end", "futures", "asyncio.wait((task,))"): (
         1,
         "a request cancelled while its work runs on a thread: the work's end is waited for, "

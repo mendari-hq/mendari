@@ -28,6 +28,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   cannot hold whole; the engine logs each cause, and never a decision. Records written
   before `/6` keep no member and are read as before.
 
+- **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
+  organization's decisions wait their turn while another organization's run in the same
+  process, so that the first does not slow the second. Nothing is refused for it, each wait is
+  bounded, and it never automates a decision.
+  Unset, nothing waits and nothing is different. Its trial
+  (`tests/support/org_isolation.py`) has not run on CI's runners yet, so it is not recommended.
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+
 - **A SQLite server finishes what an erasure's log truncation could not.**
   Every erasure tries to truncate the write-ahead log at once, without waiting,
   and a reader's snapshot can keep that from completing. A SQLite server now

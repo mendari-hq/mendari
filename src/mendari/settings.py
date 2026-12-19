@@ -253,6 +253,22 @@ def max_decisions_per_org(total: int, threads: int) -> int | None:
     return int(raw) or None
 
 
+def turns(total: int, threads: int) -> int:
+    """How many pieces of busy organizations' work run at once while two organizations ask for
+    decisions ($MENDARI_TURNS; 0, off: `core/turns.py`): a trial's. Never more than the work at
+    once (`total`), or than it could be where that has no bound."""
+    most = total or threads - THREADS_KEPT
+    raw = os.environ.get("MENDARI_TURNS", "").strip()
+    if not raw:
+        return 0
+    if not _is_whole(raw) or int(raw) > most:
+        raise MendariError(
+            f"MENDARI_TURNS is a whole number, 0 (off) to {most}: the work that calls a model at "
+            "once"
+        )
+    return int(raw)
+
+
 def drain_s() -> float:
     """How long a server told to stop gives the work in flight ($MENDARI_DRAIN_S; 30 s, 0: as
     long as it takes): it takes no new connection, and each decision's deadline falls when the

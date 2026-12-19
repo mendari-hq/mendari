@@ -215,6 +215,40 @@ def _limits() -> dict[str, int | None] | None:
     }
 
 
+class Turns:
+    """The turns between organizations this server has (`MENDARI_TURNS`), and the waits for one it
+    counted since it started: by where each waited, and those that ran out. Its own numbers, not
+    the metrics a deployment listens for. An older `--tree` has none."""
+
+    def __init__(self, patch: Callable[[Any, str, Any], None] = setattr) -> None:
+        from mendari import settings
+
+        self.guard = threading.Lock()
+        self.waited: dict[str, int] = {}
+        self.forced = 0
+        self.each = 0
+        if hasattr(settings, "turns"):
+            threads = settings.threads()
+            self.each = settings.turns(settings.max_decisions(threads), threads)
+        if not self.each:
+            return  # nothing is wrapped in the server as it ships
+        from mendari.core import turns
+
+        told = turns.turn_waited
+
+        def counted(at: str, seconds: float, *, forced: bool) -> None:
+            with self.guard:
+                self.waited[at] = self.waited.get(at, 0) + 1
+                self.forced += forced
+            told(at, seconds, forced=forced)
+
+        patch(turns, "turn_waited", counted)
+
+    def found(self) -> dict[str, Any]:
+        with self.guard:
+            return {"each": self.each, "waited": dict(self.waited), "forced": self.forced}
+
+
 def _watch() -> Any:
     """This process's stalls, its collector's and its event loop's (`load_stalls.py`, this
     driver's even with --tree, loaded as `_observe` loads its own)."""
@@ -252,6 +286,7 @@ def serve(
     lock_waits_apart = time_openings(counter)
     sessions = Sessions(counter)
     trial = {"limits": _observe(observe) if observe else _limits()}
+    turns = Turns()
     watch = None if observe else _watch()  # a trial times its own requests
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 
@@ -268,6 +303,7 @@ def serve(
                     "connections": tally.take(),
                     "cursor_analysis": cursor_analysis,
                     "lock_waits_apart": lock_waits_apart,
+                    "turns": turns.found(),
                     **trial,
                     **stalls,
                 }

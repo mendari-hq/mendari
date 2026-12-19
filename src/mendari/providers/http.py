@@ -78,7 +78,7 @@ from urllib.parse import urlparse
 import httpcore
 import httpx
 
-from mendari.core import clock, failpoints, patterns
+from mendari.core import clock, failpoints, patterns, turns
 from mendari.core.telemetry import inject_trace_headers
 from mendari.core.text import well_formed
 from mendari.errors import (
@@ -656,18 +656,19 @@ def post_json(
     limit says with its refusal (`TurnedAway.counted`).
     """
     try:
-        return _posted(
-            client,
-            endpoint,
-            body,
-            headers,
-            timeout_s,
-            max_bytes,
-            retries,
-            allowed,
-            account,
-            counted,
-        )
+        with turns.away():  # waiting for another server is no part of the process's work
+            return _posted(
+                client,
+                endpoint,
+                body,
+                headers,
+                timeout_s,
+                max_bytes,
+                retries,
+                allowed,
+                account,
+                counted,
+            )
     except ProviderError as failed:
         if account is not None:
             raise account_refused(failed, account) from None
