@@ -20,7 +20,7 @@ from mendari import log_format as fmt
 from mendari.core import ids
 from mendari.core.canonical import canonical
 from mendari.core.log.archive_stage import DEPLOYMENT, INTERNAL
-from mendari.core.log.s3 import ArchiveError, Conflict, Object
+from mendari.core.log.s3 import ArchiveError, Conflict, Damaged, Object
 from mendari.errors import MendariError
 
 MAX_PRIVATE = 16 * 1024 * 1024
@@ -109,7 +109,11 @@ class Records:
     def get(self, path: str, limit: int) -> Object | None:
         self._check_time()
         self.counted()
-        found = self.bucket.get(path, limit=limit)
+        try:
+            found = self.bucket.get(path, limit=limit)
+        except Damaged:
+            # The archive's fault, not the connection's: as if the object had other bytes.
+            raise ArchiveRefused("damaged_object") from None
         self._check_time()
         return found
 

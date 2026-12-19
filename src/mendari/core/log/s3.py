@@ -72,6 +72,12 @@ class ArchiveError(Exception):
     """The archive cannot be trusted or reached. Only a fixed code crosses this boundary."""
 
 
+class Damaged(ArchiveError):
+    """S3 was reached and answered for the object asked for, and the answer is no locked object of
+    this archive: a delete marker, no lock, another checksum, too many bytes. To ask again later
+    changes nothing. An outage, a refusal of access or a lost connection is never this."""
+
+
 class Conflict(ArchiveError):
     """The conditional write lost or a later version is already current."""
 
@@ -323,16 +329,20 @@ class S3Archive:
         ) as response:
             _remaining(self._until)
             fields = response.headers
-            _require(fields.get("content-encoding", "identity") == "identity")
-            cap = limit if response.status_code == 200 else _MAX_XML
-            if method != "HEAD" and "content-length" in fields:
-                _require(0 <= int(fields["content-length"]) <= cap)
+            found = response.status_code == 200
+            refused = Damaged if found else ArchiveError
+            cap = limit if found else _MAX_XML
+            if fields.get("content-encoding", "identity") != "identity":
+                raise refused("archive_invalid")
+            stated = int(fields.get("content-length", "0")) if method != "HEAD" else 0
+            if not 0 <= stated <= cap:
+                raise refused("archive_invalid")
             body = bytearray()
             for part in response.iter_raw():
                 if clock.monotonic() >= self._until:
                     raise ArchiveError("archive_deadline")
                 if len(body) + len(part) > cap:
-                    raise ArchiveError("archive_limit")
+                    raise refused("archive_limit")
                 body.extend(part)
             _remaining(self._until)
             return _Reply(response.status_code, fields, bytes(body))
@@ -397,10 +407,8 @@ class S3Archive:
         # A concurrent disappearance can also fail an If-Match with 404. A delete marker,
         # a missing bucket or an unrecognized response is never a benign missing key.
         if reply.status == 404 and key and (method == "GET" or "If-Match" in (headers or {})):
-            _require(
-                "x-amz-delete-marker" not in reply.headers
-                and "x-amz-version-id" not in reply.headers
-            )
+            if "x-amz-delete-marker" in reply.headers or "x-amz-version-id" in reply.headers:
+                raise Damaged("archive_invalid")
             error = _xml(reply.data, "Error")
             _require(_value(error, "Code") == "NoSuchKey")
             _require(error.find("Key") is None or _value(error, "Key") == key)
@@ -440,10 +448,18 @@ class S3Archive:
 
     @_boundary
     def get(self, path: str, *, limit: int) -> Object | None:
-        """The current locked bytes, or None only for S3's NoSuchKey without a delete marker."""
+        """The current locked bytes, or None only for S3's NoSuchKey without a delete marker.
+        `Damaged` where S3 holds something else under that name."""
         _require(0 <= limit <= _MAX_OBJECT)
         reply = self._s3("GET", self._key(path), headers=_CHECKSUM, limit=limit)
-        return None if reply.status == 404 else _protected(reply.headers, reply.data)
+        if reply.status == 404:
+            return None
+        try:
+            return _protected(reply.headers, reply.data)
+        except Exception:
+            # Raise outside the handler, as `_boundary` does.
+            pass
+        raise Damaged("archive_invalid")
 
     @_boundary
     def create(self, path: str, data: bytes) -> Object:

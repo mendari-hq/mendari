@@ -415,9 +415,12 @@ organization. No schema, event or mark changes.
 - Whoever writes the database, holding no key, can delete the row or alter it (the next run checks from
   the first head and signs nothing until it ends) or put an older one back (the run checks what came
   since, and the last complete check looks older). They can delay publication, as they could already by
-  deleting a head. They cannot make a run pass over an object nobody read. Putting an old row back
-  before every run holds the full check at one place, and then its age passes 30 days and asks for
-  attention.
+  deleting a head. They cannot make a check pass over an object nobody read.
+- **An older row also undoes a recorded fault**, and so does a database restored from before it. The next
+  run then publishes above the fault. The check is due again, finds it again and alerts again, but the
+  stop does not hold for whoever puts the row back before every run. If the check
+  in that row is more than a slice short of the fault, the alert does not return either: the check stays
+  where it was, and after 30 days its age asks for attention. Only a record under a signed head would hold (the next mark, below).
 - A row replaces only the row the run read, so two runs never merge what they claim. A fault is written
   over whatever is there.
 - The cursor is read again from the receipt the row names and compared by its digest. A place the archive
@@ -428,6 +431,19 @@ organization. No schema, event or mark changes.
   time for the 30 days the operator's check allows. That is about 398,000 heads at 3.7 reads and 175,000
   at 8.4, where six years at one head a run are 105,000.
 
+**What storage says of a fault.** In a locked bucket a version cannot be erased, so a lost object is a
+delete marker and a replaced one is a later version, often with no lock. The S3 adapter refuses both by
+an error, as it reports an outage. The two are told apart since the review of this change: `Damaged`
+where S3 answered for the object and the answer is no locked object of the archive, which is a fault
+(`log.untrusted`, and nothing is verified any more), and any other error, which proves nothing. After
+such an error in the full check, the row says `stopped`, and the next run reads that page or head again
+before it signs or publishes. An outage therefore costs one page read twice. An object never answered
+for stops publication for as long as it is not. Only the run that met it has published above it. Before this, a run signed and published one more head above such a fault each time.
+
+**Runs that overlap.** A run whose row is not at the checkpoint, since another published or wrote the row
+meanwhile, has found no fault. The signer gets `Unchecked` in place of an anchor, the job publishes what
+is left, and answers `more` with no alert.
+
 **Where it stops.** A first run on an archive that already exists, a lost row and a fault check from the
 first head with the whole time of the run, and nothing is signed until the checkpoint is reached. Most of
 those reads wait for one another, about 3 a head. At 15 ms that is one or two runs after three months of
@@ -436,7 +452,7 @@ it. It is not built, since no such archive exists.
 
 **The rotation command.** `mendari log rotate-key` opens the archive without the row and signs after the
 checkpoint as it did in 0.6.0, whether or not this deployment has checked up to it. `session` takes the
-store and `anchor` then refuses `unchecked`, so closing this is one argument in `cli.py`. That file is in
+store and `anchor` then raises `Unchecked`, so closing this is one argument in `cli.py`. That file is in
 `SOURCES` of `tests/support/signed_crossing.py`, so it changes only with a new rehearsal of the crossing.
 Until then the runbook says to wait for a run that answers
 `"more": false`.

@@ -9,9 +9,10 @@ last, by comparison with the version the worker actually checked.
 Nothing follows a head this deployment has not verified. With a memory
 (`archive_checks.Memory`) a run starts from the newest one it verified, checks
 what came after it, and proves from the stored right edge that the archive still
-holds it. `check` reads the whole history again, a slice a run. Without one, or
-where it cannot be read, or after a fault, the run walks from the first head,
-and publishes nothing until that walk is done.
+holds it. `check` reads the whole history again, a slice a run. Where storage
+gives it no answer for an object, nothing more is published until that object is
+read. Without a memory, or where it cannot be read, or after a fault, the run
+walks from the first head, and publishes nothing until that walk is done.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ from mendari.core.log.archive_store import (
 from mendari.core.log.heads import Anchor, Trusted
 from mendari.core.log.s3 import ArchiveError, Object
 from mendari.core.log.tiles import edge_from
+from mendari.errors import MendariError
 from mendari.parallel import parallel_map
 
 _ROOT = "root.json"
@@ -132,6 +134,15 @@ class _Run:
         self.check_budget()
         if self.remaining is not None:
             self.remaining -= 1
+
+
+class Unchecked(MendariError):
+    """The checkpoint is not what this deployment last verified, so nothing is signed after it
+    yet. It is no fault: another run may have published a moment ago. The next publication checks
+    what came since, and says if anything is wrong."""
+
+    def __init__(self) -> None:
+        super().__init__("the hosted log archive has a head this deployment has not checked yet")
 
 
 class _PageLimit(Exception):
@@ -379,12 +390,13 @@ class Archive:
             return held.pending or held.previous
 
     def anchor(self) -> Anchor:
-        """What the next signature extends. With a memory, never a head nobody verified."""
+        """What the next signature extends. With a memory, never a head nobody verified
+        (`Unchecked`)."""
         with _checked():
             checks = self._recall()
             held = self._position()
-            if self._memory is not None and checks.front.head != _id(held.previous):
-                raise ArchiveRefused("unchecked")
+            if self._outstanding(checks, held):
+                raise Unchecked
             floor = held.pending or held.previous
         if floor is None:
             return Anchor(self.root)
@@ -392,7 +404,7 @@ class Archive:
 
     def awaiting_publication(self, store: AuditStore) -> bool:
         """Prioritize a pending export, even a heartbeat at the same tree size, and a check that
-        has not reached the checkpoint: nothing is signed after a head nobody verified."""
+        has not reached the checkpoint or that storage stopped: nothing is signed before it."""
         with _checked():
             checks = self._recall()
             held = self._position()
@@ -411,7 +423,7 @@ class Archive:
             return (
                 held.previous is None
                 or latest["note"] != held.previous.note
-                or (self._memory is not None and checks.front.head != _id(held.previous))
+                or self._outstanding(checks, held)
             )
 
     def binding(self, org: str) -> Binding | None:
@@ -585,6 +597,12 @@ class Archive:
         self.checks = Checks() if self._memory is None else self._memory.load()
         return self.checks
 
+    def _outstanding(self, checks: Checks, held: Position) -> bool:
+        """Whether something is to be read before anything is built on the checkpoint."""
+        return self._memory is not None and (
+            checks.stopped or checks.front.head != _id(held.previous)
+        )
+
     def _keep(self, run: _Run) -> None:
         self.checks = run.checks
         if self._memory is not None:
@@ -709,7 +727,8 @@ class Archive:
 
         It finds what publication no longer reads: a fault in the history below the checkpoint.
         Then nothing is verified any more. The next run starts over, and publishes nothing until
-        a check from the first head has passed.
+        a check from the first head has passed. Where storage gives no answer, nobody can say
+        whether there is a fault: the next run asks again first (`publish`).
         """
         with _checked(), ThreadPoolExecutor(max_workers=self._workers) as executor:
             run = _Run(store, None, executor, self._recall())
@@ -723,25 +742,34 @@ class Archive:
                     run.checks = replace(
                         run.checks, sweep=Mark(), upto=_id(held.previous), began=now_ms()
                     )
-                try:
-                    with _checked():
-                        self._slice(run, held, reads)
-                except ArchiveRefused:
-                    self.checks = run.checks.doubted()
-                    if self._memory is not None:
-                        self._memory.doubt(self.checks)
-                    raise
+                self._slice(run, held, reads)
             except ArchiveError as error:
                 if str(error) != "archive_deadline":
                     raise
             return self.checks
 
     def _slice(self, run: _Run, held: Position, reads: int) -> None:
+        try:
+            with _checked():
+                self._swept(run, held, reads)
+        except ArchiveRefused:
+            run.checks = self.checks = run.checks.doubted()
+            if self._memory is not None:
+                self._memory.doubt(self.checks)
+            raise
+        except ArchiveError as error:
+            if str(error) != "archive_deadline":
+                # From the last page or head it read, which the walk has noted in `run`.
+                run.checks = replace(run.checks, stopped=True)
+                self._keep(run)
+            raise
+
+    def _swept(self, run: _Run, held: Position, reads: int) -> None:
         upto, live = self._committed(run.checks.upto)
         assert run.checks.sweep is not None
 
         def keep(now: _Place, due: bool) -> None:
-            run.checks = replace(run.checks, sweep=now.mark())
+            run.checks = replace(run.checks, sweep=now.mark(), stopped=False)
             if now.previous == upto:
                 full = Full(run.checks.began, now_ms(), now.cursor.through)
                 run.checks = replace(run.checks, sweep=None, upto="", began=0, full=full)
@@ -864,6 +892,9 @@ class Archive:
                     time = held.previous.head.time if held.previous is not None else None
                     self._committed_time = time
                     place = self._front(run, held, place)
+                    if run.checks.stopped:
+                        # The page or head the full check got no answer for, and no more of it.
+                        self._slice(run, held, 1)
                     number, cursor = self._resume(run, held.pending, held.cursor)
                     pending = held.pending
                     while True:

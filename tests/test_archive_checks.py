@@ -361,7 +361,9 @@ def _write(store: AuditStore, value: str) -> None:
         db.all("UPDATE settings SET value = ? WHERE name = ?", (value, ROW))
 
 
-@pytest.mark.parametrize("lost", ["deleted", "altered", "another key", "another name", "not ours"])
+@pytest.mark.parametrize(
+    "lost", ["deleted", "altered", "another key", "another name", "not ours", "no flag"]
+)
 def test_without_a_row_of_its_own_a_run_checks_everything_before_it_publishes(
     store: AuditStore, db_target: str, lost: str
 ) -> None:
@@ -382,7 +384,8 @@ def test_without_a_row_of_its_own_a_run_checks_everything_before_it_publishes(
         _write(store, Memory(store, ROW + "x", BOX)._sealed(kept))
     else:
         nonce = bytes(12)
-        body = json.dumps({"format": checking.FORMAT, "front": {"pages": -1}}).encode()
+        wrong = {"front": {"pages": -1}} if lost == "not ours" else {"front": {}, "stopped": 1}
+        body = json.dumps({"format": checking.FORMAT, **wrong}).encode()
         _write(store, base64.b64encode(nonce + BOX.encrypt(nonce, body, ROW.encode())).decode())
     assert memory(store).load() == Checks()
     tile = bucket.objects.pop(fmt.tile_path(0, 0, 256))
@@ -465,7 +468,7 @@ def test_a_first_run_on_an_old_archive_checks_it_in_slices_and_publishes_after(
         # A check of the whole has no meaning while the front itself is on its way.
         assert _cold(bucket, root, store).check(store).sweep is None
         assert _cold(bucket, root, store).awaiting_publication(store)
-        with pytest.raises(hosted.ArchiveRefused, match="unchecked"):
+        with pytest.raises(hosted.Unchecked):
             _cold(bucket, root, store).anchor()
     assert _cold(bucket, root, store).anchor().note is not None
     assert len(marks) > 3 and len(set(marks)) == len(marks)
@@ -558,3 +561,232 @@ def test_the_copy_a_custodian_restores_is_whole_after_incremental_runs(
         assert _cold(bucket, root, store).publish(store).heads == 1
     report = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY).restore(tmp_path / "copy")
     assert (report.leaves, report.heads, report.streams) == (550, 15, 3)
+
+
+# -- storage that does not answer, and runs that overlap -------------------------------------------
+
+
+class Silent(Watched):
+    """Storage that gives no answer for some names, whatever the reason."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.silent: set[str] = set()
+
+    def get(self, path: str, *, limit: int) -> Version | None:
+        if path in self.silent:
+            raise ArchiveError("archive_unavailable")
+        return super().get(path, limit=limit)
+
+    def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
+        if (after or "") in self.silent:
+            raise ArchiveError("archive_invalid")
+        return super().list_heads(after=after, limit=limit)
+
+
+UNANSWERED: dict[str, Callable[[Bucket], str]] = {
+    "head": lambda bucket: bucket.list_heads()[0],
+    "full tile": lambda bucket: fmt.tile_path(0, 0, 256),
+    "preparation": lambda bucket: "private/next/start",
+    "page receipt": lambda bucket: min(p for p in bucket.objects if "/progress/" in p),
+    "listing": lambda bucket: "",
+}
+
+
+@pytest.mark.parametrize("what", UNANSWERED.values(), ids=UNANSWERED.keys())
+def test_a_check_storage_does_not_answer_stops_publication_until_it_does(
+    store: AuditStore, db_target: str, what: Callable[[Bucket], str]
+) -> None:
+    """Nobody can say whether the object is there. So no head is published above it but the ones of
+    the run that met it, however often the next runs try."""
+    bucket = Silent()
+    root = _exported(store, db_target, bucket)
+    checked = memory(store).load().full
+    with _later(8):
+        bucket.silent = {what(bucket)}
+        _signed(store)
+        assert _cold(bucket, root, store).publish(store).heads == 1
+        with pytest.raises(ArchiveError):
+            _cold(bucket, root, store).check(store)
+        kept = memory(store).load()
+        assert kept.stopped and kept.sweep is not None and kept.full == checked
+        _signed(store)
+        writes = len(bucket.writes)
+        for _ in range(4):
+            run = _cold(bucket, root, store)
+            assert run.awaiting_publication(store)
+            with pytest.raises(hosted.Unchecked):
+                run.anchor()
+            with pytest.raises(ArchiveError):
+                run.publish(store)
+        assert len(bucket.writes) == writes
+        assert memory(store).load() == kept
+        bucket.silent = set()
+        # What it got no answer for is read first, and then the run goes on as any other.
+        run = _cold(bucket, root, store)
+        assert run.publish(store).heads == 1
+        assert not memory(store).load().stopped and run.anchor().note is not None
+        full = run.check(store).full
+        assert full is not None and checked is not None and full.began > checked.began
+
+
+def test_a_fault_where_storage_gave_no_answer_is_a_fault(store: AuditStore, db_target: str) -> None:
+    bucket = Silent()
+    root = _exported(store, db_target, bucket)
+    checked = memory(store).load().full
+    with _later(8):
+        bucket.silent = {first := bucket.list_heads()[0]}
+        with pytest.raises(ArchiveError):
+            _cold(bucket, root, store).check(store)
+        bucket.silent = set()
+        del bucket.objects[first]
+        _signed(store)
+        with pytest.raises(hosted.ArchiveRefused):
+            _cold(bucket, root, store).publish(store)
+    assert memory(store).load() == Checks(full=checked)
+    assert len(bucket.list_heads()) == 2
+
+
+def test_after_an_outage_a_check_goes_on_from_where_it_was(
+    store: AuditStore, db_target: str
+) -> None:
+    """One page or head is read before the next publication, not the slice or the whole again."""
+    bucket = Silent()
+    root = _exported(store, db_target, bucket)
+    for _ in range(12):
+        _signed(store)
+    assert _cold(bucket, root, store).publish(store).heads == 12
+    with _later(8):
+        heads = bucket.list_heads()
+        bucket.silent = {heads[8]}
+        with pytest.raises(ArchiveError):
+            _cold(bucket, root, store).check(store)
+        kept = memory(store).load()
+        assert kept.sweep is not None and kept.sweep.path == heads[7]
+        bucket.silent = set()
+        _signed(store)
+        bucket.asked.clear()
+        assert _cold(bucket, root, store).publish(store).heads == 1
+        assert heads[8] in bucket.asked and not {*heads[:7], *heads[9:-1]} & set(bucket.asked)
+        # A run whose time is up has met nothing: the next one publishes first.
+        bucket.left = 20
+        cut = _cold(bucket, root, store).check(store)
+        assert bucket.left < 0 and cut.sweep is not None
+        assert not cut.stopped and not memory(store).load().stopped
+
+
+def test_the_age_of_a_check_counts_from_before_its_first_read(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of the check in slices and of the one that brings a run up to the checkpoint."""
+    bucket = Bucket()
+    root = _exported(store, db_target, bucket, check=False)
+    ticks = [1_900_000_000_000]
+
+    def now() -> int:
+        ticks.append(ticks[-1] + 60_000)
+        return ticks[-1]
+
+    monkeypatch.setattr(hosted, "now_ms", now)
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM settings WHERE name = ?", (ROW,))
+    front, first = _cold(bucket, root, store), len(ticks)
+    front.publish(store)
+    full = memory(store).load().full
+    assert full is not None and full.began == ticks[first]
+    assert full.ended == ticks[-1] > full.began
+
+    monkeypatch.setattr(checking, "EVERY_S", 0)
+    ticks.append(ticks[-1] + 86_400_000)
+    checks = _cold(bucket, root, store).check(store, reads=1)
+    began, slices = checks.began, 1
+    while checks.sweep is not None:
+        checks = _cold(bucket, root, store).check(store, reads=1)
+        slices += 1
+    assert 2 < slices < 50 and checks.full is not None and began
+    assert checks.full.began == began and checks.full.ended == ticks[-1] > began
+
+
+def test_a_fault_is_written_over_what_another_run_wrote_meanwhile(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = Bucket()
+    root = _exported(store, db_target, bucket)
+    checked = memory(store).load().full
+    del bucket.objects[bucket.list_heads()[0]]
+    swept = hosted.Archive._swept
+
+    def overtaken(self: hosted.Archive, *args: Any) -> None:
+        other = memory(store)
+        other.remember(replace(other.load(), began=7))
+        swept(self, *args)
+
+    monkeypatch.setattr(hosted.Archive, "_swept", overtaken)
+    with _later(8), pytest.raises(hosted.ArchiveRefused):
+        _cold(bucket, root, store).check(store)
+    assert memory(store).load() == Checks(full=checked)
+
+
+@pytest.mark.parametrize("fault", ["edge tile lost", "upper edge tile replaced"])
+def test_a_run_with_nothing_to_publish_reads_the_right_edge_too(
+    store: AuditStore, db_target: str, fault: str
+) -> None:
+    bucket = Bucket()
+    root = _exported(store, db_target, bucket)
+    idle = _cold(bucket, root, store).publish(store)
+    assert (idle.heads, idle.more, idle.size) == (0, False, 538)
+    AT_ONCE[fault](bucket, _cold(bucket, root, store))
+    with pytest.raises(hosted.ArchiveRefused):
+        _cold(bucket, root, store).publish(store)
+
+
+@pytest.mark.parametrize("where", ["_recall", "_position"])
+@pytest.mark.parametrize("ask", ["publish", "check", "anchor", "awaiting_publication"])
+def test_a_run_another_publishes_under_never_calls_it_a_fault(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch, ask: str, where: str
+) -> None:
+    """The other run publishes after this one read the row, or the archive's position."""
+    bucket = Bucket()
+    root = _exported(store, db_target, bucket)
+    _signed(store)
+    run, other = _cold(bucket, root, store), _cold(bucket, root, store)
+    read = getattr(run, where)
+
+    def overtaken() -> Any:
+        said = read()
+        monkeypatch.setattr(run, where, read)
+        assert other.publish(store).heads == 1
+        return said
+
+    monkeypatch.setattr(run, where, overtaken)
+    if ask == "anchor" and where == "_recall":
+        with pytest.raises(hosted.Unchecked):
+            run.anchor()
+    elif ask == "anchor":
+        run.anchor()  # read whole before the other published
+    else:
+        getattr(run, ask)(store)
+    assert _cold(bucket, root, store).anchor().note is not None
+    assert memory(store).load().full is not None
+
+
+def test_an_older_row_put_back_undoes_a_fault_until_the_check_comes_to_it_again(
+    store: AuditStore, db_target: str
+) -> None:
+    """The limit of a row in the database, as the module says it."""
+    bucket = Bucket()
+    root = _exported(store, db_target, bucket)
+    old = _row(store)
+    del bucket.objects[fmt.tile_path(0, 0, 256)]
+    _signed(store)
+    with _later(8):
+        with pytest.raises(hosted.ArchiveRefused):
+            _cold(bucket, root, store).check(store)
+        with pytest.raises(hosted.ArchiveRefused):
+            _cold(bucket, root, store).publish(store)
+        _write(store, old)
+        assert _cold(bucket, root, store).publish(store).heads == 1
+        with pytest.raises(hosted.ArchiveRefused):
+            _cold(bucket, root, store).check(store)
+        with pytest.raises(hosted.ArchiveRefused):
+            _cold(bucket, root, store).publish(store)

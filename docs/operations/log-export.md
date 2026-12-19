@@ -398,7 +398,7 @@ months of one head a run, and 4 to 9 days' after six years.
 | A torn upload, or any page of the head being published | Before that head is public |
 | A new head that does not extend the checkpoint | Before that head is public |
 | The whole archive put back to an earlier state | By the next run, while the database keeps its row |
-| A full tile or bundle lost, changed or replaced under another version | By the full check |
+| A full tile or bundle lost (in a locked bucket, hidden by a delete marker), changed, without its lock, or replaced under another version | By the full check |
 | Another organization's bundle or binding, the operator's bundles | By the full check, or when that stream next grows |
 | An earlier head or preparation lost, added or changed | By the full check |
 
@@ -406,6 +406,16 @@ A fault the full check finds fails the job (`log.untrusted`), and nothing is
 signed or published until a check from the first head has passed. Until it is
 found, new heads can have been published above it. They are valid heads. The
 fault is in the history below them.
+
+Where S3 gives the full check no usable answer (an outage, a refused access, a
+listing that makes no sense), nobody can say whether there is a fault. The job
+fails with `log.failed`, and the next run reads that place again before it signs
+or publishes anything. Once S3 answers, the check goes on from there. If it keeps
+failing, every run fails and no head is added: look at the bucket and its
+policies first.
+
+Two runs can overlap. A run that finds that another has just published signs
+nothing, raises no alert and answers `"more": true`. The next run signs.
 
 The job's answer gives the last complete check under `archive.full_check`: the
 leaves it covered (`size`) and the seconds since it began (`age_s`), or `null`
@@ -428,7 +438,9 @@ after six years. Plan a restore with that in mind.
 than what this deployment already verified. Preserve every version and follow
 the [incident runbook](incident-runbook.md). Never delete the row
 (`log.archive.<digest>.checks` in `settings`) to make it pass: it is the only
-record outside the archive that says so.
+record outside the archive that says so. Do not put an older row back either. A
+database restored from before a fault was found has forgotten it, and the job
+publishes above the fault until the full check comes to it again.
 
 If the archive is missing several final page receipts, the writer checks
 that all remaining pages can be reconstructed under the current limits

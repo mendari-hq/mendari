@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any
 
 from fastapi import Request
@@ -13,6 +14,7 @@ from mendari.core.db import within
 from mendari.core.log import archive_session, runner
 from mendari.core.log.archive_checks import now_ms
 from mendari.core.log.archive_store import ArchiveRefused
+from mendari.core.log.hosted import Unchecked
 from mendari.core.log.integrator import Integrator
 from mendari.errors import MendariError
 from mendari.server.system_routes import scheduled_run
@@ -49,9 +51,12 @@ def run(
                     store, log.key, log.next_key, origin=log.origin, anchor=archive.anchor
                 )
                 # Keep at least half of the remaining budget for new publication.
-                integrated, why = runner.run_scheduled(
-                    store, log, integrator=integrator, budget_s=remaining / 2
-                )
+                # `Unchecked`: another run published since this one looked. The publication below
+                # then checks what it left, and the answer stays `more`: the next run signs.
+                with suppress(Unchecked):
+                    integrated, why = runner.run_scheduled(
+                        store, log, integrator=integrator, budget_s=remaining / 2
+                    )
                 if integrated["alert"]:
                     scheduled_run(store, "archive", ok=False, detail="signer")
                     return integrated, why

@@ -18,7 +18,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   stopped. The job's answer (`archive.full_check`) and the operator's checks say how
   old the last complete one is, and ask for attention past 30 days. A fault below
   the checkpoint is therefore found by that check, not by the next run; it stops
-  signing and publishing until a check from the first head passes. The first run on
+  signing and publishing until a check from the first head passes. Where S3 gives
+  that check no answer, the next run asks again before it signs anything. An object
+  S3 hides behind a delete marker, or serves without its lock or with another
+  checksum, now alerts `log.untrusted`, not `log.failed`. The first run on
   an existing archive, or after the database lost the row, makes that check first
   and signs nothing until it ends, over several runs if it must. An archive put back
   to an earlier state is now refused. `mendari log rotate-key` works as before: run

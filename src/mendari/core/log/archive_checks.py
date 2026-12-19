@@ -5,8 +5,11 @@ The archive's whole history is re-read in slices, and a run publishes after the 
 deployment verified (`hosted.Archive`). Both need to know where the last run stopped. That is one
 row of the application's own `settings`, sealed under a key derived from the archive's mapping key
 and bound to one storage location, so whoever writes the database can make no claim of their own.
-They can delete the row, alter it or put an older one back. Each costs a longer check, and an older
-one shows an older complete check. None lets a run pass over an object nobody read.
+They can delete the row, alter it or put an older one back. The first two cost a longer check. An
+older row shows an older complete check, and it also undoes what was written since: a fault the full
+check found, or a check that storage stopped. Publication then goes on until the check comes to
+that place again, and whoever puts the row back before every run keeps it going. No row makes a
+check pass over an object nobody read, and none makes the last complete check look newer.
 
 The row is replaced only while it is the one this run read, so two runs never merge their claims.
 A fault is written over whatever is there.
@@ -78,13 +81,16 @@ class Full:
 class Checks:
     """`front`: the newest head verified, in whole up to it. `since`: when the front left the
     first head, while it has not reached the checkpoint. `sweep`: the full check under way, up to
-    the head `upto`, begun at `began`. `full`: the last one completed. Times are in ms."""
+    the head `upto`, begun at `began`. `stopped`: storage gave no answer for what comes next in
+    it, and nothing is published until it is read. `full`: the last one completed. Times are in
+    ms."""
 
     front: Mark = Mark()
     since: int | None = None
     sweep: Mark | None = None
     upto: str = ""
     began: int = 0
+    stopped: bool = False
     full: Full | None = None
 
     def doubted(self) -> Checks:
@@ -117,7 +123,11 @@ def _read(said: Any) -> Checks:
     if not isinstance(said, dict) or said.pop("format", None) != FORMAT:
         raise ValueError
     checks = Checks(**said)
-    if not isinstance(checks.upto, str) or not _whole(checks.began, checks.since or 0):
+    if (
+        not isinstance(checks.upto, str)
+        or type(checks.stopped) is not bool
+        or not _whole(checks.began, checks.since or 0)
+    ):
         raise ValueError
     full = checks.full
     if full is not None:
