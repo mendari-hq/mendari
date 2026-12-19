@@ -35,7 +35,14 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari.core import idempotency, store_admin, upload_lease
 from mendari.core.agent import MANIFEST, Agent
-from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StorageFull, StoreError
+from mendari.core.agent_store import (
+    DRAFT,
+    AgentStore,
+    PhiRejected,
+    StorageFull,
+    StoreError,
+    answer_words,
+)
 from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import CallBudget, Decision, DecisionResult
@@ -275,7 +282,7 @@ def add_store_routes(
                 count=len(error.report["findings"]),
             )
             return JSONResponse(
-                identified({"detail": str(error), "phi": error.report}), status_code=422
+                identified({"detail": error.said, "phi": error.report}), status_code=422
             )
         except StoreError as error:
             security_log.event(
@@ -659,7 +666,7 @@ def add_store_routes(
                     return JSONResponse(
                         identified(
                             {
-                                "detail": f"{error} {store_tests.PAID_WARNING}",
+                                "detail": f"{error.said} {store_tests.PAID_WARNING}",
                                 "paid_again": True,
                             }
                         ),
@@ -680,12 +687,12 @@ def add_store_routes(
             outcomes = run_behaviour_tests(
                 Decision(agent, origin_cap=False, deadline_s=deadline_s), patience=patience
             )
-        except (StoreError, HubError) as error:
+        except StoreError as error:
             raise _refused(error) from None
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, f"the tests cannot run: {error}") from None
+            raise HTTPException(422, f"the tests cannot run: {answer_words(error)}") from None
         accepted: list[dict[str, Any]] = []
         if reader is not None:
             try:
@@ -767,7 +774,7 @@ def add_store_routes(
                     count=len(error.report["findings"]),
                 )
                 return JSONResponse(
-                    identified({"detail": str(error), "phi": error.report}), status_code=422
+                    identified({"detail": error.said, "phi": error.report}), status_code=422
                 )
             except StoreError as error:
                 raise _refused(error) from None
@@ -845,7 +852,7 @@ def add_store_routes(
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, str(error)) from None
+            raise HTTPException(422, answer_words(error, "the job cannot be made")) from None
         security_log.event("store.job.created", actor=by, org=org, ids=[made["id"]])
         return dict(made)
 
@@ -970,7 +977,8 @@ def add_store_routes(
         except StoreError as error:
             raise _refused(error) from None
         except Unavailable as error:
-            if not step or not step.claim.committed or step.refusal is not error:
+            settled = None if step is None else step.refusal
+            if step is None or not step.claim.committed or settled is not error:
                 raise
             if isinstance(error, StoreBusy):
                 log_busy(error)
@@ -984,7 +992,7 @@ def add_store_routes(
             if step.wait:
                 headers.update({"Retry-After": str(step.wait), "Cache-Control": "no-store"})
             return JSONResponse(
-                identified(refusal_body(error, step.pause)), error.status, headers=headers
+                identified(refusal_body(settled, step.pause)), settled.status, headers=headers
             )
         return step_body(job, held_wait_s)
 
@@ -1062,7 +1070,7 @@ def add_store_routes(
         except Unavailable:
             raise
         except MendariError as error:
-            raise HTTPException(422, str(error)) from None
+            raise HTTPException(422, answer_words(error, "the jobs cannot be compared")) from None
 
     # -- the improvement dataset and proposed tests (LP-20i) ---------------------------------
 

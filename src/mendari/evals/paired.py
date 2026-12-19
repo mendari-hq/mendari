@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from mendari.errors import MendariError
+from mendari.errors import MendariError, NotComparable
 from mendari.evals import metrics, stats
 from mendari.evals.ledger import Ledger
 from mendari.evals.render import shown
@@ -130,18 +130,20 @@ def compare(
     agent it was copied from (LP-20g)."""
     for name, ledger in (("A", a), ("B", b)):
         if ledger.header["dataset"]["sha256"] != dataset_sha256:
-            raise MendariError(f"{name} was not run on this dataset (its sha256 differs)")
+            raise NotComparable(f"{name} was not run on this dataset (its sha256 differs)")
     if not lineage and a.header["agent"]["id"] != b.header["agent"]["id"]:
-        raise MendariError("A and B are evaluations of different agents")
+        raise NotComparable("A and B are evaluations of different agents")
     if (
         a.header["questions"] != b.header["questions"]
         or a.header["critical"] != b.header["critical"]
     ):
-        raise MendariError("A and B ask different questions: compare runs of one agent's questions")
+        raise NotComparable(
+            "A and B ask different questions: compare runs of one agent's questions"
+        )
     in_b = {case["c"]: case for case in b.cases}
     pairs = [(case, in_b[case["c"]]) for case in a.cases if case["c"] in in_b]
     if not pairs:
-        raise MendariError("A and B share no case")
+        raise NotComparable("A and B share no case")
     shared = {case["c"] for case, _ in pairs}
 
     figures: list[dict[str, Any]] = []

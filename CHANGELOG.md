@@ -6,6 +6,22 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **A failed evaluation job no longer repeats an error written for another reader.** The
+  reason a job of the agent store failed is kept on its row and shown to everyone in the
+  organization who may read the job, and it was the text of any error of Mendari's own, a
+  provider's or a registry's included. It is now a sentence the agent store wrote, what is
+  wrong in the agent's files, or the error's type with a provider's fixed code: `the job could
+  not go on (ProviderError: not_configured)`. The same holds for a job that cannot be made, for
+  a version's tests that cannot run and for two jobs that cannot be compared: what is wrong in
+  the agent's files or the dataset, and why two runs are not comparable, are still said in full,
+  and a provider that is not set up is named by its code, no longer with the setting it lacks.
+  Likewise, a store version that does not load is
+  refused with what is wrong in its files, or with the error's type alone. The reason a job
+  already keeps is not changed. The other answers that code scanning named carried only
+  Mendari's own sentences, and say the same words as before. No decision changes.
+
 ## 0.6.0
 
 - **Each decision's record keeps what its policy decided from (`mendari-engine/6`).** A

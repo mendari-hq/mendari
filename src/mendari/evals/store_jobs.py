@@ -113,6 +113,7 @@ from mendari.core.agent_store import (
     StoreError,
     _dataset_evidence,
     _dataset_org,
+    answer_words,
 )
 from mendari.core.audit import AuditStore, Counted, _canonical, _now, _sha, usage_insert
 from mendari.core.db import (
@@ -928,21 +929,21 @@ class JobStore:
                     None,
                     attempts.usage(),
                     None,
-                    denied=StoreError(str(error), 409),
+                    denied=StoreError(_reason(error), 409),
                     attempted=tuple(attempts.reads),
                     discarded=len(attempts.results),
                     uncertain=attempts.uncertain,
                 )
             else:
                 try:
-                    return self._fail(org, job_id, claim, str(error), step=step)
+                    return self._fail(org, job_id, claim, _reason(error), step=step)
                 except Unavailable as refused:
                     if step is None or not step.claim.unconfirmed:
                         lost = self._release(org, job_id, claim, step=step, prior=prior)
                         if lost is not None:
                             return lost
                     if type(refused) is StoreBusy:
-                        raise _busy_step(refused, done, total, cannot=str(error)) from None
+                        raise _busy_step(refused, done, total, cannot=answer_words(error)) from None
                     raise
         except (Exception, CancelledError) as error:
             # Unexpected provider errors and cancellation can interrupt a
@@ -1142,7 +1143,7 @@ class JobStore:
                         org,
                         job_id,
                         claim,
-                        str(invalid),
+                        invalid.said,
                         usage=part.usage,
                         lost=decided_now,
                         step=step,
@@ -1914,14 +1915,14 @@ class JobStore:
             except Unavailable:
                 raise
             except MendariError as error:
-                cannot = str(error)
-                return self._fail(org, job_id, None, cannot, step=step)
+                cannot = answer_words(error)
+                return self._fail(org, job_id, None, _reason(error), step=step)
             try:
                 return self._finish(org, row, order, step=step)
             except StoreError as invalid:
                 if step and step.claim.unconfirmed:
                     raise
-                cannot = str(invalid)
+                cannot = invalid.said
                 return self._fail(org, job_id, None, cannot, step=step)
         except _Finished:
             assert step is not None
@@ -2250,6 +2251,11 @@ def _found(db: Session) -> Any:
     if not rows:
         raise StoreError("no such job in this organization", 404)
     return rows[0]
+
+
+def _reason(error: MendariError) -> str:
+    """Why a job ended, as its row keeps it and everyone who may read the job is shown it."""
+    return answer_words(error, "the job could not go on")
 
 
 def _refusal(facts: _job_steps.End, row: Mapping[str, Any], done: int) -> Unavailable:
