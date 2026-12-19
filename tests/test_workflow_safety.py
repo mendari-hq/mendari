@@ -526,7 +526,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         annotated_type,
         annotated_type,
     ]
-    for entry, pattern in zip(config["allowlists"][7:], expected, strict=True):
+    for entry, pattern in zip(config["allowlists"][8:], expected, strict=True):
         assert entry["targetRules"] == ["generic-api-key"]
         assert entry["regexTarget"] == "match"
         assert entry["regexes"] == [pattern]
@@ -538,6 +538,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
         [r"^tests/test_deploy\.py$"],
+        [r"^tests/test_answer_words\.py$"],
         [
             r"^notes/plans/e7-trials/engine-100k-41-postgres\.json$",
             r"^notes/plans/e7-trials/engine-100k-41-sqlite\.json$",
@@ -549,6 +550,10 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/support/bench_data_registry\.py$"],
         [r"^src/mendari/hub/registry\.py$"],
     ]
+    # The invented string tests/test_answer_words.py looks for in every answer, and no other.
+    invented = config["allowlists"][7]
+    assert invented["targetRules"] == ["generic-api-key"] and invented["regexTarget"] == "match"
+    assert invented["regexes"] == [r'^SECRET = "synthetic-secret-4f1d\s*$']
     # This allowance is only the _require_signer parameter's Python type.
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
