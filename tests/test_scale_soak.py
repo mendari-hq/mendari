@@ -408,7 +408,9 @@ def used(
 ) -> Iterator[AuditStore]:
     """The service's store, in which the hot owner has used its agent once today."""
     if request.param == "postgres":
-        service.target = request.getfixturevalue("pg_url")
+        # A job reaches 127.0.0.1 and no other name for it (`bench.local_only`).
+        url = request.getfixturevalue("pg_url")
+        service.target = url.replace("@localhost:", "@127.0.0.1:")
     monkeypatch.setattr(service_module, "STALL_S", 1.0)
     with AuditStore(service.target, phi=service.phi) as store:
         add(store)

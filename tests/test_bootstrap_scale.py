@@ -36,7 +36,8 @@ FETCH = r"""#!/bin/sh
 echo "curl $*" >> "$CALLS"
 while [ "$1" != -o ]; do shift; done
 case "$2" in
-  */sums) echo "$(sha256sum "$NODE" | cut -d' ' -f1)  node-v24.24.0-linux-x64.tar.xz" > "$2" ;;
+  */sums) sum=$(sha256sum "$ARCHIVE") || exit 1
+    echo "${sum%% *}  node-v24.24.0-linux-x64.tar.xz" > "$2" ;;
   *) cp "$SERVED" "$2" ;;
 esac
 """
@@ -80,7 +81,7 @@ def server(tmp_path: Path) -> dict[str, str]:
         "CALLS": str(tmp_path / "calls"),
         "COPYFILE_DISABLE": "1",  # no `._` twins on a Mac
         "FOUND": COMMIT,
-        "NODE": str(node),
+        "ARCHIVE": str(node),  # not NODE, which the script sets and so would hand on
         "SERVED": str(node),
     }
 
