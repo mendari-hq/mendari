@@ -34,7 +34,8 @@ rows, sent more parameters in a statement, or sent more bytes than its
 baseline and `BYTES_ROOM` (what a test's data varies by from one run to the next: a number's
 digits, a time's), or has no baseline; each line names the test that drove it there. A site
 that did less, or did not run, is only said: one test file exercises few sites, so only a run of
-the whole suite can tell that a baseline is too high, and `update` on such a run lowers it. Each
+the whole suite can tell that a baseline is too high, and `update` on such a run lowers it. CI
+runs the suite in parts, and says it of all of them together (`tests/support/part_runs.py`). Each
 site's opening read's time once the lock was granted is reported, never held
 (`SessionTrips.opening_read_s`): until an opening stamps `read` (the plan's batch 2), it is the
 opening's round trip less the server's wait for the lock, an upper bound on the read that is
@@ -197,6 +198,10 @@ class Site:
 Seen = dict[str, Site]
 
 
+def _as_json(seen: Seen, other: int) -> dict[str, Any]:
+    return {"sites": {site: record.as_json() for site, record in seen.items()}, "other": other}
+
+
 @dataclass
 class Baselines:
     """What the files hold, by site."""
@@ -242,12 +247,17 @@ def bytes_allowed(baseline: int) -> int:
 
 
 def merge(files: Iterable[Path]) -> tuple[Seen, int]:
-    """What every process of the run saw, as one: for each site the most any of them saw, and
-    how many exclusive sessions the tests' own code opened."""
+    """What every process of the run saw, as one (`merged`), from the file each wrote."""
+    return merged(json.loads(path.read_text(encoding="utf-8")) for path in files)
+
+
+def merged(processes: Iterable[Mapping[str, Any]]) -> tuple[Seen, int]:
+    """What several processes, or a run's parts (`tests/support/part_runs.py`), saw, as one: for
+    each site the most any of them saw, and how many exclusive sessions the tests' own code
+    opened."""
     seen: Seen = {}
     other = 0
-    for path in files:
-        wrote = json.loads(path.read_text(encoding="utf-8"))
+    for wrote in processes:
         other += wrote["other"]
         for site, record in wrote["sites"].items():
             seen.setdefault(site, Site()).add(Site.from_json(record))
@@ -528,6 +538,7 @@ class Ratchet:
         self._guard = threading.Lock()
         self.seen: Seen = {}
         self.other = 0
+        self.run: dict[str, Any] | None = None  # what every process saw, at the end
         self.lines: list[str] = []
         self.failed = False
         round_trips.install().listen(self._session)
@@ -542,19 +553,22 @@ class Ratchet:
             test = os.environ.get("PYTEST_CURRENT_TEST", "").split(" ")[0]
             self.seen.setdefault(session.key, Site()).add(Site.of(session, test))
 
+    def held(self) -> dict[str, Any] | None:
+        """What a run held to the baselines saw, for a part of the suite to leave
+        (`tests/support/part_runs.py`); None before its end, and of a run that wrote them."""
+        return self.run if self.mode == "check" else None
+
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         with self._guard:
-            wrote = {
-                "sites": {site: record.as_json() for site, record in self.seen.items()},
-                "other": self.other,
-            }
+            wrote = _as_json(self.seen, self.other)
         name = f"sites-{os.getpid()}-{uuid.uuid4().hex}.json"
         (self.directory / name).write_text(json.dumps(wrote), encoding="utf-8")
         round_trips.uninstall()
         if not self.judges:
             return
         seen, other = merge(sorted(self.directory.glob("sites-*.json")))
+        self.run = _as_json(seen, other)
         shutil.rmtree(self.directory, ignore_errors=True)
         os.environ.pop(DIR_ENV, None)
         if self.mode == "update":

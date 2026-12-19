@@ -14,23 +14,15 @@ permissions:
 
 jobs:
   test:
+    # The fast core compatibility suite beside 3.12, on pull requests and pushes to main alike.
+    # The whole suite is 3.12's: the job `test (3.12)` below and the parts it waits for. Main's
+    # ruleset requires `test (3.11)`, `test (3.12)` and `test (3.13)` by these names.
     runs-on: ubuntu-latest
-    # The unpartitioned 3.12 suite reached its old 50-minute supervisor
-    # in run 49153327278. Leave time for stack dumps, examples and logs.
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13"]
-    env:
-      # Run the full suite (with Postgres, linters and agent tests) on 3.12 and the fast core
-      # compatibility suite on 3.11/3.13 on both pull requests and pushes to main.
-      MENDARI_TEST_DATABASE_URL: ${{ matrix.python == '3.12' && 'postgresql://postgres:mendari-test@localhost:5432/mendari_test' || '' }}
-      # Every exclusive session the suite runs on Postgres, held to its baseline
-      # (tests/lock_ratchet.py, tests/baselines/lock_*.json): a statement more under the chain's
-      # lock, a parameter more in one, more bytes sent (past BYTES_ROOM) or more rows read there
-      # fails the run, with the site and the test that showed it.
-      MENDARI_LOCK_RATCHET: ${{ matrix.python == '3.12' && 'check' || 'off' }}
+        python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -43,8 +35,52 @@ jobs:
         with:
           version: "0.13.6"
           python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      # The core tests, but `-m "(core)"`, not `-m core`: `core` alone collects only the core
+      # files (tests/conftest.py, pytest_ignore_collect), and here the whole collection is the
+      # check that every test module, and so the code, imports on 3.11 and 3.13
+      # (tests/test_how_the_suite_runs.py).
+      - name: Core compatibility suite, every module imported (Python 3.11 / 3.13)
+        run: uv run pytest -n auto -m "(core)"
+
+  test-run:
+    # The whole suite on Python 3.12, plain, on SQLite and Postgres, in parts on runners of their
+    # own (`--suite-part`, tests/support/suite_parts.py). In one job it took 46 to 62 minutes,
+    # and its 75-minute supervisor ended 2 runs of 12, one at 98% (2026-12-18). Four parts hold
+    # 29, 27, 28 and 16% of its tests' time (each part run on a Mac, two workers, 2026-12-19:
+    # 23.5, 21.4, 22.4 and 13.0 minutes), so the longest should take 14 to 23 minutes here, a
+    # projection until CI has run them: the 45 each is given ends a hang, and judges no speed.
+    # What only a whole run can check is checked over every part by the job `test (3.12)`, from
+    # the file each leaves (`--part-report`, tests/support/part_runs.py). The job `coverage-run`
+    # measures the same suite beside this one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      # Every exclusive session the suite runs on Postgres, held to its baseline
+      # (tests/lock_ratchet.py, tests/baselines/lock_*.json): a statement more under the chain's
+      # lock, a parameter more in one, more bytes sent (past BYTES_ROOM) or more rows read there
+      # fails the run, with the site and the test that showed it.
+      MENDARI_LOCK_RATCHET: check
+      PARTS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history and its tags: a released mark's pin is compared with what the last
+          # release tag held (tests/test_writer_pin.py, ADR-0028), and a clone without tags
+          # would skip that comparison.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
       - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
-        if: matrix.python == '3.12' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         continue-on-error: true
         with:
@@ -53,7 +89,6 @@ jobs:
       # 400 connections, as the local test container: each xdist worker's tests hold several
       # stores' pools at once, and 100 ran out ("too many clients").
       - name: Start disposable Postgres 16 (tuned for fast parallel tests)
-        if: matrix.python == '3.12'
         run: |
           docker run -d --rm --name mendari-pg \
             -p 127.0.0.1:5432:5432 \
@@ -70,7 +105,6 @@ jobs:
           docker logs mendari-pg
           exit 1
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
-        if: matrix.python == '3.12'
         run: |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
             sudo apt-get install -y postgresql-common
@@ -79,39 +113,90 @@ jobs:
           fi
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - run: uv sync --locked
-      - if: matrix.python == '3.12'
-        run: uv run ruff check src tests scripts
-      - if: matrix.python == '3.12'
-        run: uv run ruff format --check src tests scripts
-      - if: matrix.python == '3.12'
-        run: uv run mypy src tests
-      - name: The import contracts hold (pyproject.toml, [tool.importlinter])
-        if: matrix.python == '3.12'
-        run: uv run lint-imports
-      # Plain: the job `coverage-run` measures this suite, in parts beside this job.
       # A suite that hangs outside a test (a worker that never ends) is told to abort before the
       # job's limit, and each of its processes then prints where it stood (faulthandler); a test
       # that hangs says so itself after ten minutes (pyproject.toml, `faulthandler_timeout`).
-      - if: matrix.python == '3.12'
-        run: timeout --signal=ABRT --kill-after=1m 75m uv run pytest -n auto
-      # The core tests, but `-m "(core)"`, not `-m core`: `core` alone collects only the core
-      # files (tests/conftest.py, pytest_ignore_collect), and here the whole collection is the
-      # check that every test module, and so the code, imports on 3.11 and 3.13
-      # (tests/test_how_the_suite_runs.py).
-      - name: Core compatibility suite, every module imported (Python 3.11 / 3.13)
-        if: matrix.python != '3.12'
-        run: uv run pytest -n auto -m "(core)"
+      - name: Part ${{ matrix.part }} of the suite
+        env:
+          PART: ${{ matrix.part }}
+        run: timeout --signal=ABRT --kill-after=1m 45m uv run pytest -n auto --suite-part "$PART/$PARTS" --part-report "$RUNNER_TEMP/suite-part-$PART.json"
+      - name: Keep what the part saw, for the job `test (3.12)`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: suite-part-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/suite-part-${{ matrix.part }}.json
+          if-no-files-found: error
+          retention-days: 30  # as long as GitHub lets a failed part be run again
+      - name: Postgres container logs on failure
+        if: failure()
+        run: docker logs --tail 80 mendari-pg || true
+
+  test-checks:
+    # What `test (3.12)` holds beside the suite, once: the linters, the types, the import
+    # contracts, the API examples and the fixture agents.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff check src tests scripts
+      - run: uv run ruff format --check src tests scripts
+      - run: uv run mypy src tests
+      - name: The import contracts hold (pyproject.toml, [tool.importlinter])
+        run: uv run lint-imports
       - name: The API examples work, in open mode and with a service key (README, snippets)
-        if: matrix.python == '3.12'
         run: uv run python scripts/check_doc_snippets.py
       - name: The test fixtures' agents pass their behaviour tests
-        if: matrix.python == '3.12'
         env:
           MENDARI_AGENTS_PATH: tests/fixtures/agents
         run: for agent in tests/fixtures/agents/*/; do uv run mendari test "$agent"; done
-      - name: Postgres container logs on failure
-        if: failure() && matrix.python == '3.12'
-        run: docker logs --tail 80 mendari-pg || true
+
+  test-whole:
+    # The check main's ruleset requires: every part of the 3.12 suite and the checks beside it
+    # passed, and the parts together hold what only a whole run can be asked
+    # (tests/support/part_runs.py): no key a writer's pin holds went unwritten, and the lock
+    # ratchet's stale figures are said. A required check that is skipped passes (GitHub's
+    # documented behaviour, not tried), and a job is skipped when one it needs failed: so this
+    # runs whatever they did, and fails unless each succeeded.
+    name: test (3.12)
+    needs: [test-run, test-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PARTS: 4
+    steps:
+      - name: Every part of the suite, and the checks beside it, passed
+        env:
+          SUITE: ${{ needs.test-run.result }}
+          CHECKS: ${{ needs.test-checks.result }}
+        run: |
+          if [ "$SUITE" != success ] || [ "$CHECKS" != success ]; then
+            echo "::error title=test (3.12)::the parts of the suite ended: $SUITE; the checks beside it: $CHECKS"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          # Every attempt's, each in a folder of its own: a part's last attempt is the one read
+          # (of two artifacts of one name this action would keep one, and not always the last).
+          pattern: suite-part-*
+          path: ${{ runner.temp }}/suite-parts
+      - name: The parts are one run of the whole suite, and hold what a whole run is held to
+        run: uv run python -m tests.support.part_runs "$RUNNER_TEMP/suite-parts" --parts "$PARTS" --python 3.12
 
   round-trips:
     # What a request costs the database, held to baselines (tests/baselines/): a request's round
@@ -146,7 +231,7 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      # Postgres as the `test` job starts it; PgBouncer passes any database name on to it, so
+      # Postgres as the job `test-run` starts it; PgBouncer passes any database name on to it, so
       # each test and each benchmark setting has a database of its own behind the pooler.
       - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
         run: &postgres-with-pooler |
@@ -175,7 +260,7 @@ jobs:
           docker logs mendari-pg
           docker logs mendari-pgbouncer
           exit 1
-      # The whole suite runs under the ratchet below, its restore tests with pg_dump: as `test`.
+      # The whole suite runs under the ratchet below, its restore tests with pg_dump: as `test-run`.
       - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
         run: &postgres-client-tools |
           if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
@@ -437,7 +522,7 @@ jobs:
       - run: uv run pytest -m browser
 
   coverage-run:
-    # The suite the job `test` runs on Python 3.12 (SQLite and Postgres, the lock ratchet on),
+    # The suite the job `test-run` runs plain (3.12, SQLite and Postgres, the lock ratchet on),
     # under coverage.py, branches measured and the processes its tests start included
     # (pyproject.toml, [tool.coverage.run]), for the job `coverage`. The tracer makes the suite
     # slower. In run 49153327278 two of three parts reached the 30-minute limit at
@@ -447,8 +532,8 @@ jobs:
     # the time needed for upload. Keep the measured step to its own limit
     # and reserve five more minutes for setup and saving its required data.
     # Part 3 then passed 6,121 tests in 30m04s and was stopped at its 30 (PRs 522 and 526,
-    # 2026-12-17): 40 minutes, still under the 47 the job `test` takes on 3.12, so measuring
-    # adds no time to a pull request.
+    # 2026-12-17): 40 minutes, then under the 47 of the plain suite in one job. That suite runs
+    # in parts too now, and ends before the slowest part here.
     # No test holds a bound of time under the tracer (tests/support/timing.py).
     # The browser suite is not measured: it reaches 2 statements and 3 branches the rest does
     # not, for 4.7 minutes more, and its value is the console's JavaScript, which coverage.py
@@ -468,7 +553,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0  # as `test`: its tests compare with the last release tag and the merge base
+          fetch-depth: 0  # as `test-run`: its tests compare with the last release tag and the merge base
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.6"
@@ -480,7 +565,7 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Start disposable Postgres 16, as the job `test` does
+      - name: Start disposable Postgres 16, as the job `test-run` does
         run: |
           docker run -d --rm --name mendari-pg \
             -p 127.0.0.1:5432:5432 \
@@ -619,8 +704,8 @@ jobs:
     # that base did not mutate. Not yet a required check: main's protection is to require it, with
     # `coverage`, once both are merged, and until then a pull request they fail can still merge. It
     # runs on every change: in the runs recorded in tests/baselines/mutation_job.json (the job's
-    # times as GitHub records them), it took less time than `test (3.12)`, where that job ended, but
-    # for one, 71 seconds longer. The job's time is shared so that it always ends in words: mutmut's
+    # times as GitHub records them), it took less time than `test (3.12)`, then the whole suite in
+    # one job, where that job ended, but for one, 71 seconds longer. The job's time is shared so that it always ends in words: mutmut's
     # step has a limit of its own, and the check, which runs even then (naming each mutant mutmut
     # did not run), may run stopped mutants again alone only in what is left until a margin before
     # the job's limit (`--budget`): a job cancelled at its limit names nothing (GitHub's documented
