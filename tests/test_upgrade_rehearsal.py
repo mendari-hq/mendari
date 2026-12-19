@@ -573,7 +573,7 @@ LONG_RUNNING = ["engine", "jobs", "postgres", "proxy"]
 # The calls the script makes to Docker, by words only that step's hold.
 STOP = "stop proxy jobs engine"
 TRAIL = "mendari audit verify --db"
-BACKUP = "/jobs.sh upgrade-backup"
+BACKUP = "jobs upgrade-backup"
 PREPARE = "/site/upgrade.py prepare"
 RENEW = "/site/upgrade.py renew"
 MIGRATE = "-T migrate"
@@ -898,15 +898,19 @@ def test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again(
     def note_of() -> dict[str, Any]:
         events = operator.get(f"/api/audit/{noted}").json()["events"]
         (event,) = [each for each in events if each["event"] == "review.resolved"]
-        payload: dict[str, Any] = event["payload"]
-        return payload
+        found: dict[str, Any] = event
+        return found
 
     def input_kept() -> bool:
         answer = operator.get(f"/api/audit/{with_input}")
         assert answer.status_code == 200, answer.text
         return bool((answer.json().get("record") or {}).get("input"))
 
-    note_id = note_of()["note_ref"]["id"]
+    def note_erased() -> bool:
+        found = note_of()
+        return found["note"] is None and found["note_status"] == "erased"
+
+    note_id = note_of()["payload"]["note_ref"]["id"]
     assert input_kept() and note_of()["note"] == NOTE
 
     # The new version is refused its start, and the upgrade is done: `start` finishes it.
@@ -929,7 +933,7 @@ def test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again(
             assert erased.returncode == 0, erased.stdout + erased.stderr
 
     erase()
-    assert not input_kept() and "note" not in note_of()
+    assert not input_kept() and note_erased()
 
     # A plain rollback, and one that names another backup, change nothing.
     everywhere = everything(site)
@@ -949,6 +953,7 @@ def test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again(
     assert site.marks()[0] == LATEST.mark and "Everyone was signed out" in told
     (kept,) = [name for name in site.databases() if name.startswith("mendari_before_")]
     assert f"./mendari-site forget {kept}" in told
+    assert f"backups/{backup} still holds what was erased" in told and "No age expires it" in told
     # The later work is gone and what was erased is back, held.
     operator = site.sign_in(ADA)
     operator.post("/api/notice/acknowledge")
@@ -993,7 +998,7 @@ def test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again(
 
     # Made again on the restored database, whose trail and notes verify.
     erase()
-    assert not input_kept() and "note" not in note_of()
+    assert not input_kept() and note_erased()
     checked = site.in_engine('mendari audit verify --notes --db "$DATABASE_URL"')
     assert checked.returncode == 0, checked.stdout + checked.stderr
     verified = persists(site, operator, hold, work)
@@ -1019,7 +1024,7 @@ def test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again(
     assert with_input not in dumped(site, newer, "decision_inputs")
     site.done("backup")
     assert backup not in site.backups() and newer in site.backups()
-    assert not input_kept() and "note" not in note_of()
+    assert not input_kept() and note_erased()
     last = persists(site, operator, hold, work)
     report(
         f"the candidate back to {LATEST.version} by a restore, and forward again",
