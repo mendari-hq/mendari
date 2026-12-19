@@ -863,14 +863,24 @@ One change: splitting it would give one mark two meanings.
     ids, time and latency, and each record is read from its row, matched with the digest its
     event chained. The store must verify, and its own scan must replay every record but the two
     omissions.
-  - **The set:** 617 records for each profile, 1,234 in all: the demo's 600 cases, the trial's 4
-    under each of two seeds, and 9 fixtures (first positions, a refused and an unreadable input,
-    a failed provider, three caps, a hold, a decision after one that waits, `bounds` and
-    `no_basis`). 1,226 replay `same`, 4 `no_policy`, 4 `unavailable`. The folder is 4.1 MB; it
-    was 2.5 MB of projected members.
+  - **The set:** 693 records for each profile, 1,386 in all: the demo's 600 cases, the trial's 4
+    under each of two seeds, and 85 fixtures. 1,374 replay `same`, 8 `no_policy`, 4
+    `unavailable`. The files are 4.9 MB; they were 2.5 MB of projected members.
+  - **What the fixtures hold:** every reason code, stop cause, cap, effect, refusal, failure
+    category, risk level and omission code the member's format has, read from the format's own
+    lists by the test. Each stop is in some record the only one, and others sit at a threshold's
+    edge or hold several at once. The script names each fixture's outcome and codes, from the
+    specification, and refuses a wheel that decided one otherwise.
+  - **What that proves:** 34 edits that loosen one condition of the policy each fail on a named
+    fixture (`LOOSER` in the test). The review found the first 9 fixtures let five such edits
+    pass. The set is a sample all the same: a change only a combination outside it would meet
+    passes, and so does a reason reworded with its code unchanged. Two parts of the format are
+    not in it, since neither changes how a decision is judged: a risk approval read again while
+    the decision was recorded (`stored`), and a decision made again under a stop that moved. No
+    stop can be added to `0.6.0/` once it is released.
   - **`--check`:** index, files and inventory, privacy, each set against its expected results,
     the frozen sets against the previous release tag, and every record replayed two ways: whole,
-    and its member through the installed command. A policy difference in any set fails.
+    and its member through the installed command. A change to what the policy decides on any of these records fails.
   - **The previous tag** is read from git. v0.5.2 froze a legacy set named `0.5.1/`, which `main`
     replaced by `0.5.2/` when the pin moved. That one set of that one tag is listed as retired,
     with its reason. So the rule first holds a set at the tag of 0.6.0. Until then the
@@ -878,20 +888,23 @@ One change: splitting it would give one mark two meanings.
   - **For batch 7:** update the version, build the wheel, then
     `replay_corpus.py --make 0.6.0 --wheel W --sha256 D --python 3.11 --python 3.12`. It replaces
     `candidate/` with the frozen `0.6.0/` and prints the index's digest for `INDEX_SHA256`.
-    Nothing else of the corpus, its tests or CI needs an edit: CI's `--compare current` is then
-    that set, until a change to the records calls for a new `candidate/`.
+    Nothing else of the corpus, its README, its tests or CI needs an edit: CI's
+    `--compare current` is then that set, until a change to the records calls for a new
+    `candidate/`. If the release commit changes after that, run it again with the new wheel: it
+    is refused only once the tag `v0.6.0` exists, or in a clone with no release tags.
   - **For batch 8:** `replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11
     --python 3.12 --python 3.13`, with the published wheel. Another digest is refused before
     anything is installed, and one other byte fails.
-  - **Rehearsed** in a scratch clone at version 0.6.0: made, checked, compared, the test file
-    (47 passed), then checked again past a tag `v0.6.0`, which held `0.5.2/` and `0.6.0/`. A
-    wheel with one reason's wording changed was refused (`not what the wheel writes`).
+  - **Rehearsed** in a scratch clone at version 0.6.0: made, made again to the same bytes,
+    checked, then refused past a tag `v0.6.0`; then a new `candidate/` made beside the frozen
+    `0.6.0/`, checked and compared. The test file passed in both states (87 passed). In an
+    earlier copy a wheel with one reason's wording changed was refused (`not what the wheel
+    writes`).
   - **Proof:** `--compare candidate` with 3.11, 3.12 and 3.13 gives the same 8 files on macOS
-    arm64 (18 s) and, with 3.11, 3.12 and 3.13, on Linux x86-64, where the wheel also has the
-    same sha256. `--check` passes on each Python under seeds 0 and 2.
+    arm64 (29 s) and on Linux x86-64. `--check` passes on 3.11 and 3.13 under seeds 0 and 2.
   - **CI's `policy-replay`** builds the wheel and compares on each Python's seed 0 job, and
-    fetches the tags. On this Mac the added steps take about 12 s a job, the check 6 s of it, and
-    the job's tests 48 s.
+    fetches the tags. On this Mac the check takes 6 s, and the corpus's test file 43 s of the
+    job's tests.
   - **Not changed:** `mendari audit replay --records` reads one member a line, as its page says,
     so the check gives it the records' members.
 

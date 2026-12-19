@@ -1002,8 +1002,7 @@ def _replayed_set(
 def replayed(folder: Path, index: Mapping[str, Any], runner: Runner) -> dict[str, Any]:
     """Every case through `mendari audit replay`, historical and candidate, against what the
     specification says it must give. Raises on any mismatch, so on every policy change these
-    records meet; returns
-    the counts."""
+    records meet; returns the counts."""
     legacy = json.loads((folder / LEGACY / EXPECTED).read_bytes())["cases"]
     for case, want in legacy.items():
         code, out = runner(["audit", "replay", "--record", str(folder / LEGACY / f"{case}.json")])
