@@ -107,8 +107,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   reports an untagged record after a tagged one as `invalid`, evidence
   `order`. Evidence `size` is gone. The new `--accept-legacy` keeps earlier
   records from raising the exit code. A resumed scan takes `--first-tagged`
-  with the stopped scan's `first_tagged`, and exits 2 without it. No release
-  stores replay facts yet. See [offline policy replay](docs/spec/replay.md).
+  with the stopped scan's `first_tagged`, and exits 2 without it. See [offline policy replay](docs/spec/replay.md).
 - **Retry cutover.** `mendari system outstanding` now scans the full action history.
   The previous 500-event window could hide an older start with no receipt. After
   draining writers, use `--cutover` to include fresh actions and unknown outcomes.
@@ -130,7 +129,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Decision replay.** Each attempt captures its original checks and stop sources
   in memory, including changes during a retry. A scan of a replayable record now
   checks the initial actions, held outputs and note ownership against the audit
-  trail. Current records remain `legacy` and cannot supply missing replay inputs.
+  trail. Records of 0.5.2 and earlier stay `legacy` and cannot supply missing replay inputs.
 - **Retained text, field by field.** The data lifetime tests now say of each of
   the 592 stored fields whether it holds text (49), could (246) or cannot (297).
   72 checks examine 348 of them, up from 39 checks and 116 fields: all 49 that
@@ -141,10 +140,23 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   and `mendari phi purge` clear those that earlier releases left on failed jobs.
   An evaluation that can still go on keeps them until it ends, and one nobody
   advances never ends.
+- **The upgrade across the new mark, rehearsed.** The signed 0.5.2 image was
+  upgraded to a local build of this release on disposable one-machine sites:
+  each step refused, cut or left without its reply and then finished, a
+  rollback refused, a restore, and a forward repair beside a signed registry.
+  See [From 0.5.2 to 0.6.0](docs/operations/upgrades.md#from-052-to-060).
+- **The audit export names each erased note.** A `note.erased` event now carries
+  the note's id (`note_id`) as well as its reason. After a restore, the runbook
+  asks you to erase each note again by its id, and the export it has you read
+  named only the decision.
+- **A restore says what it brings back.** `./mendari-site restore` and
+  `rollback --restore` now say, before they ask, that what was erased since the
+  backup is in the database again. Their last message names the backup that
+  still holds it and what ends that: the jobs never delete the last upgrade's
+  own backup for its age.
 - **Compatibility testing.** The sole published baseline is now 0.5.2.
   Its signed images passed an upgrade from 0.5.1, a rollback and six
-  interrupted transitions on a disposable site. The database marks stay
-  at engine `/5` and registry `/4`.
+  interrupted transitions on a disposable site.
 - **SQLite file erasure.** Each new file writer now requires full SQLite secure
   deletion. This clears freed page space regardless of the SQLite build default.
   Old pages can remain in the database or write-ahead log until a checkpoint.

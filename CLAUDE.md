@@ -16,11 +16,12 @@ uv run pytest -m slow                     # the structural R4 gate over HL7's 5,
 # var/older-releases), against this tree (ADR-0028). Set MENDARI_TEST_DATABASE_URL for
 # Postgres and MENDARI_TEST_POOLER_URL for PgBouncer on that same disposable server.
 # Both CI release checks set both variables. Without the pooler six retry cases skip.
-# A new release replaces the pin (tests/test_older_releases_rule.py). At the current marks,
-# four engine cases in test_older_releases.py and one registry case in test_older_registry.py
-# are skipped until that store's mark rises, and then run in place of the sharing ones. No other
-# test switches: test_older_digest.py, test_layout_releases.py, test_retry_predecessor.py and the
-# site's rehearsals are written for equal marks, and whoever raises one rewrites those that fail.
+# A new release replaces the pin (tests/test_older_releases_rule.py). At the current marks
+# (the release at engine /5, this tree at /6, both at registry /4) the two sharing cases of
+# test_older_releases.py and the fence case of test_older_registry.py are skipped, and switch when
+# that store's marks are equal, or differ. No other test switches: test_older_digest.py,
+# test_layout_releases.py, test_retry_predecessor.py and the site's rehearsals are written for an
+# engine mark that rose, and whoever moves the pin to a release at this mark rewrites those that fail.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older -rs
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
@@ -98,9 +99,14 @@ uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules fr
 docker compose up --build                 # HAPI FHIR + engine + worker sandbox, on the demo agent
 # The one-machine install (deploy/site), run for real with Docker: builds the image, a few minutes.
 MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
-# The upgrade from the published 0.5.2, by digest, to this tree and back, and cut at each
-# durable step (several minutes; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
+# The upgrade from the published 0.5.2, by digest, to this tree across the raise of the mark, cut
+# at each durable step; the return by a restore and its erasures; the repair forward (about a
+# quarter of an hour; cosign for the signed cases; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
 MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
+# The proof the release commit of new marks needs (tests/test_previous_layout.py): from a clean
+# checkout, and again whenever a file it names changes (tests/support/signed_crossing.py).
+MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider \
+  tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark
 # After publication, on the new release tag, before advancing the predecessor pin.
 # Use the engine index digest (sha256:...) recorded by verify-release. Requires cosign.
 MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
@@ -132,7 +138,7 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   (`package`, `packet`, `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
-  its migrations since (`core/db.py`: `mendari-engine/5`, `mendari-registry/4`, ADR-0028), and a
+  its migrations since (`core/db.py`: `mendari-engine/6`, `mendari-registry/4`, ADR-0028), and a
   database a pre-release made is refused, never read or migrated. Every other format the release
   writes is at `/1`.
 - **An older writer is refused by the database** (ADR-0028). Every chained insert names the

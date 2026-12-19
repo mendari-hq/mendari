@@ -534,6 +534,22 @@ with the recorded new image. When no operation is pending and the checks
 agree, `./mendari-site start` starts that image. Never edit `.env` to put the old
 reader on the newer database.
 
+#### What each stop leaves, when a mark changes
+
+From 0.5.2 to 0.6.0 the engine's mark rises. Wherever the upgrade stops, the database is whole,
+at one mark or the other, and the message names one way on:
+
+| Where it stopped | The database | What to do |
+|---|---|---|
+| The stop of the services was not confirmed | `/5`, some may still run | Check each writer, then run the upgrade again |
+| The audit trail does not verify after the stop | `/5`, services stopped | Keep them stopped and follow the [incident runbook](../operations/incident-runbook.md) |
+| The check or the backup failed | `/5` | The previous version was started again. If its marks could not be read, nothing was started: the message says so |
+| The backup's record was not confirmed | `/5`, services stopped | `./mendari-site status`, then `upgrade --resume` if an upgrade is pending |
+| A client was connected after the backup | `/5`, pending | Stop it, then `upgrade --resume`, which takes a new backup |
+| The migration failed, or its reply was lost | `/5` or `/6`, pending | `upgrade --resume` reads which. At `/5` it takes a new backup |
+| The image or the end was not confirmed | `/6`, pending | `upgrade --resume` |
+| The new version did not start | `/6`, nothing pending | Repair the cause, then `./mendari-site start` |
+
 ### Going back
 
 ```bash
@@ -551,7 +567,10 @@ image both refuse that switch. Prefer forward repair. If a restore is necessary,
 pause admission and queues and follow the [cutover precautions](#crossing-from-050-or-earlier-to-051-or-later)
 first.
 
-**Restoring loses work since the backup.** It is unavailable
+**Restoring loses work since the backup, and brings back what was erased since.** An input or
+a note erased after the backup is in the restored database until you erase it again, and stays
+in the backup file. Read [what a restore brings back](../operations/upgrades.md#what-a-restore-brings-back)
+before you choose. A restore is unavailable
 for a signed registry or uncertain signing history. Only the dump named
 by the upgrade, with its original checksum, can be used. Keep the exact two images.
 A missing record or an older record containing only a filename and image names

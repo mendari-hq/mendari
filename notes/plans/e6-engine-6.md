@@ -878,6 +878,92 @@ One change: splitting it would give one mark two meanings.
   commit's wheel and moved to `tests/vectors/replay/0.6.0/`, frozen. Nothing else changes.
 - **Publish** 0.6.0, then rehearse both signed images by digest. No production deployment.
 
+**Results (18 December 2026).** Everything above is done except the mutation run and the coverage
+floors, which CI's jobs run, the release commit and publishing.
+- **Rehearsed for real** on this Mac's Docker, `linux/arm64`: the published 0.5.2 image by digest
+  to a local build of this tree (`tests/test_upgrade_rehearsal.py`). Cosign 3.1.6 verified the
+  signature and the provenance of 0.5.2's index. It ran from Sigstore's own image by digest, since
+  it is not installed here. The candidate is signed by nobody: both images signed is step 10
+  below.
+- **The upgrade did what section 6 says at each stop.** The way back had two faults, fixed test
+  first:
+  - The export that a restore has the operator read named an erased note's decision and not the
+    note, so `mendari notes erase --id` had no id to take. `note.erased` is now exported with its
+    `note_id` (`tests/test_notes.py`).
+  - Section 6 says the old dump keeps erased data until it expires, and the upgrade's own backup
+    never expires by age (`prune` in `deploy/site/jobs.sh` keeps it until another stopped upgrade
+    backup). The script said neither that nor, before it asked, that erased data comes back. It
+    now says both (`tests/test_deploy.py`), as do the guides.
+- **The signed return's proof cannot name the release commit.** The squash merge and the version
+  change both make another commit. So it is bound to what migrates, recognises and fences a store
+  (the `SOURCES` of `tests/support/signed_crossing.py`, by digest) and to both pairs of marks, and
+  records the commit it was made at. `tests/test_previous_layout.py` refuses the release's version
+  without it, or once one of those files has changed.
+- **"Nothing else changes" in the release commit is wrong.** A trial with the version set to 0.6.0
+  in a scratch clone, over the 2,890 tests of the files that read the version, a release or the
+  changelog, failed ten. Two lacked the proof above, which was not saved yet, and three the corpus.
+  The other five are steps 3 to 5 below.
+
+#### What remains, in order
+
+Taken from `.github/workflows/release.yml`, `scripts/check_release.py`, `CONTRIBUTING.md`,
+[Verifying a release](../../docs/operations/verifying-a-release.md),
+[the contracts' README](../../tests/contracts/README.md) and the trial above.
+
+Before the release commit:
+
+0. Merge batches 6 and 7 with CI green, the jobs `mutation`, `coverage`, `older-releases`,
+   `postgres-hosted`, `policy-replay` and `log-verifiers` included. Confirm that production is
+   still held where it is: a merge deploys the Hub, not the engine.
+   If a merge changed a file in `SOURCES`, write the proof again from a clean checkout:
+   `MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider
+   tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark`.
+
+The release commit:
+
+1. The version, in each place `check_release.py version` compares: `pyproject.toml`,
+   `src/mendari/__init__.py`, `uv.lock` (`uv lock`) and the `mendari-engine:` tags of
+   `docker-compose.yml`.
+2. `CHANGELOG.md`: `## Unreleased` takes the name `## 0.6.0`, the newest section.
+3. The documents that name the release to use: the six `mendari-hq/mendari@v…` of
+   `docs/guides/evaluate-in-ci.md` (two tests of `tests/test_ci_scaffold.py` hold them), the
+   status line of `README.md`, the image of `deploy/README.md` and of
+   `docs/guides/install-at-your-site.md`. In `docs/operations/upgrades.md` the baseline stays
+   0.5.2 until batch 8.
+4. `tests/test_terminology.py`: a `"0.6.0"` entry in `PINNED`, with the fingerprints its failure
+   prints, once the diff of the fixed resources shows the version alone.
+5. The reviewed differences from 0.5.2 (`scripts/check_contracts.py`, `BASELINES`): the stored
+   record names the version, so `tests/contracts/engine-6-record.json` and its pinned digest
+   change, and the registry's publication row changes as it did for 0.5.2, in a file of its own
+   (`publication-0.6.0.json`; commit `69f226b9` made the last one).
+   `uv run --frozen python scripts/check_contracts.py` must pass.
+6. The corpus, made again from this commit's wheel and moved to `tests/vectors/replay/0.6.0/`,
+   frozen, with its `INDEX_SHA256` (batch 6's command and README).
+7. `uv run python scripts/check_release.py version v0.6.0`, the whole suite, and CI green on the
+   merged commit.
+
+Publication, by hand, each step the owner's to start or approve:
+
+8. Rehearse on TestPyPI: tag a pre-release (`v0.6.0rc1`, at a commit whose version says so), push
+   it, and run the workflow `release` **from that tag** with publish on, target `testpypi`.
+9. Tag the release commit `v0.6.0` (annotated) and push the tag, which starts nothing. Run
+   `release` from the tag with publish off and read it. Run it again from the tag with publish on,
+   target `pypi`. Approve the environment `ghcr` first (the images are pushed, signed and
+   attested), then `pypi`. `verify-release` ends the run. If a job fails, use **Re-run failed
+   jobs**, within seven days, never **Re-run all jobs** once a publishing job has passed.
+10. From `verify-release`, write down the engine image's index digest. On the checkout of the tag,
+    with cosign and Docker, rehearse both signed images:
+    `MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest
+    tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider`. Do this before the pin moves.
+    Check the release from a clean clone too: `python3 scripts/verify_release.py --version 0.6.0
+    --require-signatures --expected-commit <sha>`.
+11. Write the digest into the deployment examples that name one. No production deployment: it is
+    the owner's, with a verified backup, after this.
+12. Batch 8. Moving the pin to 0.6.0 makes the marks equal again, so
+    `tests/test_upgrade_rehearsal.py`, `tests/test_older_digest.py`,
+    `tests/test_layout_releases.py` and `tests/test_retry_predecessor.py` are rewritten with it,
+    and 0.6.0 needs its own `released-0.6.0/` evidence.
+
 ### Batch 8. Close requirement 7
 - Make the corpus again from the **published** wheel, by digest, and require the same bytes
   as the frozen set. If they differ, requirement 7 stays open.
