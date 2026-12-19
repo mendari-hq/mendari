@@ -248,7 +248,8 @@ def skips(folders: dict[str, Path], reasons: list[str], workers: int) -> Documen
         (number,) = [n for n in (1, 2) if (folder / f"run-{n}.json").is_file()]
         run = collector.read_run(folder, number, LIMIT)
         results = collector._results(reference, run, workers)
-        if digest(results) != check_contracts.read(recorded(backend))["results_sha256"]:
+        outcomes = digest(collector.as_recorded(results))
+        if outcomes != check_contracts.read(recorded(backend))["results_sha256"]:
             raise ValueError(f"the outcomes differ from the recorded inventory ({backend})")
         found: dict[str, list[str]] = {}
         for node, phases in results.items():

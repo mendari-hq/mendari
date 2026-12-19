@@ -70,6 +70,17 @@ class Rerun:
 # reviewed as racing. A failure of its suite fails the proof until a rule here says why it may not.
 RERUNS: tuple[Rerun, ...] = ()
 
+# CI records a release's outcomes on its pull request, so before its tag exists. Where the release
+# raised a mark, the test that compares the mark's pin with the tag's could only skip then, and on
+# the tag it runs. By release: that test, and the words it skipped with. Nothing else may differ.
+BEFORE_THE_TAG = {
+    "0.6.0": {
+        "tests/test_writer_pin.py::test_a_released_mark_s_pin_is_what_the_last_tag_held"
+        "[mendari-engine-6]": "no tag holds a pin of mendari-engine/6 (not released yet, or no "
+        "tags in this clone)",
+    },
+}
+
 
 def release() -> Document:
     """The newest reviewed release. Its suite is the one that has to pass on the next layout."""
@@ -1225,11 +1236,24 @@ def rerun_files(folder: Path, number: int) -> list[Path]:
     return sorted(folder.glob(f"run-{number}.rerun-*.json"))
 
 
+def as_recorded(results: Document) -> Document:
+    """The outcomes as CI recorded them before the release's tag existed (BEFORE_THE_TAG). Each
+    test named there must have run and passed here, so a tag that cannot be read is refused."""
+    found = dict(results)
+    for node, reason in BEFORE_THE_TAG.get(release()["version"], {}).items():
+        if found.get(node) != [[phase, "passed"] for phase in ("setup", "call", "teardown")]:
+            raise ValueError(f"with the release's tag this test must pass: {node}")
+        skipped = ["call", "skipped", previous_suite.digest(f"Skipped: {reason}")]
+        found[node] = [["setup", "passed"], skipped, ["teardown", "passed"]]
+    return found
+
+
 def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
     """Hold one run's outcomes to the reviewed skips, then to the reviewed report's digest.
 
     Runs that agree with each other can all skip the same test for want of a program or a
-    server. The list names what may be skipped, and the digest is every test's every phase."""
+    server. The list names what may be skipped, and the digest is every test's every phase, but
+    for what only the tag itself answers (`as_recorded`)."""
     found: dict[str, list[str]] = {}
     for node, phases in results.items():
         for phase in phases:
@@ -1252,7 +1276,8 @@ def check_outcomes(results: Document, backend: str, inventory: Path) -> None:
         )
     if problems:
         raise ValueError("skips differ from the reviewed list: " + "; ".join(problems[:20]))
-    if previous_suite.digest(results) != check_contracts.read(inventory)["results_sha256"]:
+    recorded = check_contracts.read(inventory)["results_sha256"]
+    if previous_suite.digest(as_recorded(results)) != recorded:
         raise ValueError(f"the outcomes differ from the recorded inventory ({inventory.name})")
 
 

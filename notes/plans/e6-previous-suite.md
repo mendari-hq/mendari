@@ -274,26 +274,24 @@ What is here:
   2026 on arm64 with the published index, its signature and provenance checked first.
 - The [environment](e6-trials/released-0.6.0/environment.json), whose digest is the one that run
   recorded.
+- The [reviewed skips](e6-trials/released-0.6.0/skips.json), made from
+  [run 50502713538](https://github.com/mendari-hq/mendari/actions/runs/50502713538) on 19 December
+  2026. Its four ordinary cells ran the whole suite with no failure and ended at the missing list,
+  as a first dispatch must. 5,496 tests are skipped on SQLite and 230 on the paired databases. Read
+  against 0.5.2's list, what is new needs Docker, cosign, a built `verifiers/log` (its own CI job
+  runs those) or the other database.
 
-What is not here, and the command that gives it. Each missing file fails a test that names it:
+**One outcome differs from the one CI recorded, and only the tag can make it so.**
+`tests/test_writer_pin.py` compares the pin of `/6` with the one the last tag holds. CI records a
+release's outcomes on its pull request, before its tag exists, so the test skipped there. In the
+tag's own checkout it runs and passes. Running CI's jobs again does not help: the pull request's
+commit does not descend from the tag. `BEFORE_THE_TAG` in `scripts/previous_suite.py` names that
+test and the words it skipped with, for 0.6.0 alone. The proof requires it to pass, puts the
+recorded skip in its place, and then holds every test's every phase to CI's digest as before. The
+next release that raises a mark needs its own entry.
 
-1. **`e6-trials/released-0.6.0/skips.json`**, the reviewed skips. It needs one raw run of each
-   backend. Until it exists a dispatch fails each ordinary cell at the missing list, and still
-   seals and uploads what the cell ran:
-
-   ```sh
-   gh workflow run previous-suite.yml --ref main
-   gh run download RUN -D /tmp/previous-060   # RUN is that dispatch's id
-   uv run --frozen python scripts/previous_suite_evidence.py skips \
-     --sqlite SQLITE_CELL --paired PAIRED_CELL --workers 4 \
-     --out notes/plans/e6-trials/released-0.6.0/skips.json
-   ```
-
-   The cells are the downloaded folders that hold `collection.json` and `run-1.json`. The command
-   refuses runs whose results digest is not the one CI recorded. Give it `--reason TEXT` for a
-   reason it cannot place. Read the list against 0.5.2's before committing it.
-2. **The proof:** dispatch again, with that list on `main`, and `verify` must pass
-   ([what one dispatch must show](#child-processes-observed-from-inside)). Record the run here.
+What is not here: **the proof.** Dispatch `previous-suite.yml` with that list, and `verify` must
+pass ([what one dispatch must show](#child-processes-observed-from-inside)). Record the run here.
 
 ### Version 0.5.2
 

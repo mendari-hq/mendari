@@ -68,6 +68,7 @@ def _reviewed(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _write(skips, {key: {REASON: entry} for key in evidence.BACKENDS})
     monkeypatch.setattr(evidence, "recorded", lambda backend: folder / f"{backend}-recorded.json")
     monkeypatch.setattr(collector, "reviewed_skips", lambda: skips)
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", {})
     return skips
 
 
@@ -317,12 +318,55 @@ def test_the_outcomes_must_also_be_the_recorded_ones(
         collector.check_outcomes(results, "sqlite", evidence.recorded("sqlite"))
 
 
+@pytest.mark.parametrize("backend", evidence.BACKENDS)
+def test_only_what_the_tag_itself_answers_may_differ_from_the_recorded_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """CI recorded the named test as skipped before the tag existed. With the tag it must pass."""
+    _reviewed(tmp_path, monkeypatch)
+    why = "no tag holds a pin"
+    named = {collector.release()["version"]: {sample.FIRST: why}}
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", named)
+    (results,) = sample.session()["reports"].values()
+    results[sample.SECOND][0][2] = digest(f"Skipped: {REASON}")
+    path = evidence.recorded(backend)
+    before = [["setup", "passed"], ["call", "skipped", digest(f"Skipped: {why}")]]
+    before.append(["teardown", "passed"])
+    document = json.loads(path.read_text())
+    document["results_sha256"] = digest({**results, sample.FIRST: before})
+    _write(path, document)
+    kept = copy.deepcopy(results)
+    collector.check_outcomes(results, backend, path)
+    assert results == kept, "the outcomes compared are not changed"
+
+    with pytest.raises(ValueError, match="with the release's tag this test must pass"):
+        collector.as_recorded({**results, sample.FIRST: before})
+    with pytest.raises(ValueError, match="with the release's tag this test must pass"):
+        collector.as_recorded({sample.SECOND: results[sample.SECOND]})
+    # Its other words, another release's entry, or any other test that differs, is refused.
+    for other in ({sample.FIRST: f"{why} "}, {}):
+        monkeypatch.setattr(collector, "BEFORE_THE_TAG", {next(iter(named)): other})
+        with pytest.raises(ValueError, match="recorded inventory"):
+            collector.check_outcomes(results, backend, path)
+    monkeypatch.setattr(collector, "BEFORE_THE_TAG", {"0.5.2": {sample.FIRST: why}})
+    with pytest.raises(ValueError, match="recorded inventory"):
+        collector.check_outcomes(results, backend, path)
+
+
+def test_what_the_tag_answers_is_named_for_the_pinned_release_alone() -> None:
+    assert set(collector.BEFORE_THE_TAG) <= {collector.release()["version"]}
+
+
 def test_the_released_skip_list_is_whole_and_names_every_paired_test() -> None:
-    """Its counts are the recorded CI reports'. No skip there is for want of a server or pooler."""
+    """Its counts are the recorded CI reports', less what the tag itself answers. No skip there is
+    for want of a server or pooler."""
     skips = json.loads(collector.reviewed_skips().read_text())
+    answered = len(collector.BEFORE_THE_TAG.get(collector.release()["version"], {}))
     for backend in evidence.BACKENDS:
         recorded = json.loads(evidence.recorded(backend).read_text())
-        assert sum(row["tests"] for row in skips[backend].values()) == recorded["skipped"]
+        assert (
+            sum(row["tests"] for row in skips[backend].values()) == recorded["skipped"] - answered
+        )
     nodes = []
     for reason, row in skips["paired"].items():
         assert row["tests"] == len(row["nodes"]) and row["sha256"] == digest(row["nodes"])
