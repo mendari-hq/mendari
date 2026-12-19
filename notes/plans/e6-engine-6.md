@@ -856,6 +856,44 @@ One change: splitting it would give one mark two meanings.
 - CI refuses **every** policy difference. Build A40's changelog-entry parser with the first
   policy revision that needs it.
 - **Proof:** made again byte for byte on 3.11, 3.12 and 3.13.
+- **What batch 6 did, 2026-12-18:**
+  - **The writer** (`scripts/replay_corpus_writer.py`) runs in an environment that holds one
+    wheel and the locked dependencies, each by the lock's hash. It refuses to run from a source
+    tree. The wheel's own engine decides each case into a SQLite file in `hash` mode, with fixed
+    ids, time and latency, and each record is read from its row, matched with the digest its
+    event chained. The store must verify, and its own scan must replay every record but the two
+    omissions.
+  - **The set:** 617 records for each profile, 1,234 in all: the demo's 600 cases, the trial's 4
+    under each of two seeds, and 9 fixtures (first positions, a refused and an unreadable input,
+    a failed provider, three caps, a hold, a decision after one that waits, `bounds` and
+    `no_basis`). 1,226 replay `same`, 4 `no_policy`, 4 `unavailable`. The folder is 4.1 MB; it
+    was 2.5 MB of projected members.
+  - **`--check`:** index, files and inventory, privacy, each set against its expected results,
+    the frozen sets against the previous release tag, and every record replayed two ways: whole,
+    and its member through the installed command. A policy difference in any set fails.
+  - **The previous tag** is read from git. v0.5.2 froze a legacy set named `0.5.1/`, which `main`
+    replaced by `0.5.2/` when the pin moved. That one set of that one tag is listed as retired,
+    with its reason. So the rule first holds a set at the tag of 0.6.0. Until then the
+    observation and the pinned index hold `0.5.2/`, which this batch leaves unchanged.
+  - **For batch 7:** update the version, build the wheel, then
+    `replay_corpus.py --make 0.6.0 --wheel W --sha256 D --python 3.11 --python 3.12`. It replaces
+    `candidate/` with the frozen `0.6.0/` and prints the index's digest for `INDEX_SHA256`.
+    Nothing else of the corpus, its tests or CI needs an edit: CI's `--compare current` is then
+    that set, until a change to the records calls for a new `candidate/`.
+  - **For batch 8:** `replay_corpus.py --compare 0.6.0 --wheel W --sha256 D --python 3.11
+    --python 3.12 --python 3.13`, with the published wheel. Another digest is refused before
+    anything is installed, and one other byte fails.
+  - **Rehearsed** in a scratch clone at version 0.6.0: made, checked, compared, the test file
+    (47 passed), then checked again past a tag `v0.6.0`, which held `0.5.2/` and `0.6.0/`. A
+    wheel with one reason's wording changed was refused (`not what the wheel writes`).
+  - **Proof:** `--compare candidate` with 3.11, 3.12 and 3.13 gives the same 8 files on macOS
+    arm64 (18 s) and, with 3.11, 3.12 and 3.13, on Linux x86-64, where the wheel also has the
+    same sha256. `--check` passes on each Python under seeds 0 and 2.
+  - **CI's `policy-replay`** builds the wheel and compares on each Python's seed 0 job, and
+    fetches the tags. On this Mac the added steps take about 12 s a job, the check 6 s of it, and
+    the job's tests 48 s.
+  - **Not changed:** `mendari audit replay --records` reads one member a line, as its page says,
+    so the check gives it the records' members.
 
 ### Batch 7. Site rehearsal, gates and release
 - **The signed return's proof** (`tests/test_previous_layout.py`, which refuses the release
@@ -913,7 +951,7 @@ One change: splitting it would give one mark two meanings.
 | Predecessor's suite on the expanded catalog | Met for `/5` revision 1 (the queue indexes), in-process opens checked; child processes without reports accepted by declared reason (run 50170957509, `e6-previous-suite.md`, "The passing run") |
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
-| Corpus of an emitting release | Batch 6 makes it, 7 freezes it, 8 checks it |
+| Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
 | Stored decisions compared across releases | Batch 8 |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |
