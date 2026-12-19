@@ -1613,5 +1613,49 @@
    "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
   ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The script that prepares a rented machine runs in a shell with stand-in tools, and opens no store.",
+  "nodes": [
+   "tests/test_bootstrap_scale.py::test_a_fresh_server_is_prepared_from_hashes_alone",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args0-change0-whole hash]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args1-change1-whole hash]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args2-change2-as root]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args3-change3-profile's path]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args4-change4-no such profile]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args5-change5-no report yet]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args6-change6-prepare COMMIT]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args7-change7-prepare COMMIT]",
+   "tests/test_bootstrap_scale.py::test_a_wrong_start_is_refused_before_anything_changes[args8-change8-prepare COMMIT]",
+   "tests/test_bootstrap_scale.py::test_another_commit_or_another_node_stops_the_preparation",
+   "tests/test_bootstrap_scale.py::test_another_run_starts_only_once_the_last_one_is_stopped_and_set_aside",
+   "tests/test_bootstrap_scale.py::test_neither_swap_nor_an_upgrade_comes_back_with_a_reboot",
+   "tests/test_bootstrap_scale.py::test_the_reports_are_collected_and_the_database_is_not",
+   "tests/test_bootstrap_scale.py::test_the_service_goes_on_after_a_reboot_and_holds_no_secret"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The qualifying run's runner and its worker run as processes, and open no store.",
+  "nodes": [
+   "tests/test_scale_run.py::test_a_worker_ends_with_a_runner_that_was_killed_and_holds_the_folder_until_then"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The product's own writer is stopped part way through a write to the store the test opened first.",
+  "nodes": [
+   "tests/test_scale_soak.py::test_the_stalled_row_is_the_products_own_writer_and_holds_nobody_up[postgres]",
+   "tests/test_scale_soak.py::test_the_stalled_row_is_the_products_own_writer_and_holds_nobody_up[sqlite]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "A process that stands for the stopped writer ends early or never stops, and opens no store.",
+  "nodes": [
+   "tests/test_scale_soak.py::test_a_writer_that_does_not_stop_is_a_missed_fault[import time; time.sleep(60)]",
+   "tests/test_scale_soak.py::test_a_writer_that_does_not_stop_is_a_missed_fault[pass]"
+  ]
  }
 ]
