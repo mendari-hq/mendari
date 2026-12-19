@@ -920,15 +920,18 @@ Before the release commit:
 0. Merge batches 6 and 7 with CI green, the jobs `mutation`, `coverage`, `older-releases`,
    `postgres-hosted`, `policy-replay` and `log-verifiers` included. Confirm that production is
    still held where it is: a merge deploys the Hub, not the engine.
-   If a merge changed a file in `SOURCES`, write the proof again from a clean checkout:
+   If a merge changed a file in `SOURCES` (`tests/support/signed_crossing.py`; `cli.py` is one),
+   write the proof again from a clean checkout:
    `MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider
    tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark`.
 
 The release commit:
 
 1. The version, in each place `check_release.py version` compares: `pyproject.toml`,
-   `src/mendari/__init__.py`, `uv.lock` (`uv lock`) and the `mendari-engine:` tags of
-   `docker-compose.yml`.
+   `src/mendari/__init__.py`, `uv.lock` and the `mendari-engine:` tags of `docker-compose.yml`.
+   In `uv.lock` only the version line of `mendari` changes: write it by hand or with CI's uv
+   (0.13.6), then run `uv sync --locked`. An older uv, such as this Mac's 0.9.2, rewrites other
+   lines of the file.
 2. `CHANGELOG.md`: `## Unreleased` takes the name `## 0.6.0`, the newest section.
 3. The documents that name the release to use: the six `mendari-hq/mendari@v…` of
    `docs/guides/evaluate-in-ci.md` (two tests of `tests/test_ci_scaffold.py` hold them), the
@@ -949,13 +952,12 @@ The release commit:
 
 Publication, by hand, each step the owner's to start or approve:
 
-8. Rehearse on TestPyPI: tag a pre-release (`v0.6.0rc1`, at a commit whose version says so), push
-   it, and run the workflow `release` **from that tag** with publish on, target `testpypi`.
-9. Tag the release commit `v0.6.0` (annotated) and push the tag, which starts nothing. Run
-   `release` from the tag with publish off and read it. Run it again from the tag with publish on,
-   target `pypi`. Approve the environment `ghcr` first (the images are pushed, signed and
-   attested), then `pypi`. `verify-release` ends the run. If a job fails, use **Re-run failed
-   jobs**, within seven days, never **Re-run all jobs** once a publishing job has passed.
+8. Tag the release commit `v0.6.0` (annotated) and push the tag, which starts nothing. Run
+   `release` from the tag with publish off and read it.
+9. Run it again from the tag with publish on, target `pypi`. Approve the environment `ghcr` first
+   (the images are pushed, signed and attested), then `pypi`. `verify-release` ends the run. If a
+   job fails, use **Re-run failed jobs**, within seven days, never **Re-run all jobs** once a
+   publishing job has passed.
 10. From `verify-release`, write down the engine image's index digest. On the checkout of the tag,
     with cosign and Docker, rehearse both signed images:
     `MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_DIGEST="$ENGINE_INDEX" uv run pytest
@@ -964,10 +966,29 @@ Publication, by hand, each step the owner's to start or approve:
     --require-signatures --expected-commit <sha>`.
 11. Write the digest into the deployment examples that name one. No production deployment: it is
     the owner's, with a verified backup, after this.
-12. Batch 8. Moving the pin to 0.6.0 makes the marks equal again, so
+12. Batch 8, before other work merges: until the pin moves, a change on `main` to a file in
+    `SOURCES` needs the proof of step 0 again. Moving the pin to 0.6.0 makes the marks equal again, so
     `tests/test_upgrade_rehearsal.py`, `tests/test_older_digest.py`,
     `tests/test_layout_releases.py` and `tests/test_retry_predecessor.py` are rewritten with it,
     and 0.6.0 needs its own `released-0.6.0/` evidence.
+
+**TestPyPI is left out above, and is the owner's to add.** The head of `release.yml` asks for a
+rehearsal there first, from a pre-release tag. Only 0.1.0 had one (`v0.1.0rc1`). Every release
+since went from step 8 to step 9. If it is wanted, there are two ways:
+
+- **From the release's own tag,** between steps 8 and 9: run `release` from `v0.6.0` with publish
+  on, target `testpypi`, and approve the environment `testpypi`. It needs no other commit. This is
+  read from the workflow and was never run from a release's tag. TestPyPI keeps that 0.6.0 for
+  good, so a 0.6.0 made again from another commit could not be rehearsed there a second time.
+- **From a pre-release tag,** after step 6 and before step 7's merge, so that what it finds can
+  still change the release commit. The run's first job is the whole suite at the tag, so the
+  version must be `0.6.0rc1` everywhere the tests look. On a branch made from the release commit
+  and never merged, as for `v0.1.0rc1`: step 1 and the six lines of `evaluate-in-ci.md` at
+  `0.6.0rc1`, a `"0.6.0rc1"` entry in `PINNED`, step 5's two files at `0.6.0rc1`, and step 6's
+  set. `CHANGELOG.md` keeps `## 0.6.0`. Then check `check_release.py version v0.6.0rc1`, tag that
+  commit, push the tag and run `release` from it with target `testpypi`.
+  **This cannot be done today:** `scripts/replay_corpus.py` (batch 6) takes versions of three
+  numbers only, so it refuses the wheel of a pre-release.
 
 ### Batch 8. Close requirement 7
 - Make the corpus again from the **published** wheel, by digest, and require the same bytes
