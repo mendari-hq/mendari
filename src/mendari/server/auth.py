@@ -2122,7 +2122,8 @@ def add_membership_routes(app: FastAPI, auth: Auth) -> None:
     def list_invitations(request: Request) -> list[dict[str, Any]]:
         """Memberships mode: this organization's invitations, newest first: the address, roles,
         who made it and when, when it expires, when and by whom it was accepted or revoked, and
-        its `status` (`open`, `accepted`, `revoked` or `expired`). Never a token."""
+        its `status` (`open`, `accepted`, `revoked` or `expired`). Never a token. The address is
+        empty once retention erased it, 30 days after the invitation ended."""
         return store.invitations(org_of(auth.acting(request)))
 
     @app.delete(

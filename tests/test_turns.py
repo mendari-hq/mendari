@@ -1205,6 +1205,15 @@ def test_a_session_steps_aside_before_it_asks_for_a_connection(patient: None) ->
     with postgres_target() as url, AuditStore(url) as store:
         backend = store._db
         assert isinstance(backend, PostgresBackend)
+        pools = [backend._readers, backend._writers, backend._counters]
+
+        def said() -> list[dict[str, int]]:
+            return [pool.get_stats() for pool in pools if pool is not None]
+
+        # A store just opened may have a connection still on its way: its pool counts it already.
+        until(lambda: all(each["pool_available"] == each["pool_size"] for each in said()))
+        asked = [each.get("requests_num", 0) for each in said()]
+        assert len(asked) == 3
         with desk() as d:
             d.calm("b")
             turn = d.start("a")
@@ -1216,14 +1225,14 @@ def test_a_session_steps_aside_before_it_asks_for_a_connection(patient: None) ->
 
             thread, done = d.on_thread(turn, read)
             d.waiting(1)
-            for pool in (backend._readers, backend._writers, backend._counters):
-                assert pool is not None
-                said = pool.get_stats()
-                assert said["pool_available"] == said["pool_size"]
-                assert not said.get("requests_waiting")
+            for each in said():
+                assert each["pool_available"] == each["pool_size"]
+                assert not each.get("requests_waiting")
+            assert [each.get("requests_num", 0) for each in said()] == asked
             light.end()
             thread.join(10)
             assert done == [1]
+            assert sum(each.get("requests_num", 0) for each in said()) == sum(asked) + 1
             between: list[Any] = []
 
             def two() -> None:
