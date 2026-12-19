@@ -510,7 +510,9 @@ def test_a_policy_made_looser_fails_on_the_fixture_of_that_stop(
     source = inspect.getsource(getattr(policy, function))
     assert source.count(old) == 1, "the policy's code moved: write this edit again"
     edited: dict[str, Any] = {}
-    exec(compile(source.replace(old, new), function, "exec"), vars(policy), edited)
+    # The angle brackets say it is no file: without them coverage looks for one of that name.
+    code = compile(source.replace(old, new), f"<{function}>", "exec")
+    exec(code, vars(policy), edited)
     for module in (policy, decision):
         if hasattr(module, function):
             monkeypatch.setattr(module, function, edited[function])
