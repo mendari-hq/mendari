@@ -15,8 +15,9 @@ import ssl
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
+from threading import Lock
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -25,7 +26,14 @@ import httpx
 import pytest
 
 from mendari.core import clock
-from mendari.core.log.s3 import ArchiveError, Conflict, Object, S3Archive, from_vercel
+from mendari.core.log.s3 import (
+    ArchiveError,
+    Conflict,
+    Damaged,
+    Object,
+    S3Archive,
+    from_vercel,
+)
 
 BUCKET = "synthetic-locked-archive"
 REGION = "us-east-2"
@@ -422,11 +430,15 @@ def test_only_a_missing_key_is_absent(aws: AWS, archive: S3Archive) -> None:
         (MISSING.replace(b"</Error>", b"<Key>different</Key></Error>"), {}),
     ]:
         aws.reply(404, body, **headers)
-        with pytest.raises(ArchiveError):
+        with pytest.raises(ArchiveError) as refused:
             archive.get(HEAD, limit=1024)
-    aws.reply(403, MISSING)
-    with pytest.raises(ArchiveError):
-        archive.get(HEAD, limit=1024)
+        # Only a version hidden behind a marker says something of the object itself.
+        assert isinstance(refused.value, Damaged) is bool(headers)
+    for status in (403, 500, 503):
+        aws.reply(status, MISSING)
+        with pytest.raises(ArchiveError) as refused:
+            archive.get(HEAD, limit=1024)
+        assert not isinstance(refused.value, Damaged)
 
 
 @pytest.mark.parametrize(
@@ -458,9 +470,19 @@ def test_unsafe_object_is_never_a_hit_or_a_miss(
         del fields[header]
     else:
         fields[header] = value
-    aws.reply(200, DATA, **fields)
-    with pytest.raises(ArchiveError):
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        response = httpx.Response(200, content=DATA)
+        response.headers = httpx.Headers(fields)  # httpx would decode what it is told is gzip
+        return response
+
+    aws.answer = answer
+    with pytest.raises(Damaged) as refused:
         archive.get(BUNDLE, limit=100)
+    assert refused.value.__context__ is None and refused.value.__cause__ is None
+    aws.reply(200, DATA, **metadata())
+    with pytest.raises(Damaged):
+        archive.get(BUNDLE, limit=len(DATA) - 1)
 
 
 def test_six_years_is_a_calendar_anniversary_and_must_still_be_in_force(
@@ -816,7 +838,7 @@ def test_actual_bytes_are_capped_without_a_declared_length(aws: AWS, stage: str)
     if store is not None:
         store.check()
     aws.answer = over
-    with pytest.raises(ArchiveError, match="archive_limit"):
+    with pytest.raises(ArchiveError, match="archive_limit") as refused:
         if store is None:
             aws.open()
         else:
@@ -830,6 +852,7 @@ def test_actual_bytes_are_capped_without_a_declared_length(aws: AWS, stage: str)
                     store.check()
                 else:
                     store.get(HEAD, limit=100)
+    assert isinstance(refused.value, Damaged) is (stage != "error")
 
 
 @pytest.mark.parametrize(
@@ -878,6 +901,7 @@ class Versions:
     def __init__(self) -> None:
         self.versions: dict[str, Object] = {}
         self.lost = False
+        self.instead: Callable[[httpx.Request], httpx.Response] | None = None
 
     def __call__(self, call: httpx.Request) -> httpx.Response:
         latest = next(reversed(self.versions.values()), None)
@@ -1147,19 +1171,8 @@ def test_private_data_is_fenced_even_from_incidental_grants() -> None:
     }
 
 
-def test_application_archive_and_recovery_through_the_recorded_transport(
-    aws: AWS, tmp_path: Any
-) -> None:
-    """Run publication, listing, conditional replay and recovery through the HTTP client."""
-    from threading import Lock
-
-    from mendari.core.audit import AuditStore
-    from mendari.core.log.hosted import Archive
-    from mendari.core.log.integrator import Integrator
-    from tests.support.log_tables import trusted
-    from tests.test_hosted_archive import MAPPING_KEY
-    from tests.test_log_integrator import KEY, NEXT, chained
-
+def recorded(aws: AWS) -> dict[str, Versions]:
+    """A bucket of versioned objects behind the endpoint."""
     held: dict[str, Versions] = {}
     lock = Lock()
 
@@ -1171,7 +1184,8 @@ def test_application_archive_and_recovery_through_the_recorded_transport(
         with lock:
             if request.url.path != "/":
                 name = request.url.path.removeprefix(f"/{PREFIX}/")
-                return held.setdefault(name, Versions())(request)
+                key = held.setdefault(name, Versions())
+                return (key.instead or key)(request)
             query = request.url.params
             at = query.get("start-after", "").removeprefix(f"{PREFIX}/")
             limit = int(query["max-keys"])
@@ -1188,6 +1202,112 @@ def test_application_archive_and_recovery_through_the_recorded_transport(
             )
 
     aws.answer = answer
+    return held
+
+
+DAMAGES: dict[str, dict[str, str | None]] = {
+    "no lock": {"x-amz-object-lock-mode": None},
+    "another checksum": {"x-amz-checksum-sha256": checksum(b"other")},
+    "a delete marker": {"x-amz-delete-marker": "true"},
+    "too large": {},
+}
+
+
+@pytest.mark.parametrize("how", [*DAMAGES, "no answer"])
+def test_what_s3_holds_in_place_of_an_old_object_stops_publication(
+    aws: AWS, tmp_path: Any, how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the HTTP client, as S3 says it: a version under a lock cannot be erased, so a lost
+    object is a delete marker and a replaced one is a later version. Only an unanswered read may
+    heal by itself."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.archive_checks import Checks
+    from mendari.core.log.archive_store import ArchiveRefused
+    from mendari.core.log.hosted import Archive
+    from mendari.core.log.integrator import Integrator
+    from tests.support.archive_growth import memory
+    from tests.support.log_tables import trusted
+    from tests.test_hosted_archive import MAPPING_KEY
+    from tests.test_log_integrator import KEY, chained
+
+    month = CREDENTIALS.replace(b"2026-01-01", b"2026-02-01")
+    monkeypatch.setattr(f"{__name__}.CREDENTIALS", month)
+    held = recorded(aws)
+    target = str(tmp_path / "application.db")
+    with (
+        clock.override(utc=lambda: aws.utc, monotonic=lambda: aws.now, chain_uses_clock=True),
+        AuditStore(target) as store,
+    ):
+        root = trusted(target, KEY)
+
+        @contextmanager
+        def opened() -> Iterator[Archive]:
+            with aws.open() as objects:
+                yield Archive(
+                    objects, root, mapping_key=MAPPING_KEY, until=30, memory=memory(store)
+                )
+
+        for _ in range(2):
+            chained(store, 3, orgs=("first",))
+            assert Integrator(store, KEY).turn().signed
+        with opened() as archive:
+            archive.bootstrap()
+            assert archive.publish(store).heads == 2
+            full = archive.check(store).full
+        first = held[min(name for name in held if name.startswith("heads/"))]
+
+        def damaged(call: httpx.Request) -> httpx.Response:
+            if how == "no answer":
+                return httpx.Response(503)
+            answer = Versions.__call__(first, call)
+            if how == "a delete marker":
+                return httpx.Response(404, content=MISSING, headers={"x-amz-delete-marker": "true"})
+            if how == "too large":
+                return httpx.Response(200, headers=answer.headers, content=b"x" * 100_000)
+            for name, value in DAMAGES[how].items():
+                if value is None:
+                    del answer.headers[name]
+                else:
+                    answer.headers[name] = value
+            return answer
+
+        first.instead = damaged
+        aws.utc += timedelta(days=8)
+        chained(store, 1, orgs=("first",))
+        assert Integrator(store, KEY).turn().signed
+        refused: type[Exception] = ArchiveError if how == "no answer" else ArchiveRefused
+        with opened() as archive:
+            assert archive.publish(store).heads == 1
+            with pytest.raises(refused):
+                archive.check(store)
+        chained(store, 1, orgs=("first",))
+        assert Integrator(store, KEY).turn().signed
+        for _ in range(3):
+            with opened() as archive:
+                assert archive.awaiting_publication(store)
+                with pytest.raises(refused):
+                    archive.publish(store)
+        kept = memory(store).load()
+        assert kept == Checks(full=full) if how != "no answer" else kept.stopped
+        assert len([name for name in held if name.startswith("heads/")]) == 3
+        first.instead = None
+        with opened() as archive:
+            assert archive.publish(store).heads == 1
+        assert not memory(store).load().stopped
+
+
+def test_application_archive_and_recovery_through_the_recorded_transport(
+    aws: AWS, tmp_path: Any
+) -> None:
+    """Run publication, listing, conditional replay and recovery through the HTTP client."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.hosted import Archive
+    from mendari.core.log.integrator import Integrator
+    from tests.support.log_tables import trusted
+    from tests.test_hosted_archive import MAPPING_KEY
+    from tests.test_log_integrator import KEY, NEXT, chained
+
+    held = recorded(aws)
     target = str(tmp_path / "application.db")
     with (
         clock.override(utc=lambda: aws.utc, monotonic=lambda: aws.now, chain_uses_clock=True),
@@ -1232,4 +1352,5 @@ def test_read_timeout_at_cutoff_preserves_the_deadline_classification(
     code = "archive_deadline" if cutoff else "archive_unavailable"
     with pytest.raises(ArchiveError, match=code) as caught:
         archive.get(BUNDLE, limit=100)
+    assert not isinstance(caught.value, Damaged)
     assert caught.value.__context__ is None

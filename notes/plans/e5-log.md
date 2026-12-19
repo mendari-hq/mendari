@@ -753,7 +753,9 @@ that changing a returning stream's predecessor is still refused.
 ## Phase 6: the hosted store
 
 The owner selected AWS S3 Object Lock with Neon for the app. See the
-[hosted archive design](e5-hosted-archive.md). The object-store writer behind
+[hosted archive design](e5-hosted-archive.md), and there, for the work of one run as the
+history grows, [runs that read what is new](e5-hosted-archive.md#runs-that-read-what-is-new-2026-12-19).
+The object-store writer behind
 `MENDARI_LOG_EXPORT_URL` (spec §8.2: tiles, `heads/` objects, a versioned `checkpoint`,
 organization bundles under opaque bundle ids; retention locked in compliance mode for 6
 years, versioning on, in an account apart); its read policy (spec §8.2: `tile/`, `heads/`,
