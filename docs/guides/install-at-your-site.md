@@ -539,16 +539,17 @@ reader on the newer database.
 From 0.5.2 to 0.6.0 the engine's mark rises. Wherever the upgrade stops, the database is whole,
 at one mark or the other, and the message names one way on:
 
-| Where it stopped | The database | What to do |
-|---|---|---|
-| The stop of the services was not confirmed | `/5`, some may still run | Check each writer, then run the upgrade again |
-| The audit trail does not verify after the stop | `/5`, services stopped | Keep them stopped and follow the [incident runbook](../operations/incident-runbook.md) |
-| The check or the backup failed | `/5` | The previous version was started again. If its marks could not be read, nothing was started: the message says so |
-| The backup's record was not confirmed | `/5`, services stopped | `./mendari-site status`, then `upgrade --resume` if an upgrade is pending |
-| A client was connected after the backup | `/5`, pending | Stop it, then `upgrade --resume`, which takes a new backup |
-| The migration failed, or its reply was lost | `/5` or `/6`, pending | `upgrade --resume` reads which. At `/5` it takes a new backup |
-| The image or the end was not confirmed | `/6`, pending | `upgrade --resume` |
-| The new version did not start | `/6`, nothing pending | Repair the cause, then `./mendari-site start` |
+| Where it stopped | The database | On the first run | On a resume |
+|---|---|---|---|
+| The stop of the services was not confirmed | `/5`, some may still run | Check each writer, then run the upgrade again | A resume stops nothing: it refuses a writer still running, and names it |
+| The audit trail does not verify after the stop | `/5`, services stopped | Keep them stopped and follow the [incident runbook](../operations/incident-runbook.md). Once it verifies, `./mendari-site start` | The same, but still pending: once it verifies, `upgrade --resume` |
+| The check or the backup failed | `/5` | The previous version was started again. If its marks could not be read, nothing was started: the message says so | Nothing was started: everything stays stopped and pending. Repair the cause, then `upgrade --resume` |
+| The backup's record was not confirmed | `/5`, services stopped | `./mendari-site status`, then `upgrade --resume` if an upgrade is pending | `upgrade --resume` |
+| A client was connected after the backup, before the migration | `/5`, pending | Stop it, then `upgrade --resume`, which takes a new backup | The same |
+| The migration failed, or its reply was lost | `/5` or `/6`, pending | `upgrade --resume` reads which. At `/5` it takes a new backup | The same |
+| A client was connected after the migration | `/6`, pending | Stop it, then `upgrade --resume`, which keeps the backup | Stop it, then `upgrade --resume`, which keeps the backup |
+| The image or the end was not confirmed | `/6`, pending | `upgrade --resume` | The same |
+| The new version did not start | `/6`, nothing pending | Repair the cause, then `./mendari-site start` | The same |
 
 ### Going back
 

@@ -928,7 +928,9 @@ def test_the_guide_says_what_each_stop_leaves_on_the_first_run_and_on_a_resume()
     (failed,) = (row for where, row in said.items() if "check or the backup failed" in where)
     assert "started again" in failed[1]
     assert "stays stopped" in failed[2] and "upgrade --resume" in failed[2]
-    (moved,) = (row for where, row in said.items() if "client" in where and "after the migration" in where)
+    (moved,) = (
+        row for where, row in said.items() if "client" in where and "after the migration" in where
+    )
     assert "`/6`" in moved[0]
     assert all("keeps the backup" in way and "upgrade --resume" in way for way in moved[1:])
 
