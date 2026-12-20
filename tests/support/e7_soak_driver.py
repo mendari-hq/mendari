@@ -121,16 +121,24 @@ class _Run:
         workers: int,
         deadline_ns: int,
         stop: threading.Event,
+        processes: int = 1,
+        only: range | None = None,
     ):
         self.plan, self.dispatch, self.witness, self.clock = plan, dispatch, witness, clock
         self.workers, self.deadline, self.stop = workers, deadline_ns, stop
-        self.score = Scorer(plan, deadline_ns=deadline_ns)
+        self.score = Scorer(plan, processes=processes, deadline_ns=deadline_ns)
         self.inbox: Inbox = SimpleQueue()
         self.out: Counter[int] = Counter()  # offers sent, by minute, whose end is not known
         self.samples: dict[int, Sample | None] = {}
         self.sealed = self.ended = self.offered = self.answered = self.chores = 0
         self.jobs: list[str] = []  # both only on the witness's thread
         self.violations: set[str] = set()
+        self.only = range(plan.total_minutes) if only is None else only
+        if not self.only or self.only.step != 1 or self.only[-1] >= plan.total_minutes:
+            raise ValueError("invalid minutes")
+        for _ in range(self.only.start):
+            self.score.close_minute(None)
+            self.sealed = self.ended = self.sealed + 1
 
     # On a worker's thread.
     def send(self, offer: Offer) -> None:
@@ -221,9 +229,9 @@ class _Run:
         plan, start = self.plan, self.clock.now()
         pool = ThreadPoolExecutor(self.workers, "offer")
         chores = ThreadPoolExecutor(1, "witness")
-        last = plan.start_ns
+        last = plan.minute(self.only.start).start_ns
         try:
-            for i in range(plan.total_minutes):
+            for i in self.only:
                 minute = plan.minute(i)
                 self.reach(minute.start_ns)
                 if self.stop.is_set():
@@ -269,12 +277,17 @@ def drive(
     workers: int = WORKERS,
     deadline_ns: int = MINUTE,
     stop: threading.Event | None = None,
+    processes: int = 1,
+    only: range | None = None,
 ) -> Driven:
     """Send exactly `plan.offers`, each no earlier than its absolute due instant and in due
     order, never waiting for an answer, then seal each minute once its answers and its sample
-    are in, or its deadline has come. `stop` ends the sending: the scorer charges the rest."""
+    are in, or its deadline has come. `stop` ends the sending: the scorer charges the rest.
+    `processes`: how many serving processes each sample holds the memory of. `only`: these
+    minutes of the plan alone. The scorer charges every other, so such a run is never complete."""
     return _Run(
-        plan, dispatch, witness, clock, workers, deadline_ns, stop or threading.Event()
+        *(plan, dispatch, witness, clock, workers, deadline_ns, stop or threading.Event()),
+        *(processes, only),
     ).run()
 
 
