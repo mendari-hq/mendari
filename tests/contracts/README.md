@@ -240,7 +240,8 @@ hand.
 A record of mark 6 was written by Mendari's code in a test, on synthetic data, and kept whole:
 one, written by the code for a prefetch key with no template (`decide_fhir`'s `sources`), has
 an entry with no `resource`. An event of mark 6 is its mark-5 vector with `writer` 6: mark 6
-changed no event, and the chain's hash leaves `writer` out. Of mark 5, one record's prefetch
+changed no event, and the chain's hash leaves `writer` out. One `action.resolved` of mark 6 is
+that vector again with the optional `text_erased` and its own hash. Of mark 5, one record's prefetch
 entry has lost its `resource` by hand, as the code writes for a key with no template.
 For an earlier mark, `agent.published` and `agent.yanked` hold what the released 0.5.0 chained, in the
 envelope of a current row. The earlier `decision.created`, `report.shared` and

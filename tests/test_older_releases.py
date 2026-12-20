@@ -48,10 +48,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.spec import Outcome
+from mendari.server.app import create_app
 from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, message, releasing
 from tests.support.older import (
     DEMO_AGENT,
@@ -504,10 +506,12 @@ def test_a_running_server_at_this_trees_mark_keeps_writing_beside_this_tree(
 def test_a_release_at_this_trees_mark_reads_an_action_denied_for_its_erased_text(
     db_target: str, tmp_path: Path
 ) -> None:
-    """This tree denies an action whose text was erased before its review for a reason the
-    release does not know (`text_erased`, a value its pin records as compatible). The release's
-    server shows it as it finds it, in the record and to a caller that asks for the action
-    again, exports it and verifies the chain. Its own command verifies it too."""
+    """This tree denies an action whose text was erased before its review with a reason the
+    release does not know (`text_erased`), and chains it as one it does know (`not_named`) with
+    a key the release ignores: the release is closed on the reasons, and would answer a new one
+    with a 500. Its server shows the denial, answers it to a caller that asks for the action
+    again, with no key, with a key of its own and with one this tree answered first, replays
+    the review, exports the chain and verifies it."""
     release = installed()
     with older_server(release, db_target, tmp_path / "server") as server:
         waiting = server.http.post(DECIDE, json=FOR_REVIEW)
@@ -515,32 +519,54 @@ def test_a_release_at_this_trees_mark_reads_an_action_denied_for_its_erased_text
         made = waiting.json()
         held = [action for action in made["actions"] if action["disposition"] == "held"]
         assert made["outcome"] == "HUMAN_REVIEW" and held, made
-        with AuditStore(db_target) as store:
+        app = create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR.parent])
+        with TestClient(app) as current, AuditStore(db_target) as store:
             texts = releasing(store.get(made["id"]))
             store.erase_input(made["id"], erased_by="dpo@example.org", reason="request")
-            answer = store.resolve_review(
-                made["id"],
-                final_label=made["recommendation"],
-                reviewer=CURRENT_REVIEWER,
-                texts=texts,
-            )
-        assert {a["reason"] for a in answer["actions"]} == {"text_erased"}
-        shown = server.http.get(f"/api/audit/{made['id']}")
-        assert shown.status_code == 200, shown.text
-        denied = {
-            action["id"]: (action["disposition"], action["reason"])
-            for action in shown.json()["actions"]
-        }
-        assert all(denied[action["id"]] == ("denied", "text_erased") for action in held)
-        for action in held:
-            ask = {key: action[key] for key in ("name", "arguments")}
-            again = server.http.post(ACTIONS, json={"decision_id": made["id"], **ask})
-            assert again.status_code == 200, again.text
-            said = again.json()
-            assert (said["id"], said["reason"]) == (action["id"], "text_erased"), said
+            review = {
+                "final_label": made["recommendation"],
+                "reviewer": CURRENT_REVIEWER,
+                "texts": {name: "release" for name in texts},
+            }
+            url, reviewed = f"/api/review/{made['id']}", {"Idempotency-Key": "the-review"}
+            answer = current.post(url, json=review, headers=reviewed)
+            assert answer.status_code == 200, answer.text
+            assert {a["reason"] for a in answer.json()["actions"]} == {"text_erased"}
+            replayed = server.http.post(url, json=review, headers=reviewed)
+            assert replayed.status_code == 200, replayed.text
+            assert {a["disposition"] for a in replayed.json()["actions"]} == {"denied"}
+            shown = server.http.get(f"/api/audit/{made['id']}")
+            assert shown.status_code == 200, shown.text
+            denied = {
+                action["id"]: (action["disposition"], action["reason"])
+                for action in shown.json()["actions"]
+            }
+            assert all(denied[action["id"]] == ("denied", "not_named") for action in held)
+            for action in held:
+                ask = {
+                    "decision_id": made["id"],
+                    **{key: action[key] for key in ("name", "arguments")},
+                }
+                ours = {"Idempotency-Key": f"here-first-{action['id']}"}
+                theirs = {"Idempotency-Key": f"there-first-{action['id']}"}
+                here = current.post(ACTIONS, json=ask, headers=ours)
+                assert here.status_code == 200, here.text
+                assert here.json()["reason"] == "text_erased"
+                for headers in ({}, theirs, theirs, ours):
+                    again = server.http.post(ACTIONS, json=ask, headers=headers)
+                    assert again.status_code == 200, (headers, again.text)
+                    said = again.json()
+                    assert (said["id"], said["disposition"], said["reason"]) == (
+                        action["id"],
+                        "denied",
+                        "not_named",
+                    )
+                back = current.post(ACTIONS, json=ask, headers=theirs)
+                assert back.status_code == 200, back.text
+                assert back.json()["reason"] == "text_erased"
         assert server.http.get("/api/audit/verify").json()["ok"] is True
     exported = older_command(release, tmp_path / "cli", "audit", "export", "--db", db_target)
-    assert exported.returncode == 0 and "text_erased" in exported.stdout, exported.stderr
+    assert exported.returncode == 0 and "not_named" in exported.stdout, exported.stderr
     command = older_command(release, tmp_path / "cli", "audit", "verify", "--db", db_target)
     assert command.returncode == 0, command.stderr
     assert verify_with_current(db_target).get("ok") is True

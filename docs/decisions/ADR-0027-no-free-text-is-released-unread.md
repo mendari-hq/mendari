@@ -119,9 +119,24 @@ record), on the review this one builds.
    with under the chain's lock (the proposal's note and its `note.erased`): an erasure that
    committed first is seen, and one that comes after follows the release. A text that was never
    kept (PHI mode `hash`, `store_input: hash`) was not erased: its reviewer reads it where the
-   caller shows it, and it is reviewed as before. The reason is a new value of a key every
-   reader of the mark already shows as it finds it, so the writer's mark does not rise, and a
-   release chained before this rule reads and verifies as it did.
+   caller shows it, and it is reviewed as before. A release chained before this rule reads and
+   verifies as it did.
+
+   *How it is chained.* Answers and records give the reason `text_erased`. The chain holds
+   `not_named`, which is true of it too, and a new optional key, `text_erased: true`. 0.6.0
+   writes the same mark and is closed on an action's reasons: asked about such an action again
+   with an `Idempotency-Key`, as its client always sends, it would answer a new reason with
+   `500`, and after a rollback too. So a new value would have raised the mark (ADR-0028, point
+   6); a key that 0.6.0 ignores does not, and it still reads the action as denied. A key's row
+   holds `not_named` for the same reason, and this tree's replay reads the rest from the chain.
+
+   *What this does not cover.* Only an erasure the chain records counts. An action whose kept
+   text is there and cannot be opened (its PHI key is gone, or an encrypted store is now served
+   under PHI mode `hash` or `off`), or whose note was emptied or removed in the database with no
+   event, is still reviewed as any other: by name, or by the label where its arguments are a
+   menu. The queue says `sealed` or `missing` (`arguments_status`), and cannot be read at all
+   while the key of an encrypted store is absent. Whether a review may release those is the
+   maintainer's to decide.
 
 6. **The record says where each text stands, and no more.** A decision whose agent wrote
    texts gains `written` in its record and its answer: each output's `state`, `held` (it

@@ -345,15 +345,17 @@ relied on the release has to say more now:
   decision (`source: request`), send its id in `release_actions`. Without it the review
   succeeds and the action is denied: read `actions` in the answer.
 - Once you withhold a text, name every action you still want released.
-- A held action whose `arguments_status` is `erased` in the queue is denied whatever you send:
-  leave it out of `release_actions`.
-- A decision with no text, whose actions all came with the agent's answer and take no free
-  text, is reviewed as before.
+- A held action whose `arguments_status` is `erased` in the queue can no longer be released:
+  leave it out of `release_actions`, or the whole review is refused (`409`) and the decision
+  still waits. Confirming the label then denies it.
+- A decision with no text, whose actions all came with the agent's answer, take no free text
+  and were not erased, is reviewed as before.
 
-An id in `deny_actions` or `release_actions` that is no held action of the decision, one in
-both, or one in `release_actions` whose text was erased, refuses the whole review (`409`), and nothing is recorded. Whatever sends the review,
-the console's review screen included, the server holds it to these rules: nothing releases a
-text or a free-text action that its reviewer did not choose to release.
+An id in `deny_actions` or `release_actions` that is no held action of the decision, one in both,
+or one in `release_actions` whose text was erased, refuses the whole review (`409`), and nothing
+is recorded. Whatever sends the review, the console's review screen included, the server holds it
+to these rules: nothing releases a text or a free-text action that its reviewer did not choose to
+release.
 
 **In the console.** A decision's card in the review queue shows each held text under its
 output's name with two choices, *Release as written* and *Withhold*, neither chosen: the

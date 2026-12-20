@@ -123,7 +123,8 @@ _DETAILS = {
         "arguments_hash",
         "source",
     ),
-    "action.resolved": ("action_id", "name", "effect", "disposition", "reason"),
+    # `text_erased`, only when true: why it was denied, beside the reason the chain holds.
+    "action.resolved": ("action_id", "name", "effect", "disposition", "reason", "text_erased"),
     # A start and its receipt: ids and an outcome code. No free text, no external reference.
     "action.started": ("action_id", "start_id"),
     "action.effected": ("action_id", "start_id", "receipt_id", "outcome"),

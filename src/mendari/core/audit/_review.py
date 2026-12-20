@@ -74,9 +74,9 @@ class _Review(_Decisions):
         `release_actions` names it, and denied otherwise (`not_named`). A held action whose
         kept name and arguments were erased while it waited (its `note.erased` is among the
         events read under the lock) is never released: confirming the label denies it
-        (`text_erased`). An id in `deny_actions` or `release_actions` that is no held action of
-        this decision, one in both, or one in `release_actions` whose text was erased, refuses
-        the whole review.
+        (`text_erased`, chained beside a reason 0.6.0 knows: `actions.stored_reason`). An id in
+        `deny_actions` or `release_actions` that is no held action of this decision, one in
+        both, or one in `release_actions` whose text was erased, refuses the whole review.
 
         Every refusal comes before anything is written. The answer has `outputs` only when
         texts were held, and `actions` only when actions were."""
@@ -187,7 +187,7 @@ class _Review(_Decisions):
                 self._append_many(
                     db,
                     "action.resolved",
-                    [(decision_id, self._bound(item, row["org"])) for item in resolved],
+                    [(decision_id, self._bound(_chained(item), row["org"])) for item in resolved],
                 )
             )
             answered = (decision_id, events_written[0]["prev_hash"], events_written[-1]["hash"])
@@ -607,7 +607,10 @@ class _Review(_Decisions):
         joined it (ADR-0030), only where the store holds the column."""
         items = self.query(agent_id=agent_id, review_status="pending", limit=limit)
         if items:
-            kinds = (actions.PROPOSED, actions.RESOLVED, TEXT_HELD, TEXT_RESOLVED)
+            kinds = (
+                *(actions.PROPOSED, actions.RESOLVED, actions.NOTE_ERASED),
+                *(TEXT_HELD, TEXT_RESOLVED),
+            )
             first_ids = (
                 [
                     str(item["id"])
@@ -704,10 +707,18 @@ def _resolution(
     if denied:
         return {"disposition": "denied", "reason": "reviewer_denied"}
     if erased:
-        return {"disposition": "denied", "reason": "text_erased"}
+        return {"disposition": "denied", "reason": actions.TEXT_ERASED}
     if by_name and not named:
         return {"disposition": "denied", "reason": "not_named"}
     return {"disposition": "released", "reason": "confirmed"}
+
+
+def _chained(resolved: Mapping[str, Any]) -> dict[str, Any]:
+    """A held action's resolution as its `action.resolved` says it: as the answer does, but for
+    `text_erased`, a key of its own beside a reason 0.6.0 knows (`actions.stored_reason`)."""
+    reason = resolved["reason"]
+    said = {actions.TEXT_ERASED: True} if reason == actions.TEXT_ERASED else {}
+    return {**resolved, "reason": actions.stored_reason(reason), **said}
 
 
 def _asked(decision_id: str, action: Mapping[str, Any]) -> dict[str, Any]:

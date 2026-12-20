@@ -25,22 +25,11 @@
             "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
           },
           {
+            "keys": [
+              "text_erased"
+            ],
             "kind": "action.resolved",
-            "reason": "A held action whose kept text was erased before its review is denied for this reason. No reader of the mark branches on a reason it does not know: the published 0.6.0 reads this one as any denial's, and shows, exports and verifies it as it finds it (tests/test_older_releases.py).",
-            "values": {
-              "reason": [
-                "text_erased"
-              ]
-            }
-          },
-          {
-            "kind": "action.proposed",
-            "reason": "Declared with the reasons both kinds share, and never written on a proposal: only a review gives it, in action.resolved. No reader branches on it.",
-            "values": {
-              "reason": [
-                "text_erased"
-              ]
-            }
+            "reason": "Optional, and true only where a held action was denied because its kept text was erased before its review. The reason beside it is `not_named`, which the published 0.6.0 knows: without the key it still reads the action as denied, and it shows, replays, exports and verifies it (tests/test_older_releases.py)."
           }
         ],
         "before": [
@@ -73,7 +62,7 @@
         ]
       },
       {
-        "after": "4f5773a79eb60c34a6de7846077da0f33a3797abfa2607fc08a24e606382837b",
+        "after": "78a3391523d2dcbb057afffa574d3d0a84a01fe24ef1f6fdda0abe09b310894e",
         "before": "46cb68b7b53e16867f2e86f22bfa8fcbc009a7db42012290e8cd3c9ac482a2d2",
         "path": [
           "events",
@@ -82,7 +71,7 @@
         ]
       }
     ],
-    "reason": "A held action whose kept text was erased before its review is denied with a new value of `reason`, `text_erased`. The pin records the value as compatible: the key, the kinds and the mark are unchanged, and 0.6.0 reads it as any denial's reason."
+    "reason": "A held action whose kept text was erased before its review is denied, and its `action.resolved` gains an optional key, `text_erased`, beside a `reason` 0.6.0 knows (`not_named`). The pin records the key as compatible: the kinds, the closed values and the mark are unchanged."
   },
   {
     "fields": [
@@ -147,6 +136,66 @@
         ]
       },
       {
+        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "claims"
+        ]
+      },
+      {
+        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "hub"
+        ]
+      },
+      {
+        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "memberships"
+        ]
+      },
+      {
+        "after": "5c5024db7f90d72f052f6b22ba48f3eb315b35066832e01c27f62267f17bdf11",
+        "before": "45a35a47eb504b33a9b0e84ea4c91dbafde15e0f3be0f7367995e6e132b7b95f",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "open"
+        ]
+      },
+      {
+        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "registry"
+        ]
+      },
+      {
+        "after": "b98c069aae6441b266d20f0792e9d0b7eb14f6c5fa1b85695c8bbf3691757209",
+        "before": "ee7a7ba93f312a9231124318ffd0acdb9e253707a28e2e38641cbd95ab404a8a",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/audit/{decision_id}/erase",
+          "smart"
+        ]
+      },
+      {
         "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
         "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
         "path": [
@@ -207,6 +256,6 @@
         ]
       }
     ],
-    "reason": "The descriptions alone: the review queue and the review say that an action whose text was erased is never released, and that a review that names one is refused with the 409 the route already gives. No request or response schema changes."
+    "reason": "The descriptions alone: the review queue and the review say that an action whose text was erased is never released, and that a review that names one is refused with the 409 the route already gives; the erasure says that the waiting actions can then never be released. No request or response schema changes."
   }
 ]

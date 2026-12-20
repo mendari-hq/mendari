@@ -22,22 +22,11 @@
    "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
   },
   {
+   "keys": [
+    "text_erased"
+   ],
    "kind": "action.resolved",
-   "reason": "A held action whose kept text was erased before its review is denied for this reason. No reader of the mark branches on a reason it does not know: the published 0.6.0 reads this one as any denial's, and shows, exports and verifies it as it finds it (tests/test_older_releases.py).",
-   "values": {
-    "reason": [
-     "text_erased"
-    ]
-   }
-  },
-  {
-   "kind": "action.proposed",
-   "reason": "Declared with the reasons both kinds share, and never written on a proposal: only a review gives it, in action.resolved. No reader branches on it.",
-   "values": {
-    "reason": [
-     "text_erased"
-    ]
-   }
+   "reason": "Optional, and true only where a held action was denied because its kept text was erased before its review. The reason beside it is `not_named`, which the published 0.6.0 knows: without the key it still reads the action as denied, and it shows, replays, exports and verifies it (tests/test_older_releases.py)."
   }
  ],
  "documents": {

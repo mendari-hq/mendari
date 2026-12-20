@@ -19,10 +19,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision
+from mendari.cli import main
 from mendari.core import tenancy
 from mendari.core.audit import _review
+from mendari.core.phi import PhiPolicy
 from mendari.errors import ReviewError
 from mendari.server.app import create_app
+from mendari.standards import audit_fhir
 from tests.conftest import message
 from tests.test_held_text_routes import AGENT, decide, served
 from tests.test_held_texts import (
@@ -80,8 +83,8 @@ def test_confirming_the_label_denies_an_action_whose_text_was_erased(
     store: AuditStore, writer: Path, way: str
 ) -> None:
     """However the text went, and whether or not its arguments could hold free text: the menu
-    action that the label alone releases is denied too. It is no override, and the reason is
-    chained, with no new key."""
+    action that the label alone releases is denied too. It is no override. The chain holds a
+    reason 0.6.0 knows, and beside it a key of its own that says which denial it was."""
     result = held(store, writer)(message(LETTER))
     queue, reply = held_actions(store, result.id)
     erase(store, result.id, queue["id"], way)
@@ -98,7 +101,8 @@ def test_confirming_the_label_denies_an_action_whose_text_was_erased(
         "name": "assign_queue",
         "effect": "write",
         "disposition": "denied",
-        "reason": "text_erased",
+        "reason": "not_named",
+        "text_erased": True,
         "reviewer": "rn-1",
         "org": tenancy.DEFAULT_ORG,
     }
@@ -197,6 +201,50 @@ def test_a_text_that_was_never_kept_was_not_erased(
             ("assign_queue", "released", "confirmed"),
             ("send_reply", "released", "confirmed"),
         ]
+
+
+@pytest.mark.parametrize("opened_as", ["another key", "hash", "off"])
+def test_a_kept_text_that_cannot_be_opened_here_is_reviewed_as_before(
+    db_target: str, writer: Path, opened_as: str
+) -> None:
+    """The residual the threat model names (E23): nothing was erased, the text is there, and
+    this deployment has no key to it. The review still releases both, each by its own rule.
+    Whoever closes the gap changes this test, the threat model and ADR-0027 with it."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as first:
+        result = held(first, writer)(message(LETTER))
+        _, reply = held_actions(first, result.id)
+    other = PhiPolicy(mode="encrypt", key=b"k" * 32, hash_key=MODES["encrypt"].hash_key)
+    with AuditStore(db_target, phi=other if opened_as == "another key" else MODES[opened_as]) as s:
+        if opened_as != "another key":  # the queue says it is sealed; it never says erased
+            (item,) = s.pending_reviews(reader="rn-1")
+            waiting = [a for a in item["actions"] if a["disposition"] == "held"]
+            assert [a["arguments_status"] for a in waiting] == ["sealed", "sealed"]
+        answer = s.resolve_review(result.id, **CONFIRM, release_actions=[reply["id"]])
+        assert {outcome for _, outcome, _ in resolved(answer)} == {"released"}
+
+
+@pytest.mark.parametrize("damage", ["emptied", "removed"])
+def test_a_note_emptied_with_no_event_is_missing_and_not_erased(
+    store: AuditStore, writer: Path, damage: str
+) -> None:
+    """The chain alone says erased, in the queue and the record as in the review, so neither
+    calls unreleasable what the review releases. A note changed in the database is damage:
+    `missing`, and `verify --notes` reports it."""
+    result = held(store, writer)(message(LETTER))
+    note = note_of(store, result.id, held_actions(store, result.id)[0]["id"])
+    change = "UPDATE notes SET sealed = NULL" if damage == "emptied" else "DELETE FROM notes"
+    with store._db.session(exclusive=True) as db:
+        db.all(f"{change} WHERE id = ?", (note,))
+    (item,) = store.pending_reviews(reader="rn-1")
+    for seen in (item["actions"], shown(store, result.id)["actions"]):
+        (queue,) = (a for a in seen if a["name"] == "assign_queue")
+        assert queue["arguments_status"] == "missing"
+    assert store.verify(notes=True)["ok"] is False
+    assert resolved(store.resolve_review(result.id, **CONFIRM))[0] == (
+        "assign_queue",
+        "released",
+        "confirmed",
+    )
 
 
 def test_another_note_s_erasure_stops_no_action(store: AuditStore, writer: Path) -> None:
@@ -386,6 +434,76 @@ def test_a_review_repeated_by_its_key_answers_as_it_first_did(
     )
 
 
+def test_an_action_asked_for_again_by_key_is_replayed_with_its_reason(
+    client: tuple[TestClient, AuditStore],
+) -> None:
+    """A key's row holds a reason 0.6.0 knows, so that a retry there is answered too; here the
+    retry gives the reason the first answer gave, for each of the two denials."""
+    http, store = client
+    path = f"/api/agents/{AGENT}/actions"
+    for way, reason in (("erased", "text_erased"), ("unnamed", "not_named")):
+        decided = decide(http, LETTER)
+        (reply,) = (a for a in decided["actions"] if a["name"] == "send_reply")
+        if way == "erased":
+            erase(store, decided["id"], reply["id"])
+        store.resolve_review(decided["id"], **CONFIRM)
+        ask = {"decision_id": decided["id"], "name": "send_reply", "arguments": reply["arguments"]}
+        headers = {"Idempotency-Key": f"a-synthetic-ask-{way}"}
+        first, again = (http.post(path, json=ask, headers=headers) for _ in range(2))
+        assert first.status_code == again.status_code == 200, again.text
+        assert again.headers["Idempotent-Replayed"] == "true"
+        for answer in (first.json(), again.json()):
+            assert (answer["id"], answer["disposition"], answer["reason"]) == (
+                reply["id"],
+                "denied",
+                reason,
+            )
+    with store._db.session(exclusive=False) as db:
+        kinds = {str(row["result_kind"]) for row in db.all("SELECT * FROM idempotency_keys")}
+    assert {kind for kind in kinds if kind.startswith("action/")} == {
+        "action/1/denied/not_named/online"
+    }
+
+
+def test_the_fhir_export_says_why_beside_the_chained_reason(
+    store: AuditStore, writer: Path
+) -> None:
+    result = held(store, writer)(message(LETTER))
+    queue, _ = held_actions(store, result.id)
+    erase(store, result.id, queue["id"])
+    store.resolve_review(result.id, **CONFIRM)
+    exported = audit_fhir.resources(audit_fhir.joined(shown(store, result.id)))
+    said = [
+        {d["type"]: d["valueString"] for d in r["entity"][0]["detail"]}
+        for r in exported
+        if r["resourceType"] == "AuditEvent" and r["subtype"][0]["code"] == "action.resolved"
+    ]
+    assert [(d["reason"], d.get("text_erased")) for d in said] == [
+        ("not_named", "true"),
+        ("not_named", None),
+    ]
+
+
+def test_the_command_line_says_that_a_waiting_action_can_no_longer_be_released(
+    tmp_path: Path,
+    writer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("MENDARI_PHI_MODE", "DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    db = tmp_path / "cli.db"
+    with AuditStore(db) as store:
+        result = held(store, writer)(message(LETTER))
+    asked = ["--db", str(db), "--reason", "request", "--by", "dpo@example.org"]
+    assert main(["phi", "erase", "--decision", result.id, *asked]) == 0
+    assert "still waited for its review can no longer be released" in capsys.readouterr().out
+    for command in ("phi", "notes"):
+        with pytest.raises(SystemExit):
+            main([command, "erase", "--help"])
+        assert "can then never be released" in " ".join(capsys.readouterr().out.split())
+
+
 def test_the_api_description_says_what_becomes_of_an_erased_action(
     client: tuple[TestClient, AuditStore],
 ) -> None:
@@ -394,6 +512,8 @@ def test_the_api_description_says_what_becomes_of_an_erased_action(
     assert "text_erased" in field["description"]
     assert "text_erased" in described["paths"]["/api/review/{decision_id}"]["post"]["description"]
     assert "arguments_status" in described["paths"]["/api/review"]["get"]["description"]
+    erasing = described["paths"]["/api/audit/{decision_id}/erase"]["post"]["description"]
+    assert "can then never be released" in erasing and "text_erased" in erasing
 
 
 def test_the_decision_s_own_agent_is_asked_again_as_a_new_decision(
@@ -408,3 +528,11 @@ def test_the_decision_s_own_agent_is_asked_again_as_a_new_decision(
     _, reply = held_actions(store, second.id)
     answer = store.resolve_review(second.id, **CONFIRM, release_actions=[reply["id"]])
     assert {outcome for _, outcome, _ in resolved(answer)} == {"released"}
+
+
+def test_the_guide_says_what_naming_an_erased_action_does() -> None:
+    """Naming it refuses the whole review; it does not deny the action."""
+    guide = Path(__file__).parents[1] / "docs" / "guides" / "governing-actions.md"
+    said = " ".join(guide.read_text(encoding="utf-8").split())
+    assert "denied whatever you send" not in said
+    assert "or the whole review is refused (`409`) and the decision still waits" in said

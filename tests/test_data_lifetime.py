@@ -173,7 +173,7 @@ def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -
     assert len(paths["audit_events.payload"]) == 65
     assert len(paths["hub_events.payload"]) == 29
     assert len(paths) - 2 == 21
-    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1582
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1583
 
 
 def test_every_compatible_grading_path_is_required_in_the_reviewed_inventory() -> None:

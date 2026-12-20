@@ -500,7 +500,7 @@ function reviewCard(item) {
       <p class="muted">${reviewing ? "Read each text and choose what becomes of it. " : ""}A released text may be sent or filed as written; a withheld one may not.</p>
       ${textsList(item.outputs, { choose: reviewing, id: item.id })}` : ""}
     ${item.actions?.length ? `<h4>Proposed actions</h4>
-      ${item.actions.some((a) => a.disposition === "held") ? `<p class="muted">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
+      ${item.actions.some((a) => a.disposition === "held" && a.arguments_status !== "erased") ? `<p class="muted">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
         <p class="callout warning withheld-note" id="withheld-${esc(item.id)}" hidden></p>` : ""}
       ${actionsList(item.actions, { choose: reviewing && Boolean(recommendation) })}` : ""}
     ${noteField}

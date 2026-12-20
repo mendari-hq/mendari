@@ -447,6 +447,9 @@ def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
     expect(held.get_by_role("checkbox")).to_have_count(0)
     verdict(held, "chart_note", RELEASE)
     verdict(held, "reply_draft", WITHHOLD)
+    # Nothing here can be ticked, so nothing speaks of a tick.
+    expect(held).not_to_contain_text("ticked")
+    expect(held).not_to_contain_text("unless you tick it")
     confirm(held, "Refill").click()
     expect(held.locator(".undo-bar")).not_to_contain_text("action")
     elapse(held_console, decided["id"])
@@ -460,6 +463,11 @@ def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
         ("assign_queue", "denied", "text_erased"),
         ("send_reply", "denied", "text_erased"),
     ]
+    # The record and its timeline give the same reason, and never the one the chain holds.
+    held_console.goto(f"{held_server}/#audit/{decided['id']}")
+    said = held_console.locator(".drawer")
+    expect(said.get_by_text(TEXT_ERASED)).to_have_count(4)
+    expect(said.get_by_text(NOT_NAMED)).to_have_count(0)
 
 
 def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(

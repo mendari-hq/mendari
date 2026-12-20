@@ -14,11 +14,16 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   arguments are a menu, by confirming the label, with nobody able to read what it would do.
   Confirming the label now denies it with a new reason, `text_erased`, and a review that names
   it in `release_actions` is refused (`409`) before anything is recorded. The console shows
-  why and offers no release. An override and a reviewer's own refusal keep their reasons, and an
-  action whose text is never kept (PHI mode `hash`, an agent that keeps only hashes) is reviewed
-  as before. No table, event kind, payload key or writer mark changes, and a release already
-  recorded stands. **While 0.6.0 runs beside this version on one database, a review sent to it
-  still follows the old rule**: finish the rollout first.
+  why and offers no release. An override and a reviewer's own refusal keep their reasons, and
+  an action whose text is never kept (PHI mode `hash`, an agent that keeps only hashes) is
+  reviewed as before. The console, the API and `mendari phi erase` say, where a person erases,
+  that the decision's waiting actions can then never be released. In the audit trail the denial
+  is `not_named` with a new optional key, `text_erased: true`: 0.6.0 refuses a reason it does
+  not know, and reads this one as `not_named`. No table, event kind or writer mark changes, and
+  a release already recorded stands. In the review queue and the record, an action whose note
+  is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
+  beside this version on one database, a review sent to it still follows the old rule**: finish
+  the rollout first.
 - **Retention follows an erased input, and empties ended invitations.** Each retention run
   (the scheduled route and `mendari phi purge`) now also erases the notes still kept about a
   decision whose input was erased or purged, whatever their age (an action's arguments only
