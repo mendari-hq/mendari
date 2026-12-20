@@ -412,9 +412,14 @@ def used(
         url = request.getfixturevalue("pg_url")
         service.target = url.replace("@localhost:", "@127.0.0.1:")
     monkeypatch.setattr(service_module, "STALL_S", 1.0)
-    with AuditStore(service.target, phi=service.phi) as store:
-        add(store)
-        yield store
+    # A day of the ledger is the local one, and every process of a run is in UTC (`Service.env`).
+    with monkeypatch.context() as zone:
+        zone.setenv("TZ", "UTC")
+        time.tzset()
+        with AuditStore(service.target, phi=service.phi) as store:
+            add(store)
+            yield store
+    time.tzset()
 
 
 def add(store: AuditStore) -> None:
@@ -436,8 +441,8 @@ def test_the_stalled_row_is_the_products_own_writer_and_holds_nobody_up(
     fault = _Fault("stalled_row")
     service._stall(fault)
     assert fault.detail == {"stopped_s": 1.0} and len(beside) == 1
-    [row] = used.usage_ledger("e7-00")
-    assert row["calls"] == 3  # the first, the one beside it, and the stopped one's, once
+    # The first, the one beside it and the stopped one's, once: on two rows only at midnight.
+    assert sum(row["calls"] for row in used.usage_ledger("e7-00")) == 3
 
 
 @pytest.mark.parametrize("job", ["pass", "import time; time.sleep(60)"])
