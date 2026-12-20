@@ -205,6 +205,9 @@ class Deployment:
     # no start (`unstarted`).
     # None: not read.
     effects: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
+    # Why the recovery journal's custodian could not be asked last (ADR-0042), in words; None
+    # while it answers, or with no journal.
+    journal_away: str | None = None
 
 
 def answer(deployment: Deployment, *, version: str) -> SystemChecks:
@@ -535,10 +538,12 @@ def _database(d: Deployment) -> SystemCheck:
             AUDIT,
             label,
             "attention",
-            "This database was restored from a backup and holds again what was erased since, so "
+            "The recovery journal has gone on without this database, which may hold what was "
+            "erased: it was restored from a backup, or another copy of it was recovered since. So "
             "this server answers nothing but this page.",
             "Stop every server on it and run `mendari recovery erasures --apply --db <the "
-            "database>`, which erases it again. This page then says so, with no restart.",
+            "database>`, which erases again what is missing and gives the journal to this copy. If "
+            "another copy is the one in use, retire this one instead.",
         )
     if state == "erasures_unknown":
         return _check(
@@ -550,6 +555,17 @@ def _database(d: Deployment) -> SystemCheck:
             "so this server answers nothing but this page.",
             "Run `mendari recovery erasures --check --db <the database>`: it says what is "
             "missing, such as the journal's settings, its custodian or the enrolment.",
+        )
+    if state == "ok" and d.journal_away is not None:
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            f"The database ({storage}) answers. But {d.journal_away}: every erasure is refused, "
+            "and a server started now would answer nothing but this page.",
+            "Run `mendari recovery erasures --check --db <the database>`: it says what is wrong. "
+            "Put it right before the next restart or upgrade.",
         )
     if state != "ok":
         return _check(

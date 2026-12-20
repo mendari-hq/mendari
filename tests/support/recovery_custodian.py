@@ -21,12 +21,13 @@ ADDRESS = "https://custodian.example"
 
 class Line:
     """The way to the custodian, which a test can cut: `down` before a request arrives, `lost`
-    after it was done."""
+    after it was done, `instead` answered by something else at its address."""
 
     def __init__(self, folder: Path):
         self.kept = FolderCustodian(folder)
         self.down = False
         self.lost: Callable[[str], bool] = lambda _: False
+        self.instead: tuple[int, bytes] | None = None
         served = TestClient(custodian_app(self.kept, token=TOKEN), base_url=ADDRESS)
         line = self
 
@@ -34,6 +35,9 @@ class Line:
             def handle_request(self, request: httpx.Request) -> httpx.Response:
                 if line.down:
                     raise httpx.ConnectError("down", request=request)
+                if line.instead is not None:
+                    status, page = line.instead
+                    return httpx.Response(status, content=page, request=request)
                 said = served.request(
                     request.method,
                     request.url.path,
@@ -42,7 +46,9 @@ class Line:
                 )
                 if line.lost(request.method):
                     raise httpx.ReadTimeout("lost", request=request)
-                return httpx.Response(said.status_code, content=said.content, request=request)
+                return httpx.Response(
+                    said.status_code, headers=said.headers, content=said.content, request=request
+                )
 
         self.client = httpx.Client(transport=Through())
 

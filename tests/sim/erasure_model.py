@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """A model of the recovery journal's erasures (ADR-0042), run on the real code from a seed.
 
-**What runs.** The real store (`AuditStore`, `WrittenStore`) on a SQLite file or a Postgres
-schema, the real lane (`core/recovery/lane.py`), the real custodian (`FolderCustodian`, behind
-answers the model can lose) and the real guard (`server/erasures.py`). Two to four workers each do
-some operations, drawn from the seed: decisions, notes, grading rounds; every erasure the journal
-covers (an input on request, one note, retention by age, a round's close); backups, and the restore
-of any of them, under the running processes, with everything stopped, or as another database that
-they leave; an empty database in its place; enrolments, renewals and recoveries, two at once too;
-requests and the guard's turns; the custodian gone and back; a release that refuses the rounds'
-closes; time, from a second to days.
+**What runs.** The real store (`AuditStore`, `WrittenStore`) on a SQLite file or a Postgres schema,
+the real lane (`core/recovery/lane.py`), the real custodian (`FolderCustodian`, behind answers the
+model can lose) and the real guard (`server/erasures.py`). Two to four workers each do some
+operations, drawn from the seed: decisions, notes, grading rounds; every erasure the journal covers
+(an input on request, one note, retention by age, a round's close); backups, and the restore of any
+of them, under the running processes, with everything stopped, or as another database that they
+leave, and come back to later, the journal gone on with the other; an empty database in its place;
+an erasure by a process that has no journal's settings, over an enrolled store; enrolments, renewals
+and recoveries, two at once too; requests and the guard's turns; the custodian gone and back; a
+release that refuses the rounds' closes; time, from a second to days.
 
 **How it is one run.** The workers are a baton scheduler's (`tests/sim/scheduler.py`): one runs at
 a time, and hands over before each session of the store, before each call to the custodian and, at
@@ -57,9 +58,11 @@ clean (S), then, where it is refused, recovered (R).
 **What it does not cover.** The custodian's folder put back or altered, keys changed, and a person's
 acknowledgement (`tests/test_recovery_lane.py` has each); erasures made before the enrolment; the
 site's scripts and `--from`; a restore seen half done (one is a single step here); two databases
-written to for long under one journal; what a database orders inside one transaction, but for a
-write stamped and not committed yet; more than one writer at that point; and the
-wire (the custodian is called as its service calls it). A seed is searched, not proved."""
+served at once under one journal; engines whose wall clocks are apart (all read one clock here:
+`tests/test_recovery_lane.py` sets two apart); an enrolment beside an engine still running; what a
+database orders inside one transaction, but for a write stamped and not committed yet; more than one
+writer at that point; and the wire (the custodian is called as its service calls it). A seed is
+searched, not proved."""
 
 from __future__ import annotations
 
@@ -129,6 +132,7 @@ class Place:
         self.postgres = self.reader.postgres
         self.since: dict[Target, int] = {}
         self.enrolled: int | None = None  # since when its row says it is in a journal
+        self.left = tick  # when another was last used in its place
         self.restored: list[tuple[int, int]] = []  # (when, when the backup was made)
         self.writer: _Baton | None = None  # its lock, as the model's workers wait for it
         self._version: Any = None
@@ -318,6 +322,7 @@ class Op:
     first: bool = False  # a restore of the oldest backup, not of any
     holds: _Baton | None = None  # the lock of the store it is writing to
     opens: Place | None = None  # the store it is opening, which waits for who is writing
+    unset: bool = False  # an erasure by a process with no journal's settings
 
 
 class Process:
@@ -630,6 +635,9 @@ class World:
         self.faults = random.Random(f"faults/{seed}")
         self.slow = random.Random(f"commits/{seed}")
         self.slowly = self.slow.choice((0.0, 0.2, 0.6))  # how often a write waits to commit
+        # Drawn aside, so that a history without either is the one its seed always gave.
+        self.returns = random.Random(f"returns/{seed}")
+        self.unset = random.Random(f"unset/{seed}")
         self.scheduler = Scheduler(seed, held=self._held, seen=self.seen)
         self.steps: list[str] = []
         self.processes: list[Process] = []  # those whose store is open
@@ -897,6 +905,8 @@ class World:
         """Items left a store in one step of `op`: by the erasure it is making, or made again, and
         then one that names each and was not refused (N)."""
         self.say(f"{place.name} lost {self._named(gone)} by {op.label}")
+        if op.unset and place.enrolled is None:
+            return  # a backup from before the enrolment was put there meanwhile: nobody's journal
         block = next((one for one in op.blocks if one.said == "under way"), None)
         if block is not None:
             block.took |= gone
@@ -906,6 +916,9 @@ class World:
             if not any(self._may_be_made(place, made, intent) for made, intent in asked):
                 said = ", ".join(f"#{made.op.n} {made.said}" for made, _ in asked) or "nobody"
                 raise self.violated("N", f"{one} was erased again, asked for by {said}")
+            for made, intent in asked:
+                if made.aside and self._may_be_made(place, made, intent):
+                    made.unheard = True  # made here, so the journal has it, for the other one too
             kept = [(made, i) for made, i in asked if i.operation in self.held_by_journal]
             # Too early for any: each has its time to end, and may yet be refused.
             if all(
@@ -1210,8 +1223,15 @@ class World:
 
     def do_erase(self) -> None:
         decision, by = self.one("input"), self.process()
+        if self.place.enrolled is not None and self.unset.random() < 0.08:
+            op = self.op()
+            op.unset, by = True, Process(self, self.place, f"command {op.n}, with no settings")
+            op.process, by.store.recovery = by, None
         if by is not None and decision is not None:
             by.store.erase_input(decision, erased_by="operator", reason="request")
+            if self.op().unset:
+                with self.quiet():
+                    self.observe(self.op())  # no lane says what it took
 
     def do_erase_note(self) -> None:
         note, by = self.one("note"), self.process()
@@ -1262,6 +1282,8 @@ class World:
 
     def do_restore(self, how: str = "") -> None:
         self.unwritten("a restore")
+        if how == "" and self.returns.random() < 0.15 and self.come_back():
+            return
         found = self.restorable()
         if found:
             how = how or ("under" if self.draw.random() < self.under else "")
@@ -1286,6 +1308,7 @@ class World:
                         if op.process is not None:
                             op.process.dead = True
             if how == "elsewhere":
+                self.place.left = self.tick
                 place = Place(f"d{len(self.places) + 1}", self._made(), self.tick, pristine=False)
                 self.places.append(place)
             place = self.place
@@ -1299,6 +1322,30 @@ class World:
         self.say(f"{f'backup {backup.n}' if backup else 'nothing'} put in {place.name}, {how}")
         if how != "under":
             self.start()
+
+    def come_back(self) -> bool:
+        """The database in use is left for one that was left before it, as it is: everything on both
+        stopped, as the runbook says."""
+        oldest = self.tick - self.horizon * DAY_S * 1000 if self.horizon else -1
+        left = [one for one in self.places[:-1] if one.left >= oldest]  # no older than a backup
+        if not left:
+            return False
+        with self.quiet():
+            self.observe(self.op())
+            for server in self.servers:
+                server.dead = True
+            self.servers.clear()
+            for op in self.ops.values():
+                if op.process is not None:
+                    op.process.dead = True
+            place = self.returns.choice(left)
+            self.place.left = self.tick
+            self.places.remove(place)
+            self.places.append(place)
+            place.pristine = False
+        self.say(f"{place.name} is the database in use again")
+        self.start()
+        return True
 
     def do_restart(self) -> None:
         for server in self.servers[:1]:
@@ -1411,6 +1458,11 @@ class World:
                     self.turns(server)
                 if self._refused() or self.draw.random() < 0.3:
                     self.once(self.place, self.servers)
+                if self.returns.random() < 0.2 and self.come_back():
+                    for server in self.servers:
+                        self.turns(server)
+                    if self._refused():
+                        self.once(self.place, self.servers)
                 if self.draw.random() < 0.3:
                     self.later(self.draw.choice((BOUND // 1000, DAY_S)))
         self.rules = False  # the chain's own check asks the same of a round's grades

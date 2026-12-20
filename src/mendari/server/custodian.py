@@ -17,12 +17,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from mendari.core.recovery.custodian import Custodian, Ended, Moved
+from mendari.core.recovery.custodian import SIGN, Custodian, Ended, Moved
 from mendari.core.recovery.journal import LANES, MAX_BATCH_BYTES, MAX_CUT_BYTES, JournalRefused
 
 logger = logging.getLogger("mendari.recovery")
 _MOST = max(MAX_BATCH_BYTES, MAX_CUT_BYTES) + 1
-_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", SIGN[0]: SIGN[1]}
 
 
 def _refused(status: int, code: str) -> Response:

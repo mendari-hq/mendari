@@ -227,13 +227,13 @@ def test_a_refusal_writes_nothing_or_is_aborted(
         append(generation, entries)
         monkeypatch.setattr(mine, "_put", append)
         with other:
-            other.recovery = None
+            other.recovery = line.lane()  # another process, its settings the same
             other.erase_note(note, erased_by="someone", reason="error")
 
     monkeypatch.setattr(mine, "_put", first)
     with pytest.raises(NoteError, match="to erase"):
         store.erase_note(note, erased_by="operator", reason="request")
-    assert operations(line) == [("aborted", 1)]
+    assert sorted(operations(line)) == [("aborted", 1), ("committed", 1)]
 
 
 @pytest.mark.parametrize(
@@ -1455,6 +1455,38 @@ def test_a_person_ends_a_journal_that_is_lost(enrolled: Filled, line: Line, tmp_
     assert said["state"] == "erasures_unknown" and "dr.synthetic" not in json.dumps(said)
 
 
+@pytest.mark.parametrize("key", [KEY, b"synthetic-journal-signing-seed-2"], ids=["kept", "new"])
+def test_a_backup_from_before_another_custodian_is_recovered(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path, key: bytes
+) -> None:
+    """The way out of a custodian that is gone, with its keys or without them: the journal there is
+    now has what was erased since, and says of a backup from before it that it has no more."""
+    another = Line(tmp_path / "another")
+    end = chain(enrolled.store)[-1]
+    lost = ("no_journal", "dr.synthetic")
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("note")(enrolled)  # only the journal that is lost has this one
+        mine = enrolled.store.recovery = another.lane(key=key)
+        unknown(enrolled.store, mine, "no_journal")
+        assert mine.enrol(enrolled.store, acknowledged=lost).state == "ok"
+        by_hand("input")(enrolled)
+        with restored_from(copies[0], another.lane(key=key)) as restored:
+            again = ours(restored)
+            if key != KEY:
+                unknown(restored, again, "another_deployment")
+                with pytest.raises(ErasuresUnproven):
+                    again.recover(restored)
+                said = again.enrol(restored, acknowledged=("another_deployment", "dr.synthetic"))
+                assert said.detail == "generation"
+                found = again.follow()
+                assert found is not None and len(found.acknowledged) == 2
+            assert again.status(restored).state == "erasures_pending"
+            assert again.begun_after(restored) is True
+            assert again.recover(restored).status.state == "ok"
+            assert enrolled.case not in live(restored)["input"]
+            assert again.begun_after(restored, f"{end['seq']}:{end['hash']}") is True
+
+
 def test_the_commands_enrol_check_recover_and_acknowledge(
     filled: Filled, line: Line, db_target: str, tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -1517,39 +1549,188 @@ def test_a_backup_from_before_the_journal_was_begun_is_said_to_be(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     """What was erased between the backup and the enrolment is in no journal: the recovered copy
-    still has it, and each command says so, from then on too."""
+    still has it, and the command that recovers it says so, as does each that is told where the
+    backup ended. Not for good: a later backup of that history lacks nothing the journal has not."""
     encrypt_mode(monkeypatch)
 
-    def begun_after(*command: str) -> bool:
+    def begun_after(*command: str) -> bool | None:
         capsys.readouterr()
-        assert main(["recovery", "erasures", *command, "--json"]) == 0
-        return bool(json.loads(capsys.readouterr().out)["journal_begun_after_backup"])
+        main(["recovery", "erasures", *command, "--json"])
+        said: bool | None = json.loads(capsys.readouterr().out)["journal_begun_after_backup"]
+        return said
+
+    def end(store: AuditStore) -> str:
+        last = chain(store)[-1]
+        return f"{last['seq']}:{last['hash']}"
 
     store = filled.store
-    (tmp_path / "before").mkdir()
-    (tmp_path / "after").mkdir()
+    for name in ("before", "after", "later"):
+        (tmp_path / name).mkdir()
     with _backups(db_target, tmp_path / "before") as older:
+        oldest = end(store)
         store.erase_input(filled.case, erased_by="operator", reason="request")
         monkeypatch.setattr(lane, "configured", line.lane)
         store.recovery = line.lane()
         store.recovery.enrol(store)
-        end = chain(store)[-1]
+        newest = end(store)
         with _backups(db_target, tmp_path / "after") as newer:
             by_hand("round")(filled)
-            for copies, missing in ((newer, False), (older, True)):
+            for copies, at, missing in ((newer, newest, False), (older, oldest, True)):
                 copy = str(copies[0])
-                assert begun_after("--apply", "--db", copy) is missing
                 assert begun_after("--check", "--db", copy) is missing
+                assert begun_after("--apply", "--db", copy) is missing
+                assert begun_after("--check", "--db", copy, "--anchor", at) is missing
+                # One that ends before the journal's first event, whatever it has since.
+                assert begun_after("--check", "--db", copy, "--anchor", "0:-")
                 with restored_from(copy, line.lane()) as restored:
                     assert (filled.case in live(restored)["input"]) is missing
-                if not missing:
-                    at = f"{end['seq']}:{end['hash']}"
-                    assert not begun_after("--check", "--db", copy, "--anchor", at)
-                    # A backup that ends before the journal's first event, whatever it has since.
-                    assert begun_after("--check", "--db", copy, "--anchor", "0:-")
-            capsys.readouterr()
-            assert main(["recovery", "erasures", "--check", "--db", str(older[0])]) == 0
-            assert "in no journal" in capsys.readouterr().out
+                assert not begun_after("--check", "--db", copy)
+            with restored_from(older[0], line.lane()) as restored:
+                restored.erase_input(filled.case, erased_by="operator", reason="request")
+                made = end(restored)
+                with _backups(older[0], tmp_path / "later") as last:
+                    restored.erase_input(filled.letter, erased_by="operator", reason="request")
+                    copy = str(last[0])
+                    assert begun_after("--apply", "--db", copy) is False
+                    assert begun_after("--check", "--db", copy, "--anchor", made) is False
+
+
+def test_an_older_generation_nobody_can_read_stops_no_command(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """Only the current one says what the store lacks. An older one can say whether the journal was
+    begun before a backup: where it cannot be read, that is said, and nothing else fails."""
+    encrypt_mode(monkeypatch)
+    monkeypatch.setattr(lane, "configured", line.lane)
+    monkeypatch.setattr(lane, "FULL", 1)
+
+    def ran(*command: str) -> tuple[int, dict[str, Any]]:
+        capsys.readouterr()
+        code = main(["recovery", "erasures", *command, "--json"])
+        return code, json.loads(capsys.readouterr().out)
+
+    store = enrolled.store
+    with _backups(db_target, tmp_path) as copies:
+        for what in ("note", "input"):
+            by_hand(what)(enrolled)
+            assert ours(store).renew(store)
+        (path,) = (tmp_path / "custodian").glob("*/00000001/ordinary.jsonl")
+        path.write_bytes(path.read_bytes()[:-40])
+        for how in ("--check", "--apply"):
+            code, said = ran(how, "--db", db_target)
+            assert code == 0 and said["journal_begun_after_backup"] is False
+        copy = str(copies[0])
+        code, said = ran("--check", "--db", copy)
+        assert code == 1 and said["journal_begun_after_backup"] is None
+        code, said = ran("--apply", "--db", copy)
+        assert code == 0 and said["journal_begun_after_backup"] is None
+        check = ["recovery", "erasures", "--check", "--db", copy]
+        assert main([*check, "--anchor", "1:" + "0" * 64]) == 0
+        assert "cannot be told whether the journal was begun" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("what", TARGETS)
+def test_an_enrolled_store_is_erased_from_by_no_process_that_has_no_journal(
+    filled: Filled, line: Line, db_target: str, what: str
+) -> None:
+    """One that was running before the enrolment has read that there is none."""
+    assert filled.store.recovery is None
+    with encrypted_store(db_target) as another:
+        another.recovery = line.lane()
+        assert another.recovery.enrol(another).state == "ok"
+    before, kept = chain(filled.store), live(filled.store)
+    with pytest.raises(JournalUnreachable, match="MENDARI_RECOVERY_CUSTODIAN"):
+        by_hand(what)(filled)
+    assert (chain(filled.store), live(filled.store)) == (before, kept)
+    assert operations(line) == []
+
+
+def test_an_enrolment_with_erasures_made_beside_it_is_refused(
+    filled: Filled, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its journal has the event it began at, and not what another process erased after: cut
+    there, and gone on with later, it would say that nothing is missing."""
+    store, mine = filled.store, line.lane()
+    with monkeypatch.context() as patch:
+        patch.setattr(ErasureLane, "_mark", fails_with(StoreBusy("lock")))
+        with pytest.raises(StoreBusy):
+            mine.enrol(store)
+    by_hand("input")(filled)
+    with pytest.raises(MendariError, match="erased since this journal was begun"):
+        mine.enrol(store)
+    assert lane.status_of(store, None).state == "off"
+    again = line.lane(key=b"another-signing-seed-of-32-bytes")
+    assert again.enrol(store).state == "ok"
+
+
+def test_a_copy_recovered_takes_the_journal_and_the_original_takes_it_back(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    encrypt_mode(monkeypatch)
+    monkeypatch.setattr(lane, "configured", line.lane)
+    store = enrolled.store
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(enrolled)
+        assert main(["recovery", "erasures", "--apply", "--db", str(copies[0])]) == 0
+        assert "any other copy of it is refused" in capsys.readouterr().out
+        assert ours(store).status(store) == lane.Status("erasures_pending", "generation", 2)
+        before = chain(store)
+        done = ours(store).recover(store)
+        assert (done.status.state, done.erased, done.generation) == ("ok", 0, 3)
+        assert chain(store) == before
+
+
+def test_engines_whose_clocks_are_apart_lose_no_erasure(
+    enrolled: Filled, line: Line, db_target: str, clock_override: Callable[..., None]
+) -> None:
+    """A limit the guide states: one that is further ahead than an erasure may take makes another's
+    for it. It is made once, and the first is told that nothing is left."""
+    store, ahead = enrolled.store, [0]
+    clock_override(utc=lambda: datetime.now(UTC) + timedelta(seconds=ahead[0]))
+    mine = ours(store)
+    put = mine._put
+
+    def then_another(generation: int, entries: Any) -> None:
+        put(generation, entries)
+        mine._put = put  # type: ignore[method-assign]
+        ahead[0] = lane.ERASE_PREPARED_S + 10
+        with restored_from(db_target, line.lane()) as other:
+            assert ours(other).settle(other) == 1
+        ahead[0] = 0
+
+    mine._put = then_another  # type: ignore[method-assign]
+    with pytest.raises(NoteError, match="keeps no input"):
+        store.erase_input(enrolled.case, erased_by="operator", reason="request")
+    made = [e for e in chain(store) if e["event"] == "input.erased"]
+    assert len(made) == 1 and enrolled.case not in live(store)["input"]
+    assert line.lane().status(store).state == "ok"
+
+
+@pytest.mark.parametrize(
+    "status, body",
+    [(404, b"404 page not found"), (200, b"<html>welcome</html>"), (204, b""), (409, b""),
+     (410, b""), (422, b'{"error":"malformed"}'), (401, b""), (502, b"")],
+)  # fmt: skip
+def test_an_answer_that_is_not_the_custodians_says_nothing_of_the_journal(
+    enrolled: Filled, line: Line, status: int, body: bytes
+) -> None:
+    """A proxy before it, or another service at its address."""
+    store, before = enrolled.store, chain(enrolled.store)
+    line.instead = status, body
+    unknown(store, line.lane(), "unreachable")
+    with pytest.raises(JournalUnreachable):
+        store.erase_input(enrolled.case, erased_by="operator", reason="request")
+    for asked in (
+        lambda: ours(store).custodian.enrol(line.kept.trusted(ours(store).deployment) or b""),
+        lambda: ours(store).custodian.append("0" * 32, 1, b"x"),
+        lambda: ours(store).custodian.lane("0" * 32, 1, "ordinary"),
+    ):
+        with pytest.raises(JournalUnreachable):
+            asked()
+    line.instead = None
+    assert chain(store) == before and line.lane().status(store).state == "ok"
 
 
 @pytest.mark.parametrize("backup", ["enrolled", "older"])
@@ -1800,6 +1981,7 @@ def test_a_connection_is_not_used_as_the_custodian_closes_it(
             connections.add(self.client_address)
             self.send_response(200)
             self.send_header("Content-Length", "1")
+            self.send_header(*custodian.SIGN)
             self.end_headers()
             self.wfile.write(b"x")
 

@@ -54,6 +54,7 @@ from mendari.core import accounts, clock, slo
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
+from mendari.core.recovery.lane import UNKNOWN
 from mendari.errors import MendariError, Unavailable
 from mendari.server import security_log, smart_check, system
 from mendari.server.auth import Auth, AuthSettings, Principal, org_of
@@ -437,6 +438,8 @@ def system_deployment_for(
         # (read after, which refreshes it) what of its own store's did not load.
         served = served_here()
         left_out = not_served(org_of(principal))
+        # The recovery journal's guard, where there is one (`server/erasures.py`).
+        erasures = getattr(request.app.state, "erasures", None)
         return system.Deployment(
             health={
                 **public,
@@ -475,6 +478,7 @@ def system_deployment_for(
             served=len(served),
             served_from_registry=sum(agent.origin == "hub" for agent in served.values()),
             not_served=tuple(left_out),
+            journal_away=None if erasures is None or not erasures.away else UNKNOWN[erasures.away],
             any_decision=store.any_decision(),
             demo_only=set(served) == {DEMO_AGENT},
             recalls=[

@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_deploy import NEW, SITE, Jobs, Site, first, posix, site_compose
+from tests.test_deploy import NEW, SITE, Jobs, Site, first, posix, site_compose, site_state
 
 pytestmark = posix
 
@@ -315,6 +315,7 @@ def test_the_daily_jobs_fail_by_an_archive_that_is_not_whole(
 
 def test_a_database_that_is_lost_is_made_again_from_the_archive(tmp_path: Path) -> None:
     site = lost(archived(tmp_path))
+    site_state(site, erased_since=True)
     for command in ("start", "backup", "holds"):
         refused = site.run(command)
         assert refused.returncode == 1 and "an empty one would take its place" in refused.stderr
@@ -345,12 +346,16 @@ def test_a_database_that_is_lost_is_made_again_from_the_archive(tmp_path: Path) 
     assert now["POSTGRES_PASSWORD"] not in ran.stdout + ran.stderr  # nor PASSWORD in any call
     assert not [line for line in lines if PASSWORD in line or now["POSTGRES_PASSWORD"] in line]
     assert not (site.backups / ".recover-pending").exists()
+    # What an archive lacks of the last moments is in no database that was kept.
+    assert "WAS ITSELF PUT BACK" in ran.stdout
+    assert "from the database that was kept" not in ran.stdout
     # The archive of the database that was lost ends where it ended.
     assert not (tmp_path / "disk" / "mendari-archive" / "current").exists()
 
 
 def test_a_database_still_there_gets_another_password_before_the_restore(tmp_path: Path) -> None:
     site = archived(tmp_path)
+    site_state(site, erased_since=True)
     asked = site.run("recover", stdin="restore\n")
     assert asked.returncode == 1 and "Type the word recover to go on" in asked.stdout
     assert site.settings()["POSTGRES_PASSWORD"] == PASSWORD
@@ -369,6 +374,7 @@ def test_a_database_still_there_gets_another_password_before_the_restore(tmp_pat
     )
     assert not [line for line in lines if "jobs seed" in line]
     assert password not in ran.stdout + ran.stderr
+    assert "from the database that was kept" in ran.stdout
 
 
 @pytest.mark.parametrize(

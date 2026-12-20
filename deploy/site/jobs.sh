@@ -132,6 +132,30 @@ ask() {
     fi
 }
 
+# wait_busy PATH: wait before PATH, refused with a 503, is asked again. It fails, and says why,
+# where the recovery journal keeps the engine from answering: asking again changes nothing. Only
+# the readiness route's body says so, and busybox's wget shows no body of a refusal: nc does. Its
+# input stays open for the wait, since the engine hangs up on a caller that closes first.
+wait_busy() {
+    at=${ENGINE_URL#*://}
+    at=${at%%/*}
+    case $at in *:*) port=${at##*:} ;; *) port=80 ;; esac
+    body=$(
+        {
+            trap '' PIPE
+            printf 'GET /api/health/ready HTTP/1.0\r\nHost: %s\r\n\r\n' "$at" 2>/dev/null
+            sleep "$BUSY_WAIT"
+        } | nc -w "$BUSY_WAIT" "${at%:*}" "$port" 2>/dev/null
+    ) || true
+    case $body in
+    *'"database":"erasures_'*)
+        say "the engine answers no request because of the recovery journal (HTTP 503 at $1). ./mendari-site status says what to do" >&2
+        return 1
+        ;;
+    esac
+    say "the engine was busy (HTTP 503) at $1: asking again" >&2
+}
+
 # call METHOD PATH: the engine's answer to a scheduled route on stdout. It fails unless the
 # engine answered that the request went well; one too busy now (503) is asked again first.
 call() {
@@ -147,8 +171,7 @@ call() {
             rm -f "$status"
             return 1
         fi
-        say "the engine was busy (HTTP 503) at $2: asking again in $BUSY_WAIT s" >&2
-        sleep "$BUSY_WAIT"
+        wait_busy "$2" || return 1
         tries=$((tries + 1))
     done
 }
@@ -294,8 +317,7 @@ send() {
             rm -f "$status"
             return 1
         fi
-        say "the engine was busy (HTTP 503) at $1: asking again in $BUSY_WAIT s" >&2
-        sleep "$BUSY_WAIT"
+        wait_busy "$1" || return 1
         tries=$((tries + 1))
     done
 }

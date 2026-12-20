@@ -104,7 +104,8 @@ class ErasureGuard:
         self._told = float("-inf")  # when that status was
         self._seen: tuple[int, str] | None = None  # the last event read, and its hash
         self._lacking: tuple[Status, float] | None = None  # a state found to lack, and until when
-        self._away = False  # the custodian did not answer when last asked
+        # Why the custodian could not be asked when last tried (`AWAY`); "" where it answered.
+        self.away = ""
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -204,10 +205,10 @@ class ErasureGuard:
             if again or not (kept and same) or (found is None and self._thread is None):
                 found = self._question()
             away = found is not None and found.detail in AWAY
-            if found is not None and away and not self._away:
+            if found is not None and away and not self.away:
                 logger.warning("%s: no erasure is made", UNKNOWN[found.detail])
             if found is not None:
-                self._away = away
+                self.away = found.detail if away else ""
             if away and kept and same:
                 found = None
         except Exception as error:

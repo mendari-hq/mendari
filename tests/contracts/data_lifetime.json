@@ -647,7 +647,7 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "6cb2ae5736b1", "through": [
+          "notes.erased_at": {"code": "fca517ceb55a", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},

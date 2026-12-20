@@ -101,6 +101,15 @@ is the design.
   command is the predecessor.
 - Once enrolled, an erasure depends on the journal's custodian: one more durable write before
   the lock and one after, and an erasure refused while the custodian is unreachable.
+- An enrolment is for good, and the store itself holds to it: under the chain's lock, an erasure by a
+  process with no journal's settings is refused where the store's row is there. The way to leave a
+  custodian is another one and a person's acknowledgement.
+- One store has a deployment's journal at a time. Recovering a copy takes it, and the original is
+  refused until it is recovered in turn.
+- Engines on one store are to have clocks that agree within the 120 s an erasure has. Further apart,
+  none is lost; one can be refused, or made by another engine.
+- A kept database proves what was erased after a backup only where it went on from that backup and
+  was not put back itself. The command and the site's restore say where it did not.
 - An input erasure no longer reaches a note created between the request and the lock.
 - A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from

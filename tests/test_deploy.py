@@ -823,6 +823,14 @@ def monitor_answer(left: int, monitored: int, not_delivered: int = 0, started: i
     )
 
 
+# `nc`, as the jobs call it on a 503: the readiness route's whole answer, body included.
+NC = """#!/bin/sh
+IFS= read -r line
+printf '%s %s %s\\n' "$3" "$4" "$line" >>"$ANSWERS/ready.asked"
+[ ! -f "$ANSWERS/ready" ] || cat "$ANSWERS/ready"
+"""
+
+
 class Jobs:
     """`deploy/site/jobs.sh` in a folder of its own, with stand-ins on its PATH."""
 
@@ -833,6 +841,7 @@ class Jobs:
         for made in (self.backups, self.answers, self.tools):
             made.mkdir()
         tools = {"wget": WGET, "pg_dump": PG_DUMP, "pg_restore": PG_RESTORE, "sleep": SLEEP}
+        tools["nc"] = NC
         tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC, date=BACKUP_CLOCK)
         for name, script in tools.items():
             tool = self.tools / name
@@ -843,6 +852,7 @@ class Jobs:
         (self.answers / LOG_ROUTE).write_bytes(log_answer("none"))
         self.calls = folder / "calls"
         self.slept = folder / "slept"
+        self.ready_asked = self.answers / "ready.asked"
         self.synced_at = folder / "synced"
 
     def run(
@@ -929,6 +939,27 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
     os.utime(old, (0, 0))
     jobs.run("backup")
     assert old.name not in jobs.dumps() and dump in jobs.dumps()
+
+
+@posix
+@pytest.mark.parametrize("state", ["erasures_pending", "erasures_unknown"])
+def test_the_jobs_name_the_recovery_journal_and_do_not_call_the_engine_busy(
+    tmp_path: Path, state: str
+) -> None:
+    """Its 503 does not lift by asking again (ADR-0042), and only the readiness body says it."""
+    jobs = Jobs(tmp_path)
+    for job in ("retention", "checkpoint", "monitor", "log_export", "backup"):
+        (jobs.answers / f"_api_internal_{job}.busy").write_text("99")
+    (jobs.answers / "ready").write_text(
+        'HTTP/1.1 503 Service Unavailable\r\n\r\n{"status":"unready","checks":'
+        f'{{"database":"{state}"}}}}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and jobs.status() == "failed"
+    assert jobs.asked().count("GET /api/internal/retention ok") == 1
+    assert jobs.asked().count("POST /api/internal/log/export?daily=1 ok") == 1
+    assert "because of the recovery journal" in ran.stderr and "busy" not in ran.stderr
+    assert "engine.test 80 GET /api/health/ready HTTP/1.0" in jobs.ready_asked.read_text()
 
 
 @posix
@@ -2280,9 +2311,13 @@ if ARGS[0] == "compose":
         if "recovery erasures --check" in asked and "--from" not in asked:
             found = "ok" if state.get("enrolled") else "off (not_enrolled)"
             begun = "journal begun after the backup\n" if state.get("begun_after") else ""
+            if state.get("untold"):
+                begun = "it cannot be told whether the journal was begun after the backup\n"
             done(out=f"recovery journal: {found}\n{begun}")
         if "recovery erasures --check" in asked and state.get("unrelated"):
             done(status=2, err="erasures_unknown")
+        if "recovery erasures --check" in asked and state.get("put_back"):
+            done(out="the database given with --from does not have all that was erased\n")
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":

@@ -4377,7 +4377,12 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             if args.acknowledge != status.detail:
                 raise MendariError(f"what is to be acknowledged is {status.detail}")
             status = journal.enrol(store, acknowledged=(status.detail, args.by))
-        elif args.apply:
+        # What was erased before the journal was begun is in none, whatever its state. Asked first:
+        # a recovered store no longer says it.
+        missing: bool | None = args.acknowledge is not None
+        if journal is not None and status.state != "erasures_unknown" and not missing:
+            missing = journal.begun_after(store, args.anchor)
+        if args.apply:
             if status.state == "erasures_unknown":
                 raise ErasuresUnproven("unknown", lane.refused_for(status.detail))
             if journal is not None:
@@ -4388,10 +4393,6 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                 "give --from, the database the restore replaced: this one is in no recovery "
                 "journal that says what was erased"
             )
-        # What was erased before the journal was begun is in none, whatever its state.
-        missing = args.acknowledge is not None
-        if journal is not None and status.state != "erasures_unknown" and not missing:
-            missing = journal.begun_after(store, None if args.kept else args.anchor)
         if args.kept is not None:
             with _read_store(args.kept) as kept:
 
@@ -4423,6 +4424,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             "generation": status.generation,
         },
         "journal_begun_after_backup": missing,
+        "kept_is_whole": None if found is None else found.whole,
         "erased_again": sum(one.erased for one in (applied, done) if one is not None),
         "rounds_closed_again": sorted(closed),
         "rounds_withheld": withheld,
@@ -4436,11 +4438,28 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
         if found is not None:
             left = ", ".join(f"{n} {what}(s)" for what, n in found.counts().items() if n)
             print(f"still to erase again: {left or 'nothing'}")
+            if not found.whole:
+                print(
+                    "the database given with --from does not have all that was erased after the "
+                    "backup: it ends where the backup does, or was itself restored since. What "
+                    "else was erased is here until it is erased again by hand"
+                )
         if journal is not None or status.state != "off":
             why = f" ({status.detail})" if status.detail else ""
             print(f"recovery journal: {status.state}{why}")
-        if status.state == "erasures_unknown":
+        if done is not None and done.rolled:
+            print(
+                "the journal is this database's from now on: any other copy of it is refused until "
+                "this command is run on that one"
+            )
+        if status.state == "erasures_unknown" or status.detail == "generation":
             print(lane.refused_for(status.detail), file=sys.stderr)
+        if missing is None:
+            print(
+                "it cannot be told whether the journal was begun after the backup: an older "
+                "generation of it cannot be read. If it was, what was erased between the two is "
+                "here until it is erased again by hand"
+            )
         if missing:
             print(
                 "journal begun after the backup: what was erased between the two is in no journal, "

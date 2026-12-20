@@ -781,8 +781,9 @@ class WrittenStore:
         # The round, what its making and its grades chained, its assignments and its items, in
         # the opening; its open assignments ended and the round `closing` in one write sent
         # with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=reads) as db:
-            rounds, made, graded_events, assignment_rows, item_rows, graded = db.found
+        with self.store._db.session(exclusive=True, reads=[*reads, *taken.reads]) as db:
+            taken.opened(db.found)
+            rounds, made, graded_events, assignment_rows, item_rows, graded = db.found[:6]
             found = _round_of(rounds, org)
             if found["state"] == CLOSED:
                 raise MendariError(f"round {round_id} is already closed")
@@ -867,8 +868,10 @@ class WrittenStore:
         )
         # The round and the items it still keeps, in the opening; its texts erased, the round
         # closed with its report and its event in one write sent with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[_round_read(round_id), kept]) as db:
-            rounds, erasing = db.found
+        closing = [_round_read(round_id), kept, *taken.reads]
+        with self.store._db.session(exclusive=True, reads=closing) as db:
+            taken.opened(db.found)
+            rounds, erasing = db.found[:2]
             again = _round_of(rounds, org)
             if again["state"] != CLOSING:
                 raise MendariError(f"round {round_id} is {again['state']}: it was closed meanwhile")

@@ -284,7 +284,8 @@ starts. It reads those erasures from the database it replaced, and from the
 `mendari:restore`. No other data is deleted. It ends by saying what to do next: what else was done
 after that backup (people or keys removed, approvals revoked) must be done again, as the
 [incident runbook](../operations/incident-runbook.md) describes. Where the replaced database
-could not be matched to the backup, it says so, and the erasures are yours to make again. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
+could not be matched to the backup, or was itself put back from a backup or the archive, it says so:
+what was erased then can be in neither database, and is yours to erase again. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
 drop the kept database with `./mendari-site forget <name>` when the incident is closed.
 
 The wrapper needs the original database to check the registry history. A fresh,
@@ -356,7 +357,17 @@ with the database, so Mendari offers none.
 
 What it costs: from then on **an erasure is refused while that machine does not answer**, and an
 engine started, or a backup restored, without it answers nothing but health, sign-in and the System
-view. Enrol only after you have restored one of your backups as a test, on a test install.
+view. While the machine is away, `./mendari-site status` and the System view say so: put it right
+before you restart anything. Enrol only after you have restored one of your backups as a test, on a
+test install.
+
+**An enrolment is for good.** No command undoes it, and from then on the database refuses every
+erasure to an engine, or a command, that has no `MENDARI_RECOVERY_*` settings. To leave a
+custodian, set up another one, set its address in `.env` with the same two keys, stop the engine, and
+say that the first is gone: `mendari recovery erasures --db "$DATABASE_URL" --acknowledge no_journal
+--by <you>`, run as in step 3. Then make a backup and delete the older ones, as in step 4: the new
+journal does not have what the first one had. Only if the keys are lost make new ones. A backup from
+before that is then refused as `another_deployment`, until you acknowledge that too.
 
 1. On the second machine, make a folder with a certificate for its name, and run the custodian
    with the engine's own image:
@@ -383,7 +394,9 @@ view. Enrol only after you have restored one of your backups as a test, on a tes
    Keep a copy of the two keys with your copy of `.env`, and never on the second machine: the
    journal cannot be read for a restore without them.
 
-3. Stop the engine, enrol its database, and start. Until it is enrolled, an engine with these
+3. Stop every engine on this database, enrol it, and start. One left running with the old settings
+   records nothing, so its erasures are refused from then on; start it again with the new ones. Until
+   the database is enrolled, an engine with these
    settings answers nothing but health, sign-in and the System view:
 
    ```bash
@@ -404,6 +417,21 @@ engine from serving, and is never read as "nothing was erased". `start`, `upgrad
 and `status` say when the engine is up and answers no request because of the journal, and what to
 run next.
 
+**One database has the journal at a time.** To recover another copy of the database, as a test or on
+another machine, with these settings takes the journal: the engine on the first one then answers
+nothing (`erasures_pending`). So test on a copy of the custodian's folder, behind a custodian of its
+own. If it happened, stop every engine on both, and run `mendari recovery erasures --apply --db
+"$DATABASE_URL"` on the one you keep. It takes the journal back, and erases what was erased on the copy.
+
+**Clocks.** Where several engines share the database, keep their clocks together (NTP): an erasure
+has 120 s to be made, by the clock of the engine that makes it, and another engine finishes one it
+takes to be older. With clocks further apart than that none is lost, but one can be refused for
+nothing, or made by the other engine.
+
+**What stands between.** An answer that does not come from the custodian itself, such as a proxy's
+error page, counts as no answer. Erasures are refused until the custodian is reached again, and a
+running engine goes on.
+
 **A release from before the journal does not keep it** (0.6.0 and earlier). `rollback` to one says
 so: what is erased while it runs is recorded nowhere else. Erase nothing on it that can wait. Once
 back, make a backup and delete those made before the last such erasure.
@@ -419,7 +447,8 @@ restoring one. If the journal is lost for good, the
 
 Say how old your oldest backup can be (`MENDARI_RECOVERY_HORIZON_DAYS`). With that, a nearly full
 journal begins again without the erasures no backup can undo. Without it nothing is ever left out,
-and after about 32,000 erasures the next one is refused.
+and after about 32,000 erasures the next one is refused. A database you stopped using counts too, such
+as one a restore kept: do not go back to one left longer ago than that.
 
 ### Recover from the archive
 

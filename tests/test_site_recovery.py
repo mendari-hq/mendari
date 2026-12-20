@@ -456,14 +456,60 @@ def test_a_backup_from_before_the_journal_is_said_to_be(tmp_path: Path, kept: st
     assert f"BACKUP_END={json.loads(path.read_text())['plan']['audit']}" in asked
 
 
+@pytest.mark.parametrize("journal", [None, "ok", "begun_after", "untold"])
+def test_a_kept_database_that_was_itself_put_back_is_not_said_to_have_all(
+    tmp_path: Path, journal: str | None
+) -> None:
+    """Restored twice, or seeded from the archive: an erasure can be in neither of the two."""
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, put_back=True, erased_since=True)
+    if journal is not None:
+        configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+        site_state(site, enrolled=True, **({} if journal == "ok" else {journal: True}))
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "from the database that was kept" not in done.stdout
+    says = {
+        None: "WAS ITSELF PUT BACK",
+        "ok": "as the recovery journal has it",
+        "begun_after": "IS FROM BEFORE THE RECOVERY JOURNAL",
+        "untold": "MAY BE FROM BEFORE THE RECOVERY JOURNAL",
+    }
+    assert [one for one, words in says.items() if words in done.stdout] == [journal]
+
+
+def test_status_says_that_the_journal_cannot_be_asked(tmp_path: Path) -> None:
+    from tests.test_site_upgrade import configured
+
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    assert "Recovery journal" not in site.run("status").stdout
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, enrolled=True)
+    assert "Recovery journal: ok" in site.run("status").stdout
+    site_state(site, rules=[{"when": "recovery erasures --check", "status": 2}])
+    said = site.run("status")
+    assert said.returncode == 0 and "Recovery journal: NOT CONFIRMED" in said.stdout
+
+
+def test_a_refused_empty_database_is_pointed_to_a_restore(tmp_path: Path) -> None:
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    site_state(site, database_check="erasures_pending", readiness="unready")
+    said = site.run("status").stdout
+    assert "new and empty" in said and "./mendari-site restore <backup>" in said
+
+
+@pytest.mark.parametrize("step", ["erasures", "checkpoint"])
 def test_a_journal_lost_in_a_restore_is_acknowledged_before_anything_is_erased_by_hand(
-    tmp_path: Path,
+    tmp_path: Path, step: str
 ) -> None:
     from tests.test_site_upgrade import configured
 
     site = ordinary_restore(tmp_path)
     configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
     site_state(site, enrolled=True, rules=[{"when": "recovery erasures --apply", "status": 1}])
+    site_state(site, erased_since=step == "erasures")
     said = site.run("restore", KEPT, "--yes").stderr
     assert "--acknowledge" in said and "Erase nothing by hand before the restore has ended" in said
 

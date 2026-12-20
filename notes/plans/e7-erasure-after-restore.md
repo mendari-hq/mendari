@@ -41,9 +41,13 @@ Where the code differs from this page, the code's facts were followed:
 - **A round whose close is refused again** is put in the state `closing` that exists, which hands no
   text to a grader, and a settings row marks it. No route had to change.
 
-- **The site passes no anchor.** The restore's own anchor may not be in the replaced database: a
+- **The site's step passes no anchor; its last check does.** The restore's own anchor may not be in the replaced database: a
   backup taken before an earlier restore belongs to a history that restore left. So the last
-  event both hold is searched for, which is the anchor wherever it is shared.
+  event both hold is searched for, which is the anchor wherever it is shared. The last check gives
+  the backup's last event, because only a database that has it, went on from it and was not put back
+  since can be said to hold all that was erased. Otherwise (`kept_is_whole` false in the JSON)
+  the restore ends by saying that the rest is to be erased by hand. A database `recover` made again
+  from the archive never counts as whole: the archive can lack the last moments.
 - **A backup that shares no event with the replaced database still restores**, as today (a new
   machine's first restore). Nothing can be erased again from that database, and the last message says so.
 - **`next_step` reads the replaced database itself**, through the same module the command uses, and not
@@ -127,7 +131,25 @@ Where the code differs from this page, the code's facts were followed:
   again**: the step is seen a second time, with a longer chain.
 - **The site passes the backup's last event to the last `--check`.** A backup from before the
   enrolment lacks what was erased between the two, which no journal has. With it the command says
-  `journal begun after the backup`, and the restore does not end with "erased again".
+  `journal begun after the backup`, and the restore does not end with "erased again". Without it,
+  that is said only until the store is recovered: the generation then begun in it has an event of
+  it, and so has every later backup. It decides a warning alone, so an older generation that
+  cannot be read stops no command: `it cannot be told` is then said.
+- **The store refuses an erasure no journal would hear of.** An engine started before the enrolment, or
+  a process with no settings, cannot know of it beforehand. The read is one of those the session
+  opens with, under the chain's lock, and costs no round trip. `enrol` refuses where something was
+  erased since the journal's start, which a cut enrolment or an engine left running can leave. One
+  erased between that check and the row is not seen: the guide stops every engine first.
+- **Only an answer with the custodian's own header is one** (`X-Mendari-Custodian`). A proxy's `404`
+  was read as "holds no journal", and its page as a malformed one; every healthy server then refused
+  every request.
+- **A backup from before the key was changed has an end**: acknowledged as `another_deployment`, its row
+  is written for the journal there is now, of generation 0, as for a copy from before an enrolment.
+  Without it neither `--apply` nor an acknowledgement was accepted.
+- **The custodian's absence is said while the store is served** (`ErasureGuard.away`): the System view's
+  database check asks for attention, and the site's `status` asks the journal. Readiness stays `ready`.
+- **The jobs read readiness's body with `nc`**, since busybox's `wget` shows none of a refusal, in the
+  wait they make anyway. It was run by hand in the install's own Postgres image on 2026-12-19.
 - **A release with no journal is named by what it lacks**: `rollback` asks the image for the module
   and says that its erasures are recorded nowhere. It cannot refuse them, and a later release
   cannot tell that there were any.
@@ -218,6 +240,16 @@ store's lock held, for one to eight hand-overs. With that fault put back, seeds 
 120 break L on SQLite, and the suite runs 48. `tests/test_recovery_lane.py` has it with processes
 that write to Postgres for real. The faults above were not put back again in the changed model, but
 for the two the suite plants.
+
+A fourth review found twelve more. Two of them the model could have found, and now draws, aside, so
+that a history without them is the one its seed gave: an erasure by a process with no journal's
+settings over an enrolled store (with the store's refusal taken away, N breaks; the suite plants
+it), and a database that was left being used again after another copy was recovered, which found
+nothing wrong in the code: it was the pages that did not say it. The others are in what the model
+leaves out: the site's scripts, the wire, an old generation's file altered, clocks apart.
+With both, seeds 0 to 3,999 broke nothing on SQLite (2026-12-19). A first run of 3,000 stopped at five:
+four were the model's own accounts of what it had added, and one was a page that did not say that a
+database left for longer than the horizon is as old a copy as a backup of that age. The guide says it.
 
 What needs the mark after `/6`, and is not built:
 

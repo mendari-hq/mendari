@@ -92,9 +92,12 @@ class _Retention(_Replays):
     ) -> AbstractContextManager[Recorded]:
         """Around an erasure's transaction: with a recovery journal, what `find` says it is to
         erase (read outside the chain's lock, refusing as the transaction would) is durable
-        there first, and how it ended after (`core/recovery/lane.py`)."""
+        there first, and how it ended after (`core/recovery/lane.py`). With none configured, the
+        transaction's opening reads whether the store is in one all the same (`Recorded.opened`)."""
         lane = self.recovery
-        return nullcontext(Recorded()) if lane is None else lane.recording(self, find)  # type: ignore[arg-type]
+        if lane is None:
+            return nullcontext(Recorded(unheard=True))
+        return lane.recording(self, find)  # type: ignore[arg-type]
 
     def erase_note(
         self, note_id: str, *, erased_by: str, reason: str, truncate: bool = True
@@ -131,8 +134,9 @@ class _Retention(_Replays):
         # (ADR-0038).
         with (
             self.recording(asked) as said,
-            self._db.session(exclusive=True, reads=[read]) as db,
+            self._db.session(exclusive=True, reads=[read, *said.reads]) as db,
         ):
+            said.opened(db.found)
             row = kept(db.found[0])
             erased_at = _now()
             erased = Update("notes", ("id",), _ERASED, ((note_id, None, erased_at, erased_by),))
@@ -162,8 +166,9 @@ class _Retention(_Replays):
             # COMMIT (ADR-0038).
             with (
                 self.recording(self._aged(read, "note", "id", older_than_days)) as said,
-                self._db.session(exclusive=True, reads=[read]) as db,
+                self._db.session(exclusive=True, reads=[read, *said.reads]) as db,
             ):
+                said.opened(db.found)
                 if not db.found[0]:
                     return total
                 doomed = [row for row in db.found[0] if said.covers("note", row["id"])]
@@ -239,8 +244,12 @@ class _Retention(_Replays):
 
         # The decision, its sealed input and its notes in the opening; the input's deletion,
         # the notes' erasure and their events in one write sent with its COMMIT (ADR-0038).
-        with self.recording(asked) as said, self._db.session(exclusive=True, reads=reads) as db:
-            found, noted, inputs = db.found
+        with (
+            self.recording(asked) as said,
+            self._db.session(exclusive=True, reads=[*reads, *said.reads]) as db,
+        ):
+            said.opened(db.found)
+            found, noted, inputs = db.found[:3]
             if claim is not None:
                 claim.check_opening(inputs[0])
             item = _decision_found(db, found)
@@ -322,6 +331,7 @@ class _Retention(_Replays):
             )
 
         decisions = "LEFT JOIN decisions d ON d.id ="
+        named_by = ("input", "note", "written_item")
         reads = [
             kept("input", "i.decision_id AS id, d.org", f"decision_inputs i {decisions} "
                  "i.decision_id", "i.decision_id"),
@@ -344,11 +354,12 @@ class _Retention(_Replays):
 
         with (
             nullcontext(Recorded()) if recorded else self.recording(asked) as said,
-            self._db.session(exclusive=True, reads=reads) as db,
+            self._db.session(exclusive=True, reads=[*reads, *said.reads]) as db,
         ):
+            said.opened(db.found)
             inputs, notes, items = (
                 [(named[what, str(row["id"])], row["org"]) for row in rows if row.get("live", True)]
-                for what, rows in zip(("input", "note", "written_item"), db.found, strict=True)
+                for what, rows in zip(named_by, db.found[:3], strict=True)
             )
             if not (inputs or notes or items):
                 return 0
@@ -535,8 +546,9 @@ class _Retention(_Replays):
             # COMMIT (ADR-0038).
             with (
                 self.recording(self._aged(read, "written_item", "id", older_than_days)) as said,
-                self._db.session(exclusive=True, reads=[read]) as db,
+                self._db.session(exclusive=True, reads=[read, *said.reads]) as db,
             ):
+                said.opened(db.found)
                 if not db.found[0]:
                     return total
                 doomed = [row for row in db.found[0] if said.covers("written_item", row["id"])]
@@ -586,8 +598,9 @@ class _Retention(_Replays):
             # COMMIT (ADR-0038).
             with (
                 self.recording(self._aged(read, "input", "decision_id", older_than_days)) as said,
-                self._db.session(exclusive=True, reads=[read]) as db,
+                self._db.session(exclusive=True, reads=[read, *said.reads]) as db,
             ):
+                said.opened(db.found)
                 if not db.found[0]:
                     return total
                 rows = [row for row in db.found[0] if said.covers("input", row["decision_id"])]

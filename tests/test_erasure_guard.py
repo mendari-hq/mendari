@@ -608,6 +608,34 @@ def test_a_custodian_that_stops_answering_stops_erasures_and_not_the_server(
     assert enrolled.case in live(enrolled.store)["input"]
 
 
+@pytest.mark.parametrize("instead", [(404, b"404 page not found"), (200, b"<html></html>")])
+def test_what_answers_in_the_custodians_place_stops_no_request(
+    enrolled: Filled, line: Line, server: Server, db_target: str, time: Time,
+    instead: tuple[int, bytes],
+) -> None:  # fmt: skip
+    """And the System view says that erasures are refused meanwhile."""
+    client = server(db_target)
+
+    def database() -> dict[str, Any]:
+        checks = client.get("/api/system/checks").json()["checks"]
+        (found,) = [one for one in checks if one["key"] == "database"]
+        return dict(found)
+
+    assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
+    assert database()["state"] == "ok"
+    line.instead = instead
+    time.later()
+    guard(client).tend()
+    assert client.get(f"/api/audit/{enrolled.case}").status_code == 200 and state(client) == "ok"
+    said = database()
+    assert said["state"] == "attention" and "every erasure is refused" in said["detail"]
+    assert "does not answer" in said["detail"]
+    line.instead = None
+    time.later()
+    guard(client).tend()
+    assert database()["state"] == "ok"
+
+
 def test_settings_taken_away_are_not_a_store_with_no_journal(
     enrolled: Filled, server: Server, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

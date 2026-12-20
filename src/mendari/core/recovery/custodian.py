@@ -56,6 +56,9 @@ WITHIN_S = 30.0  # of one question to it, from when it is sent to its answer's l
 # first is well below the second: a question sent as the service closes is lost.
 IDLE_S, SERVICE_IDLE_S = 2.0, 10
 MAX_REFUSAL_BYTES = 1024
+# On every answer of the service's, and on no other's: a proxy whose backend is away answers 404,
+# and something else at the address may answer 200 to anything.
+SIGN = ("X-Mendari-Custodian", "1")
 MAX_LANE_BYTES = 1 << 28
 
 
@@ -364,7 +367,8 @@ def _refusal(answer: httpx.Response) -> str:
 class HttpCustodian:
     """The custodian behind an address. One wait is at most `TIMEOUT_S`, a whole answer
     `WITHIN_S`; one that does not come, or is not one of a custodian's, is `JournalUnreachable`,
-    never read as "nothing". One that says what it holds cannot be read is `JournalRefused`, with
+    never read as "nothing": each of the service's has its `SIGN`, which a proxy's page lacks. One
+    that says what it holds cannot be read is `JournalRefused`, with
     the custodian's code."""
 
     def __init__(
@@ -401,6 +405,10 @@ class HttpCustodian:
             with self._client.stream(
                 method, f"{self._url}/v1/{path}", headers=headers, content=body
             ) as answer:
+                if answer.headers.get(SIGN[0]) != SIGN[1]:
+                    raise JournalUnreachable(
+                        f"what answers at the custodian's address is not one ({answer.status_code})"
+                    )
                 if answer.status_code == 404:
                     return None
                 if answer.status_code == 409:

@@ -21,7 +21,7 @@ from mendari.cli import main
 from mendari.core import written as written_store
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.recovery import erasures
-from mendari.core.recovery.records import RESTORE_ID, Erasure
+from mendari.core.recovery.records import RESTORE_ID, RESTORED, Erasure
 from mendari.core.written import CLOSED, CLOSING, WrittenStore
 from mendari.errors import ErasuresUnproven, MendariError, NoteError
 from mendari.evals import resolve_dataset, written
@@ -337,6 +337,12 @@ def test_a_round_that_cannot_be_closed_again_is_withheld_alone(
             assert not compared(filled.store, restored).lost
 
 
+def test_the_sites_restore_gives_the_reason_a_kept_database_is_known_by(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert site_scripts(tmp_path, monkeypatch)["REASON"] == RESTORED
+
+
 def test_the_name_is_refused_a_person(filled: Filled) -> None:
     (note,) = filled.notes(filled.case)
     for call in (
@@ -389,6 +395,50 @@ def test_the_command_checks_applies_and_says_what_is_left(
         assert "still to erase again: nothing" in capsys.readouterr().out
         erase = ["phi", "erase", "--db", copy, "--decision", filled.letter, "--reason", "request"]
         assert main([*erase, "--by", RESTORE_ID]) == 1
+
+
+def test_a_database_that_was_itself_put_back_does_not_say_all_that_was_erased(
+    filled: Filled, db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """What a restore replaced is the store's last history only where it has the backup's last
+    event, went on from it, and was not put back since. Else an erasure can be in neither."""
+    encrypt_mode(monkeypatch)
+    store = filled.store
+
+    def whole(kept: str, *more: str) -> bool | None:
+        capsys.readouterr()
+        command = ["recovery", "erasures", "--check", "--from", kept, "--db", copy, "--json"]
+        main([*command, *more])
+        said = capsys.readouterr()
+        return json.loads(said.out)["kept_is_whole"] if said.out else None
+
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    last = chain(store)[-1]
+    end = ("--anchor", f"{last['seq']}:{last['hash']}")
+    with (
+        _backups(db_target, tmp_path / "one") as first,
+        _backups(db_target, tmp_path / "two") as second,
+    ):
+        copy, seeded = str(first[0]), str(second[0])
+        assert whole(seeded) is whole(seeded, *end) is False  # it ends where the backup does
+        by_hand("note")(filled)
+        assert whole(db_target) is whole(db_target, *end) is True
+        hold: dict[str, Any] = {
+            "org": None,
+            "agent_id": None,
+            "agent_digest": None,
+            "set_by": "operator",
+        }
+        with encrypted_store(seeded) as again:
+            again.hold_automation(**hold, reason="an incident")
+            assert whole(seeded, *end) is True
+            again.hold_automation(**{**hold, "org": "default"}, reason=RESTORED)
+            assert whole(seeded, *end) is False
+        assert whole(db_target, "--anchor", "1:" + "0" * 64) is None
+        assert main(["recovery", "erasures", "--check", "--from", seeded, "--db", copy]) == 0
+        assert "does not have all that was erased" in capsys.readouterr().out
 
 
 def site_plan(restore: dict[str, Any], restored: AuditStore) -> tuple[Any, str]:
@@ -453,7 +503,7 @@ def test_the_sites_restore_reads_the_erasures_made_again_from_real_rows(
                     return str(restore["next_step"](db, plan, marks, plan.final_log, replaced)[0])
 
             restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
-            hold = {"org": None, "agent_id": None, "agent_digest": None}
+            hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
             restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
             assert step() == "sessions"
             restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])

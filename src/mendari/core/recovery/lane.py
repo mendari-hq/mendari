@@ -6,7 +6,9 @@
 transaction opens; the transaction erases only what the intent names; then `committed` says the
 event it ended in, or `aborted` that it was refused and can never be made. An intent the journal
 did not take refuses the erasure. One with neither end may have been made, and is read so, unless
-the store's own row says that it was refused.
+the store's own row says that it was refused. "May have been" is a matter of time
+(`ERASE_PREPARED_S`), which each engine reads on its own clock: they are to agree within it. Where
+they do not, one makes another's erasure while it is under way; none is lost.
 
 **Reading them.** `status` says whether a store may lack an erasure the journal has: its own
 row is of an older generation, the generation is sealed, or an event the journal names is not in
@@ -71,8 +73,10 @@ from mendari.core.recovery.journal import (
 from mendari.core.recovery.records import (
     CLOSING_A_ROUND,
     ENROLMENT,
+    ERASURE_KINDS,
     INPUT_ERASED,
     INPUT_PURGED,
+    NO_SETTINGS,
     NOTE_ERASED,
     REFUSED,
     ROUND_CLOSED,
@@ -147,14 +151,12 @@ def enrolment(db: Session) -> dict[str, Any] | None:
 
 
 def unrecorded(store: AuditStore) -> None:
-    """Refuse to erase in an enrolled store with no journal configured: nothing would keep the
-    erasure past a restore, which is what the store's row says is kept."""
+    """Refuse to erase in an enrolled store with no journal configured, before anything is begun:
+    nothing would keep the erasure past a restore, which is what the store's row says is kept. The
+    erasure itself refuses it too (`Recorded.opened`)."""
     with store._db.snapshot() as db:
         if enrolment(db) is not None:
-            raise JournalUnreachable(
-                "this store is enrolled in a recovery journal, and MENDARI_RECOVERY_CUSTODIAN is "
-                "not set here"
-            )
+            raise JournalUnreachable(NO_SETTINGS)
 
 
 @dataclass
@@ -555,19 +557,37 @@ class ErasureLane:
             return said("erasures_pending", "witness")
         return said("ok")
 
-    def begun_after(self, store: AuditStore, end: str | None = None) -> bool:
+    def begun_after(self, store: AuditStore, end: str | None = None) -> bool | None:
         """Whether this journal was begun after the backup `store` was restored from was made: it
-        then has nothing of what was erased between the two, and says `ok` of what it has. The
-        store lacks the event the first generation began at; or has it since the restore, after a
-        person ended a lost journal: `end`, where it is known, is the backup's last event."""
-        first = self.follow(1)
-        if first is None:
-            return False
-        began = str(first.start["anchor"])
-        if end is not None and erasures.placed(began)[0] > erasures.placed(end)[0]:
-            return True
+        then has nothing of what was erased between the two, and says `ok` of what it has. `end`,
+        where it is known, is the backup's last event. Without it this is told only before the store
+        is recovered, whose own generation then begins in it. A backup that has the event any
+        generation began at was made under the journal, or after a recovery that said this of the
+        one before. None: an older generation that could say cannot be read."""
         with store._db.snapshot() as db:
-            return not _has(db, began)
+            row = enrolment(db)
+        if row is None or not row["generation"]:
+            return True
+        last = None if end is None else erasures.placed(end)[0]
+        unread = False
+        try:
+            held = self._held()
+            for generation in range(0 if held is None else held.generation, 0, -1):
+                try:
+                    found = self.follow(generation)
+                except JournalRefused:
+                    found = None
+                if found is None:
+                    unread = True
+                    continue
+                began = str(found.start["anchor"])
+                if last is None or erasures.placed(began)[0] <= last:
+                    with store._db.snapshot() as db:
+                        if _has(db, began):
+                            return False
+        except (JournalRefused, JournalUnreachable):
+            unread = True
+        return None if unread else True
 
     def _has_witness(self, db: Session) -> bool:
         """Whether the store has the event `witness` names. No later one takes its place while it
@@ -922,12 +942,26 @@ class ErasureLane:
 
     # -- a person's acts -------------------------------------------------------------------------
 
+    def _acknowledged(self, state: str, by: str) -> Entry:
+        """What could not be established, and who ended it."""
+        return {
+            "type": journal.ACKNOWLEDGED,
+            "operation": ids.token_hex(16),
+            "payload": {
+                "state": "erasures_unknown",
+                "listed": journal.digest("mendari.recovery-listed/1", state.encode()),
+                "by": self._tag("mendari.recovery-person/1", self.deployment, by),
+            },
+        }
+
     def enrol(self, store: AuditStore, *, acknowledged: tuple[str, str] | None = None) -> Status:
         """Begin this store's journal, with every writer of the store stopped: the custodian
         first, then the journal's start at the store's last event, then the store's row. Cut
         anywhere, the same call goes on: there is a journal once it has its first entry.
         `acknowledged` (what could not be established, by whom) is a person's answer to a journal
-        lost for good, and the one way a store with a row is enrolled again."""
+        lost for good, and the one way a store with a row is enrolled again. Where this journal has
+        begun already, the store is a backup of the one before it: it is then to be recovered, as a
+        copy from before the enrolment is."""
         with _Judged.reading(store) as (db, judged):
             row, chain = enrolment(db), _Chain.read(db)
         if not chain.whole:
@@ -963,19 +997,7 @@ class ErasureLane:
         if not _begun(held):
             entries = [self._start(chain.head, 0, 0, "0" * 64)]
             if acknowledged is not None:
-                state, by = acknowledged
-                listed = journal.digest("mendari.recovery-listed/1", state.encode())
-                entries.append(
-                    {
-                        "type": journal.ACKNOWLEDGED,
-                        "operation": ids.token_hex(16),
-                        "payload": {
-                            "state": "erasures_unknown",
-                            "listed": listed,
-                            "by": self._tag("mendari.recovery-person/1", self.deployment, by),
-                        },
-                    }
-                )
+                entries.append(self._acknowledged(*acknowledged))
             try:
                 self._send(1, self._batch(held, ORDINARY, held.fence, entries))
             except Moved:
@@ -985,9 +1007,29 @@ class ErasureLane:
         # a copy from before, and what it lacks is looked for.
         begun = found is not None and (found.generation > 1 or found.operations or found.sealed)
         if found is None or begun or self._behind(store, found):
+            if found is not None and row is not None and acknowledged is not None:
+                if not found.sealed:  # else a recovery that was cut is gone on with first
+                    self._put(found.generation, [self._acknowledged(*acknowledged)])
+                self._mark(store, 0, judged)
+                return self.status(store)
             raise ErasuresUnproven(
                 "unknown", "this journal began on another history: recover the store instead"
             )
+        if not ours:
+            # Begun by an enrolment that was cut, or just now beside an engine still running.
+            kinds = ", ".join("?" for _ in ERASURE_KINDS)
+            began = erasures.placed(str(found.start["anchor"]))[0]
+            with store._db.snapshot() as db:
+                unheard = db.one(
+                    f"SELECT seq FROM audit_events WHERE seq > ? AND event IN ({kinds}) LIMIT 1",
+                    (began, *ERASURE_KINDS),
+                )
+            if unheard is not None:
+                raise MendariError(
+                    "something was erased since this journal was begun, and it does not have it: "
+                    "stop every engine on this database, set another MENDARI_RECOVERY_KEY, and "
+                    "enrol again"
+                )
         try:
             self._mark(store, found.generation, judged)
         except Moved:
@@ -1140,10 +1182,21 @@ UNKNOWN = {
     "contended": "other processes were always first to begin the journal's next generation",
     "no_journal": "the store is enrolled and its custodian holds no journal of it. If it is lost "
     "for good, a person says so first (mendari recovery erasures --acknowledge no_journal), and "
-    "then erases again by hand what was erased",
-    "no_settings": "the store is enrolled and no journal is configured here",
+    "then erases again by hand what was erased: where a site's restore is under way, only once it "
+    "has ended",
+    "no_settings": "the store is enrolled and no journal is configured here. An enrolment is for "
+    "good: put the MENDARI_RECOVERY_* settings back. Where they or their custodian are gone for "
+    "good, set up another custodian, set its address, with the same two keys if you have them, "
+    "and acknowledge that this journal is lost (mendari recovery erasures --acknowledge "
+    "no_journal --by <you>)",
+    "generation": "this database was restored, or another copy of it was recovered since and has "
+    "the journal now. With every engine on it stopped, mendari recovery erasures --apply erases "
+    "again what is missing and makes the journal this database's",
     "tag_key": "MENDARI_RECOVERY_TAG_KEY is not the journal's",
-    "another_deployment": "MENDARI_RECOVERY_KEY is not the one the store was enrolled with",
+    "another_deployment": "MENDARI_RECOVERY_KEY is not the one the store was enrolled with. If it "
+    "was changed since this backup, a person says so (mendari recovery erasures --acknowledge "
+    "another_deployment --by <you>), and the journal there is now is then applied to it (--apply): "
+    "what was erased before that one was begun is erased again by hand",
     "journal_older": "the journal is older than the store: it was put back",
     "chain": "the store's last events do not link: it is no copy of a whole database",
     "carried": "the generation before does not hold what this one says it carries",

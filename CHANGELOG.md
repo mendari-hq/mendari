@@ -14,7 +14,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   recovery erasures --apply --db <restored> --from <the database it replaced>` finds the last
   event both hold and erases again every input, note and graded text the restored one still
   keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
-  only counts. A second run changes nothing. No one may use `mendari:restore` as a name.
+  only counts. A second run changes nothing. It says when the database given with `--from` was itself
+  put back, and so does the site's restore, `recover` after a lost database included: what was
+  erased after the backup can then be in neither. No one may use `mendari:restore` as a name.
   The one-machine install's `restore` and `recover` do it themselves before they start anything,
   under the hold and before the restore's checkpoint, and can be resumed in the middle of it.
   `rollback --restore` still prints what to erase again by hand: the older image has no such
@@ -47,7 +49,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   engine looks whether the last event it read, and the last one it knows the journal to name, are
   still there, and asks the journal. With the custodian away, an erasure another process made
   since the engine last asked is the one case it cannot see until the custodian answers. On the
-  one-machine install `restore` and `recover` ask the journal themselves
+  one-machine install `restore` and `recover` ask the journal themselves, `./mendari-site status`
+  and the System view say when its custodian does not answer, and the jobs name the journal instead
+  of calling the engine busy. An enrolment is for good: the database refuses an erasure to a process
+  that has no journal's settings, and the one way to leave a custodian is another custodian. One
+  database has the journal at a time: recovering a copy takes it, and the same command on the
+  original takes it back. Only the custodian's own answer counts, not a proxy's page
   ([how to set one up](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
   There is no custodian for the hosted deployment yet. Six settings (`MENDARI_RECOVERY_*`,
   [every setting](docs/deploying-with-phi.md)). With none of them set, and no store enrolled,

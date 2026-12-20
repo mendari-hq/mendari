@@ -28,6 +28,7 @@ from mendari.core.recovery.records import (
     INPUT_PURGED,
     NOTE_ERASED,
     RESTORE_ID,
+    RESTORED,
     ROUND_CLOSED,
     WITHHELD,
     WRITTEN_ERASED,
@@ -56,6 +57,10 @@ class Comparison:
     # The rounds whose close was tried again and refused (`WITHHELD`): their items stay in
     # `lost`, and no grader is shown one.
     withheld: frozenset[str] = frozenset()
+    # Whether the kept database is the one that went on from there. One that ends there can be a
+    # copy made of the same backup, and one put back since lacks what its own restore removed:
+    # what was erased after the backup can then be in neither.
+    whole: bool = True
 
     @property
     def pending(self) -> tuple[Erasure, ...]:
@@ -202,6 +207,27 @@ def _since(db: Session, subject: str, after: int, holding: str = "") -> bool:
     return row is not None and row["first"] is not None and int(row["first"]) > after
 
 
+def _went_on(db: Session, after: int) -> bool:
+    """Whether a chain has events after this one, and none of a restore's: its hold, its sign-out,
+    the log it begins anew, an erasure made again."""
+    if _head(db)[0] <= after:
+        return False
+    rows = db.all(
+        "SELECT event, payload FROM audit_events WHERE seq > ? "
+        "AND event IN ('automation.held', 'sessions.ended', 'log.reopened')",
+        (after,),
+    )
+    if any(
+        row["event"] == "log.reopened" or _payload(row["payload"]).get("reason") == RESTORED
+        for row in rows
+    ):
+        return False
+    return not any(
+        RESTORE_ID in (payload.get("erased_by"), payload.get("by"))
+        for _, _, payload in _erasing(db, after)
+    )
+
+
 def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comparison:
     """Every item kept in `restored` and erased in `kept`, each with how `kept` says it was
     erased, read in one snapshot of each."""
@@ -255,7 +281,13 @@ def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comp
     _written(kept, restored, seq, lost, unexplained)
     closing = restored.all("SELECT id FROM written_rounds WHERE state = ?", ("closing",))
     marked = {str(row["id"]) for row in closing if _marked(restored, WITHHELD + str(row["id"]))}
-    return Comparison(f"{seq}:{digest}", tuple(lost), tuple(unexplained), frozenset(marked))
+    return Comparison(
+        f"{seq}:{digest}",
+        tuple(lost),
+        tuple(unexplained),
+        frozenset(marked),
+        _went_on(kept, seq),
+    )
 
 
 def _marked(db: Session, name: str) -> bool:

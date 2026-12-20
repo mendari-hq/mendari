@@ -9,11 +9,16 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from mendari.core import clock
+from mendari.core.db import Read
 from mendari.errors import JournalUnreachable
 
 # Who an erasure made again names: a person is refused it (`AuditStore.erase_note`,
 # `erase_input`, `WrittenStore.close`). Releases through 0.6.0 take it as a person's.
 RESTORE_ID = "mendari:restore"
+
+# The reason the one-machine install's restore gives for its hold and its sign-out
+# (`deploy/site/restore.py` `REASON`): a chain that has one was put back there.
+RESTORED = "restored from a backup"
 
 # The `settings` row that marks a round whose close could not be made again (+ its id, and when):
 # the round stays `closing`, so no grader is shown a text of it, and the restore may go on.
@@ -56,15 +61,35 @@ def aged(days: int) -> Fact:
 CLOSING_A_ROUND: Fact = ("round_closed", "")
 
 
+_ENROLLED = Read("SELECT name FROM settings WHERE name = ?", (ENROLMENT,))
+NO_SETTINGS = (
+    "this store is enrolled in a recovery journal, and MENDARI_RECOVERY_CUSTODIAN is not set here"
+)
+
+
 class Recorded:
     """What an erasure under way may take, as the journal took it, until when (an instant of the
     engine's clock), and the last event it chained. With no journal: everything the store
-    finds, whenever."""
+    finds, whenever, unless (`unheard`) the store's own row says that one keeps its erasures."""
 
-    def __init__(self, targets: Iterable[Target] | None = None, until: float | None = None):
+    def __init__(
+        self,
+        targets: Iterable[Target] | None = None,
+        until: float | None = None,
+        *,
+        unheard: bool = False,
+    ):
         self._targets = None if targets is None else frozenset(targets)
         self._until = until
         self.after: str | None = None  # the hash before the last event it chained
+        # What the erasure's opening reads besides its own, last (`opened`).
+        self.reads = (_ENROLLED,) if unheard else ()
+
+    def opened(self, found: Sequence[Sequence[Mapping[str, Any]]]) -> None:
+        """Under the chain's lock: refuse an erasure no journal would hear of. A process with no
+        journal's settings cannot know before that another enrolled the store under it."""
+        if self.reads and found[-1]:
+            raise JournalUnreachable(NO_SETTINGS)
 
     def covers(self, kind: Kind, key: object) -> bool:
         return self._targets is None or (kind, str(key)) in self._targets

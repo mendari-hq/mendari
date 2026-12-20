@@ -11,12 +11,15 @@ A history that breaks an invariant prints its seed and every step of it. Synthet
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mendari import Agent
 from mendari.core.recovery.lane import ErasureLane
+from mendari.core.recovery.records import Recorded
 from mendari.evals.written import WrittenRun
 from tests.conftest import POSTGRES_URL
 from tests.sim.erasure_model import Parts, Violation, history
@@ -62,11 +65,12 @@ def test_a_seed_is_a_history(
     assert once == again and len(once) > 50
 
 
-# Two rules of the lane taken away, each quick to find: the model can still fail. The proof with the
+# Three rules taken away, each quick to find: the model can still fail. The proof with the
 # faults two reviews found is in the plan (notes/plans/e7-erasure-after-restore.md).
-PLANTED = {
-    "a generation that is not whole passes for whole": ("_short", lambda *_: False),
-    "what a stopped process left is never ended": ("settle", lambda *_: 0),
+PLANTED: dict[str, tuple[type, str, Callable[..., Any]]] = {
+    "a generation that is not whole passes for whole": (ErasureLane, "_short", lambda *_: False),
+    "what a stopped process left is never ended": (ErasureLane, "settle", lambda *_: 0),
+    "a process with no settings erases unheard": (Recorded, "opened", lambda *_: None),
 }
 
 
@@ -76,7 +80,8 @@ def test_a_planted_fault_is_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     parts = Parts(triage_agent, writer_agent, the_run)
-    monkeypatch.setattr(ErasureLane, PLANTED[what][0], staticmethod(PLANTED[what][1]))
+    owner, name, planted = PLANTED[what]
+    monkeypatch.setattr(owner, name, staticmethod(planted))
     with pytest.raises(Violation, match=r"^[SLRN]: ") as found:
         for seed in range(100):
             history(tmp_path / str(seed), "sqlite", parts, seed)

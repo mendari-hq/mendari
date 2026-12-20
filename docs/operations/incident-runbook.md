@@ -368,13 +368,19 @@ After a restore, **before serving from it**:
      again after an interruption: what is done is not done twice. A round closed since is closed
      again over the grades the restored database holds, so its report can differ. It stops and
      erases nothing when the two databases are not the same one's history, or disagree
-     (`erasures_unknown`, `erasures_incomplete`);
+     (`erasures_unknown`, `erasures_incomplete`). Where the incident's database was itself put back
+     from a backup, or ends where this backup does, it says that it does not have all that was
+     erased: erase the rest by hand, from an older copy of the database if there is one (on the
+     one-machine install an earlier `mendari_before_<time>`).
      Where the deployment has a [recovery journal](../decisions/ADR-0042-erasures-survive-a-restore.md),
      leave `--from` out if no incident's database is left: the same command, with the
      engine's `MENDARI_RECOVERY_*` settings and every engine stopped, erases again from the
      journal. Until then every engine on the restored database answers `503`
      (`erasures_pending`) to all but health, readiness, sign-in and the System view, and serves
-     again by itself once it is done. `erasures_unknown` means that the journal cannot say:
+     again by itself once it is done. **`--apply` gives the journal to the database it is run on**, a
+     new branch of a hosted database too: an engine still on the original then answers `503`
+     (`erasures_pending`). Stop every engine on both first. To go back to the original, run the same
+     command on it, with every engine on either stopped. `erasures_unknown` means that the journal cannot say:
      `--check` names why (a setting missing, the custodian not answering, `token` where it
      answers and refuses `MENDARI_RECOVERY_TOKEN`, a journal altered or
      of an older generation than the database's, or `not_enrolled`: neither the database nor the custodian
@@ -382,7 +388,7 @@ After a restore, **before serving from it**:
      lost). Put that right. Only when the journal is lost for good, **acknowledge that first, then
      erase by hand**. Until a person acknowledges it, every erasure is refused, those by hand too:
 
-     1. set a new custodian, or a new key, and begin a new journal there:
+     1. set a new custodian, with the same keys if you have them, and begin a new journal there:
         `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
      2. on the one-machine install, in the middle of a `restore` or `recover`: resume it
         (`./mendari-site restore --resume`, or `recover --resume`) and let it end. Erase nothing by hand before that: the
@@ -395,7 +401,9 @@ After a restore, **before serving from it**:
 
      **A backup from before the journal was begun** lacks more than the journal knows: what was
      erased between the two is in no journal. `--check` and `--apply` say `journal begun after the
-     backup` then, and so does the end of the site's restore. Erase that again by hand, from the
+     backup` then, before the database is recovered or with the backup's last event (`--anchor`), and
+     so does the end of the site's restore. `it cannot be told` means that an older part of the journal
+     cannot be read: act as if it was begun after the backup. Erase that again by hand, from the
      incident's database if you have it (`--from`);
    - with no incident's database left, or a release without that command (0.6.0 and earlier):
      erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,
