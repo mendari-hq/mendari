@@ -247,6 +247,46 @@ def test_a_note_emptied_with_no_event_is_missing_and_not_erased(
     )
 
 
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("read", ["queue", "record"])
+def test_an_erasure_while_the_queue_or_a_record_is_read_is_no_damage(
+    store: AuditStore,
+    db_target: str,
+    writer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    way: str,
+) -> None:
+    """The events are read, then the notes. A text erased in between is `erased` in that very
+    answer, with its event, and never `missing`, which tells the reader to look for damage."""
+    result = held(store, writer)(message(LETTER))
+    queue, _ = held_actions(store, result.id)
+    before = len(of(store, result.id, "note.erased"))
+    reveal = store.reveal_inputs
+
+    def late(*args: Any, **options: Any) -> Any:
+        monkeypatch.undo()
+        with AuditStore(db_target, phi=store.phi) as other:
+            erase(other, result.id, queue["id"], way)
+        return reveal(*args, **options)
+
+    monkeypatch.setattr(store, "reveal_inputs", late)
+    if read == "queue":
+        (item,) = store.pending_reviews(reader="rn-1")
+    else:
+        found = store.get(result.id, reader="rn-1")
+        assert found is not None
+        item = found
+        seqs = [event["seq"] for event in item["events"]]
+        assert seqs == sorted(set(seqs))
+        gone = [e["payload"]["note_id"] for e in item["events"] if e["event"] == "note.erased"]
+        assert len(gone) == len(set(gone)) == len(of(store, result.id, "note.erased")) - before
+    stands = {a["id"]: a["arguments_status"] for a in item["actions"]}
+    assert stands[queue["id"]] == "erased"
+    assert "missing" not in stands.values()
+    assert store.verify(notes=True)["ok"]
+
+
 def test_another_note_s_erasure_stops_no_action(store: AuditStore, writer: Path) -> None:
     """Only its own text's erasure counts: a held text's, a rating's and another decision's
     leave the actions as they were."""
@@ -528,6 +568,19 @@ def test_the_decision_s_own_agent_is_asked_again_as_a_new_decision(
     _, reply = held_actions(store, second.id)
     answer = store.resolve_review(second.id, **CONFIRM, release_actions=[reply["id"]])
     assert {outcome for _, outcome, _ in resolved(answer)} == {"released"}
+
+
+def test_the_spec_and_the_guide_say_how_the_chain_holds_the_denial() -> None:
+    """Where each describes the events, not only where it describes the review."""
+    docs = Path(__file__).parents[1] / "docs"
+    for page, start, end in (
+        ("spec/agent-manifest.md", "### 13.9 ", "### 13.10 "),
+        ("guides/governing-actions.md", "## 7. ", "## 8. "),
+    ):
+        text = (docs / page).read_text(encoding="utf-8")
+        section = text[text.index(f"\n{start}") :]
+        section = section[: section.index(f"\n{end}")] if f"\n{end}" in section else section
+        assert "`text_erased" in section and "`not_named`" in section, page
 
 
 def test_the_guide_says_what_naming_an_erased_action_does() -> None:

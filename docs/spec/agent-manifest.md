@@ -1490,7 +1490,11 @@ recorded before proposals said either way, and a runtime MUST read it, while its
 held, as one whose arguments can: nothing says they cannot. A review reads that key and how
 the action was proposed (`source`) to know which held actions it releases only by name
 (§13.8). Each held action's resolution is one `action.resolved`: its id,
-name, effect, disposition, reason and the reviewer.
+name, effect, disposition, reason and the reviewer. The reference runtime's event for an
+action denied because its text was erased (§13.8) has the reason `not_named` and one more key,
+`text_erased`, always `true`; every other resolution is without it. To read the chain itself,
+read that key before the reason: only a `not_named` without it says the review did not name an
+action it could have released.
 
 ```json
 {"action_id": "b2…", "name": "queue_refill", "effect": "write", "disposition": "held",

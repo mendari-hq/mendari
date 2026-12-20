@@ -391,6 +391,12 @@ who reviewed. A proposal of a declared action also says whether its arguments ca
 text (`free_text`, true or false), which is how a review knows it must name the action. One
 that says neither was recorded by an engine older than 0.2.0, and is named too while it waits.
 
+One reason is written differently in the chain. An action denied because its text was erased
+has the reason `text_erased` in the API's answers, the decision's record and the console. Its
+`action.resolved` event holds the reason `not_named` with a key of its own beside it,
+`text_erased: true`, and so does the FHIR export. If you read the events yourself, look for
+that key before you read `not_named` as an action the reviewer left out.
+
 The chain never holds the arguments, and never a name the manifest does not declare: both are
 the agent's text and can hold patient data. They are kept apart from the chain, exactly as the
 decision's input is:

@@ -473,8 +473,10 @@ def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
 def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
     browser: Browser, held_server: str
 ) -> None:
-    """The card was drawn while the text was there. The review that names the action is refused,
-    nothing is recorded, and the card says why; read again, it offers no release."""
+    """The card was drawn while the text was there. The review that names the action is refused
+    and nothing is recorded. The card says why by the action's name, with no id and no field of
+    the API, and draws both actions again: no tick, no old arguments. The verdicts are kept, and
+    confirming again is taken as the card stands."""
     decided = decide(held_server, WRITER, LETTER)
     with window(browser, held_server) as page:  # its own: a refusal is a console error
         page.clock.install()
@@ -486,12 +488,32 @@ def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
         verdict(held, "reply_draft", RELEASE)
         confirm(held, "Refill").click()
         elapse(page, decided["id"])
-        expect(held.locator(".review-error")).to_contain_text("erased before this review")
+        expect(held.locator(".review-error")).to_have_text(
+            'Not recorded: "Assign queue", "Send reply" can no longer be released: their texts '
+            "were erased while this card was open, so nobody can read what releasing them would "
+            "do. Your other choices are kept: confirm again to record them and deny them. If "
+            "still needed, ask the agent for a new decision."
+        )
         assert record(held_server, decided["id"])["review_status"] == "pending"
-        show(page, "agents")
-        show(page, "review")
-        again = card(page, decided["id"])
-        expect(action_of(again, "Send reply").locator(".release-erased")).to_have_text(ERASED)
+        for name in ("Assign queue", "Send reply"):
+            row = action_of(held, name)
+            expect(row).to_contain_text("Arguments erased.")
+            expect(row.locator(".release-erased")).to_have_text(ERASED)
+        expect(held).not_to_contain_text(ARGUMENT)
+        expect(held.get_by_role("checkbox")).to_have_count(0)
+        expect(held.locator(".release-rule")).to_be_hidden()
+        for name in ("chart_note", "reply_draft"):
+            expect(text_of(held, name).get_by_role("radio", name=RELEASE)).to_be_checked()
+        verdict(held, "reply_draft", WITHHOLD)
+        expect(held.locator(".withheld-note")).to_be_hidden()
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held).to_have_count(0)
+        assert acted(record(held_server, decided["id"])) == [
+            READ,
+            ("assign_queue", "denied", "text_erased"),
+            ("send_reply", "denied", "text_erased"),
+        ]
 
 
 def test_a_free_text_action_is_released_only_when_ticked(
@@ -974,6 +996,7 @@ def test_a_reader_who_may_not_review_reads_the_text_and_gives_no_verdict(
     expect(held.get_by_role("radio")).to_have_count(0)
     expect(held.get_by_role("checkbox")).to_have_count(0)
     expect(held.locator(".review-gate")).to_have_count(0)
+    expect(held.locator(".release-rule")).to_be_visible()
     expect(held).to_contain_text("Resolving is for reviewers; your role can read the queue.")
 
 

@@ -8,7 +8,7 @@
 // for after the card was read is not on it, and no review from here releases it. What the
 // review did is listed under the queue afterwards, as the server answered it.
 
-import { actionsList, inputView, labelName, NOT_RELEASED, statusNotice, textsList } from "./manifest.js";
+import { actionsList, inputView, labelName, NOT_RELEASED, readable, statusNotice, textsList } from "./manifest.js";
 import { refreshReviewCount, views } from "./router.js";
 import { $, announce, api, emptyState, esc, focusHeading, icon, may, outcomeBadge, pct, PRIORITY_TEXT, priorityBadge, reducedMotion, signedIn, state, storageGet, storageSet, time, toast, toastError, workflowRunContext } from "./ui.js";
 
@@ -199,8 +199,8 @@ function syncCard(card) {
   }
   const note = card.querySelector(".withheld-note");
   if (note) {
-    note.hidden = !withheld;
-    note.textContent = withheld ? WITHHELD : "";
+    note.hidden = !withheld || !ticks(card).length;
+    note.textContent = note.hidden ? "" : WITHHELD;
   }
   ticks(card).forEach((box) => {
     const row = box.closest("li");
@@ -394,6 +394,27 @@ function listResolved(id, said, result) {
   $("#resolved").hidden = false;
 }
 
+// A review that named an action was refused. If the text of an action here was erased since the
+// card was drawn, its row is drawn again from the record as it stands now: no tick, no old
+// arguments, and why. Returns what to tell the reviewer, in the card's own words; null when no
+// text went, or the record could not be read: the server's own words stand then.
+async function erasedSince(card) {
+  const record = await api(`/api/audit/${encodeURIComponent(card.dataset.id)}`).catch(() => null);
+  const gone = (record?.actions ?? []).filter((action) => action.disposition === "held" && action.arguments_status === "erased"
+    && card.querySelector(`input[data-release="${CSS.escape(action.id)}"]`));
+  if (!gone.length) return null;
+  gone.forEach((action) => {
+    const drawn = document.createElement("template");
+    drawn.innerHTML = actionsList([action], { choose: true });
+    card.querySelector(`.actions-list > li[data-action="${CSS.escape(action.id)}"]`).replaceWith(drawn.content.querySelector("li"));
+  });
+  card.querySelector(".release-rule").hidden = !ticks(card).length; // nothing left to tick: nothing speaks of one
+  syncCard(card);
+  const names = gone.map((action) => `"${readable(action.name)}"`).join(", ");
+  const [it, its] = gone.length === 1 ? ["it", "its text was"] : ["them", "their texts were"];
+  return `${names} can no longer be released: ${its} erased while this card was open, so nobody can read what releasing ${it} would do. Your other choices are kept: confirm again to record them and deny ${it}. If still needed, ask the agent for a new decision.`;
+}
+
 async function sendResolution(card, label, reviewer, chosen, { keepalive = false, onResolved } = {}) {
   card.querySelectorAll("button").forEach((b) => (b.disabled = true));
   freeze(card, true);
@@ -448,8 +469,10 @@ async function sendResolution(card, label, reviewer, chosen, { keepalive = false
     }
   } catch (error) {
     // Refused, or it never arrived: nothing was recorded, and nothing is shown as done. The
-    // card says why, in place, and gives back every verdict and tick as the reviewer left it.
-    const why = `Not recorded: ${error instanceof TypeError ? "the server could not be reached. Your choices are kept: try again." : error.message}`;
+    // card says why, in place, and gives back every verdict and tick as the reviewer left it, but
+    // for an action whose text was erased since: it has no tick any more.
+    const erased = error.status === 409 && chosen.named.length && card.isConnected ? await erasedSince(card) : null;
+    const why = `Not recorded: ${error instanceof TypeError ? "the server could not be reached. Your choices are kept: try again." : erased ?? error.message}`;
     if (!card.isConnected || !failed) return toastError(why);
     card.querySelectorAll("button").forEach((b) => {
       b.disabled = false;
@@ -500,7 +523,7 @@ function reviewCard(item) {
       <p class="muted">${reviewing ? "Read each text and choose what becomes of it. " : ""}A released text may be sent or filed as written; a withheld one may not.</p>
       ${textsList(item.outputs, { choose: reviewing, id: item.id })}` : ""}
     ${item.actions?.length ? `<h4>Proposed actions</h4>
-      ${item.actions.some((a) => a.disposition === "held" && a.arguments_status !== "erased") ? `<p class="muted">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
+      ${item.actions.some((a) => a.disposition === "held" && a.arguments_status !== "erased") ? `<p class="muted release-rule">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
         <p class="callout warning withheld-note" id="withheld-${esc(item.id)}" hidden></p>` : ""}
       ${actionsList(item.actions, { choose: reviewing && Boolean(recommendation) })}` : ""}
     ${noteField}

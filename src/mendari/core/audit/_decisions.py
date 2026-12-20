@@ -567,7 +567,11 @@ class _Decisions(_Replays):
         A decision whose input or notes a `reader` opened gets one `input.read` (naming the
         notes), all chained with one append and added to the item's `events`; each item of such
         a decision gets `input_read: true`. Outside mode `off`, what a record holds itself
-        (`_held_input`) is shown as a kept input is."""
+        (`_held_input`) is shown as a kept input is.
+
+        The `events` were read before the notes are. A note erased in between is empty here, and
+        its `note.erased` is read again and added to its item's `events`: what is shown says
+        `erased` together with the event that did it, and only damage goes without one."""
         ids = list(dict.fromkeys(str(item[id_key]) for item in items))
         if not ids:
             return items
@@ -595,6 +599,16 @@ class _Decisions(_Replays):
                 if note_ids
                 else []
             )
+            unsaid = _unsaid_erasures(items, {r["id"] for r in notes if r["sealed"] is None})
+            if unsaid:
+                torn = list(dict.fromkeys(str(item[id_key]) for item, _ in unsaid))
+                since = _events_of(db, torn, kinds=(actions.NOTE_ERASED,))
+                for item, missed in unsaid:
+                    item["events"] += [
+                        event
+                        for event in since[str(item[id_key])]
+                        if event["payload"].get("note_id") in missed
+                    ]
         sealed = {row["decision_id"]: row["ciphertext"] for row in rows}
         readable = bool(reader) and self.phi.mode == "encrypt"
         opened = {k: self._opened(k, v) for k, v in sealed.items()} if readable else {}
@@ -1316,6 +1330,24 @@ def _withhold(record: dict[str, Any]) -> None:
     for answer in (record.get("answers") or {}).values():
         if isinstance(answer, dict) and answer.get("evidence"):
             answer["evidence"] = []
+
+
+def _unsaid_erasures(
+    items: Sequence[dict[str, Any]], emptied: set[str]
+) -> list[tuple[dict[str, Any], set[str]]]:
+    """Each item with `events` that hold a note now empty (`emptied`) and no `note.erased` for
+    it, with those notes: erased since the events were read, or emptied with no event."""
+    found = []
+    for item in items:
+        noted, said = set(), set()
+        for event in item.get("events") or ():
+            if isinstance(ref := event["payload"].get("note_ref"), Mapping):
+                noted.add(str(ref.get("id")))
+            elif event["event"] == actions.NOTE_ERASED:
+                said.add(str(event["payload"].get("note_id")))
+        if missed := (noted & emptied) - said:
+            found.append((item, missed))
+    return found
 
 
 def _show_note(event: dict[str, Any], views: Mapping[str, tuple[str, str | None]]) -> None:
