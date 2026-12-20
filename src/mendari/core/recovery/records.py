@@ -8,6 +8,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from mendari.core import clock
+from mendari.errors import JournalUnreachable
+
 # Who an erasure made again names: a person is refused it (`AuditStore.erase_note`,
 # `erase_input`, `WrittenStore.close`). Releases through 0.6.0 take it as a person's.
 RESTORE_ID = "mendari:restore"
@@ -54,18 +57,24 @@ CLOSING_A_ROUND: Fact = ("round_closed", "")
 
 
 class Recorded:
-    """What an erasure under way may take, as the journal took it, and the last event it
-    chained. With no journal: everything the store finds."""
+    """What an erasure under way may take, as the journal took it, until when (an instant of the
+    engine's clock), and the last event it chained. With no journal: everything the store
+    finds, whenever."""
 
-    def __init__(self, targets: Iterable[Target] | None = None):
+    def __init__(self, targets: Iterable[Target] | None = None, until: float | None = None):
         self._targets = None if targets is None else frozenset(targets)
+        self._until = until
         self.after: str | None = None  # the hash before the last event it chained
 
     def covers(self, kind: Kind, key: object) -> bool:
         return self._targets is None or (kind, str(key)) in self._targets
 
     def chained(self, events: Sequence[Mapping[str, Any]]) -> None:
+        """Its events, under the chain's lock and before its `COMMIT`. Past its time it is refused
+        there, so that none is ever made that the journal reckons as ended, or as older."""
         if events:
+            if self._until is not None and clock.epoch_s() > self._until:
+                raise JournalUnreachable("too long passed since it was recorded")
             self.after = str(events[-1]["prev_hash"])
 
 

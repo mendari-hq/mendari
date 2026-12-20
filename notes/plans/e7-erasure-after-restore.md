@@ -27,6 +27,7 @@ to its section.
 | 3. Detection and refusal | Built: `server/erasures.py`, in front of sign-in and every route; readiness, the System view's check and `mendari mcp`; `tests/test_erasure_guard.py` on SQLite and Postgres, a database put back under a running server included |
 | 4. The journal's erasure lane | Built before step 3, which needs the journal to say what is missing: the format and its verifier (`core/recovery/journal.py`), the custodian's interface, its folder and its service for a second machine (`core/recovery/custodian.py`, `server/custodian.py`), the lane (`core/recovery/lane.py`), `mendari recovery enrol`, `custodian` and `erasures`; `tests/test_recovery_lane.py` on SQLite and Postgres |
 | 4, at a site. The custodian on a second machine, and the journal read by `restore` and `recover` | Built: `deploy/site/mendari-site` asks the journal before the restore's checkpoint, `deploy/site/restore.py` accepts what it knew, [the guide](../../docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine); `tests/test_site_recovery.py` offline, `tests/test_recovery_lane.py` on real rows and over real TLS. The guide's commands for the custodian, an enrolment and a check were run by hand with Docker on 2026-12-19; no site's restore with a journal was |
+| 1 to 4, together | Searched, not proved: `tests/sim/erasure_model.py` draws histories from seeds over the real store, lane, custodian and guard, and states five invariants and what it leaves out; `tests/test_erasure_model.py` runs some in the suite, and as many as `MENDARI_ERASURE_HISTORIES` says. What it found and missed: *The model's proof* |
 | 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
 
 Where the code differs from this page, the code's facts were followed:
@@ -65,6 +66,10 @@ Where the code differs from this page, the code's facts were followed:
   answer. It cannot for an intent younger than that, which another process may still be making: a
   store restored in those 120 s serves the item until the thread's next turn, a few seconds
   after they pass. The site's restore stops every writer, and waits for nothing.
+- **Those 120 s bind the erasure too.** The transaction looks at the time under the lock and, past
+  them, erases nothing and says so. Others rely on it: they make the erasure themselves from then
+  on, and a renewal takes one as old as its request. A process held up longer between its request
+  and its write could otherwise erase what a backup from before then is thought not to hold.
 - **One end for each operation is the custodian's rule** (`410`): two processes ending one intent
   would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
 - **So is nothing between a generation's two seals but the second.** An entry taken there has the
@@ -92,14 +97,30 @@ Where the code differs from this page, the code's facts were followed:
   that no erasure is recorded between them. One asked for meanwhile is refused. A server whose store
   lacks no erasure goes on with a renewal that was cut, and refuses no request for it. An erasure
   asked for before the seal, with no end, is not one it lacks: the renewal waits until it is made
-  or refused, 120 s at most, and then makes it.
+  or refused, 120 s at most, and then makes it. What had its 120 s already does not wait with it.
+- **Who loses the race to change a generation does not trust the winner with what is overdue.** The
+  winner may have stopped before it erased. The loser answers that the store lacks nothing only
+  while every erasure left there still has its time, and looks again otherwise.
+- **A generation is ended only once it holds all it carries.** A renewal that found the store well
+  before another's was cut would else seal what that one had begun, and lose the rest. And what the
+  store says was refused is trusted only while the generation is the last: the next one says it, and
+  the store's rows then go.
+- **A store's row is written only in the store that was judged.** It must have the event it was judged
+  at, and what it has after it must have been chained since, on the chain's own clock: another backup
+  put in its place meanwhile can have that event too, with an erased item after it, and every backup
+  has the place before the first event.
+- **A server's own erasure does not hide an earlier one.** The event it looks for is replaced by the
+  new one only in a store that still has it.
+- **Two questions asked at once are asked again.** The thread and a request each ask the journal, and
+  the one told last can have the older answer.
 - **A lane is renewed only where that frees an eighth of it.** With no horizon nothing is left out, so
   a journal holds about 32,000 erasures and then refuses the next, keeping room for its seal.
 - **A carried erasure has a `state:` witness**: the next generation says the history that begins there
   has it, with no event of its own.
 - **The horizon is a setting** (`MENDARI_RECOVERY_HORIZON_DAYS`), 0 unless given: no backup job reports
   how old its oldest copy is, so nothing is left out until a person says so. Only a renewal leaves
-  any out: what a recovery erases again was in that very database until then. One a generation was begun with is left out
+  any out, and only one that erases nothing: what is erased again was in that very database until
+  then. One a generation was begun with is left out
   once the generation is older than the horizon, since only that bounds when it was made.
 - **No cut is published as a document of its own.** The custodian's marks are read, then the lanes
   up to them. What other writers add in between is left for the next reading. Each process verifies
@@ -130,9 +151,45 @@ Where the code differs from this page, the code's facts were followed:
 - **What was answered in the 5 s before a database is put back is found** is not undone. One case
   takes longer: another process erased since the server last asked the journal, a backup made after
   the server's last look at the store is put back over that, and the custodian stops answering in
-  those same seconds. The server sees it once the custodian answers.
+  those same seconds. The server sees it once the custodian answers. So it is of a backup put where
+  the server had a database with no event in it: there was none to look for.
 - **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
   store behaves as it did.
+
+### The model's proof
+
+On 2026-12-19, with the model and the code as committed together. Twenty-one earlier faults, as read
+from the two reviews' commits (`49077cc2`, `a707c1d1`), were put back one at a time in a private copy
+and the histories of seeds 0 to 1,499 run on SQLite until one broke an invariant:
+
+| Fault put back | Found by | Seed |
+|---|---|---|
+| A store of an older generation is judged by the events alone | R | 24 |
+| A renewal writes the store's row before all is carried | S | 130 |
+| A cut renewal refuses the server | L | 0 |
+| The guard looks only for the last event it read | S | 58 |
+| A server with no thread never asks the journal again | S | 0 |
+| A refusal the journal missed is not kept | N | 23 |
+| A recovery leaves out what is older than the horizon | R | 12 |
+| The store's row is written whatever store is there | S | 70 |
+| A copy is enrolled in a journal that went on | S | 216 |
+| An erasure made late is as old as its request | R | 106 |
+| Only the last event the journal names is looked for | R | 25 |
+| An open intent is ended by a later event | R | 91 |
+| A change that waits for an erasure refuses requests | L | 80 |
+| What the store says was refused is made | N | 486 |
+| An intent whose answer was lost is not kept as refused | N | 23 |
+| The custodian takes an entry between the two seals | J | 80 |
+| A lane others write to is refused | L | 14 |
+| An erasure still under way is made by a renewal | N | 1106 |
+| The store is not asked again after `settle` | not found | |
+| The next generation does not say what was refused | L | 273 |
+| An enrolment cut before the first entry is read as a journal | R | 167 |
+
+The suite runs seeds 0 to 79, which find ten of them. The one not found makes a store put back during `settle` served until the guard's next question, 5 s
+later, which is a window this page documents and the model allows. What the reviews
+found in the site's scripts, in the readiness page and in a lane with no room left is outside the
+model.
 
 What needs the mark after `/6`, and is not built:
 

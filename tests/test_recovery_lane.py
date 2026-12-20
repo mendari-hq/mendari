@@ -12,7 +12,8 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -620,6 +621,43 @@ def test_a_backup_that_holds_the_new_generations_start_is_erased_again_too(
                 assert ours(second).status(second).state == "ok"
 
 
+@pytest.mark.parametrize("how", ["recover", "finish"])
+def test_a_newer_backup_put_in_an_older_ones_place_as_it_is_judged_is_judged_again(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path, triage_agent: Agent, how: str
+) -> None:
+    """The newer one has the event the older was judged at, and an erased item the older never
+    had: it goes on from there with events from before the judging, and gets no row for it."""
+    store = enrolled.store
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    with _backups(db_target, tmp_path / "a") as older:
+        case = Decision(triage_agent, store=store)(message("synthetic, between")).id
+        with _backups(db_target, tmp_path / "b") as newer:
+            store.erase_input(case, erased_by="operator", reason="request")
+            with (
+                restored_from(older[0], line.lane()) as first,
+                restored_from(newer[0], line.lane()) as second,
+            ):
+                mine = ours(first)
+                if how == "finish":  # the generation begins there, and only the row is missing
+                    ours(first).recover(first)
+                    with first._db.snapshot() as db:
+                        judged = lane._Judged.at(db)
+                    ours(first)._mark(first, 1, judged)
+                mark = mine._mark
+
+                def then_put_back(_: AuditStore, generation: int, judged: lane._Judged) -> None:
+                    mark(second, generation, judged)
+
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setattr(mine, "_mark", then_put_back)
+                    with suppress(JournalUnreachable):
+                        getattr(mine, how)(first)
+                assert case in live(second)["input"]
+                assert ours(second).status(second).state == "erasures_pending"
+                assert ours(second).recover(second).erased == 1
+
+
 def test_a_recovery_run_on_an_empty_database_first_hides_nothing(
     enrolled: Filled, line: Line, db_target: str, tmp_path: Path
 ) -> None:
@@ -632,6 +670,32 @@ def test_a_recovery_run_on_an_empty_database_first_hides_nothing(
                 with restored._db.unchained([]) as db:
                     db.commit_with([Delete("settings", ("name",), ((ENROLMENT,),))], "")
                 ours(restored).enrol(restored)
+            assert ours(restored).recover(restored).erased == 2
+            assert live(restored) == live(enrolled.store)
+
+
+def test_a_database_put_in_an_empty_ones_place_as_it_is_recovered_is_judged_again(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path
+) -> None:
+    """What was found of a store with no events says nothing of one that has some: the backup
+    put in its place meanwhile gets no row of the new generation."""
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(enrolled)
+        with (
+            restored_from(str(tmp_path / "fresh.db"), line.lane()) as fresh,
+            restored_from(copies[0], line.lane()) as restored,
+        ):
+            mine = ours(fresh)
+            mark = mine._mark
+
+            def then_put_back(_: AuditStore, generation: int, judged: lane._Judged) -> None:
+                mark(restored if generation else fresh, generation, judged)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(mine, "_mark", then_put_back)
+                with pytest.raises(JournalUnreachable):
+                    mine.recover(fresh)
+            assert ours(restored).status(restored).state == "erasures_pending"
             assert ours(restored).recover(restored).erased == 2
             assert live(restored) == live(enrolled.store)
 
@@ -704,6 +768,165 @@ def confirmation_lost(store: AuditStore, line: Line, decision: str) -> None:
         cut.setattr(mine, "_end", lambda *_: False)
         with pytest.raises(ErasureUnconfirmed):
             store.erase_input(decision, erased_by="operator", reason="request")
+
+
+def test_of_two_processes_that_tell_one_refusal_neither_fails(
+    enrolled: Filled, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both read the store's row before either takes it away."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    stopped_before_its_write(store, enrolled.case)
+    found = mine.follow()
+    assert found is not None
+    mine._keep_refused(store, [{"operation": one.operation} for one in found.operations])
+    read = lane._refusals
+
+    def then_the_other(db: Any) -> dict[str, int]:
+        rows = read(db)
+        monkeypatch.setattr(lane, "_refusals", read)
+        other = line.lane()
+        assert other._tell_refused(store, found) == {found.operations[0].operation}
+        return rows
+
+    monkeypatch.setattr(lane, "_refusals", then_the_other)
+    assert mine.settle(store) == 1
+    assert operations(line) == [("aborted", 2)]
+
+
+def test_a_renewal_that_erases_anything_carries_all(
+    enrolled: Filled, db_target: str, tmp_path: Path, line: Line,
+    clock_override: Callable[..., None],
+) -> None:  # fmt: skip
+    """A database put back as it is renewed kept the item until now, so that a backup of the last
+    days may: how long ago it was first erased says nothing of that."""
+    mine = ours(enrolled.store)
+    with _backups(db_target, tmp_path) as copies:
+        enrolled.store.erase_input(enrolled.case, erased_by="operator", reason="request")
+        days_later(clock_override, 5)
+        found = mine.follow()
+        assert found is not None
+        horizon = found.operations[0].payload["at"] + 3 * 86_400
+        assert mine._carried(found, horizon) == []
+        with restored_from(copies[0], mine) as copy:
+            made = mine._roll(copy, found, horizon)
+            assert made is not None and made.erased == 2
+    assert operations(line) == [("committed", 2)]
+
+
+def test_a_generation_not_whole_yet_is_ended_by_nobody(
+    enrolled: Filled, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One renewal stopped before it had carried all. Another, that found the store well before
+    it, reads that generation: it carries the rest and loses none."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    monkeypatch.setattr(lane, "_batches", small(lane._batches))
+    monkeypatch.setattr(lane, "FULL", 1)
+    (note,) = enrolled.notes(enrolled.case)
+    store.erase_note(note, erased_by="operator", reason="request")
+    for case in (enrolled.case, enrolled.letter):
+        store.erase_input(case, erased_by="operator", reason="request")
+    made = operations(line)
+    with pytest.MonkeyPatch.context() as patch:
+        stops(patch, mine, 3)  # two seals, then the start with the first erasure
+        with pytest.raises(Stop):
+            mine.renew(store)
+    assert len(operations(line)) == 1
+    assert line.lane().renew(store)
+    assert operations(line) == made and mine.status(store).state == "ok"
+
+
+def test_a_renewal_that_waits_for_one_erasure_makes_those_that_had_their_time(
+    enrolled: Filled, line: Line, clock_override: Callable[..., None]
+) -> None:
+    """One asked for and never made; the same again just before the seals, and another. The first
+    does not wait for the time of the others to pass: the store is served meanwhile."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    stopped_before_its_write(store, enrolled.case)
+    days_later(clock_override, 1)
+    stopped_before_its_write(store, enrolled.case)
+    stopped_before_its_write(store, enrolled.letter)
+    found = mine.follow()
+    assert found is not None
+    mine._seal(found)
+    assert mine.finish(store)
+    kept = live(store)["input"]
+    assert enrolled.case not in kept and enrolled.letter in kept
+    assert [state for state, _ in operations(line)] == ["open"] * 3
+    days_later(clock_override, 2)
+    assert mine.finish(store) and enrolled.letter not in live(store)["input"]
+    assert [state for state, _ in operations(line)] == ["committed"] * 3
+
+
+def test_an_erasure_past_its_time_is_not_left_to_who_was_first_to_seal(
+    enrolled: Filled, line: Line, clock_override: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """Two servers go on with one change. The one that sealed the generation has not erased yet,
+    and may have stopped: the other does not say that the store lacks nothing."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    stopped_before_its_write(store, enrolled.case)
+    days_later(clock_override, 1)
+    found = mine.follow()
+    assert found is not None
+    with pytest.MonkeyPatch.context() as patch:
+        stops(patch, mine, 1)  # the first of the two seals
+        with pytest.raises(Stop):
+            mine._seal(found)
+    seal = mine._seal
+
+    def after_the_other(of: Any) -> None:
+        monkeypatch.setattr(mine, "_seal", seal)
+        line.lane()._seal(of)
+        seal(of)
+
+    monkeypatch.setattr(mine, "_seal", after_the_other)
+    assert mine.finish(store)
+    assert enrolled.case not in live(store)["input"]
+    assert operations(line) == [("committed", 2)]
+
+
+def test_a_change_of_generation_that_another_ended_makes_nothing_refused(
+    enrolled: Filled, line: Line, clock_override: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """Held up past an erasure's time, after its seals. Meanwhile another goes on with it: the
+    next generation says what was refused, and the store no longer does."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    stopped_before_its_write(store, enrolled.case)
+    found = mine.follow()
+    assert found is not None
+    mine._keep_refused(store, [{"operation": one.operation} for one in found.operations])
+    look = mine._live
+
+    def then_another(*given: Any) -> Any:
+        monkeypatch.setattr(mine, "_live", look)
+        other = line.lane()
+        assert other.recover(store).generation == 2
+        assert other.settle(store) == 0
+        days_later(clock_override, 1)
+        return look(*given)
+
+    monkeypatch.setattr(mine, "_live", then_another)
+    with pytest.raises(Moved):
+        mine._roll(store, found)
+    assert enrolled.case in live(store)["input"] and operations(line) == [("aborted", 2)]
+
+
+def test_a_refusal_the_journal_was_read_before_is_not_forgotten(
+    enrolled: Filled, line: Line, clock_override: Callable[..., None]
+) -> None:
+    """A process held up for long since it read the journal: that the operation is not in what it
+    read does not say that the journal never had it."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    earlier = mine.follow()
+    assert earlier is not None
+    stopped_before_its_write(store, enrolled.case)
+    found = mine.follow()
+    assert found is not None
+    mine._keep_refused(store, [{"operation": one.operation} for one in found.operations])
+    days_later(clock_override, 1)
+    assert mine.settle(store, earlier) == 1
+    assert operations(line) == [("aborted", 2)] and enrolled.case in live(store)["input"]
 
 
 def test_an_erasure_made_on_a_copy_hides_none_the_copy_lacks(
@@ -955,6 +1178,78 @@ def test_an_acknowledgement_cut_after_the_enrolment_goes_on(
     assert fresh.enrol(store, acknowledged=lost).state == "ok"
     found = fresh.follow()
     assert found is not None and len(found.acknowledged) == 1
+
+
+@pytest.mark.parametrize("what", ERASED_AGAIN)
+def test_an_erasure_is_made_within_its_time_or_not_at_all(
+    what: str, enrolled: Filled, line: Line, clock_override: Callable[..., None]
+) -> None:
+    """A process held up between its intent and its write, a machine put to sleep say: by then a
+    server may have made it, and what no backup is from before is reckoned from its intent."""
+    mine, before, kept = ours(enrolled.store), chain(enrolled.store), live(enrolled.store)
+    put = mine._put
+
+    def then_asleep(generation: int, entries: Any) -> None:
+        put(generation, entries)
+        days_later(clock_override, 1)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mine, "_put", then_asleep)
+        with pytest.raises(JournalUnreachable, match="Nothing was erased"):
+            by_hand(what)(enrolled)
+    assert (chain(enrolled.store), live(enrolled.store)) == (before, kept)
+    assert [state for state, _ in operations(line)] == ["aborted"]
+    by_hand(what)(enrolled)
+    assert live(enrolled.store) != kept
+
+
+def test_a_refusal_is_said_where_the_store_cannot_keep_it(
+    enrolled: Filled, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The driver's own error, as the store writes the refusal down, is not the caller's."""
+    store, mine = enrolled.store, ours(enrolled.store)
+    monkeypatch.setattr(type(store), "_append_many", fails_with(StoreBusy("statement")))
+    monkeypatch.setattr(mine, "_end", lambda *_: False)
+    monkeypatch.setattr(store._db, "unchained", fails_with(OSError("synthetic")))
+    with pytest.raises(StoreBusy):
+        store.erase_input(enrolled.case, erased_by="operator", reason="request")
+
+
+def test_of_two_enrolments_at_once_one_says_the_other_was_first(
+    filled: Filled, line: Line, db_target: str
+) -> None:
+    """Both read that the journal has no entry. One begins it; the other is told, and once more
+    finds the store enrolled."""
+    one, two = line.lane(), line.lane()
+    with encrypted_store(db_target) as other, pytest.MonkeyPatch.context() as patch:
+        send = one._send
+
+        def after_the_other(generation: int, batch: bytes) -> None:
+            assert two.enrol(other).state == "ok"
+            send(generation, batch)
+
+        patch.setattr(one, "_send", after_the_other)
+        with pytest.raises(MendariError, match="another enrolment"):
+            one.enrol(filled.store)
+    assert one.enrol(filled.store) == lane.Status("ok", "", 1)
+
+
+def test_a_store_put_back_as_it_is_enrolled_is_told_so(
+    filled: Filled, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The event the journal began at is gone from it: no row is written, and the person is told."""
+    mine = line.lane()
+    mark = mine._mark
+
+    def put_back(store: AuditStore, generation: int, judged: lane._Judged) -> None:
+        mark(store, generation, replace(judged, head=f"1:{'0' * 64}"))  # another history's event
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mine, "_mark", put_back)
+        with pytest.raises(MendariError, match="put back"):
+            mine.enrol(filled.store)
+    assert mine.status(filled.store).state != "ok"
+    assert mine.enrol(filled.store) == lane.Status("ok", "", 1)
 
 
 # -- a journal that is not there, or not what it was ----------------------------------------------

@@ -39,12 +39,14 @@ With no journal, none of this is installed, and every request is as it was."""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mendari.core import clock
 from mendari.core.audit import AuditStore
+from mendari.core.recovery.custodian import Moved
 from mendari.core.recovery.journal import JournalRefused
 from mendari.core.recovery.lane import ErasureLane, Status, enrolment, status_of
 from mendari.errors import ErasuresWaiting, JournalUnreachable, MendariError, Unavailable
@@ -98,6 +100,7 @@ class ErasureGuard:
         self._lock = threading.Lock()
         self._status: Status | None = None
         self._at = 0.0
+        self._told = float("-inf")  # when that status was
         self._seen: tuple[int, str] | None = None  # the last event read, and its hash
         self._lacking: tuple[Status, float] | None = None  # a state found to lack, and until when
         self._away = False  # the custodian did not answer when last asked
@@ -151,6 +154,8 @@ class ErasureGuard:
             ended = self._lane.settle(self._store)
         except JournalUnreachable:
             return Status("erasures_unknown", "unreachable")
+        except Moved:  # another process ended the generation meanwhile: what it left is asked
+            return status_of(self._store, self._lane)
         if not ended:
             return found
         logger.warning("%d erasure(s) a stopped process left were ended", ended)
@@ -170,7 +175,8 @@ class ErasureGuard:
                 self._lacking = None
                 return Status("ok", "renewal", found.generation)
         except JournalUnreachable:
-            return Status("erasures_unknown", "unreachable")
+            if found.detail != "witness":  # which says already that the store lacks an erasure
+                return Status("erasures_unknown", "unreachable")
         except Unavailable:
             raise  # the store is busy: nothing was learned of it, and it is asked again
         except (MendariError, JournalRefused) as error:
@@ -178,16 +184,21 @@ class ErasureGuard:
         self._lacking = found, clock.monotonic() + LACKING_S
         return found
 
-    def _ask(self, found: Status | None = None) -> None:
+    def _ask(self, found: Status | None = None, asked: float = math.inf) -> None:
         """Read the store's end, and ask the whole question where that is not enough to go on
-        serving. `found` is its answer, where the caller asked it already."""
+        serving. `found` is its answer, where the caller asked it already, and `asked` when: where
+        another was answered since, either can be the older one, and it is asked again."""
         kept = self._status is not None and self.code is None
+        empty = self._seen is None
         try:
             same = self._same()
+            # The first event of a store that had none may be a put-back database's: nothing in it
+            # says which, so the journal is asked: an answer about the empty one is not enough.
+            again = (empty and self._seen is not None) or asked < self._told
             if kept and not same:
                 logger.error("the store lacks an event this server read: it was put back")
                 self._said(Status("erasures_unknown", "replaced"))
-            if not (kept and same) or (found is None and self._thread is None):
+            if again or not (kept and same) or (found is None and self._thread is None):
                 found = self._question()
             away = found is not None and found.detail == "unreachable"
             if away and not self._away:
@@ -204,6 +215,7 @@ class ErasureGuard:
             return
         if found is not None:
             self._said(found)
+            self._told = clock.monotonic()
         self._at = clock.monotonic()
 
     def _said(self, status: Status) -> None:
@@ -233,9 +245,10 @@ class ErasureGuard:
 
     def tend(self) -> None:
         """The whole question, then the journal's upkeep where the store is served."""
+        asked = clock.monotonic()
         found = self._question()  # no request waits for this
         with self._lock:
-            self._ask(found)
+            self._ask(found, asked)
         if self._lane is None or found.state != "ok" or self.code is not None:
             return
         self._lane.renew(self._store)

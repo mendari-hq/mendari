@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from pathlib import Path
@@ -225,29 +226,102 @@ def test_a_database_put_back_under_a_running_server_is_refused(
     assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
 
 
-@pytest.mark.parametrize("by", ["this server", "another process"])
+@pytest.mark.parametrize("by", ["this server", "this server, and one after", "another process"])
 def test_what_was_erased_since_the_last_look_is_missed_by_no_restore(
     enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
     by: str,
 ) -> None:  # fmt: skip
     """The backup is of after the server's last look, so it has the event seen then: what the
-    journal names is asked for too. The server's own erasure it knows with the custodian gone."""
+    journal names is asked for too. The server's own erasure it knows with the custodian gone, and
+    one it makes in the database put back, before it looks, does not take that one's place."""
     client = server(db_target)
     assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
     earlier = put_back(db_target, tmp_path)
-    if by == "this server":
+    if by != "another process":
         said = client.post(f"/api/audit/{enrolled.case}/erase", json={"reason": "request"})
         assert said.status_code == 200
-        line.down = True
     else:
         by_hand("input")(enrolled)
     enrolled.store.close()
     earlier()
+    if by == "this server, and one after":
+        said = client.post(f"/api/audit/{enrolled.letter}/erase", json={"reason": "error"})
+        assert said.status_code == 200
+    line.down = by != "another process"
     time.later()
     refused(client, enrolled.case, UNKNOWN if line.down else PENDING)
     line.down = False
     time.later()
     refused(client, enrolled.case, PENDING)
+
+
+@pytest.mark.parametrize("by", ["this server", "another process"])
+def test_a_custodian_that_stops_answering_as_a_put_back_is_found_hides_nothing(
+    enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
+    monkeypatch: pytest.MonkeyPatch, by: str,
+) -> None:  # fmt: skip
+    """The journal was read, and its last event is in the store: an erasure made there once the
+    database was back. The one made before is not."""
+    client = server(db_target)
+    other = encrypted_store(db_target)
+    other.recovery = line.lane()
+    store = other if by == "another process" else guard(client)._store
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    (note,) = enrolled.notes(enrolled.case)
+    earlier = put_back(db_target, tmp_path)
+    store.erase_note(note, erased_by="operator", reason="error")
+    enrolled.store.close()
+    earlier()
+    for case in (enrolled.letter, enrolled.case):  # two, so that the last is a later event
+        store.erase_input(case, erased_by="operator", reason="request")
+    finish = lane.ErasureLane.finish
+
+    def then_down(self: lane.ErasureLane, of: Any) -> bool:
+        line.down = True
+        return finish(self, of)
+
+    monkeypatch.setattr(lane.ErasureLane, "finish", then_down)
+    guard(client).tend()
+    other.close()
+    time.later()
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 503
+
+
+def then_put_back(asking: erasures.ErasureGuard, restored: Any) -> Callable[[], lane.Status]:
+    """Its next question, with another database put in the store's place once it is answered."""
+    question = asking._question
+
+    def asked() -> lane.Status:
+        found = question()
+        asking._store = restored
+        return found
+
+    return asked
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_database_put_where_an_empty_one_was_is_asked_about(
+    enrolled: Filled, line: Line, server: Server, db_target: str, tmp_path: Path, time: Time,
+    monkeypatch: pytest.MonkeyPatch, beside: bool,
+) -> None:  # fmt: skip
+    """A store with no event has none to look for: the first it has may be its own, or a put-back
+    database's. The request asks the journal, and does not wait for the thread to; nor does a
+    turn that asked of the empty one (`beside`) answer for what was put there since."""
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(enrolled)
+        with encrypted_store(str(tmp_path / "fresh.db")) as fresh:
+            fresh.recovery = line.lane()
+            fresh.recovery.recover(fresh)
+            asking = erasures.ErasureGuard(fresh, fresh.recovery)
+            asking._thread = threading.current_thread()
+            assert asking.check() is None
+            with encrypted_store(copies[0]) as restored:
+                if beside:
+                    monkeypatch.setattr(asking, "_question", then_put_back(asking, restored))
+                    asking.tend()
+                asking._store = restored
+                time.later()
+                assert asking.check() == PENDING
 
 
 def test_the_thread_asks_the_journal_as_often_as_a_request_looks() -> None:
@@ -315,6 +389,116 @@ def test_what_does_not_answer_in_a_renewal_stops_no_request(
     guard(client).tend()
     assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
     assert mine.status(enrolled.store) == lane.Status("ok", "", 2)
+
+
+def test_a_custodian_that_stops_answering_within_a_renewal_stops_no_request(
+    enrolled: Filled, line: Line, server: Server, db_target: str, time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """It said that the generation is sealed, and nothing more: the store was not found to lack
+    anything, and the server goes on as with a custodian that never answered."""
+    by_hand("input")(enrolled)
+    client = server(db_target)
+    assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    mine = enrolled.store.recovery
+    assert mine is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(lane, "FULL", 1)
+        stops(patch, mine, 2)
+        with pytest.raises(Stop):
+            mine.renew(enrolled.store)
+    finish = lane.ErasureLane.finish
+
+    def then_down(self: lane.ErasureLane, store: Any) -> bool:
+        line.down = True
+        return finish(self, store)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(lane.ErasureLane, "finish", then_down)
+        time.later()
+        guard(client).tend()
+        assert client.get(f"/api/audit/{enrolled.letter}").status_code == 200
+    line.down = False
+    time.later()
+    guard(client).tend()
+    assert mine.status(enrolled.store) == lane.Status("ok", "", 2)
+
+
+@pytest.mark.parametrize("how", ["done", "cut after its seals"])
+def test_a_renewal_beside_a_servers_first_question_refuses_no_request(
+    enrolled: Filled, line: Line, server: Server, db_target: str, how: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The server read a refusal to tell the journal of, and the generation it would say it in
+    ended first: it asks again, and the next generation has the refusal."""
+    stopped_before_its_write(enrolled.store, enrolled.case)
+    mine = enrolled.store.recovery
+    assert mine is not None
+    found = mine.follow()
+    assert found is not None
+    mine._keep_refused(enrolled.store, [{"operation": one.operation} for one in found.operations])
+    put = lane.ErasureLane._put
+
+    def then_ended(self: lane.ErasureLane, *given: Any) -> None:
+        monkeypatch.setattr(lane.ErasureLane, "_put", put)
+        if how == "done":
+            assert mine._next(enrolled.store, found)
+        else:
+            mine._seal(found)
+        put(self, *given)
+
+    monkeypatch.setattr(lane.ErasureLane, "_put", then_ended)
+    assert server(db_target).get(f"/api/audit/{enrolled.letter}").status_code == 200
+    assert enrolled.case in live(enrolled.store)["input"]
+
+
+def test_a_turns_old_answer_takes_the_place_of_no_newer_one(
+    enrolled: Filled, server: Server, db_target: str, time: Time, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread asked before a request did, and is heard after it: what it was told then does
+    not refuse a store found well since."""
+    asking = guard(server(db_target))
+    question = asking._question
+
+    def then_a_request() -> lane.Status:
+        monkeypatch.setattr(asking, "_question", question)
+        time.later()
+        assert asking.check() is None
+        return lane.Status("erasures_unknown", "not_enrolled")
+
+    monkeypatch.setattr(asking, "_question", then_a_request)
+    asking.tend()
+    assert asking.check() is None
+
+
+def test_of_a_turn_and_a_request_that_ask_at_once_neither_is_believed_over_the_other(
+    enrolled: Filled, server: Server, db_target: str, time: Time, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request asked first and was told last: the turn's answer can be the older one, and it
+    asks again."""
+    asking = guard(server(db_target))
+    question, beside = asking._question, threading.Event()
+    turns: list[threading.Thread] = []
+
+    def the_turns() -> lane.Status:
+        beside.set()
+        return lane.Status("erasures_unknown", "not_enrolled")
+
+    def the_requests() -> lane.Status:
+        time.later()
+        monkeypatch.setattr(asking, "_question", the_turns)
+        turns.append(threading.Thread(target=asking.tend))
+        turns[0].start()  # it waits for the request's lock with its answer
+        assert beside.wait(30)
+        time.later()
+        monkeypatch.setattr(asking, "_question", question)
+        return question()
+
+    monkeypatch.setattr(asking, "_question", the_requests)
+    asking._status = None
+    assert asking.check() is None
+    turns[0].join(30)
+    assert asking.code is None
 
 
 def test_a_retention_run_on_a_restored_store_does_not_have_it_served(
