@@ -104,6 +104,27 @@ export const logKeys = (key: Signer): string =>
 export const bridge = (): Bytes =>
   encodeLeaf("engine", { type: "bridge", origin: ORIGIN, seq: 0n, time: "", headHash: NO_HASH });
 
+export const NONCE = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+
+/** A bridge and the events after it, of `streams` streams in turn. */
+export function chainOf(size: number, streams = 1): Bytes[] {
+  const hash = (i: number): string => `${i}`.padStart(64, "0");
+  const event = (i: number): Bytes =>
+    encodeLeaf("engine", {
+      type: "event",
+      seq: BigInt(i),
+      time: "1970-01-01T00:00:00.001+00:00",
+      org: `org-${i % streams}`,
+      subject: `d${i}`,
+      kind: "k",
+      orgPrev: BigInt(Math.max(i - streams, 0)),
+      prevHash: hash(i - 1),
+      eventHash: hash(i),
+      nonce: NONCE,
+    });
+  return Array.from({ length: size }, (_, i) => (i === 0 ? bridge() : event(i)));
+}
+
 /** The files of an export of a log under one head, by their paths, less its tiles. */
 export async function exportedHead(
   key: Signer,
@@ -116,6 +137,23 @@ export async function exportedHead(
     "heads.jsonl": text(`${JSON.stringify({ note })}\n`),
     checkpoint: text(note),
   };
+}
+
+/** The `heads.jsonl` of a log with a head at every size, its root from the whole trees in it. */
+export async function headsAtEverySize(key: Signer, entries: readonly Bytes[]): Promise<Bytes> {
+  const trees: { readonly leaves: number; readonly root: Bytes }[] = []; // the largest first
+  const above = (left: Bytes, right: Bytes): Promise<Bytes> => H(Uint8Array.of(1), left, right);
+  const lines: string[] = [];
+  for (const [i, entry] of entries.entries()) {
+    let tree = { leaves: 1, root: await leafHash(entry) };
+    while (trees.at(-1)?.leaves === tree.leaves)
+      tree = { leaves: 2 * tree.leaves, root: await above(trees.pop()!.root, tree.root) };
+    trees.push(tree);
+    let { root } = tree;
+    for (const left of trees.slice(0, -1).reverse()) root = await above(left.root, root);
+    lines.push(`${JSON.stringify({ note: await signed(headText(i + 1, root), key) })}\n`);
+  }
+  return text(lines.join(""));
 }
 
 /** The whole export of a log of 1 to 65,535 entries under one head. */
