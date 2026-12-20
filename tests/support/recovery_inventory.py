@@ -512,7 +512,15 @@ _add(
 )
 _add("unchained", PROVIDER, "core.audit._accounts:_Accounts._kept_current users")
 _add("unchained", SETTINGS, "core.audit._base:_Base._protected settings")
-_add("unchained", ARCHIVED, "core.log.archive_session:project settings")
+_add(
+    "unchained",
+    ARCHIVED,
+    """
+    core.log.archive_checks:Memory.doubt settings
+    core.log.archive_checks:Memory.remember settings
+    core.log.archive_session:project settings
+    """,
+)
 _add(
     "unchained",
     SERVED,

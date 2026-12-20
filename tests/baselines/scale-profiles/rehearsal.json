@@ -1,0 +1,47 @@
+{
+  "format": "mendari-scale-profile/1",
+  "name": "rehearsal",
+  "kind": "rehearsal",
+  "approved": null,
+  "machine": {"system": "any", "cpus": 1, "memory_gib": 1, "swap_mib": 1048576, "disk_free_gib": 10},
+  "sizes": {"pilot": 10000, "first": 14000, "last": 20000},
+  "backends": ["sqlite", "postgres"],
+  "seeds": [41],
+  "limits": {
+    "pilot": {"rss_mib": 4096, "scratch_mib": 4096, "reserve_mib": 2048, "worker_seconds": 900},
+    "first": {"rss_mib": 4096, "scratch_mib": 4096, "reserve_mib": 2048, "worker_seconds": 900},
+    "last": {"rss_mib": 4096, "scratch_mib": 8192, "reserve_mib": 2048, "worker_seconds": 900}
+  },
+  "postgres": {"memory_mib": 2048, "settings": ["max_connections=200", "fsync=off", "synchronous_commit=off"]},
+  "ceilings": {
+    "status": "proposed",
+    "source": "none: a rehearsal is held to nothing that counts",
+    "first": {"engine_verify_s": 300, "registry_verify_s": 300, "export_verify_s": 90, "retention_s": 120},
+    "last": {"engine_verify_s": 300, "registry_verify_s": 300, "export_verify_s": 90, "retention_s": 120},
+    "growth_times": 12,
+    "queue_p99_ms": 500,
+    "decision_p99_ms": 750,
+    "peak_mib": {
+      "engine_verify": 1024,
+      "registry_verify": 1024,
+      "export_python": 512,
+      "export_node": 2048,
+      "queue": 512,
+      "retention": 512,
+      "server": 512
+    }
+  },
+  "soak": {
+    "hours": 6,
+    "control_minutes": 35,
+    "speed": 15,
+    "processes": 2,
+    "workers": 16,
+    "capacity_seconds": 5,
+    "paths": ["sqlite", "direct", "pooled"],
+    "seeds": [41],
+    "jobs": [true, false],
+    "final": {"hours": 24, "path": "direct", "seed": 41}
+  },
+  "stop": {"last_hours": 2, "headroom_percent": 25}
+}

@@ -350,12 +350,13 @@ def site_packages(root: Path) -> Path:
 
 def install_child_hook(root: Path, folder: Path) -> Path:
     """For one session: every Python of the tag's environment, whatever its environment
-    variables, loads previous_suite_child.py and reports to `folder/children`. Returns the
+    variables, loads previous_suite_child.py, from its copy beside the observer's and under a
+    name of this session alone, and reports to `folder/children`. Returns the
     `.pth` file, which the caller removes. Refuses a second hook in the same environment."""
-    hook = site_packages(root) / f"{previous_suite.CHILD}.pth"
+    hook = site_packages(root) / f"{previous_suite_child.PREFIX}.pth"
     if hook.exists() or hook.is_symlink():
         raise FileExistsError("a child hook is already in the predecessor's environment")
-    module = folder / f"{previous_suite.CHILD}.py"
+    module = folder / previous_suite.RECORDER
     reports = folder / "children"
     if any("\n" in str(path) for path in (module, reports)):
         raise ValueError("a scratch path that a .pth line cannot hold")
@@ -1519,7 +1520,10 @@ def observe_session(
         returns = _codes(folder, "return")
         data["controller_command"] = returns.pop("controller", None)
         data["worker_returncodes"] = returns
-        _write(out, data)
+        # On one line: indented, a run on a template was 134,883,631 bytes (run 50514837290), more
+        # than the last job reads.
+        with out.open("xb") as handle:
+            handle.write(contract_snapshot.compact(data))
         if show_output and workers:
             print(worker_status(data, workers), flush=True)
         rule = rerun_rule(data) if rerun else None

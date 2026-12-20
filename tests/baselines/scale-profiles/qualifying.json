@@ -1,0 +1,56 @@
+{
+  "format": "mendari-scale-profile/1",
+  "name": "row-14-proposed",
+  "kind": "qualifying",
+  "approved": null,
+  "machine": {
+    "system": "Linux",
+    "cpus": 8,
+    "memory_gib": 32,
+    "swap_mib": 0,
+    "disk_free_gib": 700
+  },
+  "sizes": {"pilot": 100000, "first": 1000000, "last": 10000000},
+  "backends": ["sqlite", "postgres"],
+  "seeds": [41, 4101],
+  "limits": {
+    "pilot": {"rss_mib": 8192, "scratch_mib": 16384, "reserve_mib": 102400, "worker_seconds": 7200},
+    "first": {"rss_mib": 8192, "scratch_mib": 262144, "reserve_mib": 102400, "worker_seconds": 28800},
+    "last": {"rss_mib": 8192, "scratch_mib": 563200, "reserve_mib": 102400, "worker_seconds": 172800}
+  },
+  "postgres": {
+    "memory_mib": 12288,
+    "settings": ["shared_buffers=4GB", "effective_cache_size=8GB", "max_connections=200", "max_wal_size=8GB"]
+  },
+  "ceilings": {
+    "status": "proposed",
+    "source": "ADR-0041, Proposed acceptance budgets",
+    "first": {"engine_verify_s": 300, "registry_verify_s": 300, "export_verify_s": 90, "retention_s": 120},
+    "last": {"engine_verify_s": 3000, "registry_verify_s": 3000, "export_verify_s": 900, "retention_s": 1200},
+    "growth_times": 12,
+    "queue_p99_ms": 500,
+    "decision_p99_ms": 750,
+    "peak_mib": {
+      "engine_verify": 1024,
+      "registry_verify": 1024,
+      "export_python": 512,
+      "export_node": 2048,
+      "queue": 512,
+      "retention": 512,
+      "server": 512
+    }
+  },
+  "soak": {
+    "hours": 6,
+    "control_minutes": null,
+    "speed": 1,
+    "processes": 2,
+    "workers": 64,
+    "capacity_seconds": 120,
+    "paths": ["sqlite", "direct", "pooled"],
+    "seeds": [41, 4101],
+    "jobs": [true, false],
+    "final": {"hours": 24, "path": "direct", "seed": 41}
+  },
+  "stop": {"last_hours": 220, "headroom_percent": 25}
+}

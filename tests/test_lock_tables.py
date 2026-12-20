@@ -389,7 +389,13 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
     # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
     LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
-    "log.archive.": ("mendari.core.log.archive_session:project",),
+    # An organization's binding, and what the exporter checked of the archive: both sealed, the
+    # second replaced only where it is still the row the run read.
+    "log.archive.": (
+        "mendari.core.log.archive_checks:Memory.doubt",
+        "mendari.core.log.archive_checks:Memory.remember",
+        "mendari.core.log.archive_session:project",
+    ),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and
 # deleted by `mendari log reopen` under the lock, apart by the log's own lock as the log's tables
