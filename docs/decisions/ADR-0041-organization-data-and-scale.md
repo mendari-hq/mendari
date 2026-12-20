@@ -556,8 +556,8 @@ It also retains settlement, stop and event state. The registry's `verify`
 loads events, every committed row family and archives. `phi_check` can hold
 whole families and all failures. E5 measured a streaming Python **export**
 check at one million events in one stream. That result says nothing about
-the full database verifier's peak memory. The TypeScript checker still holds
-the tree.
+the full database verifier's peak memory. The TypeScript checker held
+the tree when this was written. It now streams the export as well (2026-12-19).
 
 Use one fixed, authorized snapshot for each full verification. Take its head,
 count and checkpoint cut. Stream by key and byte budget, preserving sequence

@@ -198,19 +198,13 @@ that fails says where and with what kind of error (`tests/test_scale_service.py`
 
 Known before it starts, so that nobody is surprised by it after two weeks:
 
-- **The second verifier's memory.** `verifiers/log` keeps every entry of an export in memory
-  (`src/directory.ts`, `readEntries` and `walkLeaves`). It took 86 MiB for 10,000 leaves and 259 for
-  100,000, with Node's own heap held to 48 MiB. The old trial's workers stayed under 636 MiB at a
-  million. The line through those gives about 4 GiB at ten million, and its ceiling is 2. The remedy is to
-  read a bundle at a time, twice, as the Python verifier does. It is a change of the product and is
-  not made here.
-- **The soaks grow past their own size, and the second verifier with them.** Every page of the queue a
-  reviewer opens chains up to 50 `input.read` events. In the rehearsal one request stored 4.7 events and
-  14 KB. At 100 requests a second, six hours would add about 11 million events and 33 GB, and the 24
-  hours about 43 million and 127 GB. Each soak ends by exporting its whole log to both verifiers. By the
-  line above the second one would then need about 5 and 22 GiB, and a stage may use 8. **So the long soak
-  would very likely fail at its last check. Mend the verifier before renting the machine.** What each
-  soak drove is kept in its folder's records, but a failed stage is a failed run.
+- **The soaks grow past their own size.** Every page of the queue a reviewer opens chains up to 50
+  `input.read` events. In the rehearsal one request stored 4.7 events and 14 KB. At 100 requests a second,
+  six hours would add about 11 million events and 33 GB, and the 24 hours about 43 million and 127 GB. Each
+  soak ends by exporting its whole log to both verifiers. The second one (`verifiers/log`) kept every
+  entry in memory, 4 GiB at ten million by its line, which the soak's last check would not have
+  survived. It now keeps neither entries nor tiles: 193 to 220 MiB at ten million leaves, on an export a
+  script made (2026-12-19). The run is its first at that size on a log the engine wrote.
 - **SQLite's write-ahead file grows while requests never pause.** SQLite starts the file over only at a
   moment when no reader needs it, and two busy servers leave few such moments. In five sped-up soaks of
   some 14,000 to 22,000 requests it reached 200 to 960 MB, 14 to 61 KB a request, with the jobs or without,

@@ -24,6 +24,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
   beside this version on one database, a review sent to it still follows the old rule**: finish
   the rollout first.
+- **The log's second verifier checks an export in memory that does not follow its size.**
+  `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
+  leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It
+  also takes less processor time. It still keeps 32 bytes for each tile of 256 leaves, and
+  each organization's last leaf, each exported head and, on a registry's log, each recall. It
+  gives the same answers and refuses the same first fault. Four test vectors are new: two faults in
+  one log, where the check that comes first names the one to report.
 - **The hosted log archive's runs no longer grow with its history.** Every run of
   the S3 export read the whole archive again, so its requests rose by 4 to 8 for
   each head ever published, and a run would have passed its time limit after a few
