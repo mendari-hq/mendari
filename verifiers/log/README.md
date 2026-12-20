@@ -78,20 +78,23 @@ What it must keep, measured in Node once its garbage is collected:
 | For each | Kept | Bytes |
 |---|---|---|
 | Tile of 256 hashes | The SHA-256 of its bytes | 32: 0.13 a leaf, 1.3 MB for ten million |
-| Organization's stream | Its name, and the index of its last leaf | About 65 |
+| Organization's stream | Its name, and the index of its last leaf | About 65, and the name's length |
 | Head of another size | Its size, root, time and `recalls` | About 375 |
-| Recalled version (a registry's log) | Its name, and its event's hash | About 155, and more while they are sorted and hashed |
+| Recalled version (a registry's log) | Its name, and its event's hash | About 150, and the name's length; more while they are sorted and hashed |
 
-A log where every leaf is another organization's is therefore about 65 bytes a leaf: section 10.4's
-`org_prev` check needs each stream's last index.
+A name's length is in characters, and twice that where one of them is past U+00FF. Section 10.4's
+`org_prev` check needs each stream's last index, so a log where every leaf is another organization's
+takes that much a leaf: 78 bytes with names of 12 characters, 103 with 36 (a UUID) and 318 with 255,
+the longest there is. For ten million such organizations that is 0.8, 1.0 and 3.2 GB.
 
-**A file that changes while it is checked.** A tile of level 0 and every bundle are read once, and the
-entries are hashed and decoded from one copy. A bundle's entries are held to the hash of the tile that
-the signed root was computed from, so a valid log rests on no second reading. The tile is read again
-only where the two differ, which is `tiles` whatever is read then, to say which entry is the first: one
-that no longer has that hash is not believed, and the place is the bundle's first leaf. `heads.jsonl`
-is read twice, as section 10.4 has every line in its form before any head is verified, and the second
-reading is checked whole, its form included.
+**A file that changes while it is checked.** A tile of level 0 and every bundle are read once, and
+the entries are hashed and decoded from one copy, taken before anything else is asked for. A
+bundle's entries are held to the hash of the tile that the signed root was computed from, so a valid
+log rests on no second reading. The tile is read again only where the two differ, which is `tiles`
+whatever is read then, to say which entry is the first: one that no longer has that hash is not
+believed, and the place is the bundle's first leaf. `heads.jsonl` is read twice, as section 10.4 has
+every line in its form before any head is verified, and the second reading is checked whole, its
+form included.
 
 **What each step finds waits for its turn.** The leaves are read along with the entries, and the heads
 held to them on the way, but what is refused first is what section 10.4 refuses first.

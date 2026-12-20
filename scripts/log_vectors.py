@@ -4702,6 +4702,12 @@ def recalls_in_form(made: Logs) -> None:
     refused("recall-before-next-walk", walked(other, 3), "leaf", 2)
     refused("recall-before-times", other, "leaf", 2, moved=-HOUR)
     refused("recall-before-recalls", other, "leaf", 2, said=[])
+    # An earlier head's recalls as well: here it names one that only the next leaf makes.
+    honest = chained((published, version), (yanked, version), (published, "acme/b@1.0.0"))
+    astray = walked(honest, 3)
+    early = head(astray[:2], recalled_in(astray, 3))
+    files = exported(astray, log_keys(REGISTRY), [early, head(astray)])
+    made.refused("leaves-before-recalls", files, "org_walk", 3, REGISTRY)
     # A version in another form that was published and not recalled is no fault of the log.
     silent = chained((published, digits), (yanked, version))
     files = exported(silent, log_keys(REGISTRY), [head(silent)])
@@ -4920,6 +4926,11 @@ def in_order(made: Logs) -> None:
     files = exported(first_bundle, keys, [log_head(first_bundle, 271)])
     files[last] = exported(astray_at(260), keys, heads)[last]
     made.refused("entries-before-leaves-earlier-bundle", files, "tiles", 260)
+    off_chain = long[260]
+    assert isinstance(off_chain, Event)
+    both = [*first_bundle[:260], replace(off_chain, prev_hash=ZERO), *first_bundle[261:]]
+    files = exported(both, keys, [log_head(both, 271)])
+    made.refused("leaves-in-order-earlier-bundle", files, "org_walk", 20)
     second_bundle = astray_at(260)
     late = [log_head(long, 9, time=T0 - 1), log_head(second_bundle, 271)]
     files = exported(second_bundle, keys, late)

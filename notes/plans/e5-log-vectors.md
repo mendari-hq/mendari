@@ -149,10 +149,12 @@ Two faults in one log, each pair of neighbouring checks of §10.4 (two codes, or
 | `order-before-time` | a leaf's `seq` not greater, its time in no form | `order` |
 | `time-before-walk` | a leaf's time and its `org_prev` both wrong | `time` |
 | `leaves-in-order` | leaf 10's `org_prev`; leaf 20 off the chain | `org_walk` at 10 |
+| `leaves-in-order-earlier-bundle` | leaf 20's `org_prev`; leaf 260, in the second bundle, off the chain | `org_walk` at 20 |
 | `keys-after-leaves` | no key leaf at 100; leaf 130's `org_prev` | `org_walk` at 130 |
 | `keys-before-times` | no key leaf; the last head before its last leaf | `keys` at 100 |
 | `leaves-before-times` | leaf 20's `org_prev`; the first head before its leaves | `org_walk` at 20 |
 | `leaves-before-times-earlier-bundle` | leaf 260's `org_prev`; the first head, of 9 leaves, before its leaves | `org_walk` at 260 |
+| `leaves-before-recalls` | leaf 3's `org_prev`; the first head, of 2 leaves, whose `recalls` names one of leaf 2 | `org_walk` at 3 |
 | `time-before-recalls` | one head's time before its leaves, and its `recalls` wrong | `time` at that head's size |
 | `recalls-before-next-time` | a head's `recalls` wrong; the next head's time before its leaves | `recalls` at the first one's size |
 | `heads-line-long-cut` | a line of 128 KiB and a byte, in no form | `too_large` |

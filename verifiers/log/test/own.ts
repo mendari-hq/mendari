@@ -616,6 +616,36 @@ async function oneBuffer(): Promise<void> {
   ok(leaves === 600n && streams === 1n, `${leaves} leaves, ${streams} streams`);
 }
 
+/** A bundle is hashed and decoded from one copy, and a tile hashed twice from one: a buffer that
+ * changes once the verifier has it changes no answer. It changes before any hash is ready, which
+ * takes a task of its own. */
+async function changedOnceGiven(): Promise<void> {
+  const key = await signer();
+  const entry = await entryOf(key);
+  const chain = chainOf(600);
+  const files = await exportOf(key, chain);
+  const other = await exportOf(key, chain.with(300, chain[301]!));
+  const run = (from: Readonly<Record<string, Bytes>>) => () =>
+    log.verifyDirectory(
+      {
+        ...held(from),
+        read: async (path) => {
+          const given = from[path]?.slice();
+          if (given === undefined) return null;
+          void (async () => {
+            for (let turn = 0; turn < 20; turn += 1) await null;
+            cleared(given);
+          })();
+          return given;
+        },
+      },
+      entry,
+    );
+  await ends("valid", run(files), "an honest export");
+  const bundle = "tile/entries/001";
+  await ends("tiles at 300", run({ ...files, [bundle]: other[bundle]! }), "another entry");
+}
+
 /** A reader that counts what it is asked for, and from the second time on gives `later`'s files. */
 function rereading(
   files: Readonly<Record<string, Bytes>>,
@@ -689,6 +719,7 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "the third level of the tiles is held": thirdLevel,
   "heads.jsonl is read in parts, and no further than its first line past the cap": headsInParts,
   "a reader may use one buffer for every file": oneBuffer,
+  "a reader's buffer may change once it was given": changedOnceGiven,
   "a file that changes while it is checked passes nothing": changedBetween,
   "an export's tiles give the proof from a smaller head": exportedProofs,
   "a follower measures how long each head waited, and reads back only its own state": followers,
