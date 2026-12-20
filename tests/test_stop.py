@@ -619,3 +619,8 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
     # The drain (0.8 s) and the rest, not the tries' 40 s: under a second here, 2.02 s once on a
     # runner of the release's suite, one process (2026-12-07), where 1.8 s was the bound.
     assert took < time_bound(15.0), took
+
+
+def test_the_server_names_its_event_loop() -> None:
+    """uvicorn's own choice is uvloop wherever another dependency installs it."""
+    assert cli._server(None, "127.0.0.1", 0).config.loop == "asyncio"
