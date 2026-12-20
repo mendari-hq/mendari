@@ -4358,8 +4358,6 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
     from mendari.core.recovery import erasures, lane
 
     shown = _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
-    if args.kept is None and args.anchor is not None:
-        raise MendariError("--anchor is of both databases: give --from too")
     if args.kept is not None:
         kept_shown = _servers_database(args.kept, used=False, tables=_EVERY_RELEASE)
         if args.kept == args.db:
@@ -4371,6 +4369,8 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
     changes = args.apply or args.acknowledge is not None
     with AuditStore(args.db, phi=phi_policy()) if changes else _read_store(args.db) as store:
         journal, status = store.recovery, lane.status_of(store, store.recovery)
+        if args.kept is None and journal is None and args.anchor is not None:
+            raise MendariError("--anchor is of both databases: give --from too")
         if args.acknowledge is not None:
             if journal is None or status.state != "erasures_unknown":
                 raise MendariError(f"there is nothing to acknowledge in {shown}: {status.state}")
@@ -4379,8 +4379,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             status = journal.enrol(store, acknowledged=(status.detail, args.by))
         elif args.apply:
             if status.state == "erasures_unknown":
-                why = lane.UNKNOWN.get(status.detail, f"the journal is refused: {status.detail}")
-                raise ErasuresUnproven("unknown", why)
+                raise ErasuresUnproven("unknown", lane.refused_for(status.detail))
             if journal is not None:
                 done = journal.recover(store)
                 status = done.status
@@ -4389,6 +4388,10 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                 "give --from, the database the restore replaced: this one is in no recovery "
                 "journal that says what was erased"
             )
+        # What was erased before the journal was begun is in none, whatever its state.
+        missing = args.acknowledge is not None
+        if journal is not None and status.state != "erasures_unknown" and not missing:
+            missing = journal.begun_after(store, None if args.kept else args.anchor)
         if args.kept is not None:
             with _read_store(args.kept) as kept:
 
@@ -4419,6 +4422,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             "detail": status.detail,
             "generation": status.generation,
         },
+        "journal_begun_after_backup": missing,
         "erased_again": sum(one.erased for one in (applied, done) if one is not None),
         "rounds_closed_again": sorted(closed),
         "rounds_withheld": withheld,
@@ -4435,6 +4439,14 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
         if journal is not None or status.state != "off":
             why = f" ({status.detail})" if status.detail else ""
             print(f"recovery journal: {status.state}{why}")
+        if status.state == "erasures_unknown":
+            print(lane.refused_for(status.detail), file=sys.stderr)
+        if missing:
+            print(
+                "journal begun after the backup: what was erased between the two is in no journal, "
+                "and is here until it is erased again by hand. A site's restore comes first: an "
+                "erasure by hand before it has ended stops it for good"
+            )
     for round_id in withheld:
         print(
             f"round {round_id} could not be closed again: it stays closing, no grader is shown a "
@@ -4471,7 +4483,7 @@ def cmd_recovery_custodian(args: argparse.Namespace) -> int:
     no database and reads none."""
     import uvicorn
 
-    from mendari.core.recovery.custodian import FolderCustodian
+    from mendari.core.recovery.custodian import SERVICE_IDLE_S, FolderCustodian
     from mendari.server.custodian import custodian_app
 
     token = os.environ.get("MENDARI_RECOVERY_TOKEN", "").strip()
@@ -4490,6 +4502,7 @@ def cmd_recovery_custodian(args: argparse.Namespace) -> int:
         ssl_keyfile=args.key,
         access_log=False,
         server_header=False,
+        timeout_keep_alive=SERVICE_IDLE_S,
         timeout_graceful_shutdown=5,  # a batch cut by the stop is taken whole or not at all
     )
     return 0
@@ -6494,7 +6507,9 @@ def build_parser() -> argparse.ArgumentParser:
         "where the store has no recovery journal",
     )
     again.add_argument(
-        "--anchor", help="the last event both hold, SEQ:HASH (default: searched for in both)"
+        "--anchor",
+        help="the last event both hold, SEQ:HASH (default: searched for in both); without --from, "
+        "the backup's last event, to say whether the journal was begun after it",
     )
     how = again.add_mutually_exclusive_group(required=True)
     how.add_argument(

@@ -392,8 +392,14 @@ def observe(action: str, line: str, answer: str) -> None:
             require(
                 STEPS.index(prior["next"]) < STEPS.index(step)
                 or (prior["next"] == step == "migrate" and prior["marks"] == plan.copy)
-                # Cut between two parts of the erasures: the rest is still to make.
-                or prior["next"] == step == "erasures",
+                # Cut between two parts of the erasures, or after the ones the recovery journal
+                # asked for and before the checkpoint: `next_step` read every event added.
+                or (
+                    plan.again != "-"
+                    and prior["next"] == step
+                    and step in ("erasures", "checkpoint")
+                    and int(prior["audit"].split(":")[0]) < int(audit.split(":")[0])
+                ),
                 "restore evidence changed or went backwards",
             )
             require(prior["hold"] in ("-", hold), "the restore hold changed")

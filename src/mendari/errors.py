@@ -1409,15 +1409,16 @@ class ErasuresUnproven(MendariError):
 class JournalUnreachable(Unavailable):
     """The recovery journal did not take an erasure's intent (ADR-0042), so nothing was erased:
     its custodian did not answer, or what it holds is not this deployment's. `detail` is for the
-    log and the command line; it names no address and no credential."""
+    log and the command line; it names no address and no credential. `why`: `unreachable`, or
+    `token` (it answers, and refuses ours), or `contended` (others were always first)."""
 
     code = "erasure_not_recorded"
 
-    def __init__(self, detail: str):
-        self.detail = detail
+    def __init__(self, detail: str, why: str = "unreachable"):
+        self.detail, self.why = detail, why
         super().__init__(
             "The erasure was not made: the recovery journal, which keeps it past a restore, "
-            f"could not record it first ({detail}). Nothing was erased. Try again once it answers."
+            f"could not record it first ({detail}). Nothing was erased. Try again once it can."
         )
 
 

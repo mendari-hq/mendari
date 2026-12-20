@@ -5,16 +5,20 @@ is a real backup put back; the custodian is the service itself, over a folder. S
 
 from __future__ import annotations
 
+import contextvars
 import io
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +26,9 @@ import pytest
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
+from mendari.core import failpoints
 from mendari.core.db import Delete
-from mendari.core.recovery import erasures, journal, lane
+from mendari.core.recovery import custodian, erasures, journal, lane
 from mendari.core.recovery.custodian import FolderCustodian, HttpCustodian, Moved, custodian_url
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import ENROLMENT, RESTORE_ID, requested
@@ -38,7 +43,7 @@ from mendari.errors import (
 )
 from tests.conftest import encrypt_mode, encrypted_store, message
 from tests.support.child_env import measured
-from tests.support.recovery_custodian import KEY, TAG_KEY, TOKEN, Line
+from tests.support.recovery_custodian import ADDRESS, KEY, TAG_KEY, TOKEN, Line
 from tests.test_cds_open_mode import free_port
 from tests.test_data_lifetime_media import _backups
 from tests.test_erasure_restore import (
@@ -641,8 +646,8 @@ def test_a_newer_backup_put_in_an_older_ones_place_as_it_is_judged_is_judged_aga
                 mine = ours(first)
                 if how == "finish":  # the generation begins there, and only the row is missing
                     ours(first).recover(first)
-                    with first._db.snapshot() as db:
-                        judged = lane._Judged.at(db)
+                    with lane._Judged.reading(first) as (_, judged):
+                        pass
                     ours(first)._mark(first, 1, judged)
                 mark = mine._mark
 
@@ -656,6 +661,89 @@ def test_a_newer_backup_put_in_an_older_ones_place_as_it_is_judged_is_judged_aga
                 assert case in live(second)["input"]
                 assert ours(second).status(second).state == "erasures_pending"
                 assert ours(second).recover(second).erased == 1
+
+
+def test_a_write_under_way_as_a_store_is_judged_is_not_a_put_back(
+    enrolled: Filled, line: Line, triage_agent: Agent
+) -> None:
+    """Another session stamped its event and has not committed as the store is judged: the event
+    comes after, and is the store's own."""
+    store, mine = enrolled.store, line.lane()
+    case = Decision(triage_agent, store=store)(message("synthetic, written to")).id
+    stamped, judged, found = threading.Event(), threading.Event(), []
+
+    def held(_: str, __: Any) -> None:
+        if threading.current_thread() is writer:
+            stamped.set()
+            judged.wait(1)  # long enough for a judging that does not wait for it
+
+    def judge() -> None:
+        found.append(mine._live(store, []).judged)
+        judged.set()
+
+    with failpoints.install({"db.commit.before": held}):
+        write = partial(store.record_feedback, case, rating="up", reporter="rater")
+        writer = threading.Thread(target=contextvars.copy_context().run, args=(write,))
+        writer.start()
+        assert stamped.wait(10)
+        time.sleep(0.05)  # the clock goes on past the stamp
+        judging = threading.Thread(target=judge)
+        judging.start()
+        writer.join()
+        judging.join()
+    store.record_feedback(case, rating="up", reporter="rater")
+    assert mine._holds(store, found[0])
+
+
+WRITING = """
+import sys, threading
+from tests.conftest import encrypted_store
+store, case = encrypted_store(sys.argv[1]), sys.argv[2]
+def write():
+    while True:
+        store.record_feedback(case, rating="up", reporter="rater")
+for _ in range(4):
+    threading.Thread(target=write, daemon=True).start()
+print("writing", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_generation_is_changed_beside_processes_that_write_all_the_while(
+    enrolled: Filled, line: Line, db_target: str, triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    if not db_target.startswith("postgres"):
+        pytest.skip("SQLite has one writer at a time: its own waits are not this rule's")
+    store, mine = enrolled.store, line.lane()
+    case = Decision(triage_agent, store=store)(message("synthetic, written to")).id
+    root = str(Path(__file__).parents[1])
+    command = [sys.executable, "-c", WRITING, db_target, case]
+    with ExitStack() as stack:
+        for _ in range(2):
+            child = stack.enter_context(
+                subprocess.Popen(
+                    command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    env=measured({**os.environ, "PYTHONPATH": root}),
+                )
+            )  # fmt: skip
+            stack.callback(child.kill)
+            assert child.stdout is not None and child.stdout.readline() == b"writing\n"
+        before, mark, moved = len(chain(store)), mine._mark, []
+
+        def marked(*given: Any) -> None:
+            try:
+                mark(*given)
+            except Moved:
+                moved.append(given)
+                raise
+
+        monkeypatch.setattr(mine, "_mark", marked)
+        for generation in range(2, 12):
+            found = mine.follow()
+            assert found is not None and mine._next(store, found)
+            assert mine.status(store) == lane.Status("ok", "", generation)
+        assert len(chain(store)) > before and not moved
 
 
 def test_a_recovery_run_on_an_empty_database_first_hides_nothing(
@@ -1279,6 +1367,15 @@ def test_a_journal_that_cannot_be_read_is_never_no_erasures(
     line.down = True
     unknown(store, line.lane(), "unreachable")
     line.down = False
+    other = ErasureLane(HttpCustodian(ADDRESS, "x" * 40, client=line.client), KEY, TAG_KEY)
+    unknown(store, other, "token")
+    (held,) = folder.rglob("state.json")
+    said = held.read_bytes()
+    held.write_bytes(b"{}")  # the custodian answers, and cannot read its own
+    unknown(store, line.lane(), "malformed")
+    with pytest.raises(MendariError, match=r"refused \(malformed\)"):
+        line.lane().enrol(store, acknowledged=("malformed", "dr.synthetic"))
+    held.write_bytes(said)
     (path,) = folder.rglob("ordinary.jsonl")
     whole = path.read_bytes()
     lines = whole.splitlines(keepends=True)
@@ -1413,6 +1510,46 @@ def test_the_commands_enrol_check_recover_and_acknowledge(
         assert shown("--check", "--db", copy)[1]["journal"] == {
             "state": "ok", "detail": "", "generation": 1
         }  # fmt: skip
+
+
+def test_a_backup_from_before_the_journal_was_begun_is_said_to_be(
+    filled: Filled, line: Line, db_target: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """What was erased between the backup and the enrolment is in no journal: the recovered copy
+    still has it, and each command says so, from then on too."""
+    encrypt_mode(monkeypatch)
+
+    def begun_after(*command: str) -> bool:
+        capsys.readouterr()
+        assert main(["recovery", "erasures", *command, "--json"]) == 0
+        return bool(json.loads(capsys.readouterr().out)["journal_begun_after_backup"])
+
+    store = filled.store
+    (tmp_path / "before").mkdir()
+    (tmp_path / "after").mkdir()
+    with _backups(db_target, tmp_path / "before") as older:
+        store.erase_input(filled.case, erased_by="operator", reason="request")
+        monkeypatch.setattr(lane, "configured", line.lane)
+        store.recovery = line.lane()
+        store.recovery.enrol(store)
+        end = chain(store)[-1]
+        with _backups(db_target, tmp_path / "after") as newer:
+            by_hand("round")(filled)
+            for copies, missing in ((newer, False), (older, True)):
+                copy = str(copies[0])
+                assert begun_after("--apply", "--db", copy) is missing
+                assert begun_after("--check", "--db", copy) is missing
+                with restored_from(copy, line.lane()) as restored:
+                    assert (filled.case in live(restored)["input"]) is missing
+                if not missing:
+                    at = f"{end['seq']}:{end['hash']}"
+                    assert not begun_after("--check", "--db", copy, "--anchor", at)
+                    # A backup that ends before the journal's first event, whatever it has since.
+                    assert begun_after("--check", "--db", copy, "--anchor", "0:-")
+            capsys.readouterr()
+            assert main(["recovery", "erasures", "--check", "--db", str(older[0])]) == 0
+            assert "in no journal" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("backup", ["enrolled", "older"])
@@ -1645,6 +1782,40 @@ def test_the_command_serves_the_journals_over_tls(enrolled: Filled, tmp_path: Pa
         assert again.status(store).state == "ok"
         found = again.follow()
         assert found is not None and [one.state for one in found.operations] == ["committed"]
+
+
+def test_a_connection_is_not_used_as_the_custodian_closes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The service closes one that was idle, and a question sent on it then is lost: ours is left
+    well before."""
+    assert custodian.IDLE_S + custodian.TIMEOUT_S < custodian.SERVICE_IDLE_S
+    monkeypatch.setattr(custodian, "IDLE_S", 0.1)
+    connections = set()
+
+    class Held(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            connections.add(self.client_address)
+            self.send_response(200)
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"x")
+
+        def log_message(self, *_: Any) -> None: ...
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Held) as served:
+        threading.Thread(target=served.serve_forever, daemon=True).start()
+        reached = HttpCustodian(f"http://127.0.0.1:{served.server_port}", TOKEN)
+        assert reached.trusted("0" * 32) == b"x"
+        assert reached.trusted("0" * 32) == b"x"
+        assert len(connections) == 1
+        time.sleep(0.3)
+        assert reached.trusted("0" * 32) == b"x"
+        assert len(connections) == 2
+        reached._client.close()
+        served.shutdown()
 
 
 @pytest.mark.parametrize(

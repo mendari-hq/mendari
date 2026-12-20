@@ -88,16 +88,21 @@ def _head(db: Session, until: int | None = None) -> tuple[int, str]:
     return (0, "-") if row is None else (int(row["seq"]), str(row["hash"]))
 
 
+def placed(anchor: str) -> tuple[int, str]:
+    """An event a person names, `SEQ:HASH`."""
+    if not _ANCHOR.fullmatch(anchor):
+        raise ErasuresUnproven("unknown", "the anchor is an event's SEQ:HASH, as restore says")
+    position, digest = anchor.split(":")
+    return int(position), digest
+
+
 def shared(kept: Session, restored: Session, anchor: str | None = None) -> tuple[int, str]:
     """The last event both chains hold. Given (`anchor`, the restore's own record of it), it is
     looked up in both. Otherwise it is searched for: an event's hash covers every one before it,
     so each probe says on which side the two part. An `ErasuresUnproven` where they share none
     (another store's database) or where either lacks the anchor."""
     if anchor is not None:
-        if not _ANCHOR.fullmatch(anchor):
-            raise ErasuresUnproven("unknown", "the anchor is an event's SEQ:HASH, as restore says")
-        position, digest = anchor.split(":")
-        seq = int(position)
+        seq, digest = placed(anchor)
         if seq and not (_hash_at(kept, seq) == digest == _hash_at(restored, seq)):
             raise ErasuresUnproven(
                 "unknown", "the restore's anchor is not in both databases: they are not one store's"
@@ -438,5 +443,6 @@ __all__ = [
     "compare",
     "live_rows",
     "only_these",
+    "placed",
     "shared",
 ]

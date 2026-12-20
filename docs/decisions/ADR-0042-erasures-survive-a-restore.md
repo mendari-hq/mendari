@@ -78,9 +78,10 @@ is the design.
    start anchor, the one with the greatest chain position is looked up; if it is in the chain,
    every earlier one is. An unresolved intent past its deadline whose target is live, a log
    behind its export, or a head that went backwards, each also finds a store behind.
-6. **Every refusal that cannot lift by itself has a person's exit**: erasing by hand with the
-   existing commands, then an `acknowledged` journal entry naming who decided (*proposed
-   default*; a chained acknowledgement needs a mark).
+6. **Every refusal that cannot lift by itself has a person's exit**: an `acknowledged` journal entry
+   naming who decided (*proposed default*; a chained acknowledgement needs a mark), then erasing by
+   hand with the existing commands. In that order: an erasure is recorded before it is made, so
+   while the journal is refused, one by hand is too.
 
 ## Departures from ADR-0040
 

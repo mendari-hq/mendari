@@ -375,14 +375,28 @@ After a restore, **before serving from it**:
      journal. Until then every engine on the restored database answers `503`
      (`erasures_pending`) to all but health, readiness, sign-in and the System view, and serves
      again by itself once it is done. `erasures_unknown` means that the journal cannot say:
-     `--check` names why (a setting missing, the custodian not answering, a journal altered or
+     `--check` names why (a setting missing, the custodian not answering, `token` where it
+     answers and refuses `MENDARI_RECOVERY_TOKEN`, a journal altered or
      of an older generation than the database's, or `not_enrolled`: neither the database nor the custodian
      knows of a journal, which is so before the enrolment, and for a backup from before it once the journal is
-     lost). Put that right. Only when the journal is lost for good, erase by
-     hand what you know of, then begin a new one at a new custodian or with a new key:
-     `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
-     On the one-machine install `restore` and `recover` run it themselves, before they start
-     anything. After `rollback --restore` do it by hand, as next;
+     lost). Put that right. Only when the journal is lost for good, **acknowledge that first, then
+     erase by hand**. Until a person acknowledges it, every erasure is refused, those by hand too:
+
+     1. set a new custodian, or a new key, and begin a new journal there:
+        `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
+     2. on the one-machine install, in the middle of a `restore` or `recover`: resume it
+        (`./mendari-site restore --resume`, or `recover --resume`) and let it end. Erase nothing by hand before that: the
+        restore could then never be resumed;
+     3. erase again by hand, at once, what you know was erased since the backup (the next point).
+        The database is served from the acknowledgement on, with what you have not erased yet.
+
+     On the one-machine install `restore` and `recover` ask the journal themselves, before they start
+     anything. After `rollback --restore` do it by hand, as next.
+
+     **A backup from before the journal was begun** lacks more than the journal knows: what was
+     erased between the two is in no journal. `--check` and `--apply` say `journal begun after the
+     backup` then, and so does the end of the site's restore. Erase that again by hand, from the
+     incident's database if you have it (`--from`);
    - with no incident's database left, or a release without that command (0.6.0 and earlier):
      erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,
      with the same reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier

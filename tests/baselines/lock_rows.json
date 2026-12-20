@@ -68,6 +68,7 @@
     "mendari.core.audit._sessions:_Sessions.end_sessions": 9,
     "mendari.core.connections:ConnectionStore.clear": 7,
     "mendari.core.connections:ConnectionStore.set": 9,
+    "mendari.core.recovery.lane:_Judged.reading": 5,
     "mendari.core.written:WrittenStore._assign_part": 49,
     "mendari.core.written:WrittenStore.close": 63,
     "mendari.core.written:WrittenStore.close_again": 8,

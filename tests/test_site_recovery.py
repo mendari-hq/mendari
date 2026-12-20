@@ -398,6 +398,109 @@ def test_a_restore_asks_the_recovery_journal_before_its_checkpoint(
     assert "inputs erased on request" not in done.stdout
 
 
+@pytest.mark.parametrize("where", ["recovery erasures --apply", "audit checkpoint"])
+def test_a_restore_cut_after_the_journals_erasures_is_resumed(tmp_path: Path, where: str) -> None:
+    """The journal's erasures are chained in the step `checkpoint`: cut after them, the step is the
+    same and the chain's last event is not."""
+    import json
+
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    cut = {"when": where, "status": 1, "committed": where != "audit checkpoint"}
+    site_state(site, enrolled=True, unrelated=True, rules=[cut])
+    assert site.run("restore", KEPT, "--yes").returncode == 1
+    site_state(site, rules=[])
+    done = site.run("restore", "--resume")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (path,) = site.backups.glob(".restore-*.json")
+    progress = json.loads(path.read_text())["progress"]
+    assert [one["next"] for one in progress][-3:] == ["checkpoint", "checkpoint", "ready"]
+    assert [one["audit"].split(":")[0] for one in progress][-3:] == ["10", "11", "11"]
+
+
+def test_a_checkpoint_step_whose_chain_went_back_is_not_resumed(tmp_path: Path) -> None:
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    cut = {"when": "audit checkpoint", "status": 1}
+    site_state(site, enrolled=True, unrelated=True, rules=[cut])
+    assert site.run("restore", KEPT, "--yes").returncode == 1
+    assert site.run("restore", "--resume").returncode == 1  # it is seen at 11
+    site_state(site, rules=[], erased_again=False)
+    stopped = site.run("restore", "--resume")
+    assert stopped.returncode == 1 and "went backwards" in stopped.stderr
+
+
+@pytest.mark.parametrize("kept", ["another database's", "the same store's"])
+def test_a_backup_from_before_the_journal_is_said_to_be(tmp_path: Path, kept: str) -> None:
+    """What was erased between the two is in no journal: only the database that was kept, where it
+    is this store's, has it."""
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, enrolled=True, begun_after=True, unrelated=kept == "another database's")
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "as the recovery journal has it" not in done.stdout
+    before = "FROM BEFORE THE RECOVERY JOURNAL" in done.stdout
+    assert before == (kept == "another database's")
+    assert before or "from the database that was kept" in done.stdout
+    (path,) = site.backups.glob(".restore-*.json")
+    import json
+
+    asked = next(line for line in site.lines() if "--anchor" in line)
+    assert f"BACKUP_END={json.loads(path.read_text())['plan']['audit']}" in asked
+
+
+def test_a_journal_lost_in_a_restore_is_acknowledged_before_anything_is_erased_by_hand(
+    tmp_path: Path,
+) -> None:
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, enrolled=True, rules=[{"when": "recovery erasures --apply", "status": 1}])
+    said = site.run("restore", KEPT, "--yes").stderr
+    assert "--acknowledge" in said and "Erase nothing by hand before the restore has ended" in said
+
+
+@pytest.mark.parametrize("journal", [False, True])
+def test_a_rollback_to_a_release_with_no_journal_says_what_that_loses(
+    tmp_path: Path, journal: bool
+) -> None:
+    from tests.test_site_upgrade import configured
+
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    knows = [] if journal else [{"when": "core.recovery.lane", "image": OTHER, "status": 1}]
+    site_state(site, rules=knows)
+    done = site.run("rollback")
+    assert done.returncode == 0, done.stderr
+    assert (f"{OTHER} KEEPS NO RECOVERY JOURNAL" in done.stdout) is not journal
+
+
+@pytest.mark.parametrize("state", ["ok", "erasures_pending", "erasures_unknown"])
+def test_a_start_says_where_the_engine_answers_no_request(tmp_path: Path, state: str) -> None:
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    site_state(site, database_check=state, readiness="ready" if state == "ok" else "unready")
+    for command in ("start", "status", "rollback"):
+        done = site.run(command)
+        assert done.returncode == 0, done.stderr
+        assert (f"ANSWERS NO REQUEST YET ({state})" in done.stdout) is (state != "ok"), command
+        how = {"erasures_pending": "--apply", "erasures_unknown": "--check"}.get(state, "Image")
+        assert how in done.stdout or state == "ok"
+
+
+def test_a_restore_says_before_it_is_confirmed_that_it_erases_again(tmp_path: Path) -> None:
+    site = ordinary_restore(tmp_path)
+    said = site.run("restore", KEPT, stdin="no\n").stdout
+    assert "erased again before anything is served" in said and "until you erase" not in said
+
+
 def test_without_an_enrolment_no_event_may_follow_the_sign_out(tmp_path: Path) -> None:
     site = ordinary_restore(tmp_path)
     site_state(site, unrelated=True)

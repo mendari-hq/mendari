@@ -111,6 +111,26 @@ Where the code differs from this page, the code's facts were followed:
   has the place before the first event.
 - **A server's own erasure does not hide an earlier one.** The event it looks for is replaced by the
   new one only in a store that still has it.
+- **The time a store is judged by is read under the chain's lock, before the snapshot.** An event is
+  stamped while its session holds that lock and seen only once it commits. Read in the snapshot,
+  the time was later than the stamp of an event still being written, so on Postgres a store that is
+  always written to passed for one put back: no generation was ever changed, and every erasure and
+  every new engine was refused. The judged head's own time is no bound: the later events of
+  another backup meet it too.
+- **Why the journal could not be asked is said.** `token` (the custodian refuses it), `contended`
+  (others were always first to change the generation) and the code of a journal the custodian itself
+  refuses are no longer `unreachable`.
+- **An erasure by hand waits for the acknowledgement** of a lost journal, not the reverse: it is
+  recorded before it is made. During a site's restore it waits for the restore's end too, since
+  `next_step` accepts no event of a person it cannot explain.
+- **A restore cut between the journal's erasures and the checkpoint is resumed by asking the journal
+  again**: the step is seen a second time, with a longer chain.
+- **The site passes the backup's last event to the last `--check`.** A backup from before the
+  enrolment lacks what was erased between the two, which no journal has. With it the command says
+  `journal begun after the backup`, and the restore does not end with "erased again".
+- **A release with no journal is named by what it lacks**: `rollback` asks the image for the module
+  and says that its erasures are recorded nowhere. It cannot refuse them, and a later release
+  cannot tell that there were any.
 - **Two questions asked at once are asked again.** The thread and a request each ask the journal, and
   the one told last can have the older answer.
 - **A lane is renewed only where that frees an eighth of it.** With no horizon nothing is left out, so
@@ -158,7 +178,8 @@ Where the code differs from this page, the code's facts were followed:
 
 ### The model's proof
 
-On 2026-12-19, with the model and the code as committed together. Twenty-one earlier faults, as read
+On 2026-12-19, with the model and the code as committed in `c6abc1b3`. A seed names another
+history since: the model was given the point below, and a theme (`written`) that uses it. Twenty-one earlier faults, as read
 from the two reviews' commits (`49077cc2`, `a707c1d1`), were put back one at a time in a private copy
 and the histories of seeds 0 to 1,499 run on SQLite until one broke an invariant:
 
@@ -190,6 +211,13 @@ The suite runs seeds 0 to 79, which find ten of them. The one not found makes a 
 later, which is a window this page documents and the model allows. What the reviews
 found in the site's scripts, in the readiness page and in a lane with no room left is outside the
 model.
+
+A third review found one the model could not: the time a store is judged by (above), since one
+worker's write was never open while another looked. A write may now wait before its commit, with the
+store's lock held, for one to eight hand-overs. With that fault put back, seeds 48 and 96 of the first
+120 break L on SQLite, and the suite runs 48. `tests/test_recovery_lane.py` has it with processes
+that write to Postgres for real. The faults above were not put back again in the changed model, but
+for the two the suite plants.
 
 What needs the mark after `/6`, and is not built:
 
@@ -723,19 +751,20 @@ finds the anchor missing).
 | Enrolled, custodian unreachable at start | `erasures_unknown`: refused | Serve with automation held and an alert |
 | Enrolled, journal refused by the verifier (signature, `fork`, `stale`, `unsealed`, another deployment) | `erasures_unknown` | none: a tampered record is never read |
 | Journal accepted, log export shows erasure leaves the journal does not account for | `erasures_incomplete` | Re-apply what the journal has and serve with an alert |
-| Restored database from before enrolment | Found behind (it lacks the generation's start anchor); re-applied; the gap between the backup and enrolment is reported and covered only by layers 1 and 2 | Refuse such a backup |
+| Restored database from before enrolment | Found behind (it lacks the generation's start anchor); re-applied; the gap between the backup and enrolment is reported (`journal begun after the backup`) and covered only by layers 1 and 2 | Refuse such a backup |
 | Tag key lost | `erasures_unknown`: targets cannot be matched | Erase every candidate of the subjects the export names (over-erasure) |
 | The restored store is no prefix (a raw copy of a running SQLite store, torn) | `erasures_unknown`: the check verifies the restored tail (the last events' hashes link and the head is in the journal's history or the kept chain) before it trusts any witness lookup | none |
 
 **Every permanent refusal has an exit, and it is a person's.** Each refusal names what it lacks.
-The exits, none needing a mark:
+The exits, none needing a mark. Where the journal itself is what is refused, the second comes
+first: no erasure is made that the journal cannot record.
 
 - **erase by hand with the existing commands**, person-attributed (`phi erase`, `notes erase`,
   `written round close`): for a note leaf only the export shows, every live note of that decision
   older than the leaf; for a lost tag key, every live candidate of the subjects the export names;
   for an `erasures_incomplete` leaf, its subject. Each is chained under the person's name as
   today;
-- **then acknowledge**: `mendari recovery erasures --acknowledge <state> --by <person>` appends
+- **acknowledge**: `mendari recovery erasures --acknowledge <state> --by <person>` appends
   an `acknowledged` entry to the journal's new generation (the person's id as a tag, the state
   and the digest of what was listed), which lifts that refusal for that generation. The
   acknowledgement is outside the chain: a chained, person-attributed acknowledgement needs a kind

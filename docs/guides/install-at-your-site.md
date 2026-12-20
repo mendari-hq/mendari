@@ -365,8 +365,11 @@ view. Enrol only after you have restored one of your backups as a test, on a tes
    mkdir -p mendari-custodian/journals mendari-custodian/tls && cd mendari-custodian
    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 730 -subj "/CN=custodian.example" -addext "subjectAltName=DNS:custodian.example" -keyout tls/key.pem -out tls/cert.pem
    umask 077 && printf 'MENDARI_RECOVERY_TOKEN=%s\n' "$(openssl rand -hex 32)" > token.env
-   docker run -d --name mendari-custodian --restart unless-stopped --user "$(id -u):$(id -g)" --env-file token.env -p 8443:8443 -v "$PWD/journals:/journals" -v "$PWD/tls:/tls:ro" <the engine's image> mendari recovery custodian --folder /journals --cert /tls/cert.pem --key /tls/key.pem
+   docker run -d --name mendari-custodian --restart unless-stopped --user "$(id -u):$(id -g)" --env-file token.env -p 8443:8443 -v "$PWD/journals:/journals" -v "$PWD/tls:/tls:ro" --health-cmd 'python -c "import ssl, urllib.request as r; r.urlopen(\"https://127.0.0.1:8443/live\", context=ssl._create_unverified_context())"' <the engine's image> mendari recovery custodian --folder /journals --cert /tls/cert.pem --key /tls/key.pem
    ```
+
+   `docker ps` calls it `healthy` once it answers. Without `--health-cmd` it would say
+   `unhealthy` for good: the image's own check asks for an engine, which this is not.
 
 2. On the engine's machine, add to `.env` the address, the same token, two new keys and the
    certificate:
@@ -389,10 +392,21 @@ view. Enrol only after you have restored one of your backups as a test, on a tes
    ./mendari-site start
    ```
 
+4. Make a backup (`./mendari-site backup`), and delete the older ones, with their copies off the
+   machine, as soon as you can do without them. What was erased between such a backup and the enrolment is
+   in no journal: restored, it is back until you erase it again. The restore says so when the
+   backup is one of those.
+
 `restore` and `recover` then ask the journal themselves, before the restored database is served.
 `rollback --restore` does not: the older release has no such command. Whoever administers the second
 machine can delete the journal, though not change it unseen: a missing or altered one stops the
-engine from serving, and is never read as "nothing was erased".
+engine from serving, and is never read as "nothing was erased". `start`, `upgrade`, `rollback`
+and `status` say when the engine is up and answers no request because of the journal, and what to
+run next.
+
+**A release from before the journal does not keep it** (0.6.0 and earlier). `rollback` to one says
+so: what is erased while it runs is recorded nowhere else. Erase nothing on it that can wait. Once
+back, make a backup and delete those made before the last such erasure.
 
 **An older copy of its folder is not always noticed.** Put back, it stops the engine only if the
 journal has begun a new generation since the copy was made (a restore does that, and a nearly full

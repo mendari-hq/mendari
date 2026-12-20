@@ -22,6 +22,7 @@ import base64
 import ipaddress
 import json
 import os
+import re
 import ssl
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -51,6 +52,10 @@ from mendari.retrying import read_within
 
 TIMEOUT_S = 5.0  # of each wait on a custodian
 WITHIN_S = 30.0  # of one question to it, from when it is sent to its answer's last byte
+# How long a connection with nothing on it is used again, and how long the service keeps it. The
+# first is well below the second: a question sent as the service closes is lost.
+IDLE_S, SERVICE_IDLE_S = 2.0, 10
+MAX_REFUSAL_BYTES = 1024
 MAX_LANE_BYTES = 1 << 28
 
 
@@ -342,10 +347,25 @@ def custodian_url(url: str) -> str:
     return url.strip().rstrip("/")
 
 
+def _refusal(answer: httpx.Response) -> str:
+    """The code a custodian refuses with; none where the answer is not one of a custodian's."""
+    data = bytearray()
+    for part in answer.iter_bytes():
+        data += part
+        if len(data) > MAX_REFUSAL_BYTES:
+            return ""
+    try:
+        code = json.loads(data)["error"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return ""
+    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,32}", code) else ""
+
+
 class HttpCustodian:
     """The custodian behind an address. One wait is at most `TIMEOUT_S`, a whole answer
     `WITHIN_S`; one that does not come, or is not one of a custodian's, is `JournalUnreachable`,
-    never read as "nothing"."""
+    never read as "nothing". One that says what it holds cannot be read is `JournalRefused`, with
+    the custodian's code."""
 
     def __init__(
         self,
@@ -363,7 +383,11 @@ class HttpCustodian:
                 raise MendariError("MENDARI_RECOVERY_CA holds no certificate") from None
             client = read_within(
                 httpx.Client(
-                    verify=trust, trust_env=False, follow_redirects=False, timeout=TIMEOUT_S
+                    verify=trust,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=TIMEOUT_S,
+                    limits=httpx.Limits(keepalive_expiry=IDLE_S),
                 ),
                 WITHIN_S,
                 clock.monotonic,
@@ -383,6 +407,13 @@ class HttpCustodian:
                     raise Moved
                 if answer.status_code == 410:
                     raise Ended
+                if answer.status_code == 401:
+                    raise JournalUnreachable("the custodian refuses the token", "token")
+                if answer.status_code == 422:
+                    code = _refusal(answer)
+                    if method == "GET" and code:  # what it holds, and not what it was sent
+                        raise JournalRefused(code)
+                    raise JournalUnreachable(f"the custodian refused what it was sent ({code})")
                 if answer.status_code not in (200, 204):
                     raise JournalUnreachable(f"the custodian answered {answer.status_code}")
                 data = bytearray()

@@ -106,7 +106,6 @@ MADE: dict[tuple[str, str], str] = {
     # ADR-0037: no secret, and never seeded, so a simulation's records keep their draws.
     ("core/idempotency.py", "ids_claim"): "an idempotency key's claim: a reservation's own id",
     # an erasure's or a generation's name in the recovery journal (ADR-0042), kept there in clear
-    ("core/recovery/lane.py", "_again"): "an id",
     ("core/recovery/lane.py", "_intent"): "an id",
     ("core/recovery/lane.py", "_seal"): "an id",
     ("core/recovery/lane.py", "_start"): "an id",

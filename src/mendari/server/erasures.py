@@ -48,7 +48,7 @@ from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.recovery.custodian import Moved
 from mendari.core.recovery.journal import JournalRefused
-from mendari.core.recovery.lane import ErasureLane, Status, enrolment, status_of
+from mendari.core.recovery.lane import UNKNOWN, ErasureLane, Status, enrolment, status_of
 from mendari.errors import ErasuresWaiting, JournalUnreachable, MendariError, Unavailable
 from mendari.server.asgi import on_a_thread
 from mendari.server.errors import unavailable_response
@@ -60,6 +60,7 @@ LACKING_S = 60.0  # between two readings of all a refused store keeps, its state
 STOP_WAIT_S = 5.0
 FIRST_WAIT_S = 30.0  # for another request's question, while none was answered yet
 SERVES = ("ok", "off")
+AWAY = ("unreachable", "token", "contended")  # details that say nothing of the store
 
 # What answers whatever the state is: exact paths, and the prefixes of sign-in and the console's
 # own files. Nothing here reads an input, a note, a decision or a grade.
@@ -152,8 +153,10 @@ class ErasureGuard:
             return found
         try:
             ended = self._lane.settle(self._store)
-        except JournalUnreachable:
-            return Status("erasures_unknown", "unreachable")
+        except JournalUnreachable as error:
+            return Status("erasures_unknown", error.why)
+        except JournalRefused as refused:
+            return Status("erasures_unknown", refused.code)
         except Moved:  # another process ended the generation meanwhile: what it left is asked
             return status_of(self._store, self._lane)
         if not ended:
@@ -174,9 +177,9 @@ class ErasureGuard:
             if self._lane.finish(self._store):
                 self._lacking = None
                 return Status("ok", "renewal", found.generation)
-        except JournalUnreachable:
+        except JournalUnreachable as error:
             if found.detail != "witness":  # which says already that the store lacks an erasure
-                return Status("erasures_unknown", "unreachable")
+                return Status("erasures_unknown", error.why)
         except Unavailable:
             raise  # the store is busy: nothing was learned of it, and it is asked again
         except (MendariError, JournalRefused) as error:
@@ -200,9 +203,9 @@ class ErasureGuard:
                 self._said(Status("erasures_unknown", "replaced"))
             if again or not (kept and same) or (found is None and self._thread is None):
                 found = self._question()
-            away = found is not None and found.detail == "unreachable"
-            if away and not self._away:
-                logger.warning("the journal's custodian does not answer: no erasure is made")
+            away = found is not None and found.detail in AWAY
+            if found is not None and away and not self._away:
+                logger.warning("%s: no erasure is made", UNKNOWN[found.detail])
             if found is not None:
                 self._away = away
             if away and kept and same:

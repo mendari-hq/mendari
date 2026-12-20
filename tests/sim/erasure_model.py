@@ -12,8 +12,9 @@ requests and the guard's turns; the custodian gone and back; a release that refu
 closes; time, from a second to days.
 
 **How it is one run.** The workers are a baton scheduler's (`tests/sim/scheduler.py`): one runs at
-a time, and hands over before each session of the store and before each call to the custodian, so
-between two hand-overs at most one thing becomes durable. Time, ids and salts are the seed's. An
+a time, and hands over before each session of the store, before each call to the custodian and, at
+times, before the commit of a write it holds the store's lock for, so between two hand-overs at most
+one thing becomes durable. Time, ids and salts are the seed's. An
 operation may be told to die at any hand-over (its process with it: a server's takes every other
 operation it was doing), to meet a busy store, a commit whose answer is lost, or a backup put back
 under it, or to be held up there for seconds or a minute while the others go on; a call to the
@@ -35,9 +36,10 @@ with what a store that answers requests still has.
   asked the journal, or its store had no event then, until the custodian next answers it. A round
   whose close cannot be made again is withheld: its texts are shown to nobody, and count as not
   served.
-- **L, nothing is refused for nothing.** A store that was never restored, once enrolled, is
-  served by every request the custodian answers, whatever is being renewed, cut or erased beside
-  it. At the end, with the custodian answering and the time past, it is served whatever happened.
+- **L, nothing is refused for nothing.** A store that was never restored, once enrolled, is served
+  by every request the custodian answers, whatever is being renewed, cut or erased beside it. Nor
+  is it ever taken for one put back, whatever is being written to it. At the end, with the
+  custodian answering and the time past, it is served whatever happened.
 - **R, one recovery is enough.** A whole `recover` that nobody disturbed leaves a store the journal
   has nothing against, with nothing left of what was asked to be erased; a second one does nothing;
   and every server over it serves again, with no restart.
@@ -55,7 +57,8 @@ clean (S), then, where it is refused, recovered (R).
 **What it does not cover.** The custodian's folder put back or altered, keys changed, and a person's
 acknowledgement (`tests/test_recovery_lane.py` has each); erasures made before the enrolment; the
 site's scripts and `--from`; a restore seen half done (one is a single step here); two databases
-written to for long under one journal; what a database orders inside one transaction; and the
+written to for long under one journal; what a database orders inside one transaction, but for a
+write stamped and not committed yet; more than one writer at that point; and the
 wire (the custodian is called as its service calls it). A seed is searched, not proved."""
 
 from __future__ import annotations
@@ -79,7 +82,7 @@ from mendari.core import written as written_store
 from mendari.core.audit import _retention
 from mendari.core.recovery import erasures as again
 from mendari.core.recovery import journal, lane
-from mendari.core.recovery.custodian import FolderCustodian
+from mendari.core.recovery.custodian import FolderCustodian, Moved
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import REFUSED, WITHHELD, Target
 from mendari.core.written import WrittenStore
@@ -89,7 +92,7 @@ from mendari.errors import (
     MendariError,
     StoreBusy,
 )
-from mendari.server.erasures import EVERY_S, ErasureGuard
+from mendari.server.erasures import AWAY, EVERY_S, ErasureGuard
 from tests.conftest import encrypted_store, message, postgres_target
 from tests.sim.scheduler import Scheduler, Stuck, Worker
 from tests.sim.simulator import Plan, Reader, _bounds
@@ -127,6 +130,7 @@ class Place:
         self.since: dict[Target, int] = {}
         self.enrolled: int | None = None  # since when its row says it is in a journal
         self.restored: list[tuple[int, int]] = []  # (when, when the backup was made)
+        self.writer: _Baton | None = None  # its lock, as the model's workers wait for it
         self._version: Any = None
         self.look(tick)
 
@@ -312,6 +316,8 @@ class Op:
     troubles: int = 0  # what it met that is not the journal's doing
     unwritten: int = 0  # of them, a store that did not take what it was given
     first: bool = False  # a restore of the oldest backup, not of any
+    holds: _Baton | None = None  # the lock of the store it is writing to
+    opens: Place | None = None  # the store it is opening, which waits for who is writing
 
 
 class Process:
@@ -319,19 +325,55 @@ class Process:
 
     def __init__(self, world: World, place: Place, name: str):
         self.world, self.place, self.name, self.dead = world, place, name, False
-        self.store = encrypted_store(place.target)
+        op = world.op()
+        op.opens = place
+        try:
+            self.store = encrypted_store(place.target)
+        finally:
+            op.opens = None
         world.processes.append(self)
         # Only a pass over the file, which waits for readers a hand-over left open.
         whole = self.store.truncate_wal
         self.store.truncate_wal = lambda *, wait: whole(wait=False)  # type: ignore[method-assign]
         self.lane = ErasureLane(world.custodian, KEY, TAG_KEY, horizon_days=world.horizon)
         self.store.recovery = self.lane
+        backend: Any = self.store._db
+        backend.modelled = place  # whose lock a session of it takes
+        for opened in ("session", "atomic", "unchained"):
+            setattr(backend, opened, self._released(getattr(backend, opened)))
         self._watch()
+
+    def _released(self, opened: Callable[..., Any]) -> Callable[..., Any]:
+        """A session that, ended, leaves the store's lock if it took it (`World.at_point`)."""
+
+        @contextmanager
+        def session(*args: Any, **given: Any) -> Iterator[Any]:
+            op = self.world.op()
+            held = op.holds
+            try:
+                with opened(*args, **given) as db:
+                    yield db
+            finally:
+                if held is None and op.holds is not None:
+                    op.holds.release()
+                    op.holds = None
+
+        return session
 
     def _watch(self) -> None:
         """Write down what each erasure names and what its caller is told."""
         world, mine = self.world, self.lane
-        recording, intent = mine.recording, mine._intent
+        recording, intent, mark = mine.recording, mine._intent, mine._mark
+
+        def marked(store: AuditStore, generation: int, judged: lane._Judged) -> None:
+            try:
+                mark(store, generation, judged)
+            except Moved:
+                if self.place.pristine:
+                    raise world.violated(
+                        "L", "a store never restored passes for one put back"
+                    ) from None
+                raise
 
         @contextmanager
         def recorded(store: AuditStore, find: Any) -> Iterator[Any]:
@@ -368,6 +410,7 @@ class Process:
 
         mine.recording = recorded  # type: ignore[method-assign]
         mine._intent = made  # type: ignore[method-assign]
+        mine._mark = marked  # type: ignore[method-assign]
 
 
 class _Baton:
@@ -429,7 +472,7 @@ class Server(Process):
                 found = question()
             finally:
                 self.met = world.op().troubles - before
-            if found.detail != "unreachable":
+            if found.detail not in AWAY:
                 world.op().heard = began
             return found
 
@@ -448,7 +491,7 @@ class Server(Process):
 
 class Custody:
     """The custodian as a process reaches it: a hand-over before each call, which then may not
-    arrive, and whose answer may be lost. A refusal of the service is no answer, as it is to
+    arrive, and whose answer may be lost. A refusal of what it was sent is no answer, as it is to
     `HttpCustodian`."""
 
     def __init__(self, world: World, kept: FolderCustodian):
@@ -464,7 +507,9 @@ class Custody:
         try:
             said = work()
         except journal.JournalRefused as refused:
-            raise JournalUnreachable(f"the custodian answered 422 ({refused.code})") from None
+            if name in ("trusted", "lane"):
+                raise
+            raise JournalUnreachable(f"the custodian refused it ({refused.code})") from None
         if draw > 1 - world.lost or (world.deaf and name == "append"):
             world.op().troubles += 1
             world.say(f"the answer to {name} was lost")
@@ -567,6 +612,12 @@ THEMES: dict[str, dict[str, Any]] = {
                    ("decide", "backup", "erase", "empty", "recover put back at a write"),
                    ("erase", "empty", "recover", "restore first", "enrol", "request")),
     },
+    # A store never put back, written to all the while its journal's generation is changed.
+    "written": {
+        "weights": {"decide": 9, "note": 3, "erase": 3, "renew": 6, "turn": 3, "request": 1},
+        "workers": (3, 4), "dies": (0.0,), "answers": ((0.0, 0.0),), "held_up": 0.0,
+        "put_back": 0.0, "full": (3, 5), "horizon": (0,), "slowly": 0.6, "scened": 0.0,
+    },
 }  # fmt: skip
 
 
@@ -577,6 +628,8 @@ class World:
         self.seed, self.kind, self.parts, self.folder = seed, kind, parts, folder
         self.draw = random.Random(f"erasures/{seed}")
         self.faults = random.Random(f"faults/{seed}")
+        self.slow = random.Random(f"commits/{seed}")
+        self.slowly = self.slow.choice((0.0, 0.2, 0.6))  # how often a write waits to commit
         self.scheduler = Scheduler(seed, held=self._held, seen=self.seen)
         self.steps: list[str] = []
         self.processes: list[Process] = []  # those whose store is open
@@ -620,6 +673,8 @@ class World:
         self.last = own.get("last", 0.0)  # how often the last backup is the one put back
         # How often a database is put back in the middle of an operation, by somebody else.
         self.put_back = own.get("put_back", 0.05)
+        if "slowly" in own:
+            self.slowly = own["slowly"]
         # How often a process is held up for seconds between two steps, while the others go on.
         self.held_up = own.get("held_up", 0.05)
         self.scened = own.get("scened", 0.3)  # how often a worker that is free begins a scene
@@ -755,6 +810,20 @@ class World:
                 op.unwritten += 1
                 self.say("the store was busy")
                 raise StoreBusy("lock")
+            if op.opens is not None:
+                self.unwritten("an open", op.opens)
+            elif context["lock"] and op.holds is None and self.scheduler.current() is not None:
+                lock = self.lock_of(context["backend"].modelled)
+                if lock.acquire():
+                    op.holds = lock
+        elif name == "db.commit.before":
+            # Its event is stamped, and the others go on before it is there to be read.
+            op = self.op()
+            if op.holds is not None and self.slow.random() < self.slowly:
+                for _ in range(self.slow.choice((1, 2, 8))):
+                    self.scheduler.pause("a commit")
+                if op.process is not None and op.process.dead:
+                    raise failpoints.Crash(name)
         elif name == "db.commit.after":
             op = self.op()
             if op.told is not None and op.told[0] == "unanswered" and op.reached >= op.told[1]:
@@ -762,6 +831,16 @@ class World:
                 op.troubles += 1
                 self.say("a commit's answer was lost")
                 raise OSError("synthetic: the commit's answer was lost")
+
+    def lock_of(self, place: Place) -> _Baton:
+        if place.writer is None:
+            place.writer = _Baton(self)
+        return place.writer
+
+    def unwritten(self, why: str, place: Place | None = None) -> None:
+        """Wait for who is writing to `place`, or to the database then in use."""
+        while self.lock_of(place or self.place).taken and self.scheduler.current() is not None:
+            self.scheduler.pause(why, wants=self.lock_of(place or self.place))
 
     def reached(self, where: str) -> None:
         """One worker hands over here, and dies here if it was told to or its process has."""
@@ -1093,6 +1172,7 @@ class World:
         return code
 
     def start(self) -> None:
+        self.unwritten("a start")
         name = f"server {sum(1 for s in self.steps if 'starts server' in s) + 1}"
         self.say(f"starts {name} on {self.place.name}")
         with self.quiet():
@@ -1181,6 +1261,7 @@ class World:
         return [one for one in self.backups if one.tick >= oldest]
 
     def do_restore(self, how: str = "") -> None:
+        self.unwritten("a restore")
         found = self.restorable()
         if found:
             how = how or ("under" if self.draw.random() < self.under else "")
@@ -1190,6 +1271,7 @@ class World:
             self.restore(which, how)
 
     def do_empty(self) -> None:
+        self.unwritten("a restore")
         self.restore(None, "elsewhere")
 
     def restore(self, backup: Backup | None, how: str) -> None:

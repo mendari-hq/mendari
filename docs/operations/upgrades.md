@@ -589,6 +589,9 @@ Read this before you choose a restore. The backup holds the database as it was, 
   --restore` cannot, because the older image has no such command: it prints the commands that list
   those erasures. After it, or after a restore by hand, [make each again](incident-runbook.md#backup-and-restore)
   (step 3) before you lift the hold.
+- **A release from before the recovery journal does not keep it.** Back on 0.6.0 or earlier, by
+  either way below, an erasure is made and recorded nowhere else, and nothing on that release says so (`rollback` does, before it restarts). Erase nothing on it that can wait. Once on
+  a newer release again, make a backup and delete those made before the last such erasure.
 - **The backup file still holds it.** On the one-machine install the daily jobs delete ordinary
   backups after `BACKUP_KEEP_DAYS`. They never delete the last upgrade's own backup for its age:
   it stays until another upgrade backs up with writers stopped. Delete it yourself to end that

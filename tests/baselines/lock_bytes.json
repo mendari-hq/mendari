@@ -68,6 +68,7 @@
     "mendari.core.audit._sessions:_Sessions.end_sessions": {"bytes": 548, "parameters": 10},
     "mendari.core.connections:ConnectionStore.clear": {"bytes": 876, "parameters": 32},
     "mendari.core.connections:ConnectionStore.set": {"bytes": 1866, "parameters": 41},
+    "mendari.core.recovery.lane:_Judged.reading": {"bytes": 0, "parameters": 0},
     "mendari.core.written:WrittenStore._assign_part": {"bytes": 11840, "parameters": 280},
     "mendari.core.written:WrittenStore.close": {"bytes": 7733, "parameters": 41},
     "mendari.core.written:WrittenStore.close_again": {"bytes": 132, "parameters": 4},

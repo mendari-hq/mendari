@@ -34,6 +34,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   ([what that loses](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
   A store that is not enrolled is refused too where the settings name a journal and its custodian has
   none, since it may be a backup from before the enrolment: enrol it before you start its engine.
+  Once the journal is lost, acknowledge that first and erase by hand after it: until then every
+  erasure is refused ([the order](docs/operations/incident-runbook.md#backup-and-restore)). What was
+  erased between a backup and the enrolment is in no journal, and `--check`, `--apply` and the
+  site's restore say when a backup is that old. `./mendari-site` says so too when the engine is up and
+  answers nothing because of the journal, and when a rollback goes to a release that keeps none.
   While a restored
   database still holds what was erased, or while nobody can tell, its engine answers `503` to
   everything but health, readiness, sign-in and the System view's checks, and readiness says

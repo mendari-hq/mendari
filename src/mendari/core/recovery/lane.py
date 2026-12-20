@@ -181,17 +181,23 @@ class _Judged:
     there and was not put back: by its own events, each chained no earlier than `then`."""
 
     head: str
-    then: datetime  # the time its next event would have had, on the chain's clock
+    then: datetime  # no event its snapshot lacks was chained before, on the chain's clock
 
     AFTER: ClassVar[str] = (
         "SELECT seq, hash, created_at FROM audit_events WHERE seq >= ? ORDER BY seq LIMIT 2"
     )
 
     @staticmethod
-    def at(db: Session) -> _Judged:
-        return _Judged(
-            _Chain.read(db).head, datetime.fromisoformat(chain_head(db, "audit_events")[1])
-        )
+    @contextmanager
+    def reading(store: AuditStore, *, long: bool = False) -> Iterator[tuple[Session, _Judged]]:
+        """A snapshot to judge a store in, and its place. The time is read before it and under the
+        chain's lock: whoever held the lock has committed, so every event stamped earlier is in the
+        snapshot. Read in the snapshot, it would be later than an event another session had
+        stamped and not committed, and a store that is written to would pass for one put back."""
+        with store._db.session(exclusive=True, reads=()) as db:
+            then = datetime.fromisoformat(chain_head(db, "audit_events")[1])
+        with store._db.snapshot(long=long) as db:
+            yield db, _Judged(_Chain.read(db).head, then)
 
     @property
     def seq(self) -> int:
@@ -423,7 +429,9 @@ class ErasureLane:
             raise JournalUnreachable(f"the journal is refused: {refused.code}") from None
         if row is None and held is None:
             raise JournalUnreachable(UNKNOWN["not_enrolled"])
-        if held is None or row != {"deployment": self.deployment, "generation": held.generation}:
+        if held is None:
+            raise JournalUnreachable(UNKNOWN["no_journal"])
+        if row != {"deployment": self.deployment, "generation": held.generation}:
             raise JournalUnreachable("the store and the journal are not of one generation")
         if held.marks[ORDINARY].entries > journal.MAX_LANE_ENTRIES - ROOM:
             raise JournalUnreachable(
@@ -517,8 +525,8 @@ class ErasureLane:
             found = self.follow()
         except JournalRefused as refused:
             return Status("erasures_unknown", refused.code), None
-        except JournalUnreachable:
-            return Status("erasures_unknown", "unreachable"), None
+        except JournalUnreachable as error:
+            return Status("erasures_unknown", error.why), None
         if found is None:
             if row is None:
                 return Status("erasures_unknown", "not_enrolled"), None
@@ -546,6 +554,20 @@ class ErasureLane:
         if self._behind(store, found):
             return said("erasures_pending", "witness")
         return said("ok")
+
+    def begun_after(self, store: AuditStore, end: str | None = None) -> bool:
+        """Whether this journal was begun after the backup `store` was restored from was made: it
+        then has nothing of what was erased between the two, and says `ok` of what it has. The
+        store lacks the event the first generation began at; or has it since the restore, after a
+        person ended a lost journal: `end`, where it is known, is the backup's last event."""
+        first = self.follow(1)
+        if first is None:
+            return False
+        began = str(first.start["anchor"])
+        if end is not None and erasures.placed(began)[0] > erasures.placed(end)[0]:
+            return True
+        with store._db.snapshot() as db:
+            return not _has(db, began)
 
     def _has_witness(self, db: Session) -> bool:
         """Whether the store has the event `witness` names. No later one takes its place while it
@@ -588,7 +610,7 @@ class ErasureLane:
     def _live(self, store: AuditStore, operations: Iterable[Operation]) -> _Kept:
         """What these operations erase that the store still keeps, those aside that were
         refused. An item two of them name goes with one whose time has passed, if any."""
-        with store._db.snapshot(long=True) as db:
+        with _Judged.reading(store, long=True) as (db, judged):
             refused = frozenset(_refusals(db))
             named: dict[str, Operation] = {}
             for one in sorted(operations, key=_waits, reverse=True):
@@ -603,7 +625,7 @@ class ErasureLane:
                     erasure = _erasure(kind, key, subject, *facts.of(operation))
                     items.append((operation, erasure))
             enrolled = enrolment(db) is not None
-            return _Kept(items, refused, _Judged.at(db), enrolled)
+            return _Kept(items, refused, judged, enrolled)
 
     def settle(self, store: AuditStore, found: Followed | None = None) -> int:
         """End the intents whose process stopped: how many. One the store says was refused is
@@ -655,8 +677,8 @@ class ErasureLane:
             status, found = self._look(store)
             if status.state == "ok":
                 return True
-            if status.detail == "unreachable":
-                raise JournalUnreachable(UNKNOWN["unreachable"])  # which says nothing of the store
+            if status.detail in ("unreachable", "token"):  # which says nothing of the store
+                raise JournalUnreachable(UNKNOWN[status.detail], status.detail)
             if found is None or status.state == "erasures_unknown" or self._behind(store, found):
                 return False
             try:
@@ -686,7 +708,8 @@ class ErasureLane:
                 # It was not judged in this generation yet, or another is in its place, or what
                 # had its time is still there: who was first may have stopped.
                 kept = None
-        raise JournalUnreachable("others were always first")  # which says nothing of the store
+        # Which says nothing of the store, nor that the custodian is away.
+        raise JournalUnreachable(UNKNOWN["contended"], "contended")
 
     # -- after a restore ------------------------------------------------------------------------
 
@@ -697,7 +720,7 @@ class ErasureLane:
         for _ in range(TRIES):
             status, found = self._look(store)
             if status.state == "erasures_unknown":
-                raise ErasuresUnproven("unknown", UNKNOWN.get(status.detail, status.detail))
+                raise ErasuresUnproven("unknown", refused_for(status.detail))
             assert found is not None  # what is not unknown was read
             try:
                 if self._tell_refused(store, found):
@@ -730,6 +753,8 @@ class ErasureLane:
                 )
             except Moved:
                 continue  # another controller was first: what it did is read again
+            except JournalRefused as refused:
+                raise ErasuresUnproven("unknown", refused_for(refused.code)) from None
         raise JournalUnreachable("another recovery is under way")
 
     @staticmethod
@@ -903,12 +928,18 @@ class ErasureLane:
         anywhere, the same call goes on: there is a journal once it has its first entry.
         `acknowledged` (what could not be established, by whom) is a person's answer to a journal
         lost for good, and the one way a store with a row is enrolled again."""
-        with store._db.snapshot() as db:
-            row, chain, judged = enrolment(db), _Chain.read(db), _Judged.at(db)
+        with _Judged.reading(store) as (db, judged):
+            row, chain = enrolment(db), _Chain.read(db)
         if not chain.whole:
             raise ErasuresUnproven("unknown", UNKNOWN["chain"])
         ours = row is not None and row["deployment"] == self.deployment
-        held = self._held()
+        try:
+            held = self._held()
+        except JournalRefused as refused:
+            raise MendariError(
+                f"the journal there is refused ({refused.code}): for a new one set a new key or a "
+                "new custodian first"
+            ) from None
         if ours and held is not None and _begun(held):
             if acknowledged is not None:
                 raise MendariError(
@@ -1105,7 +1136,11 @@ UNKNOWN = {
     "one: the store is not enrolled (mendari recovery enrol), or it is a copy from before its "
     "enrolment and the journal is lost (mendari recovery erasures --acknowledge not_enrolled)",
     "unreachable": "the journal's custodian does not answer",
-    "no_journal": "the store is enrolled and its custodian holds no journal of it",
+    "token": "the journal's custodian answers, and refuses MENDARI_RECOVERY_TOKEN",
+    "contended": "other processes were always first to begin the journal's next generation",
+    "no_journal": "the store is enrolled and its custodian holds no journal of it. If it is lost "
+    "for good, a person says so first (mendari recovery erasures --acknowledge no_journal), and "
+    "then erases again by hand what was erased",
     "no_settings": "the store is enrolled and no journal is configured here",
     "tag_key": "MENDARI_RECOVERY_TAG_KEY is not the journal's",
     "another_deployment": "MENDARI_RECOVERY_KEY is not the one the store was enrolled with",
@@ -1113,6 +1148,11 @@ UNKNOWN = {
     "chain": "the store's last events do not link: it is no copy of a whole database",
     "carried": "the generation before does not hold what this one says it carries",
 }
+
+
+def refused_for(detail: str) -> str:
+    """What a person is told of a status' code, or of one the journal itself is refused with."""
+    return UNKNOWN.get(detail, f"the journal is refused: {detail}")
 
 
 def configured() -> ErasureLane | None:
@@ -1142,6 +1182,7 @@ __all__ = [
     "Recovered",
     "Status",
     "enrolment",
+    "refused_for",
     "status_of",
     "unrecorded",
 ]

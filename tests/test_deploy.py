@@ -2086,6 +2086,8 @@ if ARGS[0] == "compose":
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
+        if service == "engine" and "api/health/ready" in asked and "checks" in asked:
+            done(out=state.get("database_check", "ok") + "\n")
         if service == "engine" and "api/health/ready" in asked:
             done(out=state.get("readiness", "ready") + "\n")
         if service == "jobs" and asked.startswith("check-stopped "):
@@ -2277,7 +2279,8 @@ if ARGS[0] == "compose":
             state["erased_again"] = True
         if "recovery erasures --check" in asked and "--from" not in asked:
             found = "ok" if state.get("enrolled") else "off (not_enrolled)"
-            done(out=f"recovery journal: {found}\n")
+            begun = "journal begun after the backup\n" if state.get("begun_after") else ""
+            done(out=f"recovery journal: {found}\n{begun}")
         if "recovery erasures --check" in asked and state.get("unrelated"):
             done(status=2, err="erasures_unknown")
         if "audit checkpoint" in asked:
@@ -2573,7 +2576,8 @@ def test_a_restore_of_a_daily_backup_says_when_that_backup_expires(tmp_path: Pat
     site = Site(tmp_path, image=NEW, writers=ACROSS, copies={daily: "3.0"})
     (site.backups / daily).write_bytes(b"a daily backup")
     declined = site.run("restore", f"backups/{daily}", stdin="no\n")
-    assert "erased since that backup is in the database again" in " ".join(declined.stdout.split())
+    asked = " ".join(declined.stdout.split())
+    assert "What was erased since that backup is erased again before anything is served" in asked
     done = site.run("restore", f"backups/{daily}", "--yes")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     told = " ".join(done.stdout.split())
