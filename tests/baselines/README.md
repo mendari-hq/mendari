@@ -46,6 +46,16 @@ the whole suite and read the diff: the figures should be the same under the new 
 follow the machine, so CI holds its runners to a runner's own baseline, `bench_chain_ci.json`.
 The round trips are the same on any machine, and both files hold them exactly.
 
+**Two figures raised with `tests/test_erased_actions.py`**, whose decisions are larger than any
+the suite had erased or reviewed on Postgres; the code sends no more than it did. Main's product
+code (`ec174d23`) was run with those tests and gave the same two figures, test by test, on
+Mendari's Postgres 16 test server:
+
+- `_Retention.erase_input`, 2,176 to 2,308 bytes: a decision that keeps its input and two held
+  actions' texts, erased together.
+- `_Review.resolve_review`, 55 to 56 parameters in a statement: such a decision's review, sent
+  with an idempotency key.
+
 **Three opening rows raised with `mendari-engine/6`** (batch 5, notes/plans/e6-engine-6.md).
 Each is the catalog an open reads under the lock, one row for each object of both stores in the
 schema, and each was measured on main (`1bdee3fe`) and on this branch, test by test, on

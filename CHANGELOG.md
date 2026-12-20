@@ -8,6 +8,22 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **An action whose text was erased before its review can no longer be released.** A held
+  action's name and arguments can be erased while it waits: on request, by retention, or with
+  its decision's input. A reviewer could then still release it, by its name or, where its
+  arguments are a menu, by confirming the label, with nobody able to read what it would do.
+  Confirming the label now denies it with a new reason, `text_erased`, and a review that names
+  it in `release_actions` is refused (`409`) before anything is recorded. The console shows
+  why and offers no release. An override and a reviewer's own refusal keep their reasons, and
+  an action whose text is never kept (PHI mode `hash`, an agent that keeps only hashes) is
+  reviewed as before. The console, the API and `mendari phi erase` say, where a person erases,
+  that the decision's waiting actions can then never be released. In the audit trail the denial
+  is `not_named` with a new optional key, `text_erased: true`: 0.6.0 refuses a reason it does
+  not know, and reads this one as `not_named`. No table, event kind or writer mark changes, and
+  a release already recorded stands. In the review queue and the record, an action whose note
+  is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
+  beside this version on one database, a review sent to it still follows the old rule**: finish
+  the rollout first.
 - **The log's second verifier checks an export in memory that does not follow its size.**
   `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
   leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It

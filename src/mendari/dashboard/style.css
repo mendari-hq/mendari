@@ -1118,11 +1118,12 @@ ol.rules p { margin: var(--space-1) 0; }
 .actions-list > li { padding: var(--space-2) var(--space-3); background: var(--color-surface-sunken); border-radius: var(--radius-sm); }
 .actions-list :is(p, dl.facts) { margin: var(--space-1) 0 0; }
 /* A held action's tick (manifest.js `releaseChoice`): the label is the checkbox's target, the
-   checkbox 24 px of its own (WCAG 2.5.8); beside it, what an unticked action is told. */
+   checkbox 24 px of its own (WCAG 2.5.8); beside it, what an unticked action is told. An
+   action whose text was erased has no tick, and says why. */
 .release-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin-top: var(--space-2); }
 .pick { display: inline-flex; align-items: center; gap: var(--space-1-5); min-height: 24px; cursor: pointer; }
 .pick input[type="checkbox"] { width: 24px; height: 24px; min-height: 0; margin: 0; flex: none; accent-color: var(--color-accent); }
-.release-off { font-weight: var(--weight-medium); }
+.release-off, .release-erased { font-weight: var(--weight-medium); }
 /* Held texts (ADR-0027; manifest.js `textsList`): one row per text. The text is in a box of its
    own, as text with its line breaks (.message), which scrolls when it is long (8,000 characters
    at most) and takes focus so the keyboard scrolls it; under it, for its reviewer, the two

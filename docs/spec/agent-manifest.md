@@ -1429,6 +1429,11 @@ once:
   whatever else the review names.
 - A reviewer MAY refuse any held action and still confirm the label (`denied`,
   `reviewer_denied`): the review is then no override.
+- A held action whose name and arguments the runtime kept, and that were erased while it
+  waited, MUST NOT be released, whatever its arguments can hold: nobody can read what it would
+  do. Confirming the label denies it (`denied`, `text_erased`), and the review is still no
+  override. One whose text was never kept was not erased. The reference server's audit trail
+  holds this denial as `not_named` with `text_erased: true` beside it.
 - Confirming the label releases the others (`released`, `confirmed`), **but free text only by
   name, and what a reviewer may not have been shown.** A runtime MUST release a held action
   only when the review names that action, where:
@@ -1441,14 +1446,15 @@ once:
   A held action the review had to name and did not is `denied` (`not_named`), and the review
   is still no override.
 
-So a held action whose arguments are a menu, that came with the agent's answer, on a decision
-none of whose texts is withheld, is released when the reviewer confirms the label, unless the
-review refuses it. The reference server takes the ids to refuse as `deny_actions` and the ids
-to release by name as `release_actions`; an id that is no held action of the decision, or one
-in both lists, refuses the whole review (`409`) and nothing is recorded. Its review queue and a
-decision's record mark each action whose arguments can hold free text (`free_text: true`) and
-say how each was proposed (`source`: `answer` or `request`), so whatever shows a review knows
-which actions to name. A resolved action does not change again: a release is final.
+So a held action whose arguments are a menu and were not erased, that came with the agent's
+answer, on a decision none of whose texts is withheld, is released when the reviewer confirms the
+label, unless the review refuses it. The reference server takes the ids to refuse as
+`deny_actions` and the ids to release by name as `release_actions`; an id that is no held action
+of the decision, one in both lists, or one to release whose text was erased, refuses the whole
+review (`409`) and nothing is recorded. Its review queue and a decision's record mark each action
+whose arguments can hold free text (`free_text: true`) and say how each was proposed (`source`:
+`answer` or `request`), so whatever shows a review knows which actions to name. A resolved action
+does not change again: a release is final.
 
 **Asking again.** A caller MAY ask, for a decision already recorded, whether one action with
 these arguments may run. The reference server exposes it as
@@ -1484,7 +1490,11 @@ recorded before proposals said either way, and a runtime MUST read it, while its
 held, as one whose arguments can: nothing says they cannot. A review reads that key and how
 the action was proposed (`source`) to know which held actions it releases only by name
 (§13.8). Each held action's resolution is one `action.resolved`: its id,
-name, effect, disposition, reason and the reviewer.
+name, effect, disposition, reason and the reviewer. The reference runtime's event for an
+action denied because its text was erased (§13.8) has the reason `not_named` and one more key,
+`text_erased`, always `true`; every other resolution is without it. To read the chain itself,
+read that key before the reason: only a `not_named` without it says the review did not name an
+action it could have released.
 
 ```json
 {"action_id": "b2…", "name": "queue_refill", "effect": "write", "disposition": "held",

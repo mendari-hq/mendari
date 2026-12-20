@@ -4314,6 +4314,8 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
         f"decision {args.decision}: {' and '.join(kept)} erased; backups, the database's "
         "history and earlier exports still hold them"
     )
+    if erased["notes"]:
+        print("an action of it that still waited for its review can no longer be released")
     if erased["still_in_chain"]:
         print(
             "its chained record or events still hold input, evidence or note text: only "
@@ -6303,7 +6305,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rotate.set_defaults(handler=cmd_phi_rotate)
     phi_erase = phi_cmd.add_parser(
-        "erase", help="erase one decision's kept input, evidence and notes, on request"
+        "erase",
+        help="erase one decision's kept input, evidence and notes, on request",
+        description="Erase one decision's kept input, evidence and notes, on request. If it "
+        "still waits for its review, the actions it holds can then never be released.",
     )
     phi_erase.add_argument(
         "--db", default="var/mendari.db", help="SQLite path or postgresql:// URL"
@@ -6319,7 +6324,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="notes_command", required=True
     )
     erase = notes_cmd.add_parser(
-        "erase", help="erase a note (its chained commitment stays, and verifies)"
+        "erase",
+        help="erase a note (its chained commitment stays, and verifies)",
+        description="Erase a note (its chained commitment stays, and verifies). An action "
+        "whose arguments the note keeps, and that still waits for its review, can then never "
+        "be released.",
     )
     erase.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     erase.add_argument("--id", required=True, help="the note's id (its event's note_ref.id)")

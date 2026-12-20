@@ -273,9 +273,10 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
         assert saved["events"][store]["mark"] == released
         assert candidate["events"][store]["mark"] == mark
         assert len(saved["events"][store]["kinds"]) == kinds
-    report, findings = candidate["events"]["engine"]["compatible"]
+    report, findings, erased = candidate["events"]["engine"]["compatible"]
     assert report["document"] == "written_rounds.report" and len(report["keys"]) == 5
     assert findings["document"] == "store_versions.validation" and len(findings["keys"]) == 4
+    assert (erased["kind"], erased["keys"]) == ("action.resolved", ["text_erased"])
     check.compare(saved, candidate, changes=changes)
 
     # A difference is refused even in an inactive dispatch flag or compatibility metadata.

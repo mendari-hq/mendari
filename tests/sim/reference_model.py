@@ -131,6 +131,7 @@ class Action:
     source: str
     disposition: str
     reason: str
+    erased: bool = False  # its kept name and arguments are gone: nobody can read them
 
     def shown(self) -> tuple[str | None, str | None, str, str, str]:
         return self.name, self.effect, self.disposition, self.reason, self.source
@@ -305,6 +306,14 @@ class Model:
     def made(self, decision_id: str, decision: Expected) -> None:
         self.decisions[decision_id] = decision
 
+    # -- erasures ---------------------------------------------------------------------------
+
+    def erase(self, decision_id: str) -> None:
+        """What the decision keeps apart from the chain is erased: the text of every action it
+        has now, and of none asked for later."""
+        for action in self.decisions[decision_id].actions:
+            action.erased = True
+
     # -- reviews ----------------------------------------------------------------------------
 
     def review(
@@ -319,7 +328,8 @@ class Model:
         """A reviewer's label for a decision that awaits one, with a verdict (`release` or
         `withhold`) on each held text, and the held actions it names to release or to deny (by
         position). Refused, and nothing changed: a decision that awaits no review, verdicts
-        that are not exactly the held texts', an action named that is not held, or named twice."""
+        that are not exactly the held texts', an action named that is not held, or named twice,
+        or one named to release whose text was erased."""
         decision = self.decisions[decision_id]
         named, denied = set(release), set(deny)
         if decision.status != "pending":
@@ -332,6 +342,8 @@ class Model:
             return Refused("review", "an action is named that the decision does not hold")
         if named & denied:
             return Refused("review", "an action is named to release and to deny")
+        if any(decision.actions[position].erased for position in named):
+            return Refused("review", "an action is named to release whose text was erased")
         # Overriding is disagreeing with a recommendation; an abstention made none.
         override = None if decision.recommendation is None else decision.recommendation != label
         decision.status, decision.final, decision.override = "resolved", label, override
@@ -348,6 +360,8 @@ class Model:
                 action.disposition, action.reason = "denied", "overridden"
             elif position in denied:
                 action.disposition, action.reason = "denied", "reviewer_denied"
+            elif action.erased:
+                action.disposition, action.reason = "denied", "text_erased"
             elif by_name and position not in named:
                 action.disposition, action.reason = "denied", "not_named"
             else:

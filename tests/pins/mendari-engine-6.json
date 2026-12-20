@@ -20,6 +20,13 @@
     "[].text"
    ],
    "reason": "The published 0.5.0 and 0.5.2 writers and readers already use these fields: the problems found in an uploaded version that is not valid. No test had stored such a version, so the pin held an empty list."
+  },
+  {
+   "keys": [
+    "text_erased"
+   ],
+   "kind": "action.resolved",
+   "reason": "Optional, and true only where a held action was denied because its kept text was erased before its review. The reason beside it is `not_named`, which the published 0.6.0 knows: without the key it still reads the action as denied, and it shows, replays, exports and verifies it (tests/test_older_releases.py)."
   }
  ],
  "documents": {

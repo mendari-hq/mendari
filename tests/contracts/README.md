@@ -131,8 +131,8 @@ four released files. Never regenerate over a released baseline. The predecessor
 observations remain unchanged. A reviewed difference is a file of its own, its digest
 pinned in the baseline's `transitions`. Each field in it has an exact path and before and
 after values, with an absent side for an addition or removal, under a reason. Duplicate,
-wildcard, stale and unclassified differences fail. There is none now: the candidate and the
-pinned release agree on all four surfaces. The next version raises one: the registry's metadata
+wildcard, stale and unclassified differences fail. The differences now are the ones
+those files list. The next version raises one: the registry's metadata
 names the engine's version (`engine_release`), so the version row's digest changes, and the
 published statement's reference to it. A test makes both digests again by changing that one
 field. Two independent registry publications with the same engine version must produce the same
@@ -240,7 +240,8 @@ hand.
 A record of mark 6 was written by Mendari's code in a test, on synthetic data, and kept whole:
 one, written by the code for a prefetch key with no template (`decide_fhir`'s `sources`), has
 an entry with no `resource`. An event of mark 6 is its mark-5 vector with `writer` 6: mark 6
-changed no event, and the chain's hash leaves `writer` out. Of mark 5, one record's prefetch
+changed no event, and the chain's hash leaves `writer` out. One `action.resolved` of mark 6 is
+that vector again with the optional `text_erased` and its own hash. Of mark 5, one record's prefetch
 entry has lost its `resource` by hand, as the code writes for a key with no template.
 For an earlier mark, `agent.published` and `agent.yanked` hold what the released 0.5.0 chained, in the
 envelope of a current row. The earlier `decision.created`, `report.shared` and

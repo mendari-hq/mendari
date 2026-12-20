@@ -126,11 +126,11 @@ def a_denied_action_released(monkeypatch: pytest.MonkeyPatch) -> None:
     resolution = _review._resolution
 
     def released_though_denied(
-        override: bool | None, *, denied: bool, named: bool, by_name: bool
+        override: bool | None, *, denied: bool, erased: bool, named: bool, by_name: bool
     ) -> dict[str, str]:
         if override is False and denied:
             return {"disposition": "released", "reason": "confirmed"}
-        return resolution(override, denied=denied, named=named, by_name=by_name)
+        return resolution(override, denied=denied, erased=erased, named=named, by_name=by_name)
 
     monkeypatch.setattr(_review, "_resolution", released_though_denied)
 

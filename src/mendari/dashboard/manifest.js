@@ -236,6 +236,8 @@ const ACTION_REASON = {
   // Free text is released by name (ADR-0027): its arguments can hold free text, or a text of
   // the decision was withheld, and the review that confirmed the decision did not name it.
   not_named: "not released: the review did not name it",
+  // What it would have done was erased while it waited: nobody could read it before releasing.
+  text_erased: "not released: its text was erased before the review",
 };
 const ARGUMENTS_STATUS = {
   sealed: "Arguments kept sealed: reviewers and administrators can read them, and each read is logged.",
@@ -268,8 +270,8 @@ function actionArguments(action) {
 }
 
 // `choose`: a reviewer picks which held actions confirming releases, each by its tick
-// (`releaseChoice`). `brief`: what became of each, without its arguments (a review's answer
-// has none).
+// (`releaseChoice`); one whose text was erased has none, since no review releases it.
+// `brief`: what became of each, without its arguments (a review's answer has none).
 export function actionsList(actions, { choose = false, brief = false } = {}) {
   if (!actions?.length) return "";
   return `<ul class="actions-list" aria-label="Proposed actions">${actions.map((action) => `<li data-action="${esc(action.id)}" data-disposition="${esc(action.disposition)}">
@@ -287,15 +289,18 @@ const askedLater = (action) => action.source === "request";
 // What an unticked held action is told (the review view keeps it in step with the tick), and
 // why one starts unticked.
 export const NOT_RELEASED = "Will not be released.";
+const ERASED_UNREAD = "Cannot be released: its text was erased before this review, so nobody can read what it would do. Confirming the recommendation denies it.";
 const FREE_TEXT = "Its arguments can hold free text: read them before releasing.";
 
 // A held action's tick. Ticked, the action is released when the reviewer confirms the
 // decision. An action whose arguments can hold free text (`free_text`, ADR-0027) starts
 // unticked and says why: nobody releases what they have not read. Any other starts ticked, as
 // it always did. One asked for after the decision (`data-asked`) is on this screen, so its
-// tick names it in the review. The tick is described by what it is told, so a screen reader
-// says it too.
+// tick names it in the review. One whose text was erased while it waited has no tick: the
+// server releases it for nobody, so the card says why instead. The tick is described by what
+// it is told, so a screen reader says it too.
 function releaseChoice(action) {
+  if (action.arguments_status === "erased") return `<p class="release-erased">${ERASED_UNREAD}</p>`;
   const id = esc(action.id);
   const free = action.free_text === true;
   return `<div class="release-choice">

@@ -230,7 +230,10 @@ class ReviewRequest(BaseModel):
         "in the review queue), one a caller asked for after the decision was made (`source: "
         "request` there: its reviewer may never have been shown it), and every held action "
         "once a text is withheld, is released only when named here, and is denied otherwise "
-        "(`not_named`). An id that is no held action of this decision, or one also in "
+        "(`not_named`). A held action whose arguments were erased while it waited "
+        "(`arguments_status: erased` in the review queue) is never released, since nobody can "
+        "read them: leave it out, and confirming the label denies it (`text_erased`). An id of "
+        "such an action, one that is no held action of this decision, or one also in "
         "`deny_actions`, refuses the review (409)",
     )
 
@@ -827,7 +830,8 @@ def create_app(
         `sealed`, `erased`, or `not_kept` where the input is not kept). One with proposed
         actions has `actions`, each as it stands, with `free_text` when its arguments can hold
         free text and `source`: `answer` when it came with the agent's answer, `request` when
-        a caller asked for it afterwards. A review releases those two kinds only by name."""
+        a caller asked for it afterwards. A review releases those two kinds only by name, and
+        never one whose `arguments_status` is `erased`: nobody can read what it would do."""
         limit = min(max(limit, 0), 500)  # never negative: SQLite reads LIMIT -1 as no limit
         queue = store.pending_reviews(
             agent_id, limit=limit, reader=input_reader(request), followers=True
@@ -855,6 +859,9 @@ def create_app(
         (`free_text` in the queue), one a caller asked for after the decision was made
         (`source: request` in the queue), and every held action once a text is withheld, is
         released only when `release_actions` names it, and is denied otherwise (`not_named`).
+        **What was erased is never released**: a held action whose arguments were erased while
+        it waited is denied when you confirm the label (`text_erased`), and a review that names
+        it in `release_actions` is refused.
         The answer lists each under `actions`, when there were any. A release is final."""
         return store.resolve_review(
             decision_id,

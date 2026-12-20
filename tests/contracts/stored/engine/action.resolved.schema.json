@@ -87,6 +87,9 @@
     },
     "reviewer": {
      "$ref": "urn:mendari:stored:common:1#/$defs/text"
+    },
+    "text_erased": {
+     "const": true
     }
    }
   }

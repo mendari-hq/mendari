@@ -1379,22 +1379,28 @@ def action_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False
     def replay(row: KeyRow) -> Replay | None:
         if len(row.ids) != 2:
             return None
-        found: Replay | None = store.replay_action(row.ids[1], row.ids[0], tokens=False)
+        judged: tuple[str, str] | None = None
+        check = None
+        if row.result_kind != "action":
+            fields = row.result_kind.split("/")
+            if len(fields) != 5 or fields[:2] != ["action", "1"]:
+                return None
+            disposition, reason, check = fields[2:]
+            if (
+                disposition not in get_args(actions.Disposition)
+                or reason not in get_args(actions.Reason)
+                or check not in ("online", "offline", "none")
+            ):
+                return None
+            judged = (disposition, reason)
+        found: Replay | None = store.replay_action(
+            row.ids[1], row.ids[0], tokens=False, judged=judged
+        )
         if found is not None:
-            if row.result_kind != "action":
-                fields = row.result_kind.split("/")
-                if len(fields) != 5 or fields[:2] != ["action", "1"]:
+            if judged is not None:
+                if check != found.body.get("check", "none"):
                     return None
-                disposition, reason, check = fields[2:]
-                if (
-                    disposition not in get_args(actions.Disposition)
-                    or reason not in get_args(actions.Reason)
-                    or check not in ("online", "offline", "none")
-                    or check != found.body.get("check", "none")
-                ):
-                    return None
-                found.body.update(disposition=disposition, reason=reason)
-                if tokens and disposition == "released" and check != "none":
+                if tokens and judged[0] == "released" and check != "none":
                     found.unavailable["release"] = "not_replayed"
             found.body = {**found.body, "repeated": True, **notice}
         return found
