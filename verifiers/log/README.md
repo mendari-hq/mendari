@@ -100,7 +100,7 @@ form included.
 held to them on the way, but what is refused first is what section 10.4 refuses first.
 
 `test/memory.test.ts` holds what is kept for a leaf, between logs of 10,001 and 40,001, under half of
-one hash.
+one hash, for a stream under 160 bytes, and for a head, between 500 and 5,500 of them, under 600.
 
 ## Following a log
 

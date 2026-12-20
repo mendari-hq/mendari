@@ -139,6 +139,23 @@ export async function exportedHead(
   };
 }
 
+/** The `heads.jsonl` of a log with a head at every size, its root from the whole trees in it. */
+export async function headsAtEverySize(key: Signer, entries: readonly Bytes[]): Promise<Bytes> {
+  const trees: { readonly leaves: number; readonly root: Bytes }[] = []; // the largest first
+  const above = (left: Bytes, right: Bytes): Promise<Bytes> => H(Uint8Array.of(1), left, right);
+  const lines: string[] = [];
+  for (const [i, entry] of entries.entries()) {
+    let tree = { leaves: 1, root: await leafHash(entry) };
+    while (trees.at(-1)?.leaves === tree.leaves)
+      tree = { leaves: 2 * tree.leaves, root: await above(trees.pop()!.root, tree.root) };
+    trees.push(tree);
+    let { root } = tree;
+    for (const left of trees.slice(0, -1).reverse()) root = await above(left.root, root);
+    lines.push(`${JSON.stringify({ note: await signed(headText(i + 1, root), key) })}\n`);
+  }
+  return text(lines.join(""));
+}
+
 /** The whole export of a log of 1 to 65,535 entries under one head. */
 export async function exportOf(
   key: Signer,
