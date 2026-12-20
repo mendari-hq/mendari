@@ -25,6 +25,14 @@ def ago(**delta: float) -> str:
     return (NOW - timedelta(**delta)).isoformat(timespec="milliseconds")
 
 
+def began(**delta: float) -> int:
+    return int((NOW - timedelta(**delta)).timestamp())
+
+
+CHECKED, OLDEST, OVERDUE = began(days=3), began(days=30), began(days=30, seconds=1)
+AHEAD, TOO_FAR = began(seconds=-300), began(seconds=-301)
+
+
 def run(outcome: str = "ok", detail: str | None = None, **delta: float) -> dict[str, Any]:
     return {"ran_at": ago(**(delta or {"hours": 2})), "outcome": outcome, "detail": detail}
 
@@ -885,15 +893,38 @@ def test_release_tokens_off_and_online_actions_with_no_outcome_need_attention() 
         # A same-size heartbeat can still need publishing even with no leaf gap.
         (run("partial", "100:1234:0", minutes=5), "attention", "more work to finish"),
         (run("ok", "100:0:0", minutes=5), "attention", "no verified checkpoint"),
-        (run("ok", "100:1234:0", minutes=60), "ok", "archive covers 100 leaves"),
+        (run("ok", f"100:1234:0:{CHECKED}", minutes=60), "ok", "archive covers 100 leaves"),
         (
-            {**run("ok", "100:1234:0"), "ran_at": ago(minutes=60, seconds=1).split("+")[0]},
+            {
+                **run("ok", f"100:1234:0:{CHECKED}"),
+                "ran_at": ago(minutes=60, seconds=1).split("+")[0],
+            },
             "attention",
             "last hour",
         ),
-        (run("ok", "100:1234:0", hours=2), "attention", "last hour"),
-        (run("ok", "100:1234:0", minutes=5), "ok", "archive covers 100 leaves"),
+        (run("ok", f"100:1234:0:{CHECKED}", hours=2), "attention", "last hour"),
+        (run("ok", f"100:1234:0:{CHECKED}", minutes=5), "ok", "archive covers 100 leaves"),
         (run("ok", "bad", minutes=5), "attention", "no verified checkpoint"),
+        # How old the last complete check of the whole history is: none, an older engine's record,
+        # the last second it may be, one past it, and a date this clock has not reached.
+        (run("ok", "100:1234:0:0", minutes=5), "attention", "has finished yet"),
+        (run("ok", "100:1234:0", minutes=5), "attention", "has finished yet"),
+        (
+            run("ok", f"100:1234:0:{OLDEST}", minutes=5),
+            "ok",
+            "began 2592000 seconds (720 hours)",
+        ),
+        (
+            run("ok", f"100:1234:0:{OVERDUE}", minutes=5),
+            "attention",
+            "720 hours) ago",
+        ),
+        (run("ok", f"100:1234:0:{AHEAD}", minutes=5), "ok", "began 0 seconds ago"),
+        (
+            run("ok", f"100:1234:0:{TOO_FAR}", minutes=5),
+            "attention",
+            "ahead of this clock",
+        ),
     ],
 )
 def test_archive_coverage_is_distinct_from_the_signed_head(

@@ -341,14 +341,14 @@ jobs:
           # between its digest's check and each session's `sudo -n`.
           sudo -n install -o root -g root -m 0755 "$file" /usr/local/sbin/mendari-bpftrace
           echo "${BPFTRACE_SHA256}  /usr/local/sbin/mendari-bpftrace" | sha256sum -c -
-          # The file mounts itself before it runs, and at times opens that folder too early
-          # ("open dir error"): asked again then, as `start` does. It must still say this version.
-          for try in 1 2 3 4 5; do
-            if said="$(sudo -n /usr/local/sbin/mendari-bpftrace --version)"; then break; fi
-            sleep 1
-          done
-          test "$said" = "bpftrace $BPFTRACE_VERSION"
-          echo "BPFTRACE=/usr/local/sbin/mendari-bpftrace" >> "$GITHUB_ENV"
+          # The file is an archive that mounts itself to run. It never could on the runners whose
+          # kernel is AWS's ("open dir error"), so root unpacks it once, in a folder of its own.
+          sudo -n mkdir -m 0755 /usr/local/lib/mendari-bpftrace
+          sudo -n sh -c 'umask 022 && cd /usr/local/lib/mendari-bpftrace && /usr/local/sbin/mendari-bpftrace --appimage-extract' > /dev/null
+          test -z "$(sudo -n find /usr/local/lib/mendari-bpftrace ! -type l '(' ! -user root -o -perm /022 ')' -print -quit)"
+          unpacked=/usr/local/lib/mendari-bpftrace/squashfs-root/AppRun
+          test "$(sudo -n "$unpacked" --version)" = "bpftrace $BPFTRACE_VERSION"
+          echo "BPFTRACE=$unpacked" >> "$GITHUB_ENV"
       - name: Run the released suite once on the proposed layout
         env:
           MENDARI_TEST_DATABASE_URL: ${{ matrix.backend == 'paired' && 'postgresql://postgres:mendari-test@127.0.0.1:5432/mendari_test' || '' }}

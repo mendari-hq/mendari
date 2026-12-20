@@ -38,6 +38,15 @@ killed part way leaves every line before its death:
   store a child made (`scripts/previous_suite.py`, `check_children`);
 - `lost`: a record could not be made; the collector refuses the run's evidence.
 
+The release's suite holds the tests of this very tool, so a process it starts can load a second
+recorder, this session's and one its test installs, in either order: this file's, or the copy a
+published release holds, which cannot change. Each records the whole for itself. So a recorder is
+loaded under a name of its own session (`name`), never one a release's tests could load; its
+marks on what it wraps bear that name, and it sees its own beneath another's and carries the
+other's on (`_wrap`); its finder never asks back one that is asking it; and a fork is told by its
+pid, whichever recorder's fork hook runs first (`_audit`). What one recorder writes, the other
+sees as any file the process makes.
+
 At startup it imports nothing but `time` (`os` and `sys` are loaded already) and adds itself to
 `sys.modules`, an audit hook and a finder to the front of `sys.meta_path`. The finder wraps the
 store's modules once they are imported (`TARGETS`), and then leaves. A wrapper records and then
@@ -55,7 +64,8 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Any
 
-NAME = "_previous_suite_child"
+# What every recorder's name begins with. 0.6.0's, of any session, is this and no more.
+PREFIX = "_previous_suite_child"
 # The modules that hold a store's check of a catalog by name, as the tag's hook's READERS, and
 # the Postgres driver, whose connections are recorded wherever they are made.
 TARGETS = ("mendari.core.db", "mendari.core.preflight", "psycopg")
@@ -63,7 +73,11 @@ TARGETS = ("mendari.core.db", "mendari.core.preflight", "psycopg")
 KEPT = ("host", "hostaddr", "port", "dbname", "options")
 HELD = {"engine": "table settings", "registry": "table hub_meta"}
 DEPTH = 32
-WRAPPED = "_previous_suite_child_wraps"
+# The attribute of a wrapper that holds what it wraps. 0.6.0 names its own the same way.
+MARK = "_wraps"
+WRAPPED = f"{__name__}{MARK}"
+# Bound once: a test may put another in `os`, and a fork is told by the true one.
+_getpid = os.getpid
 
 FOLDER: str | None = None
 ACTIVE = False
@@ -77,18 +91,28 @@ _created: set[str] = set()  # the files this process created, each recorded once
 _taken: set[str] = set()  # the files this process read, each recorded once
 # Files whose reads are not kept: what an interpreter loads, never a store.
 CODE = (".py", ".pyc", ".pyi", ".pyd", ".so", ".dylib", ".pth")
+_finding: set[tuple[int, str]] = set()  # the (thread, module) pairs the finder is asking for
 _prefixes: tuple[str, ...] | None = None  # the interpreter's own folders, made once
+
+
+def name(folder: str) -> str:
+    """The module name of the recorder that writes to `folder`: one session's, and no other's."""
+    import hashlib
+
+    return f"{PREFIX}_{hashlib.sha256(os.fsencode(folder)).hexdigest()[:16]}"
 
 
 def line(module: str, folder: str) -> str:
     """The `.pth` line that loads this file from `module` and writes to `folder`, once in a
-    process: `site` can read the same site-packages twice (a venv's, then the prefix's)."""
+    process: `site` can read the same site-packages twice (a venv's, then the prefix's). Another
+    session's recorder in the same process does not stop it."""
+    own = name(folder)
     body = (
-        f"m = type(sys)({NAME!r}); m.__file__ = {module!r}; sys.modules[m.__name__] = m; "
+        f"m = type(sys)({own!r}); m.__file__ = {module!r}; sys.modules[m.__name__] = m; "
         "exec(compile(open(m.__file__, encoding='utf-8').read(), m.__file__, 'exec'), "
         f"m.__dict__); m.start({folder!r})"
     )
-    return f"import sys; {NAME!r} in sys.modules or exec({body!r}, {{'sys': sys}})\n"
+    return f"import sys; {own!r} in sys.modules or exec({body!r}, {{'sys': sys}})\n"
 
 
 # -- who this process is --------------------------------------------------------------------------
@@ -131,9 +155,9 @@ def _begin(how: str) -> None:
     global _fd, STEM, PROCESS, _opens
     assert FOLDER is not None
     now = time.monotonic_ns()
-    process, chain = _ancestry(os.getpid())
+    process, chain = _ancestry(_getpid())
     PROCESS = process
-    STEM = f"{os.getpid()}-{now}"
+    STEM = f"{_getpid()}-{now}"
     _opens = 0
     _backends.clear()
     _created.clear()
@@ -186,7 +210,13 @@ def start(folder: str) -> None:
 
 def _audit(event: str, args: tuple["Any", ...]) -> None:
     """A connection SQLite makes, whoever asks for it: SQLite raises the event itself. And a
-    file this process creates, whoever creates it: Python raises `open` for every open."""
+    file this process creates, whoever creates it: Python raises `open` for every open. In a
+    fork, another recorder's fork hook can open its files before this one's has run: the fork
+    then begins here, and none of it is written as its parent's."""
+    if event not in ("open", "sqlite3.connect") or not ACTIVE:
+        return
+    if PROCESS[0] != _getpid():
+        _forked()
     if event == "sqlite3.connect" and ACTIVE:
         try:
             made = sqlite_made(args[0])
@@ -194,7 +224,7 @@ def _audit(event: str, args: tuple["Any", ...]) -> None:
             if made is None:
                 _taking(sqlite_read(args[0]))
             where = _sqlite_file(args[0])
-            if where is not None and not _measuring(sys._getframe(1)):
+            if where is not None and not _coverages(sys._getframe(1)):
                 _connected("sqlite", where)
         except Exception:
             _lost()
@@ -303,22 +333,14 @@ def sqlite_made(database: "Any") -> str | None:
     return None if where is None or os.path.lexists(where) else where
 
 
-def _measuring(frame: "Any") -> bool:
-    """Whether coverage.py, measuring this process, asks for the connection: its data file is
-    SQLite, and it is the measurement's, never the suite's. Known by the code's file being in the
-    coverage package this process imported, not by a module's name, which any code could take."""
-    package = sys.modules.get("coverage")
-    folder = os.path.dirname(getattr(package, "__file__", None) or "")
-    if not folder:
-        return False
-    folder = os.path.join(folder, "")
-    depth = 0
-    while frame is not None and depth < DEPTH:
-        if frame.f_code.co_filename.startswith(folder):
-            return True
-        frame = frame.f_back
-        depth += 1
-    return False
+def _coverages(caller: "Any") -> bool:
+    """Whether coverage.py, measuring this process, asks for the connection itself: its data file
+    is SQLite, and it is the measurement's, never the suite's. Known by the calling code's file
+    being in the coverage package this process imported, not by a module's name, which any code
+    could take. The caller alone is asked: under `coverage run`, the program's every frame has
+    coverage's below it."""
+    folder = os.path.dirname(getattr(sys.modules.get("coverage"), "__file__", None) or "")
+    return bool(folder) and caller.f_code.co_filename.startswith(os.path.join(folder, ""))
 
 
 def session() -> None:
@@ -337,10 +359,13 @@ def session() -> None:
 
 
 def _forked() -> None:
-    """A fork of an observed process, or of the collector's pytest, is a process of its own."""
+    """A fork of an observed process, or of the collector's pytest, is a process of its own,
+    begun once."""
     global ACTIVE, _fd
-    if FOLDER is None:
+    if FOLDER is None or PROCESS[:1] == [_getpid()]:
         return
+    ACTIVE = False  # until it has begun: its own opens are not the parent's to record
+    _finding.clear()  # what the parent was asking for, the fork may import itself
     try:
         if _fd is not None:
             os.close(_fd)  # the parent's file: the parent keeps writing to it
@@ -367,14 +392,17 @@ class Finder:
     def find_spec(cls, name: str, path: "Any" = None, target: "Any" = None) -> "Any":
         if name not in TARGETS:
             return None
-        for finder in sys.meta_path:
-            find = getattr(finder, "find_spec", None)
-            if finder is cls or find is None or getattr(finder, "__module__", None) == NAME:
-                continue
-            spec = find(name, path, target)
-            if spec is not None:
-                break
-        else:
+        import _thread  # built in, and loaded by the import system itself
+
+        asking = (_thread.get_ident(), name)
+        if asking in _finding:
+            return None  # another recorder's finder, which this one asked, asks it back
+        _finding.add(asking)
+        try:
+            spec = cls._below(name, path, target)
+        finally:
+            _finding.discard(asking)
+        if spec is None:
             return None
         loader = spec.loader
         run = getattr(loader, "exec_module", None)
@@ -387,6 +415,17 @@ class Finder:
 
         loader.exec_module = exec_module
         return spec
+
+    @classmethod
+    def _below(cls, name: str, path: "Any", target: "Any") -> "Any":
+        """What the finders after this one find: the import asked those before it already."""
+        finders = list(sys.meta_path)
+        for finder in finders[finders.index(cls) + 1 if cls in finders else 0 :]:
+            find = getattr(finder, "find_spec", None)
+            spec = find(name, path, target) if find is not None else None
+            if spec is not None:
+                return spec
+        return None
 
 
 def _install() -> None:
@@ -424,26 +463,51 @@ def _patch(name: str, module: "Any") -> None:
         _lost()
 
 
+def _marks(function: "Any") -> "dict[str, Any]":
+    """What each recorder's wrapper holds as its mark, on this function (a bound method's own)."""
+    held = getattr(getattr(function, "__func__", function), "__dict__", {})
+    return {k: v for k, v in held.items() if k.startswith(PREFIX) and k.endswith(MARK)}
+
+
+def _wrapped(found: "Any") -> bool:
+    """Whether this process, or the process it was forked from, wrapped it already: this
+    recorder's mark is on it, or on what another recorder's wrapper holds."""
+    waiting = [found]
+    while waiting:
+        marks = _marks(waiting.pop())
+        if WRAPPED in marks:
+            return True
+        waiting += marks.values()
+    return False
+
+
+def _mark(wrapper: "Any", found: "Any") -> None:
+    """This recorder's mark, with those of the recorders beneath: each, 0.6.0's too, looks for
+    its own on the outermost wrapper."""
+    for key, value in {**_marks(found), WRAPPED: found}.items():
+        setattr(wrapper, key, value)
+
+
 def _wrap(owner: "Any", attribute: str, make: "Any") -> None:
     found = getattr(owner, attribute)
-    if getattr(found, WRAPPED, None) is not None:
-        return  # this process, or the process it was forked from, wrapped it already
+    if _wrapped(found):
+        return
     wrapper = make(found)
-    setattr(wrapper, WRAPPED, found)
+    _mark(wrapper, found)
     setattr(owner, attribute, wrapper)
 
 
 def _wrap_class(owner: "Any", attribute: str, make: "Any") -> None:
     """As `_wrap`, for a class method: the wrapper is given the class it was called on."""
     found = getattr(owner, attribute)
-    if getattr(found, WRAPPED, None) is not None:
+    if _wrapped(found):
         return
     function = found.__func__
 
     def method(cls: "Any", *args: "Any", **kwargs: "Any") -> "Any":
         return make(lambda *a, **k: function(cls, *a, **k))(*args, **kwargs)
 
-    setattr(method, WRAPPED, found)
+    _mark(method, found)
     setattr(owner, attribute, classmethod(method))
 
 
@@ -522,12 +586,16 @@ def _read(backend: str, baseline: "Any", read: "Any") -> None:
 
 def _wrote(original: "Any") -> "Any":
     def wrote() -> None:
-        if ACTIVE:
-            try:
-                caller = sys._getframe(1).f_locals.get("self")
-                _record(wrote=_backends.get(id(caller)))
-            except Exception:
-                _lost()
+        self = None  # by this name: a recorder beneath (0.6.0's) reads its caller's `self`
+        try:
+            caller: Any = sys._getframe(1)
+            while caller.f_globals.get("__name__", "").startswith(PREFIX):
+                caller = caller.f_back  # another recorder's wrapper
+            self = caller.f_locals.get("self")
+            if ACTIVE:
+                _record(wrote=_backends.get(id(self)))
+        except Exception:
+            _lost()
         original()
 
     return wrote

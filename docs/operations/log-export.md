@@ -279,6 +279,51 @@ acceptance procedure](https://github.com/mendari-hq/mendari/tree/main/deploy/arc
 describe the account separation and access tests. Never reuse a prefix after
 reopening a log or copying the database to another deployment.
 
+### The account, and a bucket for backups
+
+**Never open the archive's account on the AWS Free plan.** That plan
+[ends](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html)
+after six months or when its credits run out. The account then closes, and AWS
+deletes what it holds 90 days later. A COMPLIANCE lock does not prevent that.
+Choose the Paid plan, and keep the payment method valid.
+
+Mendari writes no database backup to S3. If you keep yours there, use another
+bucket, and preferably another account, with a 30-day lock of its own. The
+archive's bucket has no lifecycle rule and needs none: the writer's policy
+refuses one, and nothing in it expires.
+
+**A lock that ends deletes nothing.** A bucket of 30-day backups also needs a
+lifecycle rule, or every daily copy stays and is billed for good. The bucket is
+versioned, so the rule has two steps: the first hides the current version behind
+a delete marker, the second deletes the hidden version. A last rule removes the
+markers and the parts of uploads that never finished.
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "backups-after-their-lock",
+      "Status": "Enabled",
+      "Filter": {"Prefix": ""},
+      "Expiration": {"Days": 30},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 1}
+    },
+    {
+      "ID": "what-is-left-behind",
+      "Status": "Enabled",
+      "Filter": {"Prefix": ""},
+      "Expiration": {"ExpiredObjectDeleteMarker": true},
+      "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+    }
+  ]
+}
+```
+
+S3 [does not delete a locked version](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
+for a lifecycle rule, so a rule that is too short frees nothing early. Expect
+about 32 daily copies. This rule has been tried on no bucket: after 35 days, list
+the versions (`aws s3api list-object-versions`) and check that the oldest are gone.
+
 ### Production configuration
 
 Configure `MENDARI_LOG_KEY`, `MENDARI_LOG_ORIGIN` and `CRON_SECRET` first.
@@ -322,13 +367,80 @@ A restart verifies the checksums, versions and tenant mappings of completed
 pages before advancing. Partial pages, same-size heartbeats and a rotated key
 can all occur in one recovery.
 
+A run starts from the newest head this deployment verified, which it keeps
+in its own database, sealed under the mapping key. It checks any head after
+that one, reads the partial tiles at the checkpoint's right edge, and
+compares the root they give with the signed one. It then proves that the
+next head extends it, and reads back what it wrote before the head is
+public. Its requests do not grow with the history.
+
 The scheduled job reserves five of its 240 seconds to record status. It
 publishes existing signatures first. A deadline can end the run before
 the local organization binding cache is refreshed. The next job reads
 the confirmed checkpoint again. If the cache remains behind, compare
-the signed and archived positions and the job history. Repeated timeouts
-can prevent even a single checkpoint from completing because each
-invocation must verify its historical data.
+the signed and archived positions and the job history.
+
+### The full check
+
+A short run does not read what lies below the checkpoint, so the job also
+reads the whole archive again, a slice at the end of each run. A full check
+begins seven days after the last one began. Each run reads about 2,048
+objects of it, with the time publication left, and the next run resumes where
+it stopped. At 48 runs a day that is about 98,000 objects a day. The archive
+needs 4 to 8 reads for each head it holds: less than a day's work after six
+months of one head a run, and 4 to 9 days' after six years.
+
+| Fault | Found |
+|---|---|
+| A wrong mapping key, root or identity | By the next run |
+| An older or missing checkpoint or key document, a head after the checkpoint, a newest head lost or changed | By the next run |
+| A tile at the right edge lost or changed | By the next run |
+| A torn upload, or any page of the head being published | Before that head is public |
+| A new head that does not extend the checkpoint | Before that head is public |
+| The whole archive put back to an earlier state | By the next run, while the database keeps its row |
+| A full tile or bundle lost (in a locked bucket, hidden by a delete marker), changed, without its lock, or replaced under another version | By the full check |
+| Another organization's bundle or binding, the operator's bundles | By the full check, or when that stream next grows |
+| An earlier head or preparation lost, added or changed | By the full check |
+
+A fault the full check finds fails the job (`log.untrusted`), and nothing is
+signed or published until a check from the first head has passed. Until it is
+found, new heads can have been published above it. They are valid heads. The
+fault is in the history below them.
+
+Where S3 gives the full check no usable answer (an outage, a refused access, a
+listing that makes no sense), nobody can say whether there is a fault. The job
+fails with `log.failed`, and the next run reads that place again before it signs
+or publishes anything. Once S3 answers, the check goes on from there. If it keeps
+failing, every run fails and no head is added: look at the bucket and its
+policies first.
+
+Two runs can overlap. A run that finds that another has just published signs
+nothing, raises no alert and answers `"more": true`. The next run signs.
+
+The job's answer gives the last complete check under `archive.full_check`: the
+leaves it covered (`size`) and the seconds since it began (`age_s`), or `null`
+where none has finished. **Signed log** in the operator's checks says the same,
+and asks for attention when none has finished or the last one began more than
+30 days ago. It then does not keep up: look for runs that end at their
+deadline, and measure how long one read takes.
+
+**The first run on an archive that already holds heads**, a run after the row
+was lost (a database restored from before it, a changed destination), and a
+run after a fault all check from the first head, with the whole time of the
+run. The job signs nothing until that check reaches the checkpoint.
+`mendari log rotate-key` does not wait for it, so rotate a key only after a run
+that answers `"more": false` under `archive`. The check took 4 to 8 reads a
+head in the trials. At 15 ms a read, which nobody has measured on S3, that is one or
+two runs after three months of one head a run, and 12 to 15 hours of runs
+after six years. Plan a restore with that in mind.
+
+`rolled_back` from a run whose database is intact means the archive is older
+than what this deployment already verified. Preserve every version and follow
+the [incident runbook](incident-runbook.md). Never delete the row
+(`log.archive.<digest>.checks` in `settings`) to make it pass: it is the only
+record outside the archive that says so. Do not put an older row back either. A
+database restored from before a fault was found has forgotten it, and the job
+publishes above the fault until the full check comes to it again.
 
 If the archive is missing several final page receipts, the writer checks
 that all remaining pages can be reconstructed under the current limits

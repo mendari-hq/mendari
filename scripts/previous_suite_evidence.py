@@ -30,6 +30,7 @@ if __name__ == "__main__":
 from scripts import check_contracts  # noqa: E402
 from scripts import check_previous_layout as qualification  # noqa: E402
 from scripts import previous_suite as collector  # noqa: E402
+from scripts import previous_suite_execs as execs  # noqa: E402
 from scripts.check_coverage import git_environment  # noqa: E402
 from tests.support import layout_hook  # noqa: E402
 from tests.support.e6_fixture_inventory import AUDIT, REGISTRY  # noqa: E402
@@ -417,6 +418,8 @@ def _pair(
     if ordinary is not None:
         collector.check_ordinary(summary, ordinary)
     out.mkdir()
+    # With what the exec observer printed beside each: whoever reads a run derives its record again.
+    paths += [raw for path in paths for raw in execs.raw(path.with_suffix("")) if raw.exists()]
     for path in (halves[0] / "collection.json", *paths):
         shutil.copyfile(path, out / path.name)
     with (out / "summary.json").open("x", encoding="utf-8") as handle:

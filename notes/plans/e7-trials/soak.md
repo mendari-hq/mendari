@@ -7,6 +7,7 @@ database, timer, capacity measurement or soak is part of the scorer's controls.
 The [paced driver](#paced-development-run) below feeds them for minutes, in
 development only. Every score sets `observed_soak` and `qualified` to false.
 `checks_ok` only describes the schedule and the aggregate checks below.
+The full durations run from [the qualifying run](../e7-qualifying-run.md), on real servers.
 
 ## Driver contract
 

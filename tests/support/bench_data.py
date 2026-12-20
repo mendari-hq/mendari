@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Never
 from urllib.parse import urlsplit
 
-from tests.support.bench_scale_limits import MIB, Guard, Limits, Stopped
+from tests.support.bench_scale_limits import MIB, Guard, Limits, Stopped, follow_parent
 from tests.support.child_env import measured
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +74,10 @@ JSON = dict[str, Any]
 class Recipe:
     engineering: ClassVar[bool] = False
     sizes: ClassVar[tuple[int, ...]] = SIZES
+    window_s: ClassVar[int] = 0  # the shortest steady load of a grid cell
+    signed_in: ClassVar[bool] = False  # whether the grid's callers are people, not an API key
+    max_bytes: ClassVar[int] = MAX_BYTES  # one measurement's record
+    reply_seconds: ClassVar[float] = 30
     profile: str
     events: int
     seed: int
@@ -92,10 +96,55 @@ class Recipe:
     def jobs(self) -> tuple[str, ...]:
         return ENGINE_JOBS if self.profile == "engine" else COMMON_JOBS
 
+    @property
+    def queue_samples(self) -> int:
+        """Replies timed in each cell of the queue job."""
+        return 1 if self.events == SIZES[0] else 5
+
+    @property
+    def repeats(self) -> int:
+        """Replies timed in each of the benchmark's one-caller cells."""
+        return 2 if self.events == SIZES[0] else 20
+
+    @property
+    def offered(self) -> int:
+        """The fewest requests scheduled in a cell of the grid."""
+        return grid_offered(self.events)
+
 
 class ScaleRecipe(Recipe):
     engineering = True
     sizes = (100_000, 1_000_000, 10_000_000)
+    # A slow page is a figure to report, held to its ceiling: giving up on it loses the stage and
+    # says nothing (the first run at a million events, e7-trials/queue-recovery.md).
+    reply_seconds = 600
+
+
+class QualifyingRecipe(ScaleRecipe):
+    """What ADR-0041's plan asks of a figure held to a ceiling: 1,000 replies in every latency
+    cell, a minute of steady load in every cell of the grid, signed-in callers, and the peak
+    memory of each serving process. Only `scripts/qualify_scale.py` runs it, under a profile."""
+
+    window_s = 60
+    signed_in = True
+    max_bytes = 16 * 1024 * 1024
+    queue_samples = repeats = offered = 1000
+
+
+class RehearsalRecipe(QualifyingRecipe):
+    """The same work at sizes a laptop runs in seconds, to try the machinery. Never evidence:
+    the sizes and the samples are no qualifying ones."""
+
+    sizes = (10_000, 14_000, 20_000)
+    window_s = 2
+    queue_samples = repeats = 5
+    offered = 16
+
+
+# The worker's pipe names its recipe. Nothing else can be asked of one.
+RECIPES: dict[str, type[Recipe]] = {
+    kind.__name__: kind for kind in (Recipe, ScaleRecipe, QualifyingRecipe, RehearsalRecipe)
+}
 
 
 @dataclass(frozen=True)
@@ -133,6 +182,11 @@ def grid(backend: str, events: int, paths: Sequence[str]) -> tuple[Cell, ...]:
 def grid_offered(events: int) -> int:
     """Requests scheduled in each cell. Far too few to qualify anything: a thousand would be."""
     return 8 if events == SIZES[0] else 64
+
+
+def scheduled(recipe: Recipe, per_s: float) -> int:
+    """What a cell offers at this rate: the recipe's fewest, or its whole window's worth."""
+    return max(recipe.offered, math.ceil(per_s * recipe.window_s))
 
 
 def grid_decisions(job: JSON) -> int:
@@ -585,10 +639,12 @@ def _worker() -> None:
     from tests.support.bench_data_fixture import exercise
 
     request = json.load(sys.stdin)
-    recipe = ScaleRecipe if request["engineering"] else Recipe
+    made = RECIPES[request["kind"]](**request["recipe"])
+    if made.engineering:
+        follow_parent()
     try:
         result = exercise(
-            recipe(**request["recipe"]),
+            made,
             request["job"],
             request["target"],
             Path(request["folder"]),
@@ -598,10 +654,10 @@ def _worker() -> None:
         )
         result["peak_rss_bytes"] = peak_bytes()
         record = encoded(result)
-        if len(record) > MAX_BYTES:
+        if len(record) > made.max_bytes:
             raise ValueError("oversized measurement")
     except Exception as error:
-        if not request["engineering"]:
+        if not made.engineering:
             raise
         record = encoded({"worker_failed": _location(error)})
     with os.fdopen(pipe, "wb") as output:
@@ -621,7 +677,7 @@ def _child(
     folder.mkdir()
     request = {
         "recipe": asdict(recipe),
-        "engineering": recipe.engineering,
+        "kind": type(recipe).__name__,
         "verifier_seconds": guard.limits.worker_seconds if guard else 120,
         "job": job,
         "target": target,
@@ -652,7 +708,7 @@ def _child(
             raise RuntimeError("worker failed")
         output = process.stdout
     wall = elapsed(start)
-    if len(output) > MAX_BYTES:
+    if len(output) > recipe.max_bytes:
         # Do not echo exception messages, request bodies, file paths or connection strings.
         raise RuntimeError("worker failed")
     result = json.loads(output)
@@ -837,7 +893,7 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             )
         ):
             raise ValueError("incomplete queue")
-        expected_samples = 1 if events == 200 else 5
+        expected_samples = recipe.queue_samples
     elif name == "benchmark":
         if not (
             job["offered"]
@@ -850,7 +906,7 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             and set(job["cells"]) == {"unkeyed", "keyed", "replay", "linked", "heavy", "warm"}
         ):
             raise ValueError("incomplete benchmark")
-        expected_samples = 2 if events == 200 else 20
+        expected_samples = recipe.repeats
     else:
         return
     for label, cell in job["cells"].items():
@@ -881,7 +937,8 @@ def _check_grid(recipe: Recipe, backend: str, paths: Sequence[str], job: JSON) -
             )
             and made <= got["metered"] <= made + got["refused"] + got["warmup_refused"]
             and got["warmup"] > 0
-            and got["offered"] == grid_offered(recipe.events) == got["admitted"] + got["refused"]
+            and got["offered"] == got["admitted"] + got["refused"]
+            and got["offered"] == scheduled(recipe, got["offered_per_s"])
             and 0 < got["admitted"] == got["completed"] == got["created"] == got["samples"]
             and all(got[k] == v for k, v in latencies(got["values_ms"]).items())
             and got["p50_ms"] > 0
@@ -892,6 +949,12 @@ def _check_grid(recipe: Recipe, backend: str, paths: Sequence[str], job: JSON) -
             )
         ):
             raise ValueError("incomplete grid cell")
+        if recipe.signed_in and not (
+            got["signed_in"] is True
+            and len(got["server_peak_bytes"]) == cell.processes
+            and all(type(n) is int and n > 0 for n in got["server_peak_bytes"])
+        ):
+            raise ValueError("missing serving process")
         if backend == "postgres" and not (
             got["round_trip_ms"] > cell.added_delay_ms
             and got["observed_path"] == cell.path

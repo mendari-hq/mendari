@@ -13,13 +13,14 @@ import hmac
 import json
 import re
 from collections.abc import Callable
+from threading import Lock
 from typing import Any, Protocol
 
 from mendari import log_format as fmt
 from mendari.core import ids
 from mendari.core.canonical import canonical
 from mendari.core.log.archive_stage import DEPLOYMENT, INTERNAL
-from mendari.core.log.s3 import ArchiveError, Conflict, Object
+from mendari.core.log.s3 import ArchiveError, Conflict, Damaged, Object
 from mendari.errors import MendariError
 
 MAX_PRIVATE = 16 * 1024 * 1024
@@ -75,6 +76,12 @@ class Records:
         self.bucket = bucket
         self._key = hmac.digest(key, _LABEL + origin.encode(), "sha256")
         self._check_time = check_time
+        self.reads = 0  # objects and listings asked for, which bound a slice of a full check
+        self._counting = Lock()
+
+    def counted(self) -> None:
+        with self._counting:
+            self.reads += 1
 
     def tag(self, org: str) -> str:
         if not org or not fmt.leaf_text(org):
@@ -101,7 +108,12 @@ class Records:
 
     def get(self, path: str, limit: int) -> Object | None:
         self._check_time()
-        found = self.bucket.get(path, limit=limit)
+        self.counted()
+        try:
+            found = self.bucket.get(path, limit=limit)
+        except Damaged:
+            # The archive's fault, not the connection's: as if the object had other bytes.
+            raise ArchiveRefused("damaged_object") from None
         self._check_time()
         return found
 

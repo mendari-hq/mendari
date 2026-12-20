@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -48,6 +49,28 @@ def group_rss_bytes(group: int) -> int:
     )
 
 
+def process_peak_bytes(pid: int) -> int:
+    """The most one running process has held. Linux keeps that figure (`VmHWM`). Elsewhere only
+    what it holds now can be read, so a qualifying run needs Linux."""
+    status = Path(f"/proc/{pid}/status")
+    if status.exists():
+        line = next(x for x in status.read_text().splitlines() if x.startswith("VmHWM:"))
+        return int(line.split()[1]) * 1024
+    return process_rss_bytes(pid)
+
+
+def process_rss_bytes(pid: int) -> int:
+    found = subprocess.run(
+        ["/bin/ps", "-o", "rss=", "-p", str(pid)],
+        env={"LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=3,
+        check=True,
+    ).stdout
+    return 1024 * int(found)
+
+
 def _scratch(root: Path) -> int:
     """Logical file sizes, including SQLite sidecars, exports, the build and sort runs."""
     size = 0
@@ -62,18 +85,37 @@ def _scratch(root: Path) -> int:
     return size
 
 
+def follow_parent() -> None:
+    """A worker's: end with everything it started once the process that asked for it is gone. One
+    killed outright reaps nobody, and what it left would write beside the next start's worker."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(0.2)
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpid(), signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 class Guard:
-    def __init__(self, root: Path, limits: Limits):
+    def __init__(self, root: Path, limits: Limits, held: tuple[int, ...] = ()):
         self.root = root
         self.limits = limits
+        self.held = held  # descriptors each worker keeps open as long as it lives
         self.postgres: Callable[[], tuple[int, int]] | None = None
         self.peak_scratch = 0
         self.min_free: int | None = None
         self.peak_group = 0
 
     def preflight(self) -> None:
+        """Room for what is left of the allowance, beside the reserve: what this run already
+        keeps has been taken from the free space."""
         self.check()
-        required = (self.limits.scratch_mib + self.limits.reserve_mib) * MIB
+        left = self.limits.scratch_mib * MIB - self.peak_scratch
+        required = left + self.limits.reserve_mib * MIB
         if self.min_free is None or self.min_free < required:
             raise Stopped("disk-reserve")
 
@@ -114,6 +156,7 @@ class Guard:
             cwd=cwd,
             env=env,
             start_new_session=True,
+            pass_fds=self.held,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
