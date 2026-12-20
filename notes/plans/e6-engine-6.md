@@ -1104,13 +1104,10 @@ The wheel PyPI serves is, byte for byte, the one built from the tag before it.
 - **The crossing with both images signed** passed from the tag on arm64, all 8 tests:
   [each transition](e6-trials/released-0.6.0/upgrade-from-0.5.2.json).
 - **The signed image's two restores** passed: [the report](e6-trials/released-0.6.0/signed-layout.json).
-- **The previous suite on 0.6.0** has not passed yet: [what is missing](e6-previous-suite.md#version-060).
-  When one dispatch has, row 8's "Held by" gains: "0.6.0's whole default suite passed on the catalog
-  this tree makes, on SQLite and on the paired databases, twice each and in one attempt, every launch
-  accounted for by what its processes reported or executed, and `verify` accepted it (run RUN,
-  `notes/plans/e6-previous-suite.md`)." The sentence that says who made a store is not checked for
-  0.6.0 stays until the template is another layout than the release's own. Then "Still to hold" is
-  empty and `STILL_TO_HOLD` goes down by one.
+- **The previous suite on 0.6.0** passed on 20 December 2026, in run 50558915792
+  ([the run](e6-previous-suite.md#the-passing-run-on-060)), and row 8 has nothing still to hold. Its
+  sentence that says who made a store is not checked for 0.6.0 stays until the template is another
+  layout than the release's own.
 
 ## 9. Left out
 

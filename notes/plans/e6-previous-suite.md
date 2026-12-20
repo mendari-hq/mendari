@@ -3,7 +3,8 @@
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
 The collector runs the predecessor's own default tests twice. **The predecessor is now 0.6.0,
-whose proof has not run** ([what it needs first](#version-060)). 0.5.2's suite passed on the
+whose proof passed on 20 December 2026** ([the passing run on 0.6.0](#the-passing-run-on-060)),
+every launch of a child process accounted for. Before it, 0.5.2's suite passed on the
 `/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
 one attempt that `verify` accepted ([the passing run](#the-passing-run)). That run did not show
 what the child processes without a report of their own opened. Each child now reports that from
@@ -11,9 +12,9 @@ inside itself, and `verify` accepts a launch only by that report
 ([Child processes, observed from inside](#child-processes-observed-from-inside)). Four dispatches
 with this check were made on 0.5.2 and none passed: one for lack of a record of who made a
 copied store, one in `prepare` (run 50437997541), and two for races in 0.5.2's own tests
-(runs 50438698989 and 50446952621, [the last](#the-last-dispatch-on-052)). Engineering statement 8 stays open
-until one dispatch on 0.6.0 passes, and until the rehearsal across the mark is made with both
-images signed ([one is](#the-signed-release-across-the-mark)). The results before it are under
+(runs 50438698989 and 50446952621, [the last](#the-last-dispatch-on-052)). With the rehearsal across
+the mark made with both images signed ([one is](#the-signed-release-across-the-mark)), engineering
+statement 8 has nothing still to hold. The results before it are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
@@ -249,11 +250,11 @@ the corresponding run on an expanded catalog.
 0.6.0 was tagged on 19 December 2026 at `05a796d2` (tree `cb704e4e`). It writes `/6` and `/4`, the
 marks of this tree, so its suite can run on this tree's catalog and nothing is fenced. `/6` has one
 layout, so the proposed template is that layout, as this tree makes it. What the proof
-would show is that the release's whole default suite passes on the catalog this tree makes, and
+shows is that the release's whole default suite passes on the catalog this tree makes, and
 that its children read that catalog. On a template equal to the release's own layout a child's read
 of either is `template`: the two cannot be told apart. So the refusal of a store at the release's
 own layout that neither a child nor a parent was seen to make cannot fire for 0.6.0: such a store is
-accepted whoever made it. Its catalog is the one proposed, so what the proof would show stands
+accepted whoever made it. Its catalog is the one proposed, so what the proof shows stands
 (`tests/test_previous_suite_children.py`). The distinction counts again at the next revision or
 mark.
 
@@ -585,7 +586,7 @@ What it does not show:
   the child opens the store the test opened first, the template (a worker that exits during a
   request, another process holding a lock, a command or a crashing writer, another Python
   process writing to the same file). A declared reason cannot establish what the child read.
-  The observation that closes this is built and has not run on GitHub
+  The observation that closes this passed on 0.6.0
   ([Child processes, observed from inside](#child-processes-observed-from-inside)).
 - **Any `/6` store.** `/6` raised the engine's mark, so 0.5.2 is fenced from it, and its suite
   cannot pass there: the fence scenarios held it (`tests/test_older_releases.py`, as it ran at the
@@ -674,12 +675,49 @@ launch added in a75c0f92, for what was taken for a race, could not help and is g
 the checked file once, and one start is enough. The kernel is sealed with each cell's evidence and
 is not one of the things two cells must share.
 
+### The passing run on 0.6.0
+
+[Run 50558915792](https://github.com/mendari-hq/mendari/actions/runs/50558915792), attempt 1, from 00:22 to 03:04
+UTC on 20 December 2026, on `main` `4be83103`: `prepare`, all eight cells and `verify` passed.
+`verify` bound the proof to the tag (`v0.6.0`, commit `05a796d2`, writers `mendari-engine/6` and
+`mendari-registry/4`) and to the template's digest
+(`f0bdc3de21fadcd0dbff5eba55754fc8cfdedcd43d56e6b83d424f5f0cb8ebeb`).
+
+| Backend | Selected | Passed | Skipped | Deselected | Runs again | Launches, each repetition |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| SQLite | 28,583 | 23,087 | 5,496 | 670 | none | 426 |
+| Paired (direct and pooled Postgres) | 28,583 | 28,353 | 230 | 670 | none | 529 |
+
+The figures are each repetition's, and both repetitions of each backend agreed, ordinary and
+expanded. One test more passes and one fewer is skipped than CI recorded, as `BEFORE_THE_TAG`
+says. Every launch was accepted by what its processes reported or executed, but for the two with
+`-I -S`, accepted by their command line. None was accepted by a declared reason:
+
+| What the launch did | SQLite | Paired |
+| --- | ---: | ---: |
+| Read the template's catalog (`template`) | 122 | 162 |
+| Read only stores a child of its own test made (`own`) | 4 | 13 |
+| Read a catalog, in a test the tag names for making its own (`own-catalog`) | 28 | 41 |
+| Read no catalog, and connected to a database outside a store (`connected`) | 41 | 41 |
+| Read no catalog and made no such connection (`nothing`) | 223 | 264 |
+| Started no Python, by the kernel's record (`no-python`) | 6 | 6 |
+| Started a Python with `-I -S` (`site-less`) | 2 | 2 |
+
+The two paired ordinary cells ran on AWS machines and the six others on Azure ones. So the
+unpacked bpftrace's starts on AWS are shown by its own trial ("Two kinds of runner"), not by this
+run. The sealed reports are the run's artifacts, kept for 90 days.
+
+What it does not show: a catalog other than the one 0.6.0 makes itself, so who made a store at that
+layout is not checked ([Version 0.6.0](#version-060)); and the 670 browser, slow and older tests
+and the [reviewed skips](e6-trials/released-0.6.0/skips.json).
+
 ### Child processes, observed from inside
 
 Built after the passing run, in `tests/support/previous_suite_child.py`, the observer's
 `Ledger` (`tests/support/previous_suite.py`) and `check_children` in
 [previous_suite.py](../../scripts/previous_suite.py). It runs only on a template (the expanded
-cells and their reruns). It has run on GitHub on 0.5.2 alone, in dispatches that did not pass.
+cells and their reruns). On GitHub it ran on 0.5.2 in dispatches that did not pass, and then passed
+on 0.6.0 ([the passing run on 0.6.0](#the-passing-run-on-060)).
 
 - **From inside each child.** For one session the collector adds a `.pth` file to the tag's own
   `.venv` site-packages, and removes it after (a second one in the same environment is refused).
