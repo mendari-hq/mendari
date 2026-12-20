@@ -369,9 +369,11 @@ def create_app(
     width = settings.provider_draw_width()
     breaker = settings.provider_breaker()
     provider_http.size_pools(most_calls(most_work, threads, width))
-    # Turns between organizations' decisions, a trial's: none unless `MENDARI_TURNS` is set.
-    each = settings.turns(most_work, threads)  # likewise
-    turns = Turns(each) if each else None
+    # How many decisions run at once, in all and between organizations: two trials, none unless
+    # `MENDARI_DECISIONS_AT_WORK` or `MENDARI_TURNS` is set (`core/turns.py`).
+    alone = settings.decisions_at_work(most_work, threads)  # likewise
+    pair = settings.turns(alone or most_work, threads)  # likewise
+    turns = Turns(alone=alone, pair=pair) if alone or pair else None
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s(), turns)  # likewise
     security_log.configure()
@@ -646,7 +648,7 @@ def create_app(
     )
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
-    app.state.turns = turns  # None unless `MENDARI_TURNS` is set
+    app.state.turns = turns  # None unless either setting is set
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
     # The longest one remote call an agent here may make (each held to the decision's deadline),
     # and the longest one wait on the database a decision may have under way: a stop leaves each

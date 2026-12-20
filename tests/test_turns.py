@@ -33,7 +33,7 @@ from mendari import settings
 from mendari.core import clock, telemetry
 from mendari.core import turns as module
 from mendari.core.audit import AuditStore
-from mendari.core.db import PostgresBackend
+from mendari.core.db import Bounds, PostgresBackend
 from mendari.core.turns import TURN, Turn, Turns, away, holding, step
 from mendari.errors import MendariError, ProviderError
 from mendari.providers import deadline, http
@@ -56,6 +56,7 @@ from tests.test_capacity import (
     stalled_service,
 )
 
+AT_WORK = 8  # `MENDARI_DECISIONS_AT_WORK` on trial
 IDLE = {"heavy": 0, "light": 0, "waiting": 0, "pieces": 0}
 
 
@@ -69,9 +70,9 @@ def until(told: Callable[[], bool], why: str = "never came") -> None:
 class Desk:
     """`Turns` with an event loop of its own, and a clock the test moves."""
 
-    def __init__(self, each: int) -> None:
+    def __init__(self, pair: int, alone: int) -> None:
         self.now = 1000.0
-        self.turns = Turns(each)
+        self.turns = Turns(pair=pair, alone=alone)
         self.loop = asyncio.new_event_loop()
         self.threads: list[threading.Thread] = []
 
@@ -123,8 +124,8 @@ class Desk:
 
 
 @contextmanager
-def desk(each: int = 1) -> Iterator[Desk]:
-    one = Desk(each)
+def desk(pair: int = 1, alone: int = 0) -> Iterator[Desk]:
+    one = Desk(pair, alone)
     running = threading.Thread(target=one.loop.run_forever, daemon=True)
     running.start()
     try:
@@ -194,6 +195,25 @@ def test_a_setting_out_of_range_is_refused_naming_itself(
     assert settings.turns(total, threads) == most
 
 
+def test_the_decisions_at_work_are_off_unless_set_and_tied_to_the_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MENDARI_DECISIONS_AT_WORK", raising=False)
+    assert settings.decisions_at_work(32, 40) == 0
+    # The number on trial: one piece for each connection the store's three pools of decisions
+    # hold. More could only queue for one.
+    bounds = Bounds()
+    assert bounds.readers + bounds.writers + bounds.counters == AT_WORK
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", str(AT_WORK))
+    assert settings.decisions_at_work(32, 40) == AT_WORK
+    for value, total, most in (("33", 32, 32), ("-1", 32, 32), ("1.5", 32, 32), ("5", 4, 4)):
+        monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", value)
+        with pytest.raises(
+            MendariError, match=rf"^MENDARI_DECISIONS_AT_WORK .* 0 \(off\) to {most}"
+        ):
+            settings.decisions_at_work(total, 40)
+
+
 def test_the_pieces_are_the_requests_for_a_decision() -> None:
     taking = {
         path
@@ -211,7 +231,7 @@ def test_the_pieces_are_the_requests_for_a_decision() -> None:
 
 def test_turns_are_of_one_piece_at_least() -> None:
     with pytest.raises(ValueError, match="one piece"):
-        Turns(0)
+        Turns()
 
 
 # -- who runs ----------------------------------------------------------------------------------
@@ -901,12 +921,12 @@ def test_ending_twice_does_nothing_and_an_ended_piece_waits_for_nobody(patient: 
 def test_an_error_in_turns_limits_nothing_and_fails_nothing(
     patient: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    turns = Turns(1)
+    turns = Turns(pair=1)
 
     def broken(*_: Any) -> bool:
         raise RuntimeError("org-a, a secret")
 
-    monkeypatch.setattr(turns, "_limited", broken)
+    monkeypatch.setattr(turns, "_paired", broken)
 
     async def both() -> None:
         with caplog.at_level(logging.ERROR, logger="mendari.turns"):
@@ -926,7 +946,7 @@ def test_many_pieces_of_many_organizations_at_once_leave_nothing_behind(
     """Every road at once, on the machine's own clock, with waits short enough to run out."""
     monkeypatch.setattr(module, "WAIT_S", 0.005)
     monkeypatch.setattr(module, "KEEP_S", 0.0005)
-    turns = Turns(2)
+    turns = Turns(pair=2)
 
     async def piece(n: int) -> None:
         turn = await turns.start(f"o{n % 5}", kept=n % 11 == 0)
@@ -1025,6 +1045,110 @@ def test_the_busy_organization_keeps_the_time_the_light_one_leaves(patient: None
             d.now += 1
 
 
+# -- the most at work at once, whoever asks (`alone`) ------------------------------------------
+
+
+def test_one_organization_alone_runs_no_more_at_once_than_are_let(patient: None) -> None:
+    with desk(pair=0, alone=2) as d:
+        running = [d.start("a"), d.start("a")]
+        queued = [d.ask("a") for _ in range(3)]
+        assert d.turns.counts() == {"heavy": 2, "light": 0, "waiting": 3, "pieces": 5}
+        for turn in running:
+            turn.end()
+        d.settle()
+        assert [each.done() for each in queued] == [True, True, False]
+        for each in queued:
+            each.result(10).end()
+
+
+def test_with_no_pair_rule_nobody_is_light_and_nobody_steps_aside(patient: None) -> None:
+    with desk(pair=0, alone=2) as d:
+        d.calm("b")
+        busy = d.start("a")
+        other = d.start("b")
+        assert d.turns.counts()["light"] == 0
+        waits = d.ask("b")
+        thread, done = d.on_thread(busy, step)
+        thread.join(10)
+        assert done == [None]
+        for turn in (busy, other):
+            turn.end()
+        waits.result(10).end()
+
+
+def test_the_organizations_that_wait_for_the_limit_alternate(patient: None) -> None:
+    with desk(pair=0, alone=1) as d:
+        first, order = d.start("a"), []
+        queued = {d.ask(org): org for org in ("a", "a", "a", "b", "b", "b")}
+        d.now += 60  # every demand is the pieces each has in hand
+        first.end()
+        while queued:
+            d.settle()
+            let_in = next(each for each in queued if each.done())
+            order.append(queued.pop(let_in))
+            let_in.result().end()
+        assert order[0] == "b" and sorted(order[:4]) == ["a", "a", "b", "b"], order
+
+
+def test_a_kept_hook_never_waits_for_the_limit(patient: None) -> None:
+    with desk(pair=0, alone=1) as d:
+        running = d.start("a")
+        hooks = [d.start("a", kept=True) for _ in range(4)]
+        assert d.turns.counts()["heavy"] == 5
+        waits = d.ask("a")
+        for turn in (running, *hooks[:3]):
+            turn.end()
+        d.settle()
+        assert not waits.done()  # the hook still running has its place
+        hooks[3].end()
+        waits.result(10).end()
+
+
+def test_the_pair_rule_is_in_force_only_while_two_are_at_work(patient: None) -> None:
+    with desk(pair=1, alone=3) as d:
+        d.calm("b")
+        d.now += module.HOLD_S
+        running = [d.start("a") for _ in range(3)]
+        queued = [d.ask("a")]
+        light = d.start("b")  # starts all the same, past the limit
+        assert d.turns.counts() == {"heavy": 3, "light": 1, "waiting": 1, "pieces": 5}
+        running[0].end()
+        light.end()
+        d.settle()
+        assert not queued[0].done()  # two still run, and the limit is one
+        d.now += module.HOLD_S
+        running[1].end()
+        queued[0].result(10).end()
+        running[2].end()
+
+
+def test_a_wait_for_the_limit_that_runs_out_runs_and_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told: list[tuple[str, bool]] = []
+    monkeypatch.setattr(module, "WAIT_S", 0.05)
+    monkeypatch.setattr(module, "turn_waited", lambda at, _, *, forced: told.append((at, forced)))
+    with desk(pair=0, alone=1) as d:
+        running = d.start("a")
+        waited = d.ask("a").result(10)
+        assert told == [("start", True)] and d.turns.counts()["heavy"] == 2
+        for turn in (running, waited):
+            turn.end()
+
+
+def test_a_stop_releases_whoever_waits_for_the_limit(patient: None) -> None:
+    with desk(pair=0, alone=1) as d:
+        running = d.start("a")
+        queued = [d.ask("a") for _ in range(3)]
+        d.turns.open()
+        running.end()
+        for each in queued:
+            each.result(10)
+        d.start("a").end()
+        for each in queued:
+            each.result().end()
+
+
 # -- served ------------------------------------------------------------------------------------
 
 
@@ -1036,6 +1160,7 @@ def two_organizations(
     for name, value in {"MENDARI_TURNS": "1", **given}.items():
         monkeypatch.setenv(name, value)
     sign_in_on(monkeypatch, "off")
+    tmp_path.mkdir(exist_ok=True)
     database = str(tmp_path / "two.db")
     app = create_app(db_path=database, agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE)
     with AuditStore(database) as store:
@@ -1246,3 +1371,60 @@ def test_a_session_steps_aside_before_it_asks_for_a_connection(patient: None) ->
             assert done == [None] and between[1] == 1
             between[0].end()
             turn.end()
+
+
+def test_a_server_with_the_limit_decides_the_same_over_slow_agents_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More decisions than the limit are at their agent's service together, and what each comes
+    to is what it comes to without the limit. Then a caller gone while its piece waits leaves no
+    slot and no turn held."""
+
+    release = stalled_service(monkeypatch)
+
+    def served(at_work: str) -> list[Any]:
+        release.clear()
+        serving_app, headers = two_organizations(
+            tmp_path / at_work,
+            monkeypatch,
+            MENDARI_TURNS="0",
+            MENDARI_DECISIONS_AT_WORK=at_work,
+            MENDARI_MAX_DECISIONS_PER_ORG="0",
+        )
+        work, turns = serving_app.state.model_work, serving_app.state.turns
+        with serving(serving_app) as base, httpx.Client(base_url=base, timeout=60) as http:
+            asked = [
+                in_background(
+                    partial(http.post, DECIDE, json=message("a refill"), headers=headers["org-a"])
+                )
+                for _ in range(20)
+            ]
+            until(lambda: work.held() == 20)
+            if at_work == "2":
+                until(lambda: turns.counts() == IDLE)  # all twenty are out together
+            release.set()
+            for thread, _ in asked:
+                thread.join(60)
+            answers = [got[0] for _, got in asked]
+            assert [each.status_code for each in answers] == [200] * 20
+            told = ("outcome", "priority", "reasons", "errors")
+            come_to = [[each.json()[name] for name in told] for each in answers]
+            assert work.held() == 0
+            if at_work == "2":
+                assert turns.counts() == IDLE and not turns._said
+                held = [
+                    asyncio.run(_held(turns)) for _ in range(2)
+                ]  # the limit, taken by two pieces of the test's
+                with pytest.raises(httpx.ReadTimeout):
+                    http.post(DECIDE, json=message("gone"), headers=headers["org-a"], timeout=0.2)
+                for turn in held:
+                    turn.end()
+                until(lambda: work.held() == 0)
+                until(lambda: turns.counts() == IDLE)
+        return come_to
+
+    assert served("0") == served("2")
+
+
+async def _held(turns: Turns) -> Turn:
+    return await turns.start("org-a")

@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Turns at a process's own work, so that one organization's decisions do not slow another's
-(statement 5 of docs/engineering-standard.md; notes/plans/e3-trials/org-isolation.md). A trial,
-off unless `MENDARI_TURNS` is set (`settings.turns`): off, there is no `Turns`, and every function
-here returns at once.
+(statement 5 of docs/engineering-standard.md; notes/plans/e3-trials/org-isolation.md), and so that
+all of them together leave the event loop its time. Two trials, each off unless its setting is
+set: `pair` (`MENDARI_TURNS`) and `alone` (`MENDARI_DECISIONS_AT_WORK`). With neither, there is no
+`Turns`, and every function here returns at once.
+
+**`alone`: the most at work at once, whoever asks.** Every slot's decision runs in threads that
+share the interpreter's lock with the event loop, which refuses what the slots do not admit. With
+32 running the loop waits behind them. With `alone`, that many stretches run and the other admitted
+decisions wait, in the order below: nobody is light and nobody steps aside. It is a limit on starts,
+not a strict bound: a hook's kept slot, a light piece (with `pair`) and a wait that ran out run past
+it. A remote call is no stretch, so slow agents still overlap up to the slots.
+
+**`pair`: the rest of this page**, and the limit in force instead of `alone` while two organizations
+are at work.
 
 A process serves its capacity with about one decision at a time (the interpreter's lock, two
 processors), and the slots (`server/capacity.py`) admit 32. So a busy organization's admitted
 decisions all run together, and another's waits among them at every round trip. With turns, while
-two organizations are at work, the busy ones start no more than `each` pieces at once between them,
+two organizations are at work, the busy ones start no more than `pair` pieces at once between them,
 and none while a lightly loaded one runs. The rest wait their turn. Nothing is refused here,
 but where a piece mostly waits (a starved machine, a database far away) so few at once do less work
 in all, and the slots fill and refuse sooner, a lightly loaded organization's too.
@@ -17,20 +28,21 @@ in all, and the slots fill and refuse sooner, a lightly loaded organization's to
 - **A stretch** is a piece's work in this process, its database sessions included. The time it
   waits for a remote call (`away`) or for its caller's body (`Turns.receiving`) is not.
 - **At work**: an organization with a piece running or waiting, or that had one in the last
-  `HOLD_S`. One alone is never limited, so another's request limits it for `HOLD_S` at most.
-- **Light or busy**, as a piece asks: the organizations seen in the last `REMEMBER_S` share `each`
+  `HOLD_S`. One alone meets `alone` only, so another's request holds it to
+  `pair` for `HOLD_S` at most.
+- **Light or busy**, as a piece asks: the organizations seen in the last `REMEMBER_S` share `pair`
   by max-min. In order of demand (the pieces each has had in hand, averaged over `TAU_S`), one
   that asks for no more than an equal part of what is left is light, and the first that asks for
   more makes itself and every one after it busy. A new organization counts as busy until its
   demand is seen to be small. The average is slow to see a burst after a pause, so a light
-  organization's piece is light only while fewer than `each` of its own run and none waits: the
+  organization's piece is light only while fewer than `pair` of its own run and none waits: the
   rest of them wait as a busy one's do.
-- **The rule.** A light piece starts at once. A busy one starts while fewer than `each` busy
+- **The rule.** A light piece starts at once. A busy one starts while fewer than `pair` busy
   stretches run, no light one does and nobody waits. As a stretch ends, a new organization is
   next, then one whose demand is light, then the one granted least recently, what resumes before
   what starts.
 - **A busy piece steps aside** as it opens a database session (`step`), where a light one runs or
-  more than `each` do while another organization waits: never while it holds a session, so that no
+  more than `pair` do while another organization waits: never while it holds a session, so that no
   wait here holds a connection, a row or the chain's lock.
 - **A light piece keeps its turn** through the first `KEEP_S` of a remote call, so that a fast
   agent's service does not let a busy organization in half way through its decision. Either keeps
@@ -141,12 +153,16 @@ _HOLDING: ContextVar[int] = ContextVar("mendari_turn_sessions", default=0)
 
 
 class Turns:
-    """The turns of one process: at most `each` stretches of busy organizations at once."""
+    """The turns of one process: at most `alone` stretches at once, and at most `pair` of busy
+    organizations while two are at work (0: no such limit)."""
 
-    def __init__(self, each: int) -> None:
-        if each < 1:
+    def __init__(self, *, alone: int = 0, pair: int = 0) -> None:
+        if min(alone, pair) < 0 or not (alone or pair):
             raise ValueError("turns are of one piece at least")
-        self.each = each
+        if alone and pair > alone:
+            raise ValueError("two organizations are never let more at once than one")
+        self.alone = alone
+        self.pair = pair
         self.opened = False
         self._lock = threading.Lock()
         self._orgs: dict[str, _Org] = {}
@@ -324,7 +340,7 @@ class Turns:
             others = any(
                 org.back or org.new for name, org in self._orgs.items() if name != turn.org
             )
-            if not (self._light or (self._heavy > self.each and others)):
+            if not (self.pair and (self._light or (self._heavy > self.pair and others))):
                 return
             org = self._orgs[turn.org]
             self._heavy -= 1
@@ -344,19 +360,22 @@ class Turns:
                 return True
             org = self._org(turn.org, now)
             org.moved(now, 1)
-            limited = self._limited(now)
+            paired = self._paired(now)
             light = (
-                limited
-                and org.running < self.each
+                paired
+                and org.running < self.pair
                 and not (org.back or org.new)
                 and org.demand_at(now) <= self._light_most(now)
             )
             if (
                 light
-                or not limited
+                or not (paired or self.alone)
                 or turn.kept
                 or self.opened
-                or (self._room() and not any(each.back or each.new for each in self._orgs.values()))
+                or (
+                    self._room(paired)
+                    and not any(each.back or each.new for each in self._orgs.values())
+                )
             ):
                 self._grant(turn, light=light)
                 return True
@@ -371,19 +390,21 @@ class Turns:
                 idle = [(each.seen, other) for other, each in self._orgs.items() if not each.n]
                 if idle:
                     del self._orgs[min(idle)[1]]
-            org = self._orgs[name] = _Org(now, float(self.each))
+            org = self._orgs[name] = _Org(now, float(self.pair or self.alone))
         return org
 
-    def _limited(self, now: float) -> bool:
-        """Whether two organizations are at work, forgetting those not seen for long."""
+    def _paired(self, now: float) -> bool:
+        """Whether `pair` is the limit in force: two organizations are at work. Those not seen for
+        long are forgotten."""
         for name, org in list(self._orgs.items()):
             if not org.n and now - org.seen >= REMEMBER_S:
                 del self._orgs[name]
-        return sum(org.n > 0 or now - org.seen < HOLD_S for org in self._orgs.values()) > 1
+        at_work = sum(org.n > 0 or now - org.seen < HOLD_S for org in self._orgs.values())
+        return self.pair > 0 and at_work > 1
 
     def _light_most(self, now: float) -> float:
         """The most an organization's demand may be for it to be light, by max-min."""
-        left, many = float(self.each), len(self._orgs)
+        left, many = float(self.pair or self.alone), len(self._orgs)
         for demand in sorted(org.demand_at(now) for org in self._orgs.values()):
             if demand > left / many or many == 1:
                 break
@@ -391,8 +412,10 @@ class Turns:
             many -= 1
         return left / many
 
-    def _room(self) -> bool:
-        return self._heavy < self.each and not self._light
+    def _room(self, paired: bool) -> bool:
+        if paired:
+            return self._heavy < self.pair and not self._light
+        return not self.alone or self._heavy + self._light < self.alone
 
     def _grant(self, turn: Turn, *, light: bool) -> None:
         turn.state, turn.light, turn.wake = "running", light, _nothing
@@ -438,7 +461,7 @@ class Turns:
             return org.granted > 0, org.demand_at(now) > light_most, org.granted
 
         while waiting := [org for org in self._orgs.values() if org.back or org.new]:
-            if not (self.opened or self._room() or not self._limited(now)):
+            if not (self.opened or self._room(self._paired(now))):
                 break
             light_most = self._light_most(now)
             org = min(waiting, key=place)

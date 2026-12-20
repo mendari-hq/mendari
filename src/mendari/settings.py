@@ -269,6 +269,22 @@ def turns(total: int, threads: int) -> int:
     return int(raw)
 
 
+def decisions_at_work(total: int, threads: int) -> int:
+    """How many of the decisions the slots admit run in this process's own code at once
+    ($MENDARI_DECISIONS_AT_WORK; 0, off: `core/turns.py`, `alone`): a trial's. The rest wait, and
+    one waiting for its agent is not counted. Never more than the work at once (`total`)."""
+    most = total or threads - THREADS_KEPT
+    raw = os.environ.get("MENDARI_DECISIONS_AT_WORK", "").strip()
+    if not raw:
+        return 0
+    if not _is_whole(raw) or int(raw) > most:
+        raise MendariError(
+            f"MENDARI_DECISIONS_AT_WORK is a whole number, 0 (off) to {most}: the work that calls "
+            "a model at once"
+        )
+    return int(raw)
+
+
 def drain_s() -> float:
     """How long a server told to stop gives the work in flight ($MENDARI_DRAIN_S; 30 s, 0: as
     long as it takes): it takes no new connection, and each decision's deadline falls when the

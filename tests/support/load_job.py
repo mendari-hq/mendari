@@ -1676,7 +1676,7 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
-        if paired(args):
+        if paired(args) or EXTRA_SETTINGS:
             # What each server said it runs at once: the arm's setting, as it took effect.
             found["limits"] = [server.get("limits") for server in taken]
             found["turns"] = [server.get("turns") for server in taken]
@@ -1922,7 +1922,7 @@ def orgs(
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
-        if paired(args):
+        if paired(args) or EXTRA_SETTINGS:
             # What each server said it runs at once, and what B's stream sent in each phase.
             found["limits"] = [server.get("limits") for server in during_stop]
             found["turns"] = [server.get("turns") for server in during_stop]
