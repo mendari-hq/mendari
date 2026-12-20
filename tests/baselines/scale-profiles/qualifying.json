@@ -2,7 +2,7 @@
   "format": "mendari-scale-profile/1",
   "name": "row-14-proposed",
   "kind": "qualifying",
-  "approved": null,
+  "approved": {"by": "the owner", "on": "2026-12-19"},
   "machine": {
     "system": "Linux",
     "cpus": 8,
@@ -23,7 +23,7 @@
     "settings": ["shared_buffers=4GB", "effective_cache_size=8GB", "max_connections=200", "max_wal_size=8GB"]
   },
   "ceilings": {
-    "status": "proposed",
+    "status": "approved",
     "source": "ADR-0041, Proposed acceptance budgets",
     "first": {"engine_verify_s": 300, "registry_verify_s": 300, "export_verify_s": 90, "retention_s": 120},
     "last": {"engine_verify_s": 3000, "registry_verify_s": 3000, "export_verify_s": 900, "retention_s": 1200},
