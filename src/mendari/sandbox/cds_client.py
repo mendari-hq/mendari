@@ -64,6 +64,7 @@ from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.sandbox.smart_launch import focus_search
 from mendari.standards.cds_hooks import (
     ALSO_NOTED,
+    MORE_ORDERS_SUMMARY,
     NOT_DECIDED_SUMMARY,
     NOT_WRITTEN_SUMMARY,
     ORDER_HOOKS,
@@ -365,6 +366,7 @@ def _called(call: HookCall, hook: str, answer: Answer, problems: list[str]) -> d
     ]
     for number, card in enumerate(cards, start=1):
         if "suggestions" not in card and card.get("summary") in (
+            MORE_ORDERS_SUMMARY,
             NOT_DECIDED_SUMMARY,
             NOT_WRITTEN_SUMMARY,
             UNAVAILABLE_SUMMARY,

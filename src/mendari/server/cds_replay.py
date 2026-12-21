@@ -451,7 +451,7 @@ class Hook:
     def _settled(self, key: HookKey, row: KeyRow) -> Response | None:
         done = key.check(row)
         if row.state == "committed":
-            cards = self._cards(key, row, done)
+            cards = [*self._cards(key, row, done), *cds_hooks.more_orders(self.body)]
             self._said("replayed")
             return JSONResponse({"cards": cards}, headers={REPLAYED_HEADER: "true"})
         if row.live:
@@ -491,7 +491,7 @@ class Hook:
             if not selection.count:
                 cds_hooks.validate(self.body, selection)
                 progress.keys.acknowledge(progress.claim())
-                return {"cards": []}
+                return {"cards": cds_hooks.more_orders(self.body)}
             previous = (
                 self._cards(progress.key, progress.row, progress.done) if progress.done else []
             )

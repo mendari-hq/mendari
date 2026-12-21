@@ -987,7 +987,9 @@ made from FHIR records what the mapping looked for and found, as counts (`data_c
 
 For the order hooks (`order-select`, `order-sign`), the orders come in `context.draftOrders`:
 every draft order that is a focus resource gets its own decision, with the prefetched record,
-and its own card. A draft with none of them returns no cards.
+and its own card. A draft with none of them returns no cards. A `draftOrders` Bundle with a `next`
+link is only part of a list: the orders sent are decided, and a last card, a warning with no
+suggestion, says that not every order was checked, whatever `show` says.
 
 The EHR MAY send back what the clinician did with each card
 (`POST /cds-services/{id}/feedback`), which is chained on the decision as codes and ids, never a

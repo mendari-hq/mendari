@@ -29,6 +29,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   prefetch key in place of `record`) and a person decides. Send every entry, in a Bundle without
   the `next` link. A CDS Hooks request with such a page under a key the agent does not declare
   abstains too.
+- **An order hook says when it was not sent every order.** A `draftOrders` Bundle with a `next`
+  link is only part of the orders being signed. Mendari decided those it was sent and said nothing
+  of the others. It still decides them, and a last card now warns that not every order was checked.
 - **On premises, the database's password may hold any character.** `deploy/onprem` gives it beside
   the database's address, where one with `@`, `/` or `%` broke the address. Take the new
   `docker-compose.yml`. The password itself does not change, unless `.env` holds it

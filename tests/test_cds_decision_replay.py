@@ -230,6 +230,40 @@ def test_partial_hook_takes_over_only_remaining_work_with_the_original_ids(
     assert decided(store) == 3 and rows(store)[0]["generation"] == 1 and store.verify()["ok"]
 
 
+@pytest.mark.parametrize("count", [0, 3])
+def test_the_warning_of_missing_orders_is_replayed_and_given_once(
+    served: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """Draft orders cut short: the warning comes last, once, on the first answer, one cut by a
+    busy store, its completion and a replay."""
+    client, store = served
+    body = orders(count or 1)
+    body["context"]["draftOrders"]["link"] = [{"relation": "next"}]
+    if not count:
+        body["context"]["draftOrders"]["entry"] = []
+    before, calls = Decision.decide_fhir, []
+
+    def stop(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs["focus"]["id"])
+        if len(calls) == 2:
+            raise StoreBusy("connection")
+        return before(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide_fhir", stop)
+    more = cds_hooks.MORE_ORDERS_SUMMARY
+    first = client.post(ORDERS_SERVICE, json=body, headers=KEY)
+    said = [card["summary"] for card in first.json()["cards"]]
+    assert said[-1] == more and said.count(more) == 1
+    if count:
+        assert said[-2] == cds_hooks.NOT_DECIDED_SUMMARY
+        first = client.post(ORDERS_SERVICE, json=body, headers=KEY)
+        said = [card["summary"] for card in first.json()["cards"]]
+        assert len(said) == count + 1 and said[-1] == more and said.count(more) == 1
+    replay = client.post(ORDERS_SERVICE, json=body, headers=KEY)
+    assert replay.headers.get(REPLAYED) == "true" and replay.json() == first.json()
+    assert decided(store) == count
+
+
 def test_a_replay_costs_no_order_and_an_explicit_hit_no_guard_rate_unit(
     tmp_path: Path,
     db_target: str,

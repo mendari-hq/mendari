@@ -582,6 +582,7 @@ def test_a_lost_hook_answer_is_retried_with_a_new_assertion_and_the_original_key
 @pytest.mark.parametrize(
     "summary",
     [
+        cds_hooks.MORE_ORDERS_SUMMARY,
         cds_hooks.NOT_DECIDED_SUMMARY,
         cds_hooks.NOT_WRITTEN_SUMMARY,
         cds_hooks.UNAVAILABLE_SUMMARY,

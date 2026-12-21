@@ -1576,17 +1576,18 @@ def iter_entries(
                     stack.append((item, None))
 
 
-def names_next(link: Mapping[str, Any]) -> bool:
+def names_next(link: Any) -> bool:
     """Whether a Bundle's link is to its next page. A link relation's case says nothing (RFC
     8288), so neither does it here."""
-    relation = link.get("relation")
+    relation = link.get("relation") if isinstance(link, Mapping) else None
     return isinstance(relation, str) and relation.strip().lower() == "next"
 
 
 def cut_short(value: Any) -> bool:
     """Whether a search Bundle in `value` (as `iter_entries` walks it) says it has another page:
-    a `next` link, with an address or without. It holds only part of what was asked for. For
-    input the structural R4 check passed: `link` and `entry` are lists of objects."""
+    a `next` link, with an address or without. It holds only part of what was asked for. A
+    `link` or an entry of another shape than R4's names nothing and is never a crash: an order
+    hook's draft Bundle is read before any check of it as a whole."""
     left = [value]
     while left:
         current = left.pop()
@@ -1594,9 +1595,10 @@ def cut_short(value: Any) -> bool:
             left.extend(current)
         elif isinstance(current, Mapping):
             if current.get("resourceType") == "Bundle":
-                if any(names_next(link) for link in current.get("link") or ()):
+                if any(names_next(link) for link in _as_list(current.get("link"))):
                     return True
-                left.extend(entry.get("resource") for entry in current.get("entry") or ())
+                entries = _as_list(current.get("entry"))
+                left.extend(e.get("resource") for e in entries if isinstance(e, Mapping))
             elif "resourceType" not in current:
                 left.extend(current.values())
     return False
