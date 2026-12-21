@@ -855,6 +855,13 @@ def test_a_cds_client_may_still_send_a_declared_key(monkeypatch: pytest.MonkeyPa
     result = invoked(monkeypatch, chart(), epic_chart(), sent(medications=outcome), declared)
     assert result.reasons == ("could not read medications: operation_outcome",)
 
+    # A search that names a further page says there is data, with entries on this page or without.
+    more = {"link": [{"relation": "next", "url": f"{EHR}/MedicationStatement?page=2"}]}
+    for page in ({**given, **more}, {"resourceType": "Bundle", "type": "searchset", **more}):
+        result = invoked(monkeypatch, chart(), epic_chart(), sent(medications=page), declared)
+        assert result.reasons == ("could not read medications: not_fetched",)
+        assert result.ehr_declaration is None
+
     empty = {"resourceType": "Bundle", "type": "searchset"}
     for name, value in (("null", None), ("empty", {}), ("no entries", empty)):
         ehr = epic_chart()

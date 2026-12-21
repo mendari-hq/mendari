@@ -226,7 +226,10 @@ another machine is an `auth.permission.refused` line, reason `open_mode_remote`.
 A hook decides on its `prefetch`. A key the request leaves out (or sends empty) is read from
 `fhirServer` with the `fhirAuthorization` token, only when that server is on
 `MENDARI_FHIR_ALLOWED_SERVERS`; with no `fhirServer` the request is a `412`. A key whose value is
-null has no data and is not read. When part of the record cannot be read, the hook still answers
+null has no data and is not read. A search sent with a `next` link is only its first page: Mendari
+does not use it and does not follow the link, and the decision abstains
+(`could not read <key>: not_fetched`). Send every entry, or leave the key out so that Mendari reads
+the whole list. When part of the record cannot be read, the hook still answers
 `200`: the decision is ABSTAIN, its reasons say `could not read <key or field>: <reason>`, it is
 recorded with its `data_coverage` record, and its card is an `info` card that names what was not
 read.
@@ -577,7 +580,7 @@ organization at a time. Off until you set it. It is inline JSON, or the path of 
   that base, acting for that organization, a prefetch key of a declared type is not read for an
   agent that may read its list without it, when another source of that list is read. A CDS client
   that sends the key with entries has them used; sent null, empty or as a search with no
-  entries, the key is not offered. Nothing changes for `fhir/decide`, `$decide`, the command
+  entries (and no `next` link), the key is not offered. Nothing changes for `fhir/decide`, `$decide`, the command
   line, another base, another organization, or an agent that reads the type anywhere else.
 - **What the decision records.** Its `ehr_declaration` (version, SHA-256, who attested it, its
   reference); in its data-coverage record the source and the list marked `not_offered` (its 0 is

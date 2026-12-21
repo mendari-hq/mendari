@@ -8,9 +8,10 @@ when that server is on the deployment's allow-list (`MENDARI_FHIR_ALLOWED_SERVER
 default; see `fhir_client`). A key sent empty (`{}`, `[]`, `""`) counts as left out, as before. A
 key left out with no `fhirServer` is a `412` (`PrefetchRequired`), as CDS Hooks 2.0 says; a key
 whose value is null is "no data" and is not fetched, and one whose value is neither null nor a
-resource cannot be read. What the client sent goes through the structural R4 check, every
-value of it and the draft orders (a `400`), before any of it is set aside and before anything is
-fetched for the request.
+resource cannot be read. Nor can a search Bundle sent with a `next` link: it is only part of the
+list, its other pages are not read, and the part sent is not used (`not_fetched`). What the client
+sent goes through the structural R4 check, every value of it and the draft orders (a `400`), before
+any of it is set aside and before anything is fetched for the request.
 
 The hook always answers (LP-23d). A key that could not be read (each read on its own: a failed
 fetch, an OperationOutcome, a resource or search page Mendari fetched that is not R4, a page
@@ -297,7 +298,7 @@ def invoke(
     `declared` is what the request's `fhirServer` does not offer, as the site declared it for
     the caller's organization (`standards/ehr_declarations.py`): a prefetch key of such a type,
     for an agent that may read its list without it (`EhrDeclaration.skipped`), is never fetched,
-    and left out, sent empty, null or as a search with no entries, it is not offered (the
+    and left out, sent empty, null or as a whole search with no entries, it is not offered (the
     decision records so, and never automates). A value with entries is data, used as sent, and
     an OperationOutcome is still `operation_outcome`."""
     if selection is None:
@@ -343,6 +344,11 @@ def invoke(
             continue
         if key in hooks.prefetch and _outcome(value):
             unreadable[key] = "operation_outcome"  # the client's own read failed
+            continue
+        if key in hooks.prefetch and _cut_short(value):
+            # The rest is held only by the link: the part sent is set aside, as the pages read
+            # are when a later one fails, never decided on as the whole list.
+            unreadable[key] = "not_fetched"
             continue
         if key in hooks.prefetch and not _resource(value):
             # Neither data nor "no data" (a string, a list, an object with no resourceType):
@@ -599,14 +605,30 @@ def _left_out(sent: Mapping[str, Any], key: str) -> bool:
 
 def _no_data(value: Any) -> bool:
     """A value that holds no data: null (CDS Hooks 2.0's "no data"), or a Bundle with no
-    entries."""
+    entries that names no further page (`_cut_short`)."""
     if value is None:
         return True
     return (
         isinstance(value, Mapping)
         and value.get("resourceType") == "Bundle"
         and not value.get("entry")
+        and not _cut_short(value)
     )
+
+
+def _cut_short(value: Any) -> bool:
+    """A search Bundle the client sent that says it has another page (a `next` link, with an
+    address or without), or a Bundle that holds one: only part of what was asked for."""
+    left = [value]
+    while left:
+        bundle = left.pop()
+        if not isinstance(bundle, Mapping) or bundle.get("resourceType") != "Bundle":
+            continue
+        # What was sent passed the structural R4 check: `link` and `entry` are lists of objects.
+        if any(link.get("relation") == "next" for link in bundle.get("link") or ()):
+            return True
+        left.extend(entry.get("resource") for entry in bundle.get("entry") or ())
+    return False
 
 
 def _require_one_patient(

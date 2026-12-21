@@ -32,7 +32,7 @@ ReadReason = Literal[
     "cap",  # more than the reads or pages a decision may make
     "http_status",  # the server answered with an error status, or redirected
     "network",  # the server could not be reached
-    "not_fetched",  # data held only by a link (a note's `url`), not read
+    "not_fetched",  # data held only by a link (a note's `url`, a sent search's `next`), not read
     "not_json",  # the answer was not a JSON object
     "not_r4",  # a resource Mendari read failed the structural R4 check
     "off_server",  # a request or link that left the server's base URL
