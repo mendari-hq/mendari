@@ -310,10 +310,10 @@ def add_guard(
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
     it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
     slots for work that calls a model, and `threads` is the thread pool's size. `turns` is None
-    unless the deployment set `MENDARI_TURNS` (`core/turns.py`). `keyed` looks a request's
-    idempotency key up (`server/idempotency.py` `look_up_first`): a replay, or a request whose
-    key another holds, is let through without a slot, a rate unit or a cap unit
-    (ADR-0037, section 2, point 6)."""
+    unless the deployment set `MENDARI_TURNS` or `MENDARI_DECISIONS_AT_WORK` (`core/turns.py`).
+    `keyed` looks a request's idempotency key up (`server/idempotency.py` `look_up_first`): a
+    replay, or a request whose key another holds, is let through without a slot, a rate unit or a
+    cap unit (ADR-0037, section 2, point 6)."""
 
     seen = Seen()  # each credential's last organization, a hint `reserve` may refuse by
 
