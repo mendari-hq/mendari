@@ -350,6 +350,27 @@ def test_a_restore_erases_again_what_the_replaced_database_had_erased(tmp_path: 
     assert "daily retention run empties them again" in done.stdout
 
 
+@pytest.mark.parametrize("journal", [False, True])
+def test_a_restore_that_brings_back_what_was_lost_ends_and_lists_it(
+    tmp_path: Path, journal: bool
+) -> None:
+    """Rows gone with no event, which can be why somebody restores: never a reason to stop, nor
+    to erase them before a person has said which it was."""
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, lost_since=True)
+    if journal:
+        configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+        site_state(site, enrolled=True)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert site.running() == sorted(LONG_RUNNING)
+    assert "NOT IN THE DATABASE THAT WAS KEPT" in done.stdout
+    assert "--check --json" in done.stdout and "postgres:5432/mendari_before_" in done.stdout
+    assert "by hand" not in done.stderr
+
+
 def test_a_restore_with_nothing_erased_since_goes_straight_to_its_checkpoint(
     tmp_path: Path,
 ) -> None:
@@ -357,6 +378,7 @@ def test_a_restore_with_nothing_erased_since_goes_straight_to_its_checkpoint(
     done = site.run("restore", KEPT, "--yes")
     assert done.returncode == 0, done.stdout + done.stderr
     assert not any("erasures --apply" in line for line in site.lines())
+    assert "NOT IN THE DATABASE THAT WAS KEPT" not in done.stdout
 
 
 def test_a_backup_of_another_database_restores_and_says_nothing_was_erased_again(
@@ -489,9 +511,24 @@ def test_status_says_that_the_journal_cannot_be_asked(tmp_path: Path) -> None:
     configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
     site_state(site, enrolled=True)
     assert "Recovery journal: ok" in site.run("status").stdout
-    site_state(site, rules=[{"when": "recovery erasures --check", "status": 2}])
-    said = site.run("status")
-    assert said.returncode == 0 and "Recovery journal: NOT CONFIRMED" in said.stdout
+    for state in ("unavailable", ""):
+        site_state(site, journal=state)
+        said = site.run("status")
+        assert said.returncode == 0 and "Recovery journal: NOT CONFIRMED" in said.stdout
+
+
+@pytest.mark.parametrize("ready", ["ready", "degraded"])
+def test_status_says_that_the_engine_keeps_no_journal(tmp_path: Path, ready: str) -> None:
+    """After a rollback to a release from before it: erasures are made, and it has no command to
+    put anything right with."""
+    from tests.test_site_upgrade import configured
+
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, journal="none", readiness=ready)
+    said = site.run("status").stdout
+    assert "Recovery journal: NOT KEPT" in said and "ERASURES ARE MADE" in said
+    assert "may be refused" not in said and "recovery erasures" not in said
 
 
 def test_a_refused_empty_database_is_pointed_to_a_restore(tmp_path: Path) -> None:
@@ -548,6 +585,14 @@ def test_a_restore_says_before_it_is_confirmed_that_it_erases_again(tmp_path: Pa
     assert "erased again before anything is served" in said and "until you erase" not in said
 
 
+def test_a_restore_says_first_which_release_erases_nothing_again(tmp_path: Path) -> None:
+    """The scripts can be newer than the release that runs, as after a rollback, and no container
+    is run before the word to ask it."""
+    site = ordinary_restore(tmp_path)
+    said = " ".join(site.run("restore", KEPT, stdin="no\n").stdout.split())
+    assert "(0.6.0 and earlier) erases nothing again: it is back until you do." in said
+
+
 def test_without_an_enrolment_no_event_may_follow_the_sign_out(tmp_path: Path) -> None:
     site = ordinary_restore(tmp_path)
     site_state(site, unrelated=True)
@@ -582,6 +627,7 @@ def test_a_rollback_is_not_planned_to_erase_again_and_says_what_to_repeat(tmp_pa
     assert done.returncode == 0, done.stdout + done.stderr
     assert not any("recovery erasures" in line for line in site.lines())
     assert "inputs erased on request" in done.stdout
+    assert "NOTHING THAT WAS ERASED AFTER THAT BACKUP WAS ERASED AGAIN" in done.stdout
     (path,) = site.backups.glob(".restore-*.json")
     assert "again" not in json.loads(path.read_text())["plan"]
 

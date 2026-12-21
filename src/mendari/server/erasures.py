@@ -122,6 +122,11 @@ class ErasureGuard:
         return "" if self._status is None else self._status.detail
 
     @property
+    def journal(self) -> str:
+        """For readiness, which anyone may read: whether an erasure would be recorded now."""
+        return "unavailable" if self.away or self.code else "ok"
+
+    @property
     def fresh(self) -> bool:
         return self._status is not None and clock.monotonic() - self._at < EVERY_S
 

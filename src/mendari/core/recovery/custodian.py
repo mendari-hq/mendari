@@ -2,7 +2,9 @@
 """Who keeps the recovery journal (ADR-0042): a machine the database's restore does not touch.
 
 The custodian keeps signed batches and says where each lane ends. It is asked for four things:
-to take a deployment on (`enrol`), what it holds of it (`trusted`), a lane's bytes (`lane`), and
+to take a deployment on (`enrol`), what it holds of it (`trusted`), a lane's bytes from a place
+on (`lane`, at most `PART_BYTES` an answer, so that a long lane over a slow link is many questions
+and no one of them long), and
 to add one batch at the end (`append`). It is never asked to change or delete one, and has no
 call that does. A batch is taken only where its lane ends, so of two writers one is refused
 (`Moved`) and reads again, and only under a fence no lower than the last. Once one lane is sealed
@@ -59,7 +61,7 @@ MAX_REFUSAL_BYTES = 1024
 # On every answer of the service's, and on no other's: a proxy whose backend is away answers 404,
 # and something else at the address may answer 200 to anything.
 SIGN = ("X-Mendari-Custodian", "1")
-MAX_LANE_BYTES = 1 << 28
+PART_BYTES = 1 << 20  # of a lane, in one answer: a shorter one is its end
 
 
 class Moved(Exception):
@@ -75,7 +77,7 @@ class Custodian(Protocol):
 
     def trusted(self, deployment: str, generation: int | None = None) -> bytes | None: ...
 
-    def lane(self, deployment: str, generation: int, lane: str) -> bytes: ...
+    def lane(self, deployment: str, generation: int, lane: str, begin: int = 0) -> bytes: ...
 
     def append(self, deployment: str, generation: int, batch: bytes) -> None: ...
 
@@ -254,9 +256,16 @@ class FolderCustodian:
             self._write(home, held)
         return held
 
-    def _data(self, home: Path, held: _Held, lane: str) -> bytes:
+    def _data(
+        self, home: Path, held: _Held, lane: str, begin: int = 0, most: int | None = None
+    ) -> bytes:
         path = home / f"{held.trusted.generation:08d}" / f"{lane}.jsonl"
-        return path.read_bytes()[: held.sizes[lane]] if path.exists() else b""
+        left = max(0, held.sizes[lane] - begin)
+        if not left or not path.exists():
+            return b""
+        with path.open("rb") as file:
+            file.seek(begin)
+            return file.read(left if most is None else min(left, most))
 
     def enrol(self, trusted: bytes) -> None:
         """A deployment's first generation. Again the same: nothing. Another root for a
@@ -280,13 +289,13 @@ class FolderCustodian:
             wanted = known[-1] if generation is None else generation
             return trusted_text(self._settled(home, wanted).trusted) if wanted in known else None
 
-    def lane(self, deployment: str, generation: int, lane: str) -> bytes:
+    def lane(self, deployment: str, generation: int, lane: str, begin: int = 0) -> bytes:
         if lane not in LANES:
             raise JournalRefused(journal.LANE)
         with self._alone(deployment) as home:
             if generation not in self._generations(home):
                 raise JournalRefused(journal.GENERATION)
-            return self._data(home, self._settled(home, generation), lane)
+            return self._data(home, self._settled(home, generation), lane, begin, PART_BYTES)
 
     def append(self, deployment: str, generation: int, batch: bytes) -> None:
         """Keep `batch` at its lane's end, on the disk when this returns. One already kept (its
@@ -452,8 +461,9 @@ class HttpCustodian:
         which = "latest" if generation is None else str(generation)
         return self._ask("GET", f"{deployment}/{which}/trusted", MAX_CUT_BYTES)
 
-    def lane(self, deployment: str, generation: int, lane: str) -> bytes:
-        return self._done(self._ask("GET", f"{deployment}/{generation}/{lane}", MAX_LANE_BYTES))
+    def lane(self, deployment: str, generation: int, lane: str, begin: int = 0) -> bytes:
+        path = f"{deployment}/{generation}/{lane}?from={begin}"
+        return self._done(self._ask("GET", path, PART_BYTES))
 
     def append(self, deployment: str, generation: int, batch: bytes) -> None:
         self._done(self._ask("POST", f"{deployment}/{generation}", 0, batch))

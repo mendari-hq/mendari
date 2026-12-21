@@ -428,12 +428,15 @@ has 120 s to be made, by the clock of the engine that makes it, and another engi
 takes to be older. With clocks further apart than that none is lost, but one can be refused for
 nothing, or made by the other engine.
 
+**A slow link.** An engine reads the whole journal before its first answer, about 4 KB for each entry,
+in parts of 1 MiB with 10 s for each. Afterwards it reads it again only when it has changed.
+
 **What stands between.** An answer that does not come from the custodian itself, such as a proxy's
 error page, counts as no answer. Erasures are refused until the custodian is reached again, and a
 running engine goes on.
 
 **A release from before the journal does not keep it** (0.6.0 and earlier). `rollback` to one says
-so: what is erased while it runs is recorded nowhere else. Erase nothing on it that can wait. Once
+so: what is erased while it runs is recorded nowhere else, and `status` says `NOT KEPT`. Erase nothing on it that can wait. Once
 back, make a backup and delete those made before the last such erasure.
 
 **An older copy of its folder is not always noticed.** Put back, it stops the engine only if the

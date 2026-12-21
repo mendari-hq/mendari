@@ -49,6 +49,7 @@ import math
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import accounts, ids
@@ -709,7 +710,7 @@ class WrittenStore:
         org: str | None = None,
         resamples: int = stats.RESAMPLES,
         restoring: bool = False,
-        taken: Recorded | None = None,
+        recorded: bool = False,
     ) -> dict[str, Any]:
         """Close an open round: end its open assignments, compute the report
         (`evals/written.py` `report`) from the round's ledger and the grades given (each
@@ -734,8 +735,9 @@ class WrittenStore:
         and the id its making chained both rewritten pass on floors between the two, and break
         `audit verify`. The bootstrap's seed is the round's own, chained when it was made:
         closing takes none. `restoring` is `close_again`'s alone: the name it closes under is
-        refused a person. With a recovery journal the close is recorded there first (`taken`, what
-        it took: this calls itself with it)."""
+        refused a person. With a recovery journal the close is recorded there once the report is
+        computed, however long that took, and before the last step, the one that erases; a journal
+        that would not take it is found before the first (`recorded`: it has it already)."""
         problem = written.resamples_problem(resamples)
         if problem is not None:
             raise MendariError(problem)
@@ -745,17 +747,6 @@ class WrittenStore:
             raise MendariError(f"{RESTORE_ID} is Mendari's own name for a round closed again")
         if not _is_uuid(round_id):
             raise NoRound(NO_ROUND)
-        if taken is None:
-
-            def asked(db: Session) -> list[Asked]:
-                if self._round(db, round_id, org)["state"] == CLOSED:
-                    raise MendariError(f"round {round_id} is already closed")
-                return [(CLOSING_A_ROUND, [("round", round_id)])]
-
-            with self.store.recording(asked) as taken:
-                return self.close(
-                    round_id, by=by, org=org, resamples=resamples, restoring=restoring, taken=taken
-                )
         decision = f"written:{round_id}"
         reads = [
             _round_read(round_id),
@@ -781,8 +772,9 @@ class WrittenStore:
         # The round, what its making and its grades chained, its assignments and its items, in
         # the opening; its open assignments ended and the round `closing` in one write sent
         # with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[*reads, *taken.reads]) as db:
-            taken.opened(db.found)
+        ahead = Recorded() if recorded else self.store.recordable()
+        with self.store._db.session(exclusive=True, reads=[*reads, *ahead.reads]) as db:
+            ahead.opened(db.found)
             rounds, made, graded_events, assignment_rows, item_rows, graded = db.found[:6]
             found = _round_of(rounds, org)
             if found["state"] == CLOSED:
@@ -868,8 +860,12 @@ class WrittenStore:
         )
         # The round and the items it still keeps, in the opening; its texts erased, the round
         # closed with its report and its event in one write sent with its COMMIT (ADR-0038).
-        closing = [_round_read(round_id), kept, *taken.reads]
-        with self.store._db.session(exclusive=True, reads=closing) as db:
+        asked: list[Asked] = [(CLOSING_A_ROUND, [("round", round_id)])]
+        closing = [_round_read(round_id), kept]
+        with (
+            nullcontext(Recorded()) if recorded else self.store.recording(lambda _: asked) as taken,
+            self.store._db.session(exclusive=True, reads=[*closing, *taken.reads]) as db,
+        ):
             taken.opened(db.found)
             rounds, erasing = db.found[:2]
             again = _round_of(rounds, org)
@@ -927,9 +923,7 @@ class WrittenStore:
         until a person closes it or retention erases what it keeps. `recorded`: as
         `AuditStore.erase_again`'s."""
         try:
-            self.close(
-                round_id, by=RESTORE_ID, restoring=True, taken=Recorded() if recorded else None
-            )
+            self.close(round_id, by=RESTORE_ID, restoring=True, recorded=recorded)
         except Unavailable:
             raise
         except MendariError:

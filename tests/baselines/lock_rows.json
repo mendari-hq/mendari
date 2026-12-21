@@ -52,7 +52,7 @@
     "mendari.core.audit._retention:_Retention.erase_again": 26,
     "mendari.core.audit._retention:_Retention.erase_input": 18,
     "mendari.core.audit._retention:_Retention.erase_invitation_addresses": 9,
-    "mendari.core.audit._retention:_Retention.erase_later_notes": 7,
+    "mendari.core.audit._retention:_Retention.erase_later_notes": 9,
     "mendari.core.audit._retention:_Retention.erase_note": 7,
     "mendari.core.audit._retention:_Retention.purge": 6,
     "mendari.core.audit._retention:_Retention.purge_inputs": 15,

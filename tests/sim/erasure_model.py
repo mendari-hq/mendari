@@ -11,7 +11,8 @@ of them, under the running processes, with everything stopped, or as another dat
 leave, and come back to later, the journal gone on with the other; an empty database in its place;
 an erasure by a process that has no journal's settings, over an enrolled store; enrolments, renewals
 and recoveries, two at once too; requests and the guard's turns; the custodian gone and back; a
-release that refuses the rounds' closes; time, from a second to days.
+release that refuses the rounds' closes; a round's report that takes minutes; time, from a second
+to days.
 
 **How it is one run.** The workers are a baton scheduler's (`tests/sim/scheduler.py`): one runs at
 a time, and hands over before each session of the store, before each call to the custodian and, at
@@ -40,7 +41,8 @@ with what a store that answers requests still has.
   served.
 - **L, nothing is refused for nothing.** A store that was never restored, once enrolled, is served
   by every request the custodian answers, whatever is being renewed, cut or erased beside it. Nor
-  is it ever taken for one put back, whatever is being written to it. At the end, with the
+  is it ever taken for one put back, whatever is being written to it. No erasure is asked for before
+  what comes first and takes its own time, a round's report. At the end, with the
   custodian answering and the time past, it is served whatever happened.
 - **R, one recovery is enough.** A whole `recover` that nobody disturbed leaves a store the journal
   has nothing against, with nothing left of what was asked to be erased; a second one does nothing;
@@ -84,8 +86,8 @@ from mendari import Agent, AuditStore, Decision
 from mendari.core import clock, failpoints, ids
 from mendari.core import written as written_store
 from mendari.core.audit import _retention
+from mendari.core.recovery import custodian, journal, lane
 from mendari.core.recovery import erasures as again
-from mendari.core.recovery import journal, lane
 from mendari.core.recovery.custodian import FolderCustodian, Moved
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import REFUSED, WITHHELD, Target
@@ -531,8 +533,10 @@ class Custody:
         )
         return said
 
-    def lane(self, deployment: str, generation: int, lane: str) -> bytes:
-        said: bytes = self._call("lane", lambda: self.kept.lane(deployment, generation, lane))
+    def lane(self, deployment: str, generation: int, lane: str, begin: int = 0) -> bytes:
+        said: bytes = self._call(
+            "lane", lambda: self.kept.lane(deployment, generation, lane, begin)
+        )
         return said
 
     def append(self, deployment: str, generation: int, batch: bytes) -> None:
@@ -584,6 +588,7 @@ THEMES: dict[str, dict[str, Any]] = {
         "full": (5,), "serves": 0.2,
         "scenes": (("custodian", "erase", "custodian", "renew"),
                    ("rules", "close", "rules", "renew"),
+                   ("close refused", "renew"),
                    ("custodian", "erase", "custodian", "turn")),
         "held_up": 0.3,
     },
@@ -640,6 +645,9 @@ class World:
         self.returns = random.Random(f"returns/{seed}")
         self.unset = random.Random(f"unset/{seed}")
         self.sources = random.Random(f"sources/{seed}")
+        self.reports = random.Random(f"reports/{seed}")
+        # Of a lane in one answer: others may add to it between two.
+        self.answer = random.Random(f"answers/{seed}").choice((1 << 20, 1 << 20, 2000))
         self.scheduler = Scheduler(seed, held=self._held, seen=self.seen)
         self.steps: list[str] = []
         self.processes: list[Process] = []  # those whose store is open
@@ -721,10 +729,14 @@ class World:
                 failpoints.install(every=self.at_point),
                 mock.patch.object(lane, "TARGETS", self.targets),
                 mock.patch.object(lane, "FULL", self.full),
+                mock.patch.object(custodian, "PART_BYTES", self.answer),
                 mock.patch.object(lane, "_batches", self._batches),
                 mock.patch.object(_retention, "PURGE_BATCH", self.page),
                 mock.patch.object(again, "PAGE", self.page),
                 mock.patch.object(written_store, "check_stored", self._check_stored),
+                mock.patch.object(
+                    written_store.written, "report", self._reported(written_store.written.report)
+                ),
             ):
                 stack.enter_context(context)
             self.begin()
@@ -765,6 +777,24 @@ class World:
 
     def _check_stored(self, *_: Any) -> tuple[Any, int]:
         return ("synthetic", 0) if self.rules else (None, 0)
+
+    def _reported(self, report: Callable[..., Any]) -> Callable[..., Any]:
+        """A round's report, which can take longer than an erasure has, the others going on. None is
+        asked for by then: a server would make it for a process that is well (L)."""
+
+        def computed(*args: Any, **given: Any) -> Any:
+            op = self.op()
+            if any(block.said == "under way" for block in op.blocks):
+                raise self.violated("L", "an erasure's time passes as its round's report is made")
+            if not self.calm and self.scheduler.current() is not None:
+                self.scheduler.sleep(self.reports.choice((0, 0, 30, 200)))
+                if op.process is not None and op.process.dead:
+                    raise failpoints.Crash("a report")
+            if op.told is not None and op.told[0] == "refused":
+                op.told = ("busy", 0)  # in its last step, once it is recorded
+            return report(*args, **given)
+
+        return computed
 
     def begin(self) -> None:
         """A store with a little in it, a backup from before its enrolment, and, mostly, the
@@ -1530,10 +1560,7 @@ class World:
         for generation in range(1, held.generation + 1):
             told = self.kept.trusted(mine.deployment, generation)
             assert told is not None
-            data = {
-                name: io.BytesIO(self.kept.lane(mine.deployment, generation, name))
-                for name in journal.LANES
-            }
+            data = {name: io.BytesIO(mine._bytes(generation, name)) for name in journal.LANES}
             try:
                 found = journal.follow(data, told)
             except journal.JournalRefused as refused:

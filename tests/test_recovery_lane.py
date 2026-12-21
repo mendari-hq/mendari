@@ -35,7 +35,7 @@ from mendari.core.recovery import custodian, erasures, journal, lane
 from mendari.core.recovery.custodian import FolderCustodian, HttpCustodian, Moved, custodian_url
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import ENROLMENT, RESTORE_ID, requested
-from mendari.core.written import CLOSED, WrittenStore
+from mendari.core.written import CLOSED, CLOSING, WrittenStore
 from mendari.errors import (
     ErasuresUnproven,
     ErasureUnconfirmed,
@@ -962,7 +962,7 @@ def test_a_refusal_the_journal_missed_is_never_made_later(
     clock_override: Callable[..., None], monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     """Refused under the lock with the custodian gone before it heard so. The store keeps that
-    it was refused; the journal is told once it answers; the round stays open to its graders."""
+    it was refused, and the journal is told once it answers: the round is a person's to close."""
     store, mine = enrolled.store, ours(enrolled.store)
     append = mine._put
 
@@ -970,14 +970,12 @@ def test_a_refusal_the_journal_missed_is_never_made_later(
         append(generation, entries)
         line.down = True
 
-    from mendari.core import written
-
     with monkeypatch.context() as cut:
         cut.setattr(mine, "_put", then_down)
-        cut.setattr(written, "check_stored", lambda *_: ("synthetic", 0))
-        with pytest.raises(MendariError, match="is not closed"):
+        cut.setattr(type(store), "_append_many", fails_with(StoreBusy("statement")))
+        with pytest.raises(StoreBusy):
             enrolled.rounds.close(enrolled.round, by="operator")
-        assert enrolled.rounds.progress(enrolled.round)["state"] == "open"
+        assert enrolled.rounds.progress(enrolled.round)["state"] == CLOSING
         line.down = False
         cut.setattr(mine, "_put", append)
         assert operations(line) == [("open", 1)]
@@ -988,12 +986,12 @@ def test_a_refusal_the_journal_missed_is_never_made_later(
             if how == "recovered":
                 assert mine.recover(copy).withheld == ()
                 assert live(copy) == before
-                assert enrolled.rounds.progress(enrolled.round)["state"] == "open"
+                assert enrolled.rounds.progress(enrolled.round)["state"] == CLOSING
                 return
         days_later(clock_override, 1)
         assert mine.settle(store) == 1
     assert operations(line) == [("aborted", 1)]
-    assert enrolled.rounds.progress(enrolled.round)["state"] == "open"
+    assert enrolled.rounds.progress(enrolled.round)["state"] == CLOSING
     with store._db.snapshot() as db:
         assert not db.all("SELECT name FROM settings WHERE name LIKE ?", ("recovery.refused:%",))
     assert mine.settle(store) == 0
@@ -1274,6 +1272,11 @@ def test_an_erasure_between_a_renewals_two_seals_is_refused_and_the_journal_read
         assert theirs.status(store).state == "ok"
 
 
+# The round's state after an erasure that was recorded and refused: a close is recorded once its
+# report is made, with the round `closing`, as one that was cut is.
+STILL = {"round": CLOSING, "input": "open"}
+
+
 @pytest.mark.parametrize("what", ["round", "input"])
 @pytest.mark.parametrize("how", ["renewed", "recovered"])
 def test_a_refusal_during_a_renewal_is_never_made_later(
@@ -1282,8 +1285,6 @@ def test_a_refusal_during_a_renewal_is_never_made_later(
 ) -> None:  # fmt: skip
     """Asked for just before the seal and refused after it, when the journal takes no word of
     it: the store's own is read, and the next generation says it was refused."""
-    from mendari.core import written
-
     store, mine, before = enrolled.store, ours(enrolled.store), chain(enrolled.store)
     with restored_from(db_target, line.lane()) as other:
         theirs, put = ours(other), mine._put
@@ -1298,11 +1299,9 @@ def test_a_refusal_during_a_renewal_is_never_made_later(
             assert theirs.status(other).detail == "sealed"
 
         with monkeypatch.context() as cut:
-            cut.setattr(written, "check_stored", lambda *_: ("synthetic", 0))
             cut.setattr(mine, "_put", then_sealed)
-            if what == "input":
-                cut.setattr(type(store), "_append_many", fails_with(StoreBusy("statement")))
-            with pytest.raises(MendariError, match=r"is not closed|[Tt]ry again"):
+            cut.setattr(type(store), "_append_many", fails_with(StoreBusy("statement")))
+            with pytest.raises(StoreBusy):
                 by_hand(what)(enrolled)
             if how == "renewed":
                 assert theirs.finish(other)
@@ -1310,7 +1309,7 @@ def test_a_refusal_during_a_renewal_is_never_made_later(
                 assert theirs.recover(other).erased == 0
         assert theirs.status(other) == lane.Status("ok", "", 2)
     assert chain(store) == before
-    assert enrolled.rounds.progress(enrolled.round)["state"] == "open"
+    assert enrolled.rounds.progress(enrolled.round)["state"] == STILL[what]
     assert enrolled.case in live(store)["input"]
     assert [state for state, _ in operations(line)] == ["aborted"]
     mine.settle(store)
@@ -1333,7 +1332,7 @@ def test_an_intent_kept_with_its_answers_lost_is_never_made_later(
     ours(store).settle(store)
     assert [state for state, _ in operations(line)] == ["aborted"]
     assert chain(store) == before and enrolled.case in live(store)["input"]
-    assert enrolled.rounds.progress(enrolled.round)["state"] == "open"
+    assert enrolled.rounds.progress(enrolled.round)["state"] == STILL[what]
 
 
 def test_a_refusal_the_journal_never_had_is_forgotten_once_it_cannot_arrive(
@@ -1369,11 +1368,11 @@ def test_a_journal_others_write_to_meanwhile_is_read_and_is_not_altered(
     mine, another = line.lane(), line.lane()
     read = mine.custodian.lane
 
-    def overtaken(deployment: str, generation: int, which: str) -> bytes:
+    def overtaken(deployment: str, generation: int, which: str, begin: int) -> bytes:
         one = another._intent([("note", "synthetic")], requested("request"))
         another._put(1, [one, lane._ending(one["operation"], journal.intent_digest(one),
                                            "aborted", {})])  # fmt: skip
-        return read(deployment, generation, which)
+        return read(deployment, generation, which, begin)
 
     monkeypatch.setattr(mine.custodian, "lane", overtaken)
     for _ in range(3):
@@ -1450,6 +1449,33 @@ def test_an_erasure_is_made_within_its_time_or_not_at_all(
     assert [state for state, _ in operations(line)] == ["aborted"]
     by_hand(what)(enrolled)
     assert live(enrolled.store) != kept
+
+
+def test_a_rounds_report_takes_as_long_as_it_takes(
+    enrolled: Filled, line: Line, db_target: str, clock_override: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The bound is the erasure's, not its report's: a server that looks meanwhile finds nothing a
+    stopped process left, and the person closes the round, with the resamples asked for."""
+    from mendari.evals import written
+
+    whole, asked = written.report, []
+    with restored_from(db_target, line.lane()) as server:
+
+        def slow(*args: Any, **given: Any) -> Any:
+            asked.append(given["resamples"])
+            if len(asked) == 1:
+                days_later(clock_override, 1)
+                ours(server).settle(server)
+            return whole(*args, **given)
+
+        monkeypatch.setattr(written, "report", slow)
+        enrolled.rounds.close(enrolled.round, by="operator", resamples=2_500)
+        assert ours(server).status(server).state == "ok"
+    closed = [json.loads(one["payload"]) for one in chain(enrolled.store)
+              if one["event"] == "written.round_closed"]  # fmt: skip
+    assert [one["by"] for one in closed] == ["operator"] and asked == [2_500]
+    assert operations(line) == [("committed", 1)] and not live(enrolled.store)["item"]
 
 
 def test_a_refusal_is_said_where_the_store_cannot_keep_it(
@@ -2037,7 +2063,12 @@ def test_the_service_asks_for_its_token_and_repeats_nothing(line: Line, tmp_path
         assert client.request(method, path).status_code == 401
     assert client.get("/live").text == "ok"
     assert client.get(f"/v1/{one}/latest/trusted", headers=known).status_code == 404
-    for path in (f"/v1/{one}/x/trusted", f"/v1/{one}/1/ordinary", "/v1/..%2f..%2fetc/1/ordinary"):
+    for path in (
+        f"/v1/{one}/x/trusted",
+        f"/v1/{one}/1/ordinary",
+        f"/v1/{one}/1/ordinary?from=-1",
+        "/v1/..%2f..%2fetc/1/ordinary",
+    ):
         assert client.get(path, headers=known).status_code in (404, 422)
     said = client.put(f"/v1/{one}", headers=known, content=b"synthetic-canary")
     assert (said.status_code, said.json()) == (422, {"error": "malformed"})
@@ -2182,6 +2213,41 @@ def test_an_answer_that_never_ends_is_left(
     ):
         HttpCustodian(ADDRESS, TOKEN, client=client).trusted("0" * 32)
     assert now[0] <= custodian.WITHIN_S + 1
+
+
+def test_a_long_journal_over_a_slow_link_is_read(
+    enrolled: Filled, line: Line, clock_override: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """No answer takes longer than `WITHIN_S`, and the whole lane takes as many as it needs."""
+    for what in ("note", "input", "round"):
+        by_hand(what)(enrolled)
+    whole = line.lane().follow()
+    assert whole is not None
+    monkeypatch.setattr(custodian, "PART_BYTES", 1000)
+    now, answers, direct = [0.0], [], line.client
+
+    def slowly(request: httpx.Request) -> httpx.Response:
+        said = direct.send(request)
+        answers.append(len(said.content))
+
+        def dripped() -> Iterator[bytes]:
+            for at in range(0, len(said.content), 50):
+                now[0] += 1.0  # 50 bytes a second: 20 s a part
+                yield said.content[at : at + 50]
+
+        return httpx.Response(said.status_code, headers=[custodian.SIGN], content=dripped())
+
+    clock_override(monotonic=lambda: now[0])
+    with httpx.Client(transport=httpx.MockTransport(slowly)) as client:
+        line.client = client
+        found = line.lane().follow()
+    assert found is not None and found.operations == whole.operations
+    assert now[0] > 2 * custodian.WITHIN_S and answers.count(1000) >= 3
+    monkeypatch.setattr(lane, "MAX_LANE_BYTES", 2000)
+    line.client = direct
+    with pytest.raises(JournalUnreachable, match="too long"):
+        line.lane().follow()
 
 
 @pytest.mark.parametrize(

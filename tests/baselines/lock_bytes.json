@@ -52,7 +52,7 @@
     "mendari.core.audit._retention:_Retention.erase_again": {"bytes": 3458, "parameters": 101},
     "mendari.core.audit._retention:_Retention.erase_input": {"bytes": 2308, "parameters": 63},
     "mendari.core.audit._retention:_Retention.erase_invitation_addresses": {"bytes": 48, "parameters": 6},
-    "mendari.core.audit._retention:_Retention.erase_later_notes": {"bytes": 387, "parameters": 11},
+    "mendari.core.audit._retention:_Retention.erase_later_notes": {"bytes": 772, "parameters": 22},
     "mendari.core.audit._retention:_Retention.erase_note": {"bytes": 400, "parameters": 11},
     "mendari.core.audit._retention:_Retention.purge": {"bytes": 265, "parameters": 7},
     "mendari.core.audit._retention:_Retention.purge_inputs": {"bytes": 1395, "parameters": 40},

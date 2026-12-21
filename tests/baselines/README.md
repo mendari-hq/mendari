@@ -56,6 +56,14 @@ Mendari's Postgres 16 test server:
 - `_Review.resolve_review`, 55 to 56 parameters in a statement: such a decision's review, sent
   with an idempotency key.
 
+**One site raised with `tests/test_recovery_lane.py`**, whose sweep takes two notes where the suite
+had only ever taken one; the code sends no more than it did. Main's product code (`3c843a76`) was
+run with a sweep of two notes and gave the same three figures, on Mendari's Postgres 16 test
+server:
+
+- `_Retention.erase_later_notes`, 387 to 772 bytes, 11 to 22 parameters in a statement and 7 to 9
+  rows: each note it takes sends its own row and event, in the same one statement.
+
 **Three opening rows raised with `mendari-engine/6`** (batch 5, notes/plans/e6-engine-6.md).
 Each is the catalog an open reads under the lock, one row for each object of both stores in the
 schema, and each was measured on main (`1bdee3fe`) and on this branch, test by test, on

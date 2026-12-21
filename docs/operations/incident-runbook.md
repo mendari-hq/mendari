@@ -367,8 +367,11 @@ After a restore, **before serving from it**:
      and the incident's has erased, chained with the same reason as `mendari:restore`. Run it
      again after an interruption: what is done is not done twice. A round closed since is closed
      again over the grades the restored database holds, so its report can differ. It stops and
-     erases nothing when the two databases are not the same one's history, or disagree
-     (`erasures_unknown`, `erasures_incomplete`). Where the incident's database was itself put back
+     erases nothing when the two databases are not the same one's history (`erasures_unknown`).
+     What the incident's database lacks with no event that says it was erased, as after an accidental loss
+     of rows, is not taken for erased: the restored database keeps it, and the command lists it
+     (`unexplained` with `--json`). Erase by hand what should be gone, on the one-machine install
+     only once the restore has ended. Where the incident's database was itself put back
      from a backup, or ends where this backup does, it says that it does not have all that was
      erased: erase the rest by hand, from an older copy of the database if there is one (on the
      one-machine install an earlier `mendari_before_<time>`).

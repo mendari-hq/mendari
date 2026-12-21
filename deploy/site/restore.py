@@ -488,7 +488,9 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
     event, once every event after the sign-out is one of those erasures. A backup of another
     database (a new machine's first restore) shares no history with the replaced one, which then
     says nothing of it: no event may follow the sign-out but what the store's recovery journal,
-    where it has one, knew was erased (`mendari-site` asks it before the checkpoint)."""
+    where it has one, knew was erased (`mendari-site` asks it before the checkpoint). An item the
+    replaced one lacks and no event there explains, a lost table's say, stays: the restore can be
+    what brings it back, and its end lists such items for a person."""
     from mendari.core.recovery import erasures
     from mendari.errors import ErasuresUnproven
 
@@ -504,13 +506,6 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
         found = erasures.compare(kept, db)
     except ErasuresUnproven as error:
         raise Refused(error.args[0]) from None
-    if not found.pending:
-        require(
-            not found.unexplained,
-            f"{len(found.unexplained)} item(s) are erased in the replaced database and no event "
-            "there says how; erase each by hand in the restored one, then resume (mendari recovery "
-            "erasures --check --json lists them)",
-        )
     return bool(found.pending), last
 
 

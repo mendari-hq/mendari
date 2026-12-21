@@ -7,8 +7,9 @@ the one it was taken from. The evidence is in the part the restore removed, so t
 where that part still is. What is erased again is what the two databases' **rows** say: an item
 kept in the restored one and erased in the other. The kept chain's events, after the point both
 share, say only how each was erased, so that it is chained again with the same kind, reason and
-retention days. An item the kept database erased and no event there explains is never guessed at:
-the two disagree, and the command refuses.
+retention days. An item the kept database lacks and no event there explains is never guessed at:
+it was erased by other means than Mendari's, or it was lost there, which may be why somebody
+restored. It is kept, and listed for a person to say which (`Comparison.unexplained`).
 
 The kept database is only read. Nothing here logs or returns a text: ids, kinds and counts."""
 
@@ -49,7 +50,8 @@ _DAYS_MOST = 1 << 31
 @dataclass(frozen=True)
 class Comparison:
     """What a restored store lacks: the last event both chains hold (`SEQ:HASH`, `0:-` for an
-    empty chain), the erasures to make again, and the ids the two databases disagree on."""
+    empty chain), the erasures to make again, and the items the kept database lacks for no reason
+    an event there gives."""
 
     anchor: str
     lost: tuple[Erasure, ...]
@@ -96,7 +98,7 @@ def _head(db: Session, until: int | None = None) -> tuple[int, str]:
 def placed(anchor: str) -> tuple[int, str]:
     """An event a person names, `SEQ:HASH`."""
     if not _ANCHOR.fullmatch(anchor):
-        raise ErasuresUnproven("unknown", "the anchor is an event's SEQ:HASH, as restore says")
+        raise ErasuresUnproven("the anchor is an event's SEQ:HASH, as restore says")
     position, digest = anchor.split(":")
     return int(position), digest
 
@@ -110,7 +112,7 @@ def shared(kept: Session, restored: Session, anchor: str | None = None) -> tuple
         seq, digest = placed(anchor)
         if seq and not (_hash_at(kept, seq) == digest == _hash_at(restored, seq)):
             raise ErasuresUnproven(
-                "unknown", "the restore's anchor is not in both databases: they are not one store's"
+                "the restore's anchor is not in both databases: they are not one store's"
             )
         return seq, digest
     last, digest = _head(restored)
@@ -131,7 +133,7 @@ def shared(kept: Session, restored: Session, anchor: str | None = None) -> tuple
             high = seq
     if found[0] == 0:
         raise ErasuresUnproven(
-            "unknown", "the two databases share no event: this is not the store that was restored"
+            "the two databases share no event: this is not the store that was restored"
         )
     return found
 
@@ -354,32 +356,12 @@ def _written(
 # -- what a restore may add ---------------------------------------------------------------------
 
 
-def _told_gone(kept: Session, kind: str, subject: str, note_id: str) -> bool:
-    """Whether the kept rows say that what this event erased is erased there."""
-    if kind == INPUT_ERASED:
-        made = kept.one("SELECT id FROM decisions WHERE id = ?", (subject,))
-        held = kept.one("SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (subject,))
-        return made is not None and held is None
-    if kind == NOTE_ERASED:
-        row = kept.one(
-            "SELECT id FROM notes WHERE id = ? AND decision_id = ? AND sealed IS NULL",
-            (note_id, subject),
-        )
-        return row is not None
-    row = kept.one(
-        "SELECT id FROM written_items WHERE round_id = ? AND body IS NULL LIMIT 1",
-        (subject.removeprefix("written:"),),
-    )
-    return kind == ROUND_CLOSED and row is not None
-
-
 def only_these(kept: Session | None, restored: Session, since: int) -> tuple[int, str]:
-    """That every event the restored chain holds after `since` is an erasure the kept one implies:
-    one it chained too, made again as `mendari:restore`, or one a person made by hand of an item
-    the kept rows say is erased and no event there explains. A store in a recovery journal also
-    holds what the journal alone knew of, made again under that name, which no person can give.
-    `kept`: None where no kept database is of this store's history. Returns the restored
-    chain's last event. An `ErasuresUnproven` for anything else."""
+    """That every event the restored chain holds after `since` is an erasure the kept one chained
+    too, made again as `mendari:restore`. A store in a recovery journal also holds what the journal
+    alone knew of, made again under that name, which no person can give: what a person erases by
+    hand waits for the restore's end. `kept`: None where no kept database is of this store's
+    history. Returns the restored chain's last event. An `ErasuresUnproven` for anything else."""
     enrolled = restored.one("SELECT value FROM settings WHERE name = ?", (ENROLMENT,)) is not None
 
     def name(kind: str, subject: str, payload: dict[str, Any]) -> tuple[str, str, str]:
@@ -400,14 +382,8 @@ def only_these(kept: Session | None, restored: Session, since: int) -> tuple[int
             payload = _payload(row["payload"])
             one = name(kind, subject, payload)
             by = payload.get("erased_by", payload.get("by", RESTORE_ID))
-            if by == RESTORE_ID:
-                expected = kind in ERASURE_KINDS and (one in told or enrolled)
-            else:
-                expected = (
-                    kept is not None and one not in told and _told_gone(kept, kind, subject, one[2])
-                )
-            if not expected:
-                raise ErasuresUnproven("unknown", "unexpected event after the restore point")
+            if by != RESTORE_ID or kind not in ERASURE_KINDS or not (one in told or enrolled):
+                raise ErasuresUnproven("unexpected event after the restore point")
         if len(rows) < PAGE:
             break
         since = int(rows[-1]["seq"])

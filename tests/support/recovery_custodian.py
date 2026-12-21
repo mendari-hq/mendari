@@ -40,7 +40,7 @@ class Line:
                     return httpx.Response(status, content=page, request=request)
                 said = served.request(
                     request.method,
-                    request.url.path,
+                    request.url.raw_path.decode(),
                     headers={"Authorization": request.headers["authorization"]},
                     content=request.read(),
                 )

@@ -133,8 +133,9 @@ ask() {
 }
 
 # wait_busy PATH: wait before PATH, refused with a 503, is asked again. It fails, and says why,
-# where the recovery journal keeps the engine from answering: asking again changes nothing. Only
-# the readiness route's body says so, and busybox's wget shows no body of a refusal: nc does. Its
+# where the recovery journal keeps the engine from answering: asking again changes nothing. Where
+# only its custodian is away, retention alone is refused, and can be asked again. Only
+# the readiness route's body says either, and busybox's wget shows no body of a refusal: nc does. Its
 # input stays open for the wait, since the engine hangs up on a caller that closes first.
 wait_busy() {
     at=${ENGINE_URL#*://}
@@ -151,6 +152,12 @@ wait_busy() {
     *'"database":"erasures_'*)
         say "the engine answers no request because of the recovery journal (HTTP 503 at $1). ./mendari-site status says what to do" >&2
         return 1
+        ;;
+    *'"journal":"unavailable"'*)
+        if [ "$1" = /api/internal/retention ]; then
+            say "nothing is erased while the recovery journal's custodian is away (HTTP 503 at $1): asking again. ./mendari-site status says what to do" >&2
+            return 0
+        fi
         ;;
     esac
     say "the engine was busy (HTTP 503) at $1: asking again" >&2

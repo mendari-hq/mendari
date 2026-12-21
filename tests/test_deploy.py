@@ -964,6 +964,26 @@ def test_the_jobs_name_the_recovery_journal_and_do_not_call_the_engine_busy(
 
 
 @posix
+def test_the_jobs_name_the_journals_custodian_where_it_is_why_nothing_is_erased(
+    tmp_path: Path,
+) -> None:
+    """The engine serves on and is ready: only retention is refused, and may be asked again."""
+    jobs = Jobs(tmp_path)
+    for job in ("retention", "checkpoint"):
+        (jobs.answers / f"_api_internal_{job}.busy").write_text("99")
+    (jobs.answers / "ready").write_text(
+        'HTTP/1.1 200 OK\r\n\r\n{"status":"ready","checks":'
+        '{"database":"ok","agents":"ok","journal":"unavailable"}}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and "FAILED: retention" in ran.stderr
+    said = ran.stderr.splitlines()
+    assert sum("recovery journal's custodian is away" in one for one in said) == 4
+    assert not any("busy" in one and "retention" in one for one in said)
+    assert sum("busy" in one and "checkpoint" in one for one in said) == 4
+
+
+@posix
 def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Path) -> None:
     """An engine too busy now answers 503 (ADR-0029: nothing was done, ask again). busybox's
     wget shows no header of a refusal, so the jobs wait the longest Retry-After Mendari gives,
@@ -2121,6 +2141,8 @@ if ARGS[0] == "compose":
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
+        if service == "engine" and "api/health/ready" in asked and "journal" in asked:
+            done(out=state.get("journal", "ok") + "\n")
         if service == "engine" and "api/health/ready" in asked and "checks" in asked:
             done(out=state.get("database_check", "ok") + "\n")
         if service == "engine" and "api/health/ready" in asked:
@@ -2215,7 +2237,8 @@ if ARGS[0] == "compose":
                         event(8, "input.erased", "d-1", 1, reason="request", erased_by="dpo")
                     else:
                         event(8, "decision.reviewed", "d-1", 1)
-                        c.execute("INSERT INTO decision_inputs VALUES('d-1')")
+                        if not state.get("lost_since"):  # a row gone, and no event of it
+                            c.execute("INSERT INTO decision_inputs VALUES('d-1')")
                     try:
                         yield db, key, "", False
                     finally:
@@ -2322,6 +2345,8 @@ if ARGS[0] == "compose":
             done(status=2, err="erasures_unknown")
         if "recovery erasures --check" in asked and state.get("put_back"):
             done(out="the database given with --from does not have all that was erased\n")
+        if "recovery erasures --check" in asked and state.get("lost_since"):
+            done(out="1 item(s) kept here are not in it, and no event there says how\n")
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":

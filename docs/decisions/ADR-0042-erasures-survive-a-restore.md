@@ -40,8 +40,8 @@ is the design.
    compares the chain position it last saw with the store at most every `READY_SECONDS`, so a
    store restored in place under a running instance is caught. A store found behind is refused
    **at the request gate**, not only at readiness (*proposed default*: every request but health,
-   readiness, sign-in and the System view's status). Readiness says `erasures_pending`,
-   `erasures_unknown` or `erasures_incomplete`; unlike `not_migrated` and `fenced`, these lift
+   readiness, sign-in and the System view's status). Readiness says `erasures_pending`
+   or `erasures_unknown`; unlike `not_migrated` and `fenced`, these lift
    once the cause is settled.
 2. **Re-application erases every target a trusted record names that is still live in the store**,
    read again inside the exclusive session that erases it. The erased things are written once
@@ -116,6 +116,8 @@ is the design.
 - What retention empties with no event is in no journal: an improvement dataset holding an erased
   input, and an ended invitation's address. The next retention run on the restored store empties both
   again. Until then every reader refuses the dataset, and the address is shown to administrators.
+- An item the kept database lacks with no event that says it was erased is not taken for erased:
+  a restore that undoes a loss of rows is made for just that. It is kept, listed, and left to a person.
 - A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from
   the one lost with the suffix, and so can whether the judge's figure is shown. A refused re-close

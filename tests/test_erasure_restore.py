@@ -305,7 +305,7 @@ def test_what_the_restored_store_chained_since_is_not_an_erasure_undone(
                         compared(filled.store, restored, anchor)
 
 
-def test_another_store_is_refused_and_so_is_one_that_disagrees(
+def test_another_store_is_refused_and_what_no_event_explains_is_only_listed(
     filled: Filled, db_target: str, tmp_path: Path, triage_agent: Agent
 ) -> None:
     with encrypted_store(tmp_path / "another.sqlite") as other:
@@ -539,25 +539,56 @@ def test_the_sites_restore_reads_the_erasures_made_again_from_real_rows(
                     step()
 
 
-def test_an_item_nothing_explains_is_erased_by_hand_and_accepted(
-    filled: Filled, db_target: str, tmp_path: Path
+def test_what_was_lost_and_not_erased_comes_back_and_is_listed(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The way out where the two databases disagree: a person erases it, and only that."""
+    """Rows gone from the replaced database with no event, the accident a restore is for. The
+    site's restore ends with them, erases again what an event names, and lists them, by id, for a
+    person: who erases one then takes its notes too. During the restore no erasure by hand is taken,
+    whatever it is of."""
+    encrypt_mode(monkeypatch)
+    restore = site_scripts(tmp_path, monkeypatch)
     with _backups(db_target, tmp_path) as copies:
+        by_hand("round")(filled)
         with filled.store._db.session(exclusive=True) as db:
-            db.all("DELETE FROM decision_inputs WHERE decision_id = ?", (filled.case,))
-            db.all("UPDATE notes SET sealed = NULL WHERE decision_id = ?", (filled.case,))
-        with encrypted_store(copies[0]) as restored:
-            since = int(chain(restored)[-1]["seq"])
+            db.all("DELETE FROM decision_inputs")
+        copy = str(copies[0])
+        with encrypted_store(copy) as restored:
+            plan, marks = site_plan(restore, restored)
+            before = live(restored)
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
 
-            def accepted() -> tuple[int, str]:
-                with filled.store._db.snapshot() as kept, restored._db.snapshot() as db:
-                    return erasures.only_these(kept, db, since)
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(
+                        restore["next_step"](
+                            db, plan, marks, plan.final_log, filled.store._db.snapshot
+                        )[0]
+                    )
 
+            def ran(how: str, *more: str) -> tuple[int, str]:
+                capsys.readouterr()
+                code = main(["recovery", "erasures", how, "--db", copy, "--from", db_target, *more])
+                return code, capsys.readouterr().out
+
+            assert step() == "erasures"
+            code, said = ran("--apply")
+            assert code == 0 and "2 item(s) kept here" in said and "no event there says how" in said
+            assert live(restored) == {**before, "item": set()}
+            assert step() == "checkpoint"
+            assert restored.record_checkpoint()["ok"]
+            assert step() == "ready"
+            code, said = ran("--check", "--json")
+            listed = json.loads(said)["unexplained"]
+            assert code == 0 and {one["id"] for one in listed} == {filled.case, filled.letter}
             restored.erase_input(filled.case, erased_by="operator", reason="request")
-            last = chain(restored)[-1]
-            assert accepted() == (last["seq"], last["hash"])
-            assert not compared(filled.store, restored).unexplained
-            restored.erase_input(filled.letter, erased_by="operator", reason="request")
-            with pytest.raises(ErasuresUnproven, match="unexpected event"):
-                accepted()
+            assert live(restored)["input"] == {filled.letter}
+            with pytest.raises(restore["Refused"], match="unexpected event"):
+                step()

@@ -16,17 +16,19 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
   only counts. A second run changes nothing. It says when the database given with `--from` was itself
   put back, and so does the site's restore, `recover` after a lost database included: what was
-  erased after the backup can then be in neither. No one may use `mendari:restore` as a name.
+  erased after the backup can then be in neither. An item the replaced database lost with no event
+  that says it was erased comes back, and is listed. No one may use `mendari:restore` as a name.
   The one-machine install's `restore` and `recover` do it themselves before they start anything,
   under the hold and before the restore's checkpoint, and can be resumed in the middle of it.
   `rollback --restore` still prints what to erase again by hand: the older image has no such
-  command. A restore staged by an earlier copy of the scripts resumes with the steps it had.
+  command, and any restore on such a release says that nothing was erased again. A restore staged by an earlier copy of the scripts resumes with the steps it had.
 
 - **A recovery journal, off unless configured, records each erasure on a second machine before
   it is made.** `mendari recovery custodian` keeps it there, over TLS and behind a token; the
   engine signs it and writes tags, never an id, a name or a text. Once a store is enrolled
   (`mendari recovery enrol`, with the engine stopped) an erasure the custodian did not take is
-  refused and nothing is erased, as is one not made within 120 s of its record.
+  refused and nothing is erased, as is one not made within 120 s of its record. A grading round's
+  close is recorded once its report is made, however long that takes.
   `mendari recovery erasures --check` and `--apply` then need no `--from`: a restored
   database is known by an event the journal names and it lacks, and what was erased is
   erased again from the journal alone. A journal that is missing, altered, of an older
@@ -50,8 +52,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   still there, and asks the journal. With the custodian away, an erasure another process made
   since the engine last asked is the one case it cannot see until the custodian answers. On the
   one-machine install `restore` and `recover` ask the journal themselves, `./mendari-site status`
-  and the System view say when its custodian does not answer, and the jobs name the journal instead
-  of calling the engine busy. An enrolment is for good: the database refuses an erasure to a process
+  and the System view say when its custodian does not answer (readiness: `checks.journal`), `status`
+  says when the release running keeps no journal, and the jobs name the custodian where it is why
+  nothing is erased. An enrolment is for good: the database refuses an erasure to a process
   that has no journal's settings, and the one way to leave a custodian is another custodian. One
   database has the journal at a time: recovering a copy takes it, and the same command on the
   original takes it back. Only the custodian's own answer counts, not a proxy's page

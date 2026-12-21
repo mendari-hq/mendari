@@ -51,6 +51,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari.core import clock, ids
 from mendari.core.db import Delete, Insert, Read, chain_head
+from mendari.core.recovery import custodian as custodians
 from mendari.core.recovery import erasures, journal
 from mendari.core.recovery.custodian import (
     Custodian,
@@ -109,6 +110,7 @@ if TYPE_CHECKING:
 ERASE_PREPARED_S = 120
 TARGETS = 90  # an intent's, at most: an entry is at most 8 KiB
 FULL = 3 * (journal.MAX_LANE_ENTRIES // 4)  # entries past which a lane is renewed
+MAX_LANE_BYTES = 1 << 28  # read of one, at most
 ROOM = 1024  # entries a lane keeps for the ends of what is under way, and for its seal
 TRIES = 8  # a batch signed again at the lane's new end, when other writers were first
 EVENTS = 500  # looked up in the store's chain at a time
@@ -298,6 +300,16 @@ class ErasureLane:
             raise JournalRefused(journal.DEPLOYMENT)
         return held
 
+    def _bytes(self, generation: int, lane: str) -> bytes:
+        """A lane as the custodian has it, a part at a time: it is only ever added to."""
+        data = bytearray()
+        while len(data) <= MAX_LANE_BYTES:
+            part = self.custodian.lane(self.deployment, generation, lane, len(data))
+            data += part
+            if len(part) < custodians.PART_BYTES:
+                return bytes(data)
+        raise JournalUnreachable("the custodian's lane is too long")
+
     def follow(self, generation: int | None = None) -> Followed | None:
         """A generation, verified up to the custodian's marks; None where there is no journal, or
         one whose first entry was never kept. What was verified is not verified again while its
@@ -310,7 +322,7 @@ class ErasureLane:
         if last is not None and last.held == held:
             self._last = last
             return last.found
-        data = {lane: self.custodian.lane(self.deployment, held.generation, lane) for lane in LANES}
+        data = {lane: self._bytes(held.generation, lane) for lane in LANES}
         if last is None or not _goes_on(last, held, data):
             reading, begins = journal.Following(held), dict.fromkeys(LANES, 0)
         else:
@@ -422,6 +434,12 @@ class ErasureLane:
         )  # fmt: skip
         if not ended:
             raise ErasureUnconfirmed(intents[0]["operation"])
+
+    def takes(self, store: AuditStore) -> None:
+        """Refuse as an erasure asked for now would be, with nothing recorded."""
+        with store._db.snapshot() as db:
+            row = enrolment(db)
+        self._enrolled(row)
 
     def _enrolled(self, row: dict[str, Any] | None) -> int:
         """The generation an erasure is recorded in, which the store and the custodian agree on."""
@@ -740,7 +758,7 @@ class ErasureLane:
         for _ in range(TRIES):
             status, found = self._look(store)
             if status.state == "erasures_unknown":
-                raise ErasuresUnproven("unknown", refused_for(status.detail))
+                raise ErasuresUnproven(refused_for(status.detail))
             assert found is not None  # what is not unknown was read
             try:
                 if self._tell_refused(store, found):
@@ -774,7 +792,7 @@ class ErasureLane:
             except Moved:
                 continue  # another controller was first: what it did is read again
             except JournalRefused as refused:
-                raise ErasuresUnproven("unknown", refused_for(refused.code)) from None
+                raise ErasuresUnproven(refused_for(refused.code)) from None
         raise JournalUnreachable("another recovery is under way")
 
     @staticmethod
@@ -909,7 +927,7 @@ class ErasureLane:
         before = self.follow(found.generation - 1) if found.generation > 1 else None
         carried = [] if before is None else self._carried(before, found.start["horizon"])
         if len(carried) != found.start["carried"]:
-            raise ErasuresUnproven("unknown", UNKNOWN["carried"])
+            raise ErasuresUnproven(UNKNOWN["carried"])
         there = {one.operation for one in found.operations}
         return [one for one in carried if one.operation not in there]
 
@@ -965,7 +983,7 @@ class ErasureLane:
         with _Judged.reading(store) as (db, judged):
             row, chain = enrolment(db), _Chain.read(db)
         if not chain.whole:
-            raise ErasuresUnproven("unknown", UNKNOWN["chain"])
+            raise ErasuresUnproven(UNKNOWN["chain"])
         ours = row is not None and row["deployment"] == self.deployment
         try:
             held = self._held()
@@ -1013,7 +1031,7 @@ class ErasureLane:
                 self._mark(store, 0, judged)
                 return self.status(store)
             raise ErasuresUnproven(
-                "unknown", "this journal began on another history: recover the store instead"
+                "this journal began on another history: recover the store instead"
             )
         if not ours:
             # Begun by an enrolment that was cut, or just now beside an engine still running.
@@ -1122,7 +1140,7 @@ class _Facts:
                 if days not in self._days:
                     self._days.append(days)
                 return aged(days)
-        raise ErasuresUnproven("unknown", "an erasure's reason in the journal is not readable")
+        raise ErasuresUnproven("an erasure's reason in the journal is not readable")
 
 
 def _kept(db: Session) -> Iterator[tuple[Kind, str, str]]:
@@ -1161,7 +1179,7 @@ def _erasure(kind: Kind, key: str, subject: str, name: str, said: str) -> Erasur
         ("round", "round_closed"): ROUND_CLOSED,
     }.get((kind, name))
     if how is None:
-        raise ErasuresUnproven("unknown", "an erasure in the journal is of no kind there is")
+        raise ErasuresUnproven("an erasure in the journal is of no kind there is")
     what: What = "written_item" if kind == "round" else kind
     return Erasure(
         what,

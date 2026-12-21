@@ -62,12 +62,15 @@ except urllib.error.HTTPError as error:
 print(json.load(answer)["status"])'
 # Why the engine answers no request, where its database is one it does not serve.
 STORE=${READY%\[*}'["checks"]["database"])'
+# Whether the engine that runs keeps a recovery journal, and can write to it now.
+JOURNAL=${READY%\[*}'["checks"].get("journal", "none"))'
 VERIFY='mendari audit verify --db "$DATABASE_URL"'
 # Set by a rollback for the restore it runs: the newer version it leaves.
 rollback_from=
 resume_rollback=
 retry_cut=
 again=
+unexplained=
 unrecorded=
 # The way on when a resume of a change of mark, or the check after its backup, finds a writer
 # or a client, at the old marks: the backup can lack what it wrote.
@@ -605,6 +608,11 @@ say_unrecorded() {
     fi
     unrecorded=yes
     say "$image KEEPS NO RECOVERY JOURNAL. What is erased while it runs is recorded nowhere else:"
+    say_keep_from_erasing
+}
+
+# What an engine that keeps no recovery journal asks of whoever runs it.
+say_keep_from_erasing() {
     say "a backup from before it, restored later, brings it back, and nothing will say so. Erase"
     say "nothing on it that can wait. Once back on a release that keeps the journal, make a backup"
     say "(./mendari-site backup) and delete those made before the last such erasure."
@@ -759,9 +767,14 @@ cmd_status() {
     say "Readiness: ${ready:-the engine does not answer}"
     [ "$ready" != unready ] || say_refused 1
     # Served, the engine does not stop for a custodian that went away. Its next start would.
-    if [ "$ready" = ready ] && [ -n "$(setting MENDARI_RECOVERY_CUSTODIAN)" ]; then
-        case $(compose exec -T engine sh -c 'mendari recovery erasures --check --db "$DATABASE_URL"' 2>/dev/null </dev/null || true) in
-        *"recovery journal: ok"*) say "Recovery journal: ok" ;;
+    if { [ "$ready" = ready ] || [ "$ready" = degraded ]; } && [ -n "$(setting MENDARI_RECOVERY_CUSTODIAN)" ]; then
+        case $(compose exec -T engine python -c "$JOURNAL" 2>/dev/null </dev/null || true) in
+        ok) say "Recovery journal: ok" ;;
+        none)
+            say "Recovery journal: NOT KEPT. The engine that runs has none: its release is from before"
+            say "the journal, or it was started before .env named one. ERASURES ARE MADE, and recorded nowhere else:"
+            say_keep_from_erasing
+            ;;
         *)
             say "Recovery journal: NOT CONFIRMED. Every erasure may be refused, and an engine started"
             say "now may answer no request. Before a restart or an upgrade, put right what this says:"
@@ -1566,8 +1579,9 @@ cmd_restore() {
         say "This puts the backup $name in place of the database that is running now."
         say "Decisions made since that backup will no longer be in the audit trail. What was"
         say "erased since that backup is erased again before anything is served, as far as the"
-        say "database that is there now, or a recovery journal, has it: the end says so. The database"
-        say "as it is now is kept beside it."
+        say "database that is there now, or a recovery journal, has it: the end says so. A release"
+        say "from before that (0.6.0 and earlier) erases nothing again: it is back until you do. The"
+        say "database as it is now is kept beside it."
         printf 'Type the word restore to go on: '
         read -r typed || typed=
         [ "$typed" = restore ] || die "not restored. Nothing was changed."
@@ -1807,6 +1821,7 @@ EOF
                     in_engine 'mendari recovery erasures --check --db "$DATABASE_URL" --anchor "$BACKUP_END" --from "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${REPLACED}"'
                 ) || again=unrelated
                 engine_options=
+                case $said in *"no event there says how"*) unexplained=yes ;; esac
                 # A database that was itself put back is not the last history, and what it lacks
                 # nobody here can tell: made again from the archive, or restored since.
                 if [ "$again" = erasures ]; then
@@ -1908,6 +1923,10 @@ EOF
         if [ "$again" = unrelated ]; then
             say "  - The database that was kept could not be matched to the backup's history: what was"
             say "    erased after the backup is back until you erase it again."
+        else
+            say "  - NOTHING THAT WAS ERASED AFTER THAT BACKUP WAS ERASED AGAIN: this restore had no step"
+            say "    for it. It is back until you erase it again. What retention had erased, its next daily"
+            say "    run erases again once it is past its days."
         fi
         say "  - Do again what was done after that backup: keys and people removed since, approvals"
         say "    revoked, inputs erased on request (docs/operations/incident-runbook.md says what"
@@ -1920,6 +1939,13 @@ EOF
     fi
     say "      $(kept_export --administrative)"
     say "      $(kept_export '')"
+    if [ -n "$unexplained" ]; then
+        say "  - SOME OF WHAT WAS RESTORED IS NOT IN THE DATABASE THAT WAS KEPT, and no event there says"
+        say "    how it went. If its loss is why you restored, it is back as it should be. If it was"
+        say "    erased by other means than Mendari's, erase it again now by hand. This lists it, by id"
+        say "    (unexplained), and changes nothing:"
+        say "      docker compose exec -T engine sh -c 'mendari recovery erasures --check --json --db \"\$DATABASE_URL\" --from \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
+    fi
     if [ -z "$rollback_from" ]; then
         say "  - Improvement datasets that hold an erased input, and the addresses of invitations that"
         say "    ended, may be back. The next daily retention run empties them again."

@@ -17,7 +17,10 @@ readinessProbe call:
   cannot say). These lift while it runs, once the erasures are made again;
 - **the agents**: what start-up found, never rebuilt: `ok`; `degraded` when an agent did not load,
   build or get its terminology (signed-in `/api/health` lists it under `invalid`); `none` when
-  no agent is served.
+  no agent is served;
+- **the recovery journal**, where the database is in one or the settings name one (ADR-0042): `ok`,
+  or `unavailable` while no erasure can be recorded there, and so none is made. It changes no
+  answer: the instance goes on serving what it serves.
 
 `503` with `status: "unready"` when the database is not `ok` or no agent is served; otherwise
 `200`, `ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
@@ -81,6 +84,9 @@ class Erasures(Protocol):
 
     @property
     def code(self) -> str | None: ...
+
+    @property
+    def journal(self) -> str: ...
 
     def check(self) -> str | None: ...
 
@@ -263,5 +269,7 @@ class Readiness:
         checks = {"database": database, "agents": self._agents}
         if self._registry is not None:
             checks["registry"] = registry
+        if self._erasures is not None:
+            checks["journal"] = self._erasures.journal
         body = {"status": status, "version": __version__, "checks": checks}
         return Answer(503 if unready else 200, body)

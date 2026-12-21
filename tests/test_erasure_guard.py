@@ -115,7 +115,7 @@ def test_an_erasure_asked_twice_under_one_key_is_recorded_and_made_once(
     enrolled: Filled, line: Line, server: Server, db_target: str
 ) -> None:
     app, headers = server(db_target), {"Idempotency-Key": "erased-once"}
-    path, body = f"/api/audit/{enrolled.letter}/erase", {"reason": "request"}
+    path, body = f"/api/audit/{enrolled.case}/erase", {"reason": "request"}
     first, again = (app.post(path, json=body, headers=headers) for _ in range(2))
     assert first.status_code == again.status_code == 200, first.text + again.text
     assert again.json() == {**first.json(), "replay": {"complete": True, "unavailable": {}}}
@@ -633,19 +633,23 @@ def test_what_answers_in_the_custodians_place_stops_no_request(
         (found,) = [one for one in checks if one["key"] == "database"]
         return dict(found)
 
+    def journal() -> str:
+        time.later()
+        return str(client.get("/api/health/ready").json()["checks"]["journal"])
+
     assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
-    assert database()["state"] == "ok"
+    assert database()["state"] == "ok" and journal() == "ok"
     line.instead = instead
     time.later()
     guard(client).tend()
     assert client.get(f"/api/audit/{enrolled.case}").status_code == 200 and state(client) == "ok"
     said = database()
     assert said["state"] == "attention" and "every erasure is refused" in said["detail"]
-    assert "does not answer" in said["detail"]
+    assert "does not answer" in said["detail"] and journal() == "unavailable"
     line.instead = None
     time.later()
     guard(client).tend()
-    assert database()["state"] == "ok"
+    assert database()["state"] == "ok" and journal() == "ok"
 
 
 def test_settings_taken_away_are_not_a_store_with_no_journal(

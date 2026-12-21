@@ -18,7 +18,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from mendari.core.recovery.custodian import SIGN, Custodian, Ended, Moved
-from mendari.core.recovery.journal import LANES, MAX_BATCH_BYTES, MAX_CUT_BYTES, JournalRefused
+from mendari.core.recovery.journal import (
+    LANES,
+    MALFORMED,
+    MAX_BATCH_BYTES,
+    MAX_CUT_BYTES,
+    JournalRefused,
+)
 
 logger = logging.getLogger("mendari.recovery")
 _MOST = max(MAX_BATCH_BYTES, MAX_CUT_BYTES) + 1
@@ -112,7 +118,10 @@ def custodian_app(kept: Custodian, *, token: str) -> Starlette:
                 return kept.trusted(deployment, number)
             if what not in LANES or number is None:
                 return None
-            return kept.lane(deployment, number, what)
+            begin = request.query_params.get("from", "0")
+            if not (begin.isascii() and begin.isdigit() and len(begin) <= 10):
+                raise JournalRefused(MALFORMED)
+            return kept.lane(deployment, number, what, int(begin))
 
         return await answered(request, work)
 

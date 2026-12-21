@@ -52,8 +52,10 @@ Where the code differs from this page, the code's facts were followed:
   machine's first restore). Nothing can be erased again from that database, and the last message says so.
 - **`next_step` reads the replaced database itself**, through the same module the command uses, and not
   through the command's JSON: one read-only snapshot decides, with no shell between.
-- **An erasure by hand after the sign-out is accepted** only for an item the replaced database's rows
-  say is erased and no event there explains. Without that, such a restore could never end.
+- **What the replaced database lacks with no event is kept and listed**, not a refusal
+  (nothing says `erasures_incomplete`; the journal's format keeps the word). A restore that undoes an accidental loss of rows is made for
+  those very rows: refused, it could end only once a person had erased them again. A restored
+  database accepts no erasure of a person's until the restore ends.
 
 - **An intent names each item, never a cutoff.** Retention reads what is past its age before the
   intent, names those rows, and the transaction erases only what was named. A note made after the
@@ -147,7 +149,14 @@ Where the code differs from this page, the code's facts were followed:
   is written for the journal there is now, of generation 0, as for a copy from before an enrolment.
   Without it neither `--apply` nor an acknowledgement was accepted.
 - **The custodian's absence is said while the store is served** (`ErasureGuard.away`): the System view's
-  database check asks for attention, and the site's `status` asks the journal. Readiness stays `ready`.
+  database check asks for attention, and readiness stays `ready` with `checks.journal` `unavailable`.
+  The site's `status` and the jobs read that key. A release that keeps no journal has no such key, and
+  `status` then says that erasures are made and recorded nowhere.
+- **A round's close is recorded after its report**, just before its texts go: the report can take longer
+  than an intent has. The journal is asked before it, so that an unreachable one costs no report. A
+  refusal after it leaves the round `closing`, as a cut close does, and closing it again ends it.
+- **A lane is read in parts** (`?from=`, 1 MiB each): one answer had 10 s for the whole of it, which a
+  long journal over a slow link never met, and every restarted server then refused every request.
 - **The jobs read readiness's body with `nc`**, since busybox's `wget` shows none of a refusal, in the
   wait they make anyway. It was run by hand in the install's own Postgres image on 2026-12-19.
 - **A release with no journal is named by what it lacks**: `rollback` asks the image for the module
@@ -178,8 +187,8 @@ Where the code differs from this page, the code's facts were followed:
   custodian has none, is refused too (`not_enrolled`): it is not enrolled yet, or it is a copy from
   before the enrolment and the journal is lost, and nothing in either tells which.
 - **The log's export is not read for what is missing** (layer 2, rules 3 and 4 of *Detecting a
-  restore*): the journal names the last event. So readiness never says `erasures_incomplete`, which
-  only `--from` can find.
+  restore*): the journal names the last event. So nothing says `erasures_incomplete`, the state this page
+  proposed for it.
 - **The server's thread asks the journal, not its requests**: the custodian is asked every 5 s, and
   a request waits for it only before the first answer and while the store is refused. A custodian
   that stops answering under a running server stops erasures; the server goes on while its
@@ -285,6 +294,10 @@ database left for longer than the horizon is as old a copy as a backup of that a
 With main's retention rules the model also draws, aside, notes about a decision whose input went and
 the retention of them. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20); 62 of the 162 sweeps in
 them erased a note, few enough that `tests/test_recovery_lane.py` is what holds that erasure.
+
+The model's rounds now take up to 200 s to make their report, and its custodian answers a lane in
+parts, of 2,000 bytes in some histories. With the close recorded before its report again, L breaks: the
+erasure's time passes meanwhile. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20).
 
 What needs the mark after `/6`, and is not built:
 

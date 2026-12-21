@@ -119,6 +119,14 @@ class _Retention(_Replays):
             return nullcontext(Recorded(unheard=True))
         return lane.recording(self, find)  # type: ignore[arg-type]
 
+    def recordable(self) -> Recorded:
+        """Before a step that erases nothing and cannot be undone, of work an erasure ends: refused
+        where the journal could not take that erasure now. What the step's opening is to check."""
+        if self.recovery is None:
+            return Recorded(unheard=True)
+        self.recovery.takes(self)  # type: ignore[arg-type]
+        return Recorded()
+
     def erase_note(
         self, note_id: str, *, erased_by: str, reason: str, truncate: bool = True
     ) -> dict[str, Any]:

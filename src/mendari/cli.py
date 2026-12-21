@@ -4410,7 +4410,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             missing = journal.begun_after(store, args.anchor)
         if args.apply:
             if status.state == "erasures_unknown":
-                raise ErasuresUnproven("unknown", lane.refused_for(status.detail))
+                raise ErasuresUnproven(lane.refused_for(status.detail))
             if journal is not None:
                 done = journal.recover(store)
                 status = done.status
@@ -4470,6 +4470,14 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                     "backup: it ends where the backup does, or was itself restored since. What "
                     "else was erased is here until it is erased again by hand"
                 )
+            if unexplained:
+                print(
+                    f"{len(unexplained)} item(s) kept here are not in {kept_shown}, and no event "
+                    "there says how: they were lost there, or erased by other means than "
+                    "Mendari's. Nothing was done to them, and --json lists them. Erase again by "
+                    "hand any that was erased (mendari phi erase, mendari notes erase), at a site "
+                    "once its restore has ended"
+                )
         if args.apply:
             print(
                 "the next retention run (mendari phi purge) empties again what no event names: an "
@@ -4503,13 +4511,6 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             f"round {round_id} could not be closed again: it stays closing, no grader is shown a "
             "text of it, and retention erases what it keeps (mendari written round close says why)",
             file=sys.stderr,
-        )
-    if unexplained:
-        raise ErasuresUnproven(
-            "incomplete",
-            f"{len(unexplained)} item(s) kept here are erased in {kept_shown} with no "
-            "event that says how: the two databases disagree (--json lists them). Erase each by "
-            "hand (mendari phi erase, mendari notes erase)",
         )
     return 1 if pending or status.state not in ("off", "ok") else 0
 
