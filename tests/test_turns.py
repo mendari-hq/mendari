@@ -33,11 +33,12 @@ from fastapi.testclient import TestClient
 from mendari import Decision, load_agent, settings
 from mendari.core import clock, telemetry
 from mendari.core import turns as module
-from mendari.core.audit import AuditStore
-from mendari.core.db import Bounds, PostgresBackend
+from mendari.core.audit import AuditStore, RecordAttempt
+from mendari.core.db import Bounds, PostgresBackend, time_left
 from mendari.core.turns import TURN, Turn, Turns, away, holding, step
 from mendari.errors import MendariError, ProviderError, StoreBusy
 from mendari.providers import deadline, http
+from mendari.providers.base import METER
 from mendari.server.app import create_app
 from mendari.server.capacity import model_work, takes_turn
 from mendari.server.guard import BodyCap
@@ -1010,6 +1011,55 @@ def test_a_wait_after_the_agents_call_takes_nothing_from_the_time_to_record(
     assert turns.counts() == IDLE and not turns._said
 
 
+@pytest.mark.parametrize("given", [False, True], ids=["its own deadline", "a deadline given"])
+def test_each_wait_moves_the_time_to_record_and_to_keep_usage_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock_override: Callable[..., None],
+    given: bool,
+) -> None:
+    """3 s waited for a turn before the providers, an agent's 4 s of a deadline of 10, and 2 s
+    waited as it answers: 6 s are left to record the decision, as with no limit, and as many to
+    keep what it used where the record fails."""
+    now = [1000.0]
+    clock_override(monotonic=lambda: now[0])
+
+    def waits(seconds: float) -> None:
+        now[0] += seconds
+        deadline.waited_its_turn(seconds)
+
+    left: dict[str, float | None] = {}
+    with AuditStore(str(tmp_path / "failing.db")) as store:
+        decision = Decision(load_agent(TRIAGE_DIR), store=store, deadline_s=10)
+        provider = next(iter(decision.providers.values()))
+        answer = provider.answer
+
+        def called(inputs: Any) -> Any:
+            meter = METER.get()
+            assert meter is not None
+            meter.call("agent")
+            now[0] += 4.0
+            waits(2.0)
+            return answer(inputs)
+
+        def fails(*args: Any, attempt: RecordAttempt, **rest: Any) -> Any:
+            left["record"] = time_left()
+            attempt.pending = True  # it failed before anything was sent
+            raise RuntimeError("not prepared")
+
+        def kept(kind: str, usage: Any) -> None:
+            assert usage["agent"].calls == 1
+            left["usage"] = time_left()
+
+        monkeypatch.setattr(store, "check_writable", lambda: waits(3.0))
+        monkeypatch.setattr(provider, "answer", called)
+        monkeypatch.setattr(store, "record", fails)
+        monkeypatch.setattr(store, "add_usage", kept)
+        with pytest.raises(RuntimeError, match="not prepared"):
+            decision.decide(message("a refill please"), due_at=now[0] + 10 if given else None)
+    assert left == {"record": pytest.approx(6.0), "usage": pytest.approx(6.0)}
+
+
 @pytest.mark.parametrize("bound", ["the decision's deadline", "the reads' seconds"])
 def test_a_wait_after_a_linked_read_takes_nothing_from_what_follows(
     tmp_path: Path,
@@ -1744,6 +1794,10 @@ def test_the_pages_say_what_the_limit_does() -> None:
         guide
     )
     assert "Where `MENDARI_MAX_DECISIONS` is 0 there is no limit here unless you set one" in guide
+    # The trial's load was fixed: twice the benchmark's figure, not twice each machine's own.
+    assert "At twice what the server can do" not in guide
+    assert "Offered twice the rate our benchmark measures" in guide
+    assert "2.2 to 5.3 times what these servers accepted without the limit" in guide
     record = page("docs/decisions/ADR-0029-every-wait-is-bounded.md")
     assert "A hook in a slot kept for it never waits, but counts while it runs" in record
     changes = page("CHANGELOG.md")

@@ -1109,9 +1109,10 @@ How to choose them:
   that part waits behind them. `MENDARI_DECISIONS_AT_WORK` lets 8 run at once and has the rest wait
   in their slots, so a refusal comes soon and an agent slow to answer still has the 32.
 
-  *What it gives.* At twice what the server can do, on CI's machines (42 jobs), refusals came too
-  late (more than 1 in 1,000 over 100 ms, or one over 250 ms) in 26 runs of 126 without it and in
-  none with it.
+  *What it gives.* Offered twice the rate our benchmark measures, on CI's machines (42 jobs),
+  refusals came too late (more than 1 in 1,000 over 100 ms, or one over 250 ms) in 26 runs of 126
+  without it and in none with it. That load was 2.2 to 5.3 times what these servers accepted
+  without the limit (3.3 in the middle run), and 23 of the 26 late runs were on slow machines.
 
   *What it costs.* Only at full load, some of the decisions a second: 2% on one process beside its
   database, 5% on two processes with the database 5 ms away. With less to do than that, few
