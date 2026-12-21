@@ -99,6 +99,9 @@ SLOW_PROCESSORS = frozenset(
         "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
     }
 )
+# The one processor AWS's runners had, in all 37 kept jobs of theirs that name one, and none of the
+# 143 on Azure: a machine is known by it where its vendor's name says neither.
+AWS_PROCESSORS = frozenset({"Intel(R) Xeon(R) 6975P-C"})
 SLOW, AZURE, AWS = "slow", "other Azure", "AWS"
 VENDOR = Path("/sys/class/dmi/id/sys_vendor")
 
@@ -290,7 +293,10 @@ def group(machine: Found | None) -> str | None:
     if machine["processor"] in SLOW_PROCESSORS:
         return SLOW
     vendor = (machine["vendor"] or "").casefold()
-    return AZURE if vendor.startswith("microsoft") else AWS if vendor.startswith("amazon") else None
+    if vendor.startswith("microsoft"):
+        return AZURE
+    known = vendor.startswith("amazon") or machine["processor"] in AWS_PROCESSORS
+    return AWS if known else None
 
 
 # -- one job -------------------------------------------------------------------------------------
@@ -552,6 +558,15 @@ def slow_count(jobs: Iterable[Job]) -> int:
     return sum(one.group == SLOW for one in jobs)
 
 
+def unknown_said(jobs: Sequence[Job]) -> str:
+    """How many of a batch's machines the trial cannot place, so loses: no arm's result."""
+    unknown = sum(one.group is None for one in jobs)
+    return (
+        f"{unknown} of its {len(jobs)} jobs are of no known group: a cloud and processor the rule "
+        "does not name, or no report of the machine."
+    )
+
+
 def batches_read(batches: Sequence[Sequence[Job]]) -> int | None:
     """How many of the batches the verdict is read over, or None while another is wanted: one
     where it had enough slow machines, else two and never a third."""
@@ -663,12 +678,23 @@ def _cell(one: Job, block: str, of: Callable[[Found], object]) -> str:
 
 
 def lines(given: Sequence[first.Report], made: Sequence[int], others: Sequence[int]) -> list[str]:
-    """The verdict as Markdown, every job's row in it; before it is settled, the count alone."""
+    """The verdict as Markdown, every job's row in it; before it is settled, the count alone. A
+    batch it needs and has no report of is refused: not downloaded, it would read as all lost."""
     batches = [batch(given, run_id) for run_id in made]
+    for at, run_id in enumerate(made[:MOST_BATCHES]):
+        if batches_read(batches[:at]) is not None:
+            break
+        if not any((each.run_id, each.attempt) == (run_id, 1) for each in given):
+            raise SystemExit(
+                f"no report given is of the first attempt of dispatch {run_id}: download it too. "
+                "If it left none at all, the trial is undecided, over a tenth of its jobs lost"
+            )
     said = verdict(batches)
     if not said["settled"]:
         return [
             f"### Late cure: {said['slow']} jobs on slow machines, of {ENOUGH_SLOW} to read",
+            "",
+            unknown_said([one for each in batches for one in each]),
             "",
             "Dispatch the second batch at the same commit. Nothing else is said before.",
         ]
@@ -822,9 +848,11 @@ def main(argv: list[str] | None = None) -> int:
         found = reports(args.folders)
         if args.this_dispatch:
             ((run_id,), _) = first.asked(args, found, TITLE)
-            slow = slow_count(batch(found, run_id))
+            jobs = batch(found, run_id)
             said = [
-                f"### Late cure: {slow} jobs of this batch on slow machines",
+                f"### Late cure: {slow_count(jobs)} jobs of this batch on slow machines",
+                "",
+                unknown_said(jobs),
                 "",
                 f"The trial needs {ENOUGH_SLOW}. If this is its first batch and has fewer, "
                 "dispatch the second at the same commit. The verdict is read once, with "

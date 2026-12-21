@@ -66,14 +66,20 @@ cloud from `/sys/class/dmi/id/sys_vendor`. How slowly a run went never decides i
 - **Slow:** the exact names `AMD EPYC 7763 64-Core Processor`, `INTEL(R) XEON(R) PLATINUM 8573C`
   and `Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz`.
 - **Other Azure:** any other Azure machine, a processor not seen before included.
-- **AWS.**
+- **AWS:** the cloud's name says so, or says neither and the processor is exactly
+  `Intel(R) Xeon(R) 6975P-C`. Nobody has seen what an AWS runner writes in `sys_vendor`. In the 180
+  kept trial jobs, by each job log's own `Cloud:` line, all 37 on AWS had that processor and none of
+  the 143 on Azure did.
 
 ### How many jobs
 
 - Batch 1 is 42 jobs. If at least 11 are on slow machines, the trial ends there.
 - If fewer are, batch 2 (42 jobs, same commit) runs and all 84 are read together. There is no third.
-- Until that count is settled, the reader prints only the count of slow machines. Runs write to
-  files, not to the public log or summary.
+- Until that count is settled, the reader prints only the count of slow machines and how many
+  machines have no known group. Runs write to files, not to the public log or summary.
+- The verdict is refused while a batch it needs has no report among the folders given: a batch
+  not downloaded is not a lost one. One that left no report at all makes the trial `undecided`, since
+  it is over 10% of the jobs.
 - Only first attempts are read, and only by the code they were made with.
 - Under 11 slow jobs after batch 2: `undecided`.
 
@@ -174,6 +180,21 @@ rule's own reasons ask for:
 - **The job's own reader prints the count of slow machines and never a verdict,** even with 11 or more:
   one dispatch cannot tell whether it is the first. The verdict is read by hand from every dispatch.
 
+## Changed before any run
+
+`atwork8` first took its turn before sign-in where the key was known, so a replay or a refusal at
+sign-in waited up to 1 s behind the decisions at work (1,009 and 1,005 ms, measured, against 5 and 4).
+The load sends neither, so this trial could not have shown it. The turn is now taken once the request
+is admitted. The local figures below for `atwork8` are from before that change.
+
+Eleven pairs of 20 s compared the two forms on this Mac, whose load was 20 to 50, so they show little.
+In the seven where the harness kept up in both, the refusals' p99 with the new form was 0.92 of the
+old's (geometric mean, 0.59 to 1.29), and forced waits were fewer in all seven. In the ten that ran,
+the refusals' median was longer in eight, by 1.5 times. That they cure alike is not shown.
+
+**What this trial still cannot see:** how long a replay or a refusal at sign-in takes under any arm.
+`tests/test_turns.py` holds that neither waits for a turn.
+
 ## Power
 
 Each line is 4,000 simulated trials. Each redraws the machines from the 150 kept runs, takes paired
@@ -244,6 +265,10 @@ the first, looser bar. That bar allowed about 7 failures in 60 slow runs, and wa
    gh workflow run load.yml --ref BRANCH -f late_cure=pilot
    ```
 
+   Its `Machine:` line should name a vendor and a group. A pilot sees one machine, Azure about 5 times
+   in 6. If it was on AWS, run it again until one is on Azure: that vendor's name is needed to place
+   the Azure machines that are not slow.
+
    Its last job says the machine, how many of the 15 reports were kept, each run's harness (each
    server's limits included) and the minutes. If the job takes over 26 minutes, or its runs are cut
    at 26, the `install` rounds become 2 (`BLOCKS`, and this page) and the simulation is run
@@ -260,7 +285,9 @@ the first, looser bar. That bar allowed about 7 failures in 60 slow runs, and wa
    standard runners, which cost nothing here. The ordinary `load` job runs beside it, so 43 jobs.
 
 4. **Read the slow count alone,** from that run's last job. Under 11: the same command once more, on
-   the same commit.
+   the same commit. The job also says how many machines have no known group. Each is a lost job, so
+   more than 4 in a batch read alone, or 8 in the first of two, make the trial `undecided`: do not
+   run a second then, and write `/2`.
 5. **Read the verdict once,** and record it in [load-diagnostics.md](load-diagnostics.md) with every
    job's row, whatever it says. A dispatch run again, or a job, is not read.
 

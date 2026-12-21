@@ -235,6 +235,12 @@ def test_each_repeat_starts_from_one_of_the_six_orders() -> None:
         ("a processor not seen before", "Microsoft Corporation", trial.AZURE),
         ("AMD EPYC 7763", "Microsoft Corporation", trial.AZURE),  # the names are exact
         (AWS_ONE, "Amazon EC2", trial.AWS),
+        # Nobody has seen what an AWS runner says there: its one known processor is enough.
+        (AWS_ONE, "QEMU", trial.AWS),
+        (AWS_ONE, None, trial.AWS),
+        (AWS_ONE, "Microsoft Corporation", trial.AZURE),  # what the cloud says comes first
+        ("a processor not seen before", "Amazon EC2", trial.AWS),
+        ("a processor not seen before", "QEMU", None),
         (AZURE_FAST, None, None),
         (AZURE_FAST, "QEMU", None),
         (None, "Microsoft Corporation", trial.AZURE),
@@ -714,6 +720,7 @@ def test_no_result_is_printed_before_the_slow_count_is_settled(
     assert trial.main([*argv, "--this-dispatch", "--summary", str(summary)]) == 0
     told = capsys.readouterr().out
     assert f"{slow} jobs of this batch on slow machines" in told and not FIGURES.search(told)
+    assert "0 of its 42 jobs are of no known group" in told
     assert summary.read_text() == told.rstrip("\n") + "\n"
     dispatches = listing(tmp_path, (7, "abc1234def"))
     assert trial.main([*argv, "--dispatches", str(dispatches)]) == 0
@@ -722,6 +729,51 @@ def test_no_result_is_printed_before_the_slow_count_is_settled(
         assert "10 jobs on slow machines, of 11" in told and not FIGURES.search(told)
     else:
         assert "cap12 recommended" in told and told.count("\n| 7, ") == 42
+
+
+def test_the_count_says_how_many_machines_are_of_no_known_group(
+    made: Maker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """They are lost to the trial, so seen before a second batch is run: a cloud whose name
+    is not known, and a job that left no word of its machine."""
+    jobs = renumbered(batch_of(made, 8))
+    for one in jobs[-7:]:
+        one.machine = {"processor": "a new one", "vendor": "QEMU"}
+    keep(tmp_path, jobs[1:])  # the first, a slow one, left nothing
+    argv = ["read", str(tmp_path / "7")]
+    assert trial.main([*argv, "--this-dispatch"]) == 0
+    told = capsys.readouterr().out
+    assert "7 jobs of this batch on slow machines" in told and not FIGURES.search(told)
+    assert "8 of its 42 jobs are of no known group" in told
+    listed = listing(tmp_path, (7, "abc1234def"))
+    assert trial.main([*argv, "--dispatches", str(listed)]) == 0
+    told = capsys.readouterr().out
+    assert "8 of its 42 jobs are of no known group" in told and not FIGURES.search(told)
+
+
+def test_a_batch_whose_reports_were_not_given_is_not_read_as_lost(
+    made: Maker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    few, enough = renumbered(batch_of(made, 8)), renumbered(batch_of(made, 11))
+    listed = listing(tmp_path, (7, "abc1234d"), (8, "abc1234d"))
+
+    def read(*folders: str) -> int:
+        given = [str(tmp_path / each) for each in folders]
+        return trial.main(["read", *given, "--dispatches", str(listed)])
+
+    keep(tmp_path / "few", few, 7)
+    keep(tmp_path / "second", few, 8)
+    keep(tmp_path / "again", few[:1], 8, attempt=2)
+    for folders, missing in ((["few"], 8), (["second"], 7), (["few", "again"], 8)):
+        with pytest.raises(SystemExit, match=f"no report .* dispatch {missing}"):
+            read(*folders)
+        assert not capsys.readouterr().out
+    assert read("few", "second") == 0
+    assert "16 of 84 jobs on slow machines" in capsys.readouterr().out
+    # With enough slow machines in the first, no second is read, so none is asked for.
+    keep(tmp_path / "enough", enough, 7)
+    assert read("enough") == 0
+    assert "dispatched after the trial ended: 8" in capsys.readouterr().out
 
 
 def test_two_batches_are_read_together_and_a_job_run_again_is_not(
@@ -1010,7 +1062,7 @@ def test_the_two_last_blocks_run_where_the_rule_says_and_nothing_is_said_in_the_
 def test_the_rule_is_written_with_the_figures_the_reader_uses() -> None:
     note = " ".join((ROOT / "notes/plans/e3-trials/late-cure.md").read_text().split())
     assert trial.RULE in note
-    for name in trial.SLOW_PROCESSORS:
+    for name in (*trial.SLOW_PROCESSORS, *trial.AWS_PROCESSORS):
         assert f"`{name}`" in note
     assert (trial.JOBS_A_BATCH, trial.ENOUGH_SLOW, trial.MOST_BATCHES) == (42, 11, 2)
     assert "Batch 1 is 42 jobs. If at least 11 are" in note

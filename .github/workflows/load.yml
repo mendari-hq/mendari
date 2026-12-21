@@ -47,8 +47,9 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 # - `late_cure`: which setting keeps late refusals out of this job (tests/support/late_cure.py; the
 #   rule, written before any run: notes/plans/e3-trials/late-cure.md). `pilot`: one job, to check
 #   the harness, read for no result. `batch`: 42 jobs of fifteen runs, whose last job says only how
-#   many were on slow machines: a second batch at the same commit if fewer than 11, never a third.
-#   Not a lost job again. Beside any of the three above it runs nothing, for the same reason.
+#   many were on slow machines, and on ones it cannot place: a second batch at the same commit if
+#   fewer than 11 were slow, never a third. Not a lost job again. Beside any of the three above it
+#   runs nothing, for the same reason.
 on:
   workflow_call:
     inputs:

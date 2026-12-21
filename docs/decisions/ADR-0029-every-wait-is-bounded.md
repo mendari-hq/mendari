@@ -471,7 +471,9 @@ Read from the code and measured on 2026-11-28:
      is bounded (1 s, and 5 s over one decision), and the decision's deadline moves by it.
      A second trial, `MENDARI_DECISIONS_AT_WORK`, off as well, bounds how many admitted decisions
      run at once whoever asks, with the same waits. A remote call, a hook in a slot kept for it and
-     work that is no request for a decision do not count towards it.
+     work that is no request for a decision do not count towards it, nor do sign-in and the checks
+     after it, so that a replay or a refusal there does not wait. With `MENDARI_TURNS` set, one
+     whose key the process has seen does, before sign-in, 1 s at most.
    - A slot is given back when its work ends, however the request ends: answered, as its
      answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
      cut. A client that goes away does not end it: a thread cannot be stopped, so the slot

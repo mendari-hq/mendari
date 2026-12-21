@@ -1108,7 +1108,9 @@ How to choose them:
   `MENDARI_DECISIONS_AT_WORK` lets fewer run at once, so that a refusal does not wait behind them,
   and keeps the slots for decisions that wait on a slow agent. It is on trial
   against a lower `MENDARI_MAX_DECISIONS`: no figure yet says it helps on your machines, so leave
-  it off. It is a limit on starts, not a strict bound. **Not counted towards it:** a decision
+  it off. It is a limit on starts, not a strict bound. A replay of a keyed request, or a refusal at
+  sign-in, by a rate limit or by the daily cap, does not wait behind it. **Not counted towards
+  it:** sign-in and those checks; a decision
   while its agent or its caller's body is awaited; one in a slot CDS Hooks keep; one whose wait
   ran out; and work that is no request for a decision (evaluations, a job's slices, a draft's
   tests, connection checks). **The longest it can add** to one decision is 5 s in all: each wait
@@ -1116,7 +1118,8 @@ How to choose them:
   agent, and past 5 s it waits no more. That is in the decision's recorded latency, and the time
   its remote calls share moves by it, but for the two waits named above. With `MENDARI_TURNS` set
   too, that limit is the one in force while two organizations are at work, and must not be the
-  larger. Each process has its own.
+  larger; and a request whose API key the process has seen then waits its turn before sign-in, 1 s
+  at most, a replay and a refusal included. Each process has its own.
 - **The work at once.** Each decision holds a thread for as long as its model takes. With 40
   threads and 32 decisions waiting on a slow model, 8 still serve the review queue, holds and
   readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together. Where more than one

@@ -1426,5 +1426,51 @@ def test_a_server_with_the_limit_decides_the_same_over_slow_agents_at_once(
     assert served("0") == served("2")
 
 
+def test_only_a_decision_waits_for_a_turn_at_work_not_a_replay_or_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patient: None
+) -> None:
+    """While the limit is full, what sign-in and the checks after it answer is answered at once,
+    though its key is one this process has seen: a replay, a caller over its day, a revoked key.
+    A decision waits, and goes on as a turn is given back."""
+    release = stalled_service(monkeypatch)
+    release.set()
+    app, headers = two_organizations(
+        tmp_path,
+        monkeypatch,
+        MENDARI_TURNS="0",
+        MENDARI_DECISIONS_AT_WORK="2",
+        MENDARI_PRINCIPAL_DAILY_LIMIT="2",
+    )
+    work, turns = app.state.model_work, app.state.turns
+    with serving(app) as base, httpx.Client(base_url=base, timeout=60) as http:
+        keyed = {**headers["org-a"], "idempotency-key": "k-" + "1" * 30}
+        first = http.post(DECIDE, json=message("keyed"), headers=keyed)
+        assert first.status_code == 200
+        assert http.post(DECIDE, json=message("b"), headers=headers["org-b"]).status_code == 200
+        until(lambda: turns.counts() == IDLE)
+        held = [asyncio.run(_held(turns)) for _ in range(2)]
+        # Far less than a turn would be waited for here (`patient`), and far more than an answer.
+        soon = partial(http.post, DECIDE, timeout=15)
+        again = soon(json=message("keyed"), headers=keyed)
+        assert again.headers["Idempotent-Replayed"] == "true"
+        assert again.json()["id"] == first.json()["id"]
+        thread, got = in_background(
+            partial(http.post, DECIDE, json=message("waits"), headers=headers["org-a"])
+        )
+        until(lambda: turns.counts()["waiting"] == 1)
+        assert soon(json=message("over"), headers=headers["org-a"]).status_code == 429
+        with AuditStore(str(tmp_path / "two.db")) as store:
+            (key,) = [each for each in store.api_keys("org-b") if each["name"] == "org-b"]
+            assert store.revoke_api_key(key["id"], "org-b", revoked_by="t")
+        assert soon(json=message("revoked"), headers=headers["org-b"]).status_code == 401
+        assert not got and turns.counts()["waiting"] == 1
+        for turn in held:
+            turn.end()
+        thread.join(60)
+        assert got[0].status_code == 200
+        until(lambda: work.held() == 0 and turns.counts() == IDLE)
+        assert not turns._said
+
+
 async def _held(turns: Turns) -> Turn:
     return await turns.start("org-a")

@@ -442,8 +442,12 @@ def add_guard(
         request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
     ) -> None:
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
-        if reserved is not None and reserved.likely is not None:
-            await take_turn(request, reserved.likely, reserved.kept)  # holding no thread
+        # Between organizations (`MENDARI_TURNS`) a known key's piece waits before sign-in, holding
+        # no thread. With `MENDARI_DECISIONS_AT_WORK` alone it waits once it is admitted (below), so
+        # that a replay, or a refusal in `admit`, never waits behind the decisions at work.
+        early = turns is not None and turns.pair > 0
+        if early and reserved is not None and reserved.likely is not None:
+            await take_turn(request, reserved.likely, reserved.kept)
         refused = await refusal(request)
         if refused is not None:
             await refused(scope, receive, send)
