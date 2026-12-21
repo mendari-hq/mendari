@@ -135,7 +135,9 @@ def test_fhir_endpoint_returns_task(client: TestClient) -> None:
 NEXT_PAGE = {"relation": "next", "url": "https://ehr.example.org/fhir/Communication?page=2"}
 
 
-@pytest.mark.parametrize("following", [NEXT_PAGE, {"relation": "next"}])
+@pytest.mark.parametrize(
+    "following", [NEXT_PAGE, {"relation": "next"}, {**NEXT_PAGE, "relation": "Next"}]
+)
 @pytest.mark.parametrize(
     ("shape", "key"),
     [("bundle", "record"), ("nested", "record"), ("prefetch", "communication"), ("own", "record")],
@@ -163,6 +165,14 @@ def test_fhir_decide_never_reads_a_search_page_as_the_whole_record(
     assert decision["data_coverage"]["prefetch"][key]["reason"] == "not_fetched"
     assert task["focus"]["reference"].startswith("Communication/")  # a person has its focus
     assert "page=2" not in response.text and "made-up-key" not in response.text
+
+
+def test_a_list_that_names_a_key_beside_a_page_abstains() -> None:
+    """A list has no keys (the command line takes one): its page is `record`'s, never a crash."""
+    page = {**BUNDLE, "link": [NEXT_PAGE]}
+    given: Any = ["communication", page]
+    result, _ = Decision(load_agent(TRIAGE_DIR)).decide_fhir(given)
+    assert result.reasons == ("could not read record: not_fetched",)
 
 
 def test_fhir_decide_reads_a_last_page_as_before(client: TestClient) -> None:

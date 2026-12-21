@@ -37,6 +37,7 @@ from mendari.core import clock, failpoints, turns
 from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
 from mendari.retrying import READ_WITHIN, read_within
+from mendari.standards.fhir import names_next
 
 MAX_BYTES = 5 * 1024 * 1024
 TIMEOUT = 10.0
@@ -395,7 +396,7 @@ def _next(bundle: Mapping[str, Any]) -> str | None:
         return None
     if not isinstance(links, list) or not all(isinstance(x, Mapping) for x in links):
         raise FhirError("a page of the search has a link that is not R4", reason="not_r4")
-    following = next((x for x in links if x.get("relation") == "next"), None)
+    following = next((x for x in links if names_next(x)), None)
     if following is None:
         return None
     url = following.get("url")

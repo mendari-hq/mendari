@@ -1708,7 +1708,8 @@ class Decision:
         if cut_short(resources):
             # By the agent's own key where one holds the page; a key the client made up is
             # never named.
-            keyed = {} if "resourceType" in resources else resources
+            named = isinstance(resources, Mapping) and "resourceType" not in resources
+            keyed = resources if named else {}
             pages = [key for key in templates if key in keyed and cut_short(keyed[key])]
             for key in pages or [WHOLE_RECORD]:
                 failed.setdefault(key, NOT_FETCHED)

@@ -115,11 +115,12 @@ def test_a_read_sends_the_token_and_returns_the_resource() -> None:
     assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
 
 
-def test_a_search_follows_next_links_on_the_same_server() -> None:
+@pytest.mark.parametrize("relation", ["next", "Next"])
+def test_a_search_follows_next_links_on_the_same_server(relation: str) -> None:
     first = {
         "resourceType": "Bundle",
         "entry": [{"resource": {"id": "1"}}],
-        "link": [{"relation": "next", "url": f"{EHR}/Observation?page=2"}],
+        "link": [{"relation": relation, "url": f"{EHR}/Observation?page=2"}],
     }
     second = {"resourceType": "Bundle", "entry": [{"resource": {"id": "2"}}]}
     pages = {f"{EHR}/Observation?patient=p1": first, f"{EHR}/Observation?page=2": second}

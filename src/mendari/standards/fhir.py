@@ -1576,6 +1576,13 @@ def iter_entries(
                     stack.append((item, None))
 
 
+def names_next(link: Mapping[str, Any]) -> bool:
+    """Whether a Bundle's link is to its next page. A link relation's case says nothing (RFC
+    8288), so neither does it here."""
+    relation = link.get("relation")
+    return isinstance(relation, str) and relation.strip().lower() == "next"
+
+
 def cut_short(value: Any) -> bool:
     """Whether a search Bundle in `value` (as `iter_entries` walks it) says it has another page:
     a `next` link, with an address or without. It holds only part of what was asked for. For
@@ -1587,7 +1594,7 @@ def cut_short(value: Any) -> bool:
             left.extend(current)
         elif isinstance(current, Mapping):
             if current.get("resourceType") == "Bundle":
-                if any(link.get("relation") == "next" for link in current.get("link") or ()):
+                if any(names_next(link) for link in current.get("link") or ()):
                     return True
                 left.extend(entry.get("resource") for entry in current.get("entry") or ())
             elif "resourceType" not in current:
