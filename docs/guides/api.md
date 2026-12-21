@@ -122,8 +122,8 @@ A prefetch key you leave out, or send empty (`{}`, `[]`, `""`), is read from you
 if the deployment allows it; with no `fhirServer` the request is a `412`. A null value means you
 have no data, and it is not read. Every value you send goes through the structural R4 check: a
 structure error is a `400`. A hook always answers: when a key cannot be read (a failed read, an
-OperationOutcome, a value that is not a resource, a resource or search page that is not R4
-JSON), or a note is only a link or does not decode, the decision is `ABSTAIN` with reasons such
+OperationOutcome, a value that is not a resource, a search you send with a `next` link, a
+resource or search page that is not R4 JSON), or a note is only a link or does not decode, the decision is `ABSTAIN` with reasons such
 as `could not read labs: timeout`, it is recorded, and its card is an `info` card that says so.
 Reasons never repeat a URL, a query or what a server answered. A request fault (the wrong hook, a
 malformed field, a required resource you sent something else for) is still a `4xx`. An agent

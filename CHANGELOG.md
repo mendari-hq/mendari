@@ -16,8 +16,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Fixed: a FHIR search that said it had another page without its address was read as whole.**
   Such a page is now refused as `not_r4`, as other malformed pages are, and so is one whose
   `entry` or `link` is anything but a list: a decision abstains rather than read a record cut
-  short, and any other search Mendari makes fails rather than show a part. What an EHR sends
-  with a CDS Hooks request (its prefetch) is not covered.
+  short, and any other search Mendari makes fails rather than show a part.
+- **Fixed: a list an EHR sent cut short was read as whole.** A CDS Hooks prefetch search with a
+  `next` link is only its first page, and the decision was made on that page alone. The decision
+  now abstains (`could not read <key>: not_fetched`) and a person decides; where the agent cannot
+  do without what that search holds, the input is refused, as when a read fails. Mendari does not
+  read the other pages: an EHR that pages its prefetch should send every entry, or leave the key
+  out, and Mendari then reads the whole list from `fhirServer`.
 - **On premises, the database's password may hold any character.** `deploy/onprem` gives it beside
   the database's address, where one with `@`, `/` or `%` broke the address. Take the new
   `docker-compose.yml`. The password itself does not change, unless `.env` holds it

@@ -396,6 +396,81 @@ def test_an_operation_outcome_in_prefetch_abstains(
     assert SERVER_TEXT not in response.text
 
 
+# A search page that says there is another, as an EHR may send it: with the next page's address,
+# and without one, which still says there is more.
+NEXT: list[dict[str, Any]] = [
+    {"relation": "next", "url": f"{BASE}/Condition?page=2"},
+    {"relation": "next"},
+]
+
+
+def nested(page: dict[str, Any]) -> dict[str, Any]:
+    return {"resourceType": "Bundle", "type": "batch-response", "entry": [{"resource": page}]}
+
+
+@pytest.mark.parametrize("following", NEXT, ids=["address", "no address"])
+@pytest.mark.parametrize("shape", ["entries", "no entries", "nested"])
+def test_a_search_sent_with_a_next_page_abstains(
+    monkeypatch: pytest.MonkeyPatch, app: TestClient, following: dict[str, Any], shape: str
+) -> None:
+    """A search the client sends with a `next` link is only its first page. The key is
+    unreadable (`not_fetched`): the page is not decided on, the link is not followed, and
+    nothing of it is repeated."""
+    links = [{"relation": "self", "url": f"{BASE}/Condition"}, following]
+    page = _bundle(*([] if shape == "no entries" else [CONDITION]), link=links)
+    request, seen = ehr_failing(monkeypatch, None)
+    request["prefetch"] = {"conditions": nested(page) if shape == "nested" else page}
+    response = app.post(SERVICE, json=request)
+    assert response.status_code == 200, response.text
+    assert "/Condition" not in read_paths(seen)
+    [card] = response.json()["cards"]
+    assert card["indicator"] == "info" and "- conditions: not_fetched" in card["detail"]
+    item = recorded(app, card)
+    assert item["outcome"] == "ABSTAIN"
+    assert item["record"]["reasons"] == ["could not read conditions: not_fetched"]
+    conditions = item["record"]["data_coverage"]["lists"]["conditions"]
+    assert conditions["resources"] == 0 and conditions["unreadable"] == {"not_fetched": 1}
+    assert "page=2" not in response.text and "page=2" not in json.dumps(item)
+
+
+def test_a_search_sent_whole_is_still_read(
+    monkeypatch: pytest.MonkeyPatch, app: TestClient
+) -> None:
+    """Links that name no further page (`self`, the last page's `previous`) cut nothing short."""
+    links = [{"relation": name, "url": f"{BASE}/Condition"} for name in ("self", "previous")]
+    request, seen = ehr_failing(monkeypatch, None)
+    conditions = [r for r in CASE.resources() if r["resourceType"] == "Condition"]
+    request["prefetch"] = {"conditions": _bundle(*conditions, link=links)}
+    response = app.post(SERVICE, json=request)
+    assert response.status_code == 200, response.text
+    assert "/Condition" not in read_paths(seen)
+    record = decided(app)["record"]
+    assert not any(reason.startswith("could not read") for reason in record["reasons"])
+    assert record["data_coverage"]["lists"]["conditions"]["resources"] == 1
+
+
+def test_a_required_resource_sent_cut_short_is_a_read_that_failed(app: TestClient) -> None:
+    """The chart fixture requires a Patient. One sent as a search cut short is answered as one
+    whose read failed (an OperationOutcome sent for it): a recorded decision that uses nothing
+    of the page and says why, never a `4xx`."""
+    records = []
+    for value in ("cut short", OPERATION_OUTCOME):
+        body = patient_view(CASE.resources())
+        body["hookInstance"] = str(uuid.uuid4())
+        if value == "cut short":
+            value = _bundle(body["prefetch"]["patient"], link=[NEXT[0]])
+        body["prefetch"]["patient"] = value
+        response = app.post(SERVICE, json=body)
+        assert response.status_code == 200, response.text
+        [card] = response.json()["cards"]
+        records.append(recorded(app, card))
+    short, failed = records
+    assert short["outcome"] == failed["outcome"] == "BLOCK"
+    refused = "input rejected: (root): patient is required"
+    assert short["record"]["reasons"] == [refused, "could not read patient: not_fetched"]
+    assert failed["record"]["reasons"] == [refused, "could not read patient: operation_outcome"]
+
+
 CONDITION = {
     "resourceType": "Condition",
     "id": "c1",
