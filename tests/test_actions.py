@@ -657,6 +657,17 @@ def test_an_undeclared_name_and_a_carriers_refusal() -> None:
         assert carried.refusal == "composite_member" and carried.problems == ()
 
 
+def test_a_refusal_or_no_declaration_each_stops_alone() -> None:
+    """`check` gives an undeclared action both; the rule rests on neither being there with the
+    other. Only a random case held that, so a mutant of it lived or died by the draw."""
+    declared = MANIFEST.actions["send_reply"]
+    proposed = Proposed("send_reply", {})
+    for item in (Checked(proposed, declared, "undeclared"), Checked(proposed, None, None)):
+        assert action_stops([item]) == (
+            "the agent proposed an action its manifest does not declare",
+        )
+
+
 def test_a_check_that_cannot_run_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     """What cannot be checked is refused: a check that runs out of depth, of time or of
     numbers is `invalid_arguments`, never a release and never a crash."""
