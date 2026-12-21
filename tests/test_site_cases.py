@@ -2,9 +2,9 @@
 """An agent that holds a site's cases is never made into an archive (`hub/archive.py` `build`):
 `mendari archive build` and `mendari push` both stop there, before anything is signed or sent, and
 a registry refuses one a client sent without looking. A site's cases say what they are: a case
-`mendari feedback export` (or its route) writes says it was exported
-(`attributes.exported_by`). That mark alone is what is looked for (`core/site_cases.py`), in
-every file an archive would hold.
+`mendari feedback export` (or its route) writes says it was exported (`attributes.exported_by`),
+and one `mendari bulk dataset` writes says what built it (`attributes.built_by`). Those marks
+alone are what is looked for (`core/site_cases.py`), in every file an archive would hold.
 
 The cases here are synthetic: two messages the triage fixture decided, reviewed and rated in a
 scratch database, as a site's reviewers would. Every agent written to is a copy under a
@@ -30,7 +30,8 @@ from mendari.errors import HubError
 from mendari.hub import archive
 from mendari.hub.client import RegistryClient
 from mendari.server.app import create_app
-from tests.conftest import FIXTURE_AGENTS, ROOT, TRIAGE_DIR, Registry, message
+from tests.conftest import CHART_DIR, FIXTURE_AGENTS, ROOT, TRIAGE_DIR, Registry, message
+from tests.support import fixture_records as records
 
 CALIBRATION = "data/calibration.jsonl"
 TEST = "data/test.jsonl"
@@ -231,6 +232,38 @@ def test_an_agent_that_holds_learned_cases_is_not_built(
     assert "\n" not in said
     assert names_no_case(said, cases_of(exported))
     assert "reviewed-" not in said
+
+
+def test_an_agent_that_holds_what_bulk_dataset_wrote_is_not_built_or_pushed(
+    tmp_path: Path, key_file: Path, sent: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A site's patients, read from its Bulk FHIR export: each record the command writes says
+    so, the command says where the file belongs, and a copy of it anywhere in an agent's folder
+    keeps that agent out of an archive."""
+    chart = shutil.copytree(CHART_DIR, tmp_path / "chart")
+    export = tmp_path / "export"
+    export.mkdir()
+    cases = records.cases("test")[:2]
+    rows = [r for case in cases for r in case.resources(records.TODAY)]
+    (export / "all.ndjson").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = chart / "local.jsonl"  # no dataset the manifest names
+    argv = ["bulk", "dataset", "--agent", str(chart), "--ndjson", str(export)]
+    argv += ["--labels", str(CHART_DIR / "data" / "test.jsonl"), "--out", str(out)]
+    assert main(argv) == 0
+    said = capsys.readouterr().out
+    assert "`attributes.built_by`" in said and "outside the agent's folder" in said
+    built = {"built_by": "mendari bulk dataset"}
+    assert [case["attributes"] for case in cases_of(out.read_bytes())] == [built, built]
+    assert site_cases.carried(cases_of(out.read_bytes())) == built
+    for command in (
+        ["archive", "build", str(chart), "--key", str(key_file), "--out", str(tmp_path / "d")],
+        ["push", str(chart), "--key", str(key_file), "--registry", "https://registry.test"],
+    ):
+        assert main(command) == 1
+        error = capsys.readouterr().err
+        assert "`mendari bulk dataset` wrote (2 in local.jsonl)" in error
+        assert not any(case.id in error for case in cases)
+    assert sent == [] and not (tmp_path / "d").exists()
 
 
 def test_a_refusal_names_a_few_files_and_counts_the_rest() -> None:

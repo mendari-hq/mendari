@@ -8,6 +8,21 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Fixed: a Bulk FHIR dataset could put another person's records in a patient's case.**
+  `mendari bulk dataset` read an absolute reference to a patient (`https://other.example/fhir/Patient/1`)
+  as the patient of that id in the export. Such a resource is now left out and counted (`other
+  server`). `mendari bulk export` records the server it read beside its files; for files that came
+  another way and name their patient by an absolute URL, say which server with `--fhir-base`.
+- **A Bulk FHIR export lands whole, in a folder of its own.** `mendari bulk export` refuses a
+  folder that already holds anything, where it mixed the new files with the old, and one that
+  fails or is stopped leaves no file behind.
+- **What `mendari bulk dataset` writes says it is a site's cases** (`attributes.built_by`).
+  `mendari archive build`, `mendari push` and a registry refuse an agent that holds one, as they
+  refuse a feedback export. A dataset built before has no mark: build it again, or keep it outside
+  the agent's folder.
+- **Kubernetes: the daily job's container can gain no privilege**, as the engine's cannot. Apply
+  `deploy/kubernetes/mendari.yaml` again.
+
 - **What was erased after a backup is erased again after its restore
   ([ADR-0042](docs/decisions/ADR-0042-erasures-survive-a-restore.md)).** A restored backup
   holds again what was erased since it was made, and its audit trail verifies. `mendari

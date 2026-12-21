@@ -57,7 +57,9 @@ def run(fhir: str, agent: Agent, dataset: str | None = None) -> dict[str, Any]:
             manifest = bulk.export(fhir, folder / "export", http=http, types=export_types(adapter))
         resources = list(bulk.read_ndjson(folder / "export"))
         labels = bulk.load_labels(labels_path)
-        records, skipped = bulk.dataset(adapter, resources, labels, key_system=CASE_SYSTEM)
+        records, skipped = bulk.dataset(
+            adapter, resources, labels, key_system=CASE_SYSTEM, base=fhir
+        )
         if not records:
             raise MendariError(f"the export holds no labelled {agent.id} cases ({skipped})")
         exported = {r["id"] for r in records}

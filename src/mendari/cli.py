@@ -2383,6 +2383,8 @@ EXPORTED_CASES = (
     "an agent that holds one."
 )
 
+BUILT_CASES = EXPORTED_CASES.replace("exported_by", "built_by")  # `bulk dataset` says the same
+
 
 def cmd_feedback_export(args: argparse.Namespace) -> int:
     from mendari.core.registry import resolve_agent
@@ -2614,12 +2616,16 @@ def cmd_bulk_dataset(args: argparse.Namespace) -> int:
     adapter = FhirAdapter.for_agent(resolve_agent(args.agent))
     resources = list(bulk.read_ndjson(Path(args.ndjson)))
     labels = bulk.load_labels(Path(args.labels))
-    records, skipped = bulk.dataset(adapter, resources, labels, key_system=args.key_system)
+    base = args.fhir_base or bulk.source_base(Path(args.ndjson))
+    records, skipped = bulk.dataset(
+        adapter, resources, labels, key_system=args.key_system, base=base
+    )
     if not records:
         raise MendariError(f"no labelled cases for {args.agent} in {args.ndjson} ({skipped})")
     _write_jsonl(Path(args.out), records)
     left = ", ".join(f"{n} {why.replace('_', ' ')}" for why, n in skipped.items() if n)
     print(f"{len(records)} cases written to {args.out}" + (f" (left out: {left})" if left else ""))
+    print(BUILT_CASES)
     return 0
 
 
@@ -5921,7 +5927,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_bulk = bulk.add_parser("export", help="run a Bulk FHIR $export and download the files")
     export_bulk.add_argument("--fhir", required=True, help="FHIR R4 base URL (on the allow-list)")
-    export_bulk.add_argument("--out", required=True, help="directory for the NDJSON files")
+    export_bulk.add_argument("--out", required=True, help="new or empty directory for the files")
     export_bulk.add_argument("--group", help="export this Group (default: all patients)")
     export_bulk.add_argument("--type", help="resource types, comma-separated")
     export_bulk.add_argument("--since", help="only resources changed since (FHIR instant)")
@@ -5933,6 +5939,10 @@ def build_parser() -> argparse.ArgumentParser:
     dataset_bulk = bulk.add_parser("dataset", help="turn an export into an agent's local dataset")
     _agent_option(dataset_bulk, required=True, help="namespace/name")
     dataset_bulk.add_argument("--ndjson", required=True, help="directory of NDJSON files")
+    dataset_bulk.add_argument(
+        "--fhir-base",
+        help="FHIR base URL the files came from (default: what `mendari bulk export` recorded)",
+    )
     dataset_bulk.add_argument(
         "--labels", required=True, help='JSONL of {"id", "labels"} (a dataset file works)'
     )

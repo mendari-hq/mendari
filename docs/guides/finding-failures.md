@@ -222,7 +222,7 @@ mendari probe my-agent --confirm probe-61fcc11f3fbb
 That moves it into `tests/probe.yaml` as you left it. A test you do not agree with, delete.
 
 Not written: a `changed` finding, which has no right answer to hold the agent to; and any
-failure on a case that `mendari feedback export` marked as a site's own, which may be a
+failure on a case that `mendari feedback export` or `mendari bulk dataset` marked as a site's own, which may be a
 patient's words. Such a case is probed where it is and never copied.
 
 Only an agent of your own is written into. One the release bundles, a version in an agent store

@@ -2,15 +2,18 @@
 """Bulk FHIR (Bulk Data Access 2.0) `$export` into local-validation datasets.
 
 `export` asks a FHIR server for a patient-level or group export, polls the status URL (honouring
-`Retry-After`, and waiting out a `429`, a server's answer to a client that polls too often,
-within `max_wait`), and downloads the NDJSON files, checking each file's line count against the
-manifest. With every file downloaded, it asks the server to delete the export (a `DELETE` to the
-status URL, which Bulk Data STU2 says a client MAY send, so the server can drop the files at
-once): one try, whose outcome is one of `DELETE_OUTCOMES` in the result, and never a failure of
-the export, which is complete by then. Every URL, including the status URL and the file URLs the
-server hands back, goes through the allow-listed `GuardedHttp`. The token goes only to the origin
-of the FHIR base it was issued for: a status URL, or a file the manifest says `requiresAccessToken`,
-on another origin (even an allow-listed one) is refused before anything is sent there.
+`Retry-After`, and waiting out a `429`, a server's answer to a client that polls too often, within
+`max_wait`), and downloads the NDJSON files, checking each file's line count against the manifest.
+The files land in a folder that was new or empty, all of them or none: they are downloaded into a
+folder of their own inside it (`STAGE`) and moved out once every one is whole, beside a record of
+the server they came from (`SOURCE`). With every file downloaded, it asks the server to delete the
+export (a `DELETE` to the status URL, which Bulk Data STU2 says a client MAY send, so the server
+can drop the files at once): one try, whose outcome is one of `DELETE_OUTCOMES` in the result, and
+never a failure of the export, which is complete by then. Every URL, including the status URL and
+the file URLs the server hands back, goes through the allow-listed `GuardedHttp`. The token goes
+only to the origin of the FHIR base it was issued for: a status URL, or a file the manifest says
+`requiresAccessToken`, on another origin (even an allow-listed one) is refused before anything is
+sent there.
 
 Authentication is none (the sandbox), a bearer token, or SMART Backend Services: a
 `client_credentials` grant with a `private_key_jwt` assertion signed RS384 or ES384, for which the
@@ -18,14 +21,20 @@ token endpoint comes from the server's SMART configuration.
 
 `dataset` turns an export into an agent's evaluation dataset: one case per resource the agent
 decides about (with that patient's other resources, through the agent's FHIR mapping), and labels
-joined from a file the site provides, keyed by an identifier system. Ground truth lives in chart
+joined from a file the site provides, keyed by an identifier system. A patient is one server's:
+a relative reference names a patient of the server the files came from, an absolute one the
+server it says, and a resource about another server's patient is left out and counted, never
+joined to the patient here who has the same id. Ground truth lives in chart
 review, not in the EHR, so the export supplies the inputs and the site supplies the answers.
+Each case is a patient's, and says which command built it (`core/site_cases.py`), so that no
+agent's archive holds one.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 import uuid
 from collections import defaultdict
@@ -33,14 +42,16 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from mendari.core import clock
+from mendari.core.site_cases import BUILT_BY, BULK_DATASET
 from mendari.errors import FhirError, MendariError
-from mendari.standards.fhir import FhirAdapter
+from mendari.standards.fhir import FhirAdapter, is_absolute, link_target
 from mendari.standards.fhir_client import GuardedHttp, origin_of
 
 MAX_FILE_BYTES = 1024 * 1024 * 1024  # one NDJSON file
@@ -50,6 +61,8 @@ MAX_TOKEN_CHARS = 16 * 1024
 _TOKEN = re.compile(r"[\x21-\x7e]+")  # RFC 6749 VSCHAR without the space: safe in a header
 MAX_WAIT_SECONDS = 3600
 MAX_CODE_CHARS = 64  # an issue code, as an error names it (FHIR's are a word or two)
+STAGE = ".mendari-export"  # where an export's files are until every one of them is whole
+SOURCE = "export-source.json"  # beside the files: the FHIR base they were exported from
 _ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 # What became of the request to delete a finished export (`export`'s `delete`): the server
 # accepted it (any 2xx), answered anything else (a 4xx, a 5xx, a redirect), did not answer in
@@ -124,12 +137,15 @@ def export(
     sleep: Callable[[float], None] = time.sleep,
     max_wait: float = MAX_WAIT_SECONDS,
 ) -> dict[str, Any]:
-    """Run an export to completion; the files land in `out`. Returns the server's manifest, with
+    """Run an export to completion; the files land in `out`, a new or empty folder, all of them
+    or none. Returns the server's manifest, with
     each output's local `file` and line `count`, and what became of the request to delete the
     export on the server (`delete`, one of `DELETE_OUTCOMES`)."""
     base = fhir.rstrip("/")
     if group is not None and not set(group) <= _ID_CHARS:
         raise BulkError("the group id is not a FHIR id")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise _not_empty(out)
     url = f"{base}/Group/{group}/$export" if group else f"{base}/Patient/$export"
     params = {"_outputFormat": "application/fhir+ndjson"}
     if types:
@@ -151,7 +167,39 @@ def export(
         # Every file's origin before any download: a manifest naming another server fails whole.
         for output in outputs:
             _check_token_origin(output["url"], origin, auth, "file")
+    stage = out / STAGE
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        stage.mkdir()  # one export at a time writes here
+    except FileExistsError:
+        raise _not_empty(out) from None
+    try:
+        if any(path != stage for path in out.iterdir()):  # filled while the server worked
+            raise _not_empty(out)
+        _download(outputs, stage, http=http, auth=auth if needs_token else {})
+        (stage / SOURCE).write_text(json.dumps({"fhir_base": base}) + "\n", encoding="utf-8")
+    except BaseException:  # a stop from the keyboard too: no part of an export is left
+        shutil.rmtree(stage)
+        raise
+    # A stop between these leaves the folder, and `read_ndjson` reads nothing beside it.
+    for path in sorted(stage.iterdir()):
+        path.rename(out / path.name)
+    stage.rmdir()
+    manifest["delete"] = _delete(status_url, http=http, auth=auth)
+    return manifest
+
+
+def _not_empty(out: Path) -> BulkError:
+    return BulkError(
+        f"{out} is not a new or empty folder: an export's files are never mixed with others"
+    )
+
+
+def _download(
+    outputs: Sequence[dict[str, Any]], into: Path, *, http: GuardedHttp, auth: Mapping[str, str]
+) -> None:
+    """Every file of the manifest, checked against it, with its local `file` and line `count`
+    put in its entry."""
     counts: dict[str, int] = defaultdict(int)
     left = MAX_EXPORT_BYTES
     for output in outputs:
@@ -159,12 +207,10 @@ def export(
         if not (kind.isascii() and kind.isalnum()):
             raise BulkError(f"the manifest names an odd resource type {kind!r}")
         counts[kind] += 1
-        path = out / f"{kind}.{counts[kind]:03d}.ndjson"
+        path = into / f"{kind}.{counts[kind]:03d}.ndjson"
         most = min(MAX_FILE_BYTES, left)
         try:
-            left -= http.download(
-                output["url"], path, headers=auth if needs_token else {}, max_bytes=most
-            )
+            left -= http.download(output["url"], path, headers=auth, max_bytes=most)
         except FhirError as error:
             if error.reason == "too_large" and most < MAX_FILE_BYTES:
                 raise BulkError(
@@ -175,8 +221,6 @@ def export(
         if isinstance(output.get("count"), int) and output["count"] != lines:
             raise BulkError(f"{path.name}: the manifest says {output['count']} lines, got {lines}")
         output["file"], output["count"] = path.name, lines
-    manifest["delete"] = _delete(status_url, http=http, auth=auth)
-    return manifest
 
 
 def _check_token_origin(url: str, origin: str | None, auth: Mapping[str, str], what: str) -> None:
@@ -334,12 +378,41 @@ def _parsed(path: Path, number: int, line: str) -> Any:
 
 def read_ndjson(directory: Path) -> Iterator[dict[str, Any]]:
     """Every resource of an export's NDJSON files, in the files' order. A file that cannot be
-    read as lines of JSON is a `BulkError` naming it and the line."""
+    read as lines of JSON is a `BulkError` naming it and the line, and so is a folder whose
+    export was stopped before its last file was in place."""
+    if (directory / STAGE).exists():
+        raise BulkError(f"the export in {directory} did not finish: run it again in a new folder")
     for path in sorted(directory.glob("*.ndjson")):
         for number, line in _numbered(path):
             resource = _parsed(path, number, line)
             if isinstance(resource, dict) and resource.get("resourceType"):
                 yield resource
+
+
+def source_base(directory: Path) -> str | None:
+    """The FHIR base an export's files came from, as `export` recorded it; None for files that
+    came another way, or from an export before it was recorded."""
+    path = directory / SOURCE
+    if not path.exists():
+        return None
+    try:
+        found = json.loads(path.read_bytes())
+    except (ValueError, RecursionError):
+        found = None
+    base = found.get("fhir_base") if isinstance(found, dict) else None
+    if not isinstance(base, str):
+        raise BulkError(f"{SOURCE} does not say which FHIR base the files came from")
+    return base
+
+
+def _server(base: str) -> tuple[str, str] | None:
+    """A FHIR base as two spellings of it compare equal: its origin, without the port its scheme
+    implies, and its path without a slash at the end. None for what is no such URL."""
+    origin = origin_of(base)
+    if origin is None:
+        return None
+    implied = ":443" if origin.startswith("https:") else ":80"
+    return origin.removesuffix(implied), urlsplit(base.strip()).path.rstrip("/")
 
 
 def dataset(
@@ -348,17 +421,26 @@ def dataset(
     labels: Mapping[str, Mapping[str, str]],
     *,
     key_system: str,
+    base: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Cases for the agent: each focus resource with its patient's record, labelled by the
     identifier (in `key_system`) of the focus or, failing that, of its patient. Returns the
-    labelled cases and counts of what was left out."""
+    labelled cases and counts of what was left out. `base` is the FHIR server the resources came
+    from. A resource about a patient of another server is left out (`other_server`), and without
+    `base` an absolute reference to a patient is a `BulkError`: whose it is cannot be told."""
+    server = None if base is None else _server(base)
+    if base is not None and server is None:
+        raise BulkError("a FHIR base is an http(s) URL with no user name in it")
+    here = [r for r in resources if not _elsewhere(r, server)]
+    skipped = {"unlabelled": 0, "no_key": 0, "other_server": len(resources) - len(here)}
+    resources = here
     patients = {i: r for r in resources if r["resourceType"] == "Patient" and (i := _id(r))}
     by_patient: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for resource in resources:
         owner = _patient_of(resource)
         if owner is not None:
             by_patient[owner].append(resource)
-    records, skipped = [], {"unlabelled": 0, "no_key": 0}
+    records = []
     for focus in (r for r in resources if adapter.is_focus(r)):
         owner = _id(focus) if focus["resourceType"] == "Patient" else _patient_of(focus)
         patient = patients.get(owner or "")
@@ -373,7 +455,14 @@ def dataset(
         case = [focus, *record, *([patient] if patient else [])]
         bundle = {"resourceType": "Bundle", "entry": [{"resource": r} for r in case]}
         indexed = adapter.index(bundle, focus=focus)
-        records.append({"id": key, "input": adapter.to_input(indexed), "labels": dict(labels[key])})
+        records.append(
+            {
+                "id": key,
+                "input": adapter.to_input(indexed),
+                "labels": dict(labels[key]),
+                "attributes": {BUILT_BY: BULK_DATASET},
+            }
+        )
     return records, skipped
 
 
@@ -396,13 +485,35 @@ def _id(resource: Mapping[str, Any]) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
-def _patient_of(resource: Mapping[str, Any]) -> str | None:
+def _patient_references(resource: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
+    """Each reference by which a resource says whose it is, with the patient's id in it."""
     for field in ("subject", "patient", "beneficiary"):
         holder = resource.get(field)
         reference = holder.get("reference") if isinstance(holder, dict) else None
-        if isinstance(reference, str) and "Patient/" in reference:
-            return reference.rsplit("Patient/", 1)[-1]
-    return None
+        if not isinstance(reference, str):
+            continue
+        target = link_target(reference)
+        if target is not None and target[0] == "Patient":
+            yield reference, target[1]
+
+
+def _patient_of(resource: Mapping[str, Any]) -> str | None:
+    return next((patient for _, patient in _patient_references(resource)), None)
+
+
+def _elsewhere(resource: Mapping[str, Any], server: tuple[str, str] | None) -> bool:
+    """Whether a resource is about a patient of another FHIR server than `server`."""
+    for reference, _ in _patient_references(resource):
+        if not is_absolute(reference):
+            continue
+        if server is None:
+            raise BulkError(
+                "a resource names its patient by an absolute URL: say which FHIR server the "
+                "files came from (--fhir-base)"
+            )
+        if _server(reference.rsplit("/Patient/", 1)[0]) != server:
+            return True
+    return False
 
 
 def _identifier(resource: Mapping[str, Any], system: str) -> str | None:

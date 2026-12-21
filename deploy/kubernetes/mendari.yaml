@@ -168,3 +168,6 @@ spec:
               envFrom:
                 - configMapRef: {name: mendari-config}
                 - secretRef: {name: mendari-secrets}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: ["ALL"]}

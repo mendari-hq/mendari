@@ -130,6 +130,24 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
     )
 
 
+def test_every_container_on_kubernetes_runs_with_no_privilege_to_gain() -> None:
+    """The engine, its daily jobs and the migration: the same image, held the same way."""
+    pods = {}
+    for file in ("mendari.yaml", "migrate.yaml"):
+        for item in yaml.safe_load_all((DEPLOY / "kubernetes" / file).read_text()):
+            spec = item.get("spec", {})
+            spec = spec["jobTemplate"]["spec"] if item["kind"] == "CronJob" else spec
+            if "template" in spec:
+                pods[item["kind"]] = spec["template"]["spec"]
+    assert set(pods) == {"Deployment", "CronJob", "Job"}
+    for kind, pod in pods.items():
+        assert pod["securityContext"]["runAsNonRoot"] is True, kind
+        for container in pod["containers"]:
+            held = container["securityContext"]
+            assert held["allowPrivilegeEscalation"] is False, kind
+            assert held["capabilities"] == {"drop": ["ALL"]}, kind
+
+
 def test_provider_experiments_are_documented_but_left_off_in_each_example() -> None:
     for path, separator in (
         (SITE / "docker-compose.yml", "="),

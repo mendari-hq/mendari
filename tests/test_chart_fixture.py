@@ -591,5 +591,6 @@ def test_a_bulk_export_reads_as_the_dataset() -> None:
     resources = [r for case in cases for r in case.resources()]
     labels = bulk.load_labels(records.AGENT / "data" / "test.jsonl")
     made, skipped = bulk.dataset(adapter, resources, labels, key_system=CASE_SYSTEM)
-    assert skipped == {"unlabelled": 0, "no_key": 0}
-    assert made == [case.record() for case in cases]
+    assert skipped == {"unlabelled": 0, "no_key": 0, "other_server": 0}
+    built = {"attributes": {"built_by": "mendari bulk dataset"}}  # and each says what it is
+    assert made == [{**case.record(), **built} for case in cases]

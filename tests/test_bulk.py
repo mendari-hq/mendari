@@ -196,7 +196,7 @@ def test_a_group_export_uses_the_group_endpoint(tmp_path: Path) -> None:
     run(fake, tmp_path, group="site-cohort")
     assert fake.requests[0].url.path == "/fhir/Group/site-cohort/$export"
     with pytest.raises(BulkError, match="not a FHIR id"):
-        run(FakeBulk({}), tmp_path, group="../Patient")
+        run(FakeBulk({}), tmp_path / "again", group="../Patient")
 
 
 def test_a_file_that_does_not_match_the_manifest_fails(tmp_path: Path) -> None:
@@ -265,7 +265,7 @@ def test_a_429_while_polling_is_waited_out_for_as_long_as_the_server_asks(
         ("Patient", "Patient.001.ndjson", 1)
     ]
     with pytest.raises(BulkError, match="did not finish within 200 s"):
-        run(PolledTooSoon({"Patient": rows}), tmp_path, max_wait=200)
+        run(PolledTooSoon({"Patient": rows}), tmp_path / "again", max_wait=200)
 
 
 def test_files_on_another_server_are_not_downloaded(tmp_path: Path) -> None:
@@ -514,6 +514,89 @@ def test_backend_services_signs_an_assertion_for_the_token_endpoint(
     assert claims["exp"] - claims["iat"] == 300 and claims["jti"]
 
 
+# -- a folder holds one whole export, or none ---------------------------------------------------
+
+PATIENTS = {"Patient": [{"resourceType": "Patient", "id": "p1"}]}
+
+
+def test_an_export_leaves_its_files_and_where_they_came_from(tmp_path: Path) -> None:
+    out = tmp_path / "export"
+    run(FakeBulk(PATIENTS, pending=0), out)
+    assert sorted(p.name for p in out.iterdir()) == ["Patient.001.ndjson", bulk.SOURCE]
+    assert bulk.source_base(out) == FHIR
+    assert [r["id"] for r in bulk.read_ndjson(out)] == ["p1"]
+
+
+@pytest.mark.parametrize("held", ["Patient.002.ndjson", "notes.txt", bulk.STAGE])
+def test_an_export_is_never_mixed_with_what_a_folder_holds(tmp_path: Path, held: str) -> None:
+    """An earlier export's files would be read with this one's (`read_ndjson` reads them all):
+    refused before the server is asked for anything, and the folder is as it was."""
+    (tmp_path / held).write_text("kept")
+    fake = FakeBulk(PATIENTS)
+    with pytest.raises(BulkError, match="not a new or empty folder"):
+        run(fake, tmp_path)
+    assert fake.requests == []
+    assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [(held, "kept")]
+    file = tmp_path / held
+    with pytest.raises(BulkError, match="not a new or empty folder"):
+        run(fake, file)
+
+
+@pytest.mark.parametrize("held", ["Patient.001.ndjson", bulk.STAGE])
+def test_a_folder_filled_while_the_server_worked_is_left_as_it_is(
+    tmp_path: Path, held: str
+) -> None:
+    out = tmp_path / "export"
+
+    def fill(_: float) -> None:  # another export into the same folder, while this one waits
+        out.mkdir(exist_ok=True)
+        (out / held).mkdir(exist_ok=True)
+
+    fake = FakeBulk(PATIENTS, pending=1)
+    with http_for(fake) as http, pytest.raises(BulkError, match="not a new or empty folder"):
+        bulk.export(FHIR, out, http=http, sleep=fill)
+    assert [p.name for p in out.iterdir()] == [held]
+    assert not [r for r in fake.requests if "/files/" in str(r.url) or r.method == "DELETE"]
+
+
+@pytest.mark.parametrize("stop", [httpx.ReadError("cut"), KeyboardInterrupt()])
+def test_an_export_that_stops_at_its_second_file_leaves_none(
+    tmp_path: Path, stop: BaseException
+) -> None:
+    class Cut(FakeBulk):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("/ServiceRequest.ndjson"):
+                raise stop
+            return super().__call__(request)
+
+    files = {**PATIENTS, "ServiceRequest": [{"resourceType": "ServiceRequest", "id": "s1"}]}
+    fake = Cut(files, pending=0)
+    with pytest.raises((FhirError, KeyboardInterrupt)):
+        run(fake, tmp_path)
+    assert any(str(r.url).endswith("/Patient.ndjson") for r in fake.requests)  # one had come
+    assert list(tmp_path.iterdir()) == []
+    run(FakeBulk(files, pending=0), tmp_path)  # so the same folder takes the next try
+
+
+def test_the_files_of_an_export_stopped_as_they_were_put_in_place_are_not_read(
+    tmp_path: Path,
+) -> None:
+    run(FakeBulk(PATIENTS, pending=0), tmp_path)
+    (tmp_path / bulk.STAGE).mkdir()
+    with pytest.raises(BulkError, match="did not finish"):
+        list(bulk.read_ndjson(tmp_path))
+
+
+@pytest.mark.parametrize("content", [b"", b"[" * 100_000, b"[]", b'{"fhir_base": 7}', b"\xff"])
+def test_a_source_record_that_cannot_be_read_is_a_bulk_error(
+    tmp_path: Path, content: bytes
+) -> None:
+    assert bulk.source_base(tmp_path) is None
+    (tmp_path / bulk.SOURCE).write_bytes(content)
+    with pytest.raises(BulkError, match="does not say which FHIR base"):
+        bulk.source_base(tmp_path)
+
+
 # -- export -> dataset ------------------------------------------------------------------------
 
 
@@ -568,7 +651,7 @@ def test_an_export_becomes_the_agents_dataset_with_the_sites_labels(tmp_path: Pa
         adapter, list(bulk.read_ndjson(export_dir)), labels, key_system=CASE_SYSTEM
     )
     assert [r["id"] for r in made] == [case.id for case in cases[:4]]
-    assert skipped == {"unlabelled": 2, "no_key": 0}
+    assert skipped == {"unlabelled": 2, "no_key": 0, "other_server": 0}
     first = made[0]["input"]
     assert first == cases[0].input()  # the patient's record came along, read as the dataset's
     assert first["conditions"] and first["medications"]
@@ -675,6 +758,7 @@ def test_the_sandbox_bulk_check_runs_on_the_demo_agent_by_default(
         == {
             "unlabelled": 0,
             "no_key": 0,
+            "other_server": 0,
         }
     )
     assert demo.id == DEMO_AGENT
@@ -790,3 +874,98 @@ def test_a_resource_of_another_shape_than_fhirs_names_no_patient_and_no_case(
     assert [made["id"] for made in alone] == [case.id for case in cases]
     beside, _ = bulk.dataset(adapter, [*resources, odd], labels, key_system=CASE_SYSTEM)
     assert beside == alone
+
+
+# -- a patient is one server's ------------------------------------------------------------------
+
+
+def about(case: Case, reference: str) -> dict[str, Any]:
+    """The first condition of a case's record, as another resource about the patient `reference`
+    names."""
+    found = next(r for r in case.resources(records.TODAY) if r["resourceType"] == "Condition")
+    return {**json.loads(json.dumps(found)), "id": "added", "subject": {"reference": reference}}
+
+
+def patient_id(case: Case) -> str:
+    return str(
+        next(r["id"] for r in case.resources(records.TODAY) if r["resourceType"] == "Patient")
+    )
+
+
+def made_with(cases: Sequence[Case], *more: dict[str, Any], base: str | None) -> Any:
+    resources = [r for case in cases for r in case.resources(records.TODAY)]
+    adapter = FhirAdapter.for_agent(resolve_agent(CHART))
+    labels = {case.id: case.labels for case in cases}
+    return bulk.dataset(adapter, [*resources, *more], labels, key_system=CASE_SYSTEM, base=base)
+
+
+@pytest.mark.usefixtures("on_the_day")
+@pytest.mark.parametrize(
+    "server",
+    [
+        "https://other.example.org/fhir",
+        "https://ehr.example.org/fhir/tenant-b",
+        "https://ehr.example.org:8443/fhir",
+        "http://ehr.example.org/fhir",
+        "https://user@ehr.example.org/fhir",
+    ],
+)
+def test_a_resource_about_another_servers_patient_never_joins_the_one_here_with_its_id(
+    server: str,
+) -> None:
+    """`Patient/1` of another server is another person: what is about them was put in the record
+    of the patient here whose id is the same."""
+    cases = records.cases("test")[:2]
+    foreign = about(cases[1], f"{server}/Patient/{patient_id(cases[0])}")
+    alone, _ = made_with(cases, base=FHIR)
+    beside, skipped = made_with(cases, foreign, base=FHIR)
+    assert beside == alone
+    assert skipped == {"unlabelled": 0, "no_key": 0, "other_server": 1}
+
+
+@pytest.mark.usefixtures("on_the_day")
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "Patient/{id}",
+        "Patient/{id}/_history/2",
+        "https://ehr.example.org/fhir/Patient/{id}",
+        "HTTPS://EHR.example.org:443/fhir/Patient/{id}/_history/2",
+    ],
+)
+def test_every_way_to_name_the_patient_here_joins_their_record(reference: str) -> None:
+    case = records.cases("test")[0]
+    added = about(case, reference.format(id=patient_id(case)))
+    plain = about(case, f"Patient/{patient_id(case)}")
+    made, skipped = made_with([case], added, base=f"{FHIR}/")
+    assert skipped["other_server"] == 0
+    assert made == made_with([case], plain, base=None)[0]
+
+
+@pytest.mark.usefixtures("on_the_day")
+def test_an_absolute_reference_needs_the_server_the_files_came_from(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Files that came another way than by `mendari bulk export` say no server: the command asks
+    for it rather than guess, takes it from `--fhir-base`, and reads what an export recorded."""
+    case = records.cases("test")[0]
+    absolute = about(case, f"{FHIR}/Patient/{patient_id(case)}")
+    with pytest.raises(BulkError, match="--fhir-base"):
+        made_with([case], absolute, base=None)
+    with pytest.raises(BulkError, match="a FHIR base is an http"):
+        made_with([case], base="ehr.example.org/fhir")
+    folder = tmp_path / "export"
+    folder.mkdir()
+    chart_export(folder, [case])
+    (folder / "Condition.002.ndjson").write_text(json.dumps(absolute) + "\n")
+    out = tmp_path / "local.jsonl"
+    argv = ["bulk", "dataset", "--agent", CHART, "--ndjson", str(folder)]
+    argv += ["--labels", str(LABELS), "--out", str(out)]
+    assert main(argv) == 1 and "--fhir-base" in capsys.readouterr().err and not out.exists()
+    assert main([*argv, "--fhir-base", FHIR]) == 0
+    assert "left out" not in capsys.readouterr().out
+    (folder / bulk.SOURCE).write_text(json.dumps({"fhir_base": "https://other.example.org/fhir"}))
+    assert main(argv) == 0
+    assert "(left out: 1 other server)" in capsys.readouterr().out
+    assert main([*argv, "--fhir-base", FHIR]) == 0  # what a person says goes first
+    assert "left out" not in capsys.readouterr().out

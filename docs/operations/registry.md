@@ -171,8 +171,8 @@ A publisher, with its token, registers its keys (`mendari keys register`), publi
 that `mendari validate` would refuse is refused (`422`, naming up to five problems by file and
 place, never a case; nothing is stored): the registry runs the same validation function as the
 command line. A
-publish whose archive holds cases `mendari feedback export` wrote is refused (`422`, naming
-the files with how many times each is marked, never a case): they are a site's cases, which
+publish whose archive holds cases `mendari feedback export` or `mendari bulk dataset` wrote is
+refused (`422`, naming the files with how many times each is marked, never a case): they are a site's cases, which
 `mendari push` refuses to send, and the registry keeps nothing of one sent by a client that did
 not look. A review shows
 in `checked.review` and `claimed.risk.confirmed`; the newest review of a version is the one
