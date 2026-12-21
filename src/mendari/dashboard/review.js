@@ -431,9 +431,10 @@ function listResolved(id, said, result) {
 
 // A review was refused. If nobody can read a text or an action here any more (erased, or its key
 // gone, since the card was drawn), its row is drawn again from the record as it stands now: no
-// release, nothing of the old text, why, and what to do. Returns what to tell the reviewer, in
-// the card's own words; null when none went: the server's own words (`refusal`) stand then.
-async function unreadSince(card, refusal) {
+// release, nothing of the old text, why, and what to do. What the review sent (`chosen`) that the
+// server still takes, a text withheld or an action denied by name, is chosen again on its new row.
+// Returns what to tell the reviewer, in the card's own words; null when none went.
+async function unreadSince(card, refusal, chosen) {
   const record = await api(`/api/audit/${encodeURIComponent(card.dataset.id)}`).catch(() => null);
   if (!record) return unreadBy(card, refusal);
   const acts = (record.actions ?? []).filter((action) => action.disposition === "held" && unread(action.arguments_status)
@@ -448,6 +449,9 @@ async function unreadSince(card, refusal) {
   };
   acts.forEach((action) => redraw(`.actions-list > li[data-action="${CSS.escape(action.id)}"]`, actionsList([action], { choose: true })));
   drafts.forEach((text) => redraw(`.texts-list > li[data-output="${CSS.escape(text.name)}"]`, textsList([text], { choose: true, id: card.dataset.id })));
+  const choose = (input) => input && (input.checked = true);
+  acts.filter(({ id }) => chosen.denied.includes(id)).forEach(({ id }) => choose(card.querySelector(`input[data-deny="${CSS.escape(id)}"]`)));
+  drafts.filter(({ name }) => chosen.texts[name] === "withhold").forEach(({ name }) => choose(card.querySelector(`input[data-verdict="${CSS.escape(name)}"][value="withhold"]`)));
   const rule = card.querySelector(".release-rule");
   if (rule) rule.hidden = !ticks(card).length; // nothing left to tick: nothing speaks of one
   syncCard(card);
@@ -471,6 +475,22 @@ function unreadBy(card, refusal) {
   const names = boxes.map((box) => `"${box.closest("li").querySelector("b").firstChild.textContent}"`).join(", ");
   const it = boxes.length === 1 ? "it" : "them";
   return `${names} can no longer be released: since this card was opened, nobody can read ${it}. Confirm again to deny ${it}. If only the PHI key or the PHI mode is gone, an administrator can put it back: review then. Your other choices are kept.`;
+}
+
+// The refusal names an action that is not on this card, by its id: it was asked for after the
+// card was drawn and does not open, so nothing here can deny it. The queue, read again, shows it.
+const ACTION_ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+function unseenBy(card, refusal) {
+  const ids = refusal.match(ACTION_ID) ?? [];
+  if (!ids.some((id) => id !== card.dataset.id && !card.querySelector(`[data-action="${id}"]`))) return null;
+  return "the agent was asked for another action after this card was opened, and nobody can read it here. Reload this page to see it and deny it: you then choose again on this card.";
+}
+
+// What a refused review (409) is told in the card's own words; null where the server's stand. A
+// card that has to be read again says that alone: its rows are drawn again either way.
+async function refusedWords(card, refusal, chosen) {
+  const gone = await unreadSince(card, refusal, chosen);
+  return unseenBy(card, refusal) ?? gone;
 }
 
 async function sendResolution(card, label, reviewer, chosen, { keepalive = false, onResolved } = {}) {
@@ -529,7 +549,7 @@ async function sendResolution(card, label, reviewer, chosen, { keepalive = false
     // Refused, or it never arrived: nothing was recorded, and nothing is shown as done. The
     // card says why, in place, and gives back every verdict and tick as the reviewer left it, but
     // for a text or an action nobody can read since: it cannot be released any more.
-    const gone = error.status === 409 && card.isConnected ? await unreadSince(card, error.message) : null;
+    const gone = error.status === 409 && card.isConnected ? await refusedWords(card, error.message, chosen) : null;
     const why = `Not recorded: ${error instanceof TypeError ? "the server could not be reached. Your choices are kept: try again." : gone ?? error.message}`;
     if (!card.isConnected || !failed) return toastError(why);
     card.querySelectorAll("button").forEach((b) => {

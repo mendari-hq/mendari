@@ -40,7 +40,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   reviewer `400` for the whole queue. Feedback lists and dataset exports still fail on one, so that
   no case is left out unsaid. A held text whose note is empty with no erasure in the trail is `missing`, not
   `erased`. The console offers no release for any of these, says why and what to do, and tells a screen
-  reader what confirming still waits for. **If you confirm reviews over the
+  reader what confirming still waits for. On an encrypted server without sign-in, where a kept text is
+  `sealed` for everyone, a review can still release it: turn sign-in on. **If you confirm reviews over the
   API**, send `withhold` for a text that is `erased`, `unreadable` or `missing`. Nothing new is
   written to the audit trail and no writer mark changes; 0.6.0 beside this version still follows
   its own rule.

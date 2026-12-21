@@ -163,7 +163,14 @@ record), on the review this one builds.
    list made to be exported (feedback, reviewed cases) still fails on such an input: a case left
    out unsaid is worse there than an error. The console offers no release for any of these and
    says what to do, and confirming waits until each action that does not open is denied. A card
-   drawn before the key went denies by name each action the server says nobody can read.
+   drawn before the key went denies by name each action the server says nobody can read. One
+   the card never showed, asked for since, is not denied from it: the card sends its reviewer
+   to read the queue again.
+
+   *What this does not cover.* The rule is about what this deployment can open, not about who
+   was shown it. An encrypted server without sign-in has no one to log a reading against, so it
+   shows a kept text to nobody (`sealed`), and a review sent to it still releases that text.
+   With sign-in this does not arise: every role that may review may read what is kept.
 
 6. **The record says where each text stands, and no more.** A decision whose agent wrote
    texts gains `written` in its record and its answer: each output's `state`, `held` (it

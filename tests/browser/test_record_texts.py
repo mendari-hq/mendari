@@ -219,7 +219,8 @@ def test_the_record_says_why_a_text_was_not_kept(held_console: Page, held_server
         (
             "sealed",
             "encrypt",
-            "Kept sealed: reviewers and administrators can read it, and each read is logged.",
+            "Kept sealed: only signed-in reviewers and administrators can read it, and each read "
+            "is logged.",
         ),
         ("erased", "off", "Erased, with what this decision kept of its input."),
         ("missing", "off", "Missing: verify the chain with --notes."),
@@ -240,6 +241,9 @@ def test_the_record_says_why_a_text_cannot_be_shown(
         for text in found["outputs"]:
             text.pop("text", None)
             text["text_status"] = status
+        if status == "unreadable":  # its input too, as with the key gone
+            found["record"]["input"] = None
+            found.update(input_restricted=True, input_status=status)
         for event in found["events"]:
             if event["event"] == "output.held":
                 event["note"] = None
@@ -258,6 +262,8 @@ def test_the_record_says_why_a_text_cannot_be_shown(
         expect(text.locator(".text-missing")).to_have_text(why)
         expect(text.locator(".text-body")).to_have_count(0)
     expect(shown.locator(".texts-list")).not_to_contain_text(REPLY)
+    if status == "unreadable":
+        expect(shown.get_by_text(f"Input k{UNREADABLE[1:]}", exact=True)).to_be_visible()
     kept = shown.locator(".timeline > li", has_text="Text held for review")
     expect(kept).to_have_count(2)
     said = {

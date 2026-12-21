@@ -145,7 +145,7 @@ export const isMessageAgent = () => Boolean(state.detail.input_schema?.propertie
 // `status`: "unreadable" where this deployment cannot open it, whatever the role.
 export function inputView(input, { restricted = false, status = "" } = {}) {
   if (status === "unreadable") return `<div class="message muted">Input kept, but ${CANNOT_OPEN}</div>`;
-  if (restricted) return `<div class="message muted">Input kept encrypted (PHI mode): reviewers and administrators can read it, and each read is logged.</div>`;
+  if (restricted) return `<div class="message muted">Input kept encrypted (PHI mode): only signed-in reviewers and administrators can read it, and each read is logged.</div>`;
   if (!input) {
     const why = state.phiMode === "off" ? "the agent keeps only its hash (audit.store_input)" : "PHI mode keeps only its hash";
     return `<div class="message muted">Input not stored: ${why}.</div>`;
@@ -242,7 +242,7 @@ const ACTION_REASON = {
   text_erased: "not released: its text was erased before the review",
 };
 const ARGUMENTS_STATUS = {
-  sealed: "Arguments kept sealed: reviewers and administrators can read them, and each read is logged.",
+  sealed: "Arguments kept sealed: only signed-in reviewers and administrators can read them, and each read is logged.",
   unreadable: "Arguments kept, but this deployment cannot open them.",
   erased: "Arguments erased.",
   missing: "Arguments missing: verify the chain with --notes.",
@@ -344,7 +344,7 @@ export const textName = (name) => named(readable(name), name);
 // Why a held text is not on the screen, in words.
 function textUnshown(status) {
   if (status === "sealed") {
-    return "Kept sealed: reviewers and administrators can read it, and each read is logged.";
+    return "Kept sealed: only signed-in reviewers and administrators can read it, and each read is logged.";
   }
   if (status === "unreadable") return `Kept, but ${CANNOT_OPEN}`;
   if (status === "erased") return "Erased, with what this decision kept of its input.";

@@ -532,7 +532,8 @@ Under `encrypt`:
   FHIR export if you want the history (`/api/audit/export/fhir`), and start a new, empty database
   under `encrypt`;
 - **without sign-in, inputs stay sealed for everyone**, since there is no one to log a read
-  against. Encrypt mode needs step 2.
+  against. Encrypt mode needs step 2. Until then a review can still release a draft or an action
+  that Mendari shows to nobody: whoever can reach the server can send one, so do not review there.
 
 **Retention.** Schedule `mendari phi purge --db "$DATABASE_URL"` (daily, for example). It
 deletes kept inputs and erases notes older than `MENDARI_RETENTION_DAYS` (30 unless set;

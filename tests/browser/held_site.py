@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -204,6 +205,13 @@ def erase(base: str, decision_id: str) -> None:
     url = f"{base}/api/audit/{decision_id}/erase"
     answer = httpx.post(url, json={"reason": "request"}, timeout=30)
     assert answer.status_code == 200, answer.text
+
+
+def garble(root: Path, decision_id: str) -> None:
+    """Damage in the server's database every note a decision keeps, its texts and its actions',
+    as no Mendari does: none opens any more, and no erasure says so."""
+    with closing(sqlite3.connect(root / "mendari.db", timeout=30)) as db, db:
+        db.execute("UPDATE notes SET sealed = '{not a note' WHERE decision_id = ?", (decision_id,))
 
 
 def elapse(page: Page, decision_id: str) -> None:

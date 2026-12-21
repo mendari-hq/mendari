@@ -23,6 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import AuditStore
+from mendari.core import tenancy
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError, ReviewError, StoreBusy
 from mendari.server.app import create_app
@@ -363,6 +364,63 @@ def test_an_input_that_does_not_open_hides_no_other_decision(
             assert len(store.feedback()) == 2
 
 
+def test_evidence_too_deep_to_read_is_unreadable_and_a_store_that_cannot_answer_is_not(
+    db_target: str, writer: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As for a note, below: an input is not called damaged because the store, or a key
+    service, cannot answer now."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        result = held(store, writer)(message(LETTER))
+        with monkeypatch.context() as patched:
+            patched.setattr("mendari.core.phi._canonical", lambda value: "[" * 200_000)
+            deep = store.phi.seal_details(result.id, None)
+        with store._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE decision_inputs SET details = ? WHERE decision_id = ?", (deep, result.id)
+            )
+        (item,) = store.pending_reviews(reader="rn-1")
+        assert (item["input_status"], item["record"]["input"]) == ("unreadable", None)
+
+        def busy(row: Any) -> Any:
+            raise StoreBusy("lock")
+
+        monkeypatch.setattr(store, "_opened", busy)
+        with pytest.raises(StoreBusy):
+            store.pending_reviews(reader="rn-1")
+
+
+@pytest.mark.parametrize("salt", [None, "", "c2hvcnQ=", 7])
+def test_a_note_whose_salt_is_not_one_is_unreadable(
+    db_target: str, writer: Path, salt: Any
+) -> None:
+    """Its text is there, and nothing can hold it against what was chained."""
+    with AuditStore(db_target, phi=MODES["off"]) as store:
+        result = held(store, writer)(message(LETTER))
+        queue, _ = held_actions(store, result.id)
+        note = note_of(store, result.id, queue["id"])
+        with store._db.session(exclusive=True) as db:
+            row = db.one("SELECT sealed FROM notes WHERE id = ?", (note,))
+            assert row is not None
+            body = json.dumps({**json.loads(row["sealed"]), "salt": salt})
+            db.all("UPDATE notes SET sealed = ? WHERE id = ?", (body, note))
+        stands = {a["id"]: a["arguments_status"] for a in shown(store, result.id)["actions"]}
+        assert stands[queue["id"]] == "unreadable"
+        assert queue["id"] in refused(store, result.id, **CONFIRM)
+
+
+def test_a_review_opens_no_note_of_another_organization(db_target: str, writer: Path) -> None:
+    """The notes a review reads before its lock are its own organization's, as the decision it
+    then reads under the lock is."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        result = held(store, writer)(message(LETTER))
+        seen, opened = store._notes_opened(result.id)
+        assert seen and len(opened) == 5 and None not in opened.values()
+        with tenancy.acting_for("clinic-a"):
+            assert store._notes_opened(result.id) == (0, {})
+            with pytest.raises(ReviewError, match="unknown decision"):
+                store.resolve_review(result.id, **CONFIRM)
+
+
 def test_a_note_too_deep_to_read_is_unreadable_and_a_store_that_cannot_answer_is_not(
     db_target: str, writer: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -515,6 +573,31 @@ def test_with_the_key_gone_a_signed_in_reviewer_reaches_every_way_on(
         ids = [a["id"] for a in items[lost]["actions"] if a["disposition"] == "held"]
         answer = http.post(f"/api/review/{lost}", json={**WITHHOLD, "deny_actions": ids})
         assert answer.status_code == 200, answer.text
+
+
+def test_without_sign_in_what_opens_and_is_shown_to_nobody_is_still_released(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The residual that ADR-0027 (point 5) and the threat model's E23 name: with nobody to log
+    a reading against, `encrypt` shows a kept text to no one, and a review judges only whether
+    it opens. Its reviewer reads it where the caller shows it."""
+    monkeypatch.setenv("MENDARI_PHI_MODE", "encrypt")
+    monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", HASH_KEY_B64)
+    monkeypatch.setenv("MENDARI_PHI_KEY", base64.b64encode(OTHER_KEY.key).decode())
+    app = create_app(db_path=db_target, agents_paths=served(tmp_path))
+    with TestClient(app) as http:
+        hold = http.post("/api/holds", json={"agent_id": AGENT, "reason": "a drill"})
+        assert hold.status_code == 201, hold.text
+        decided = decide(http, LETTER)
+        (queued,) = http.get("/api/review").json()
+        waiting = [a for a in queued["actions"] if a["disposition"] == "held"]
+        assert {a["arguments_status"] for a in waiting} == {"sealed"}
+        assert {t["text_status"] for t in queued["outputs"]} == {"sealed"}
+        body = {**CONFIRM, "release_actions": [a["id"] for a in waiting]}
+        answer = http.post(f"/api/review/{decided['id']}", json=body)
+        assert answer.status_code == 200, answer.text
+        assert {t["verdict"] for t in answer.json()["outputs"]} == {"released"}
+        assert {a["disposition"] for a in answer.json()["actions"]} == {"released"}
 
 
 def test_an_erased_draft_is_refused_over_http(db_target: str, tmp_path: Path) -> None:

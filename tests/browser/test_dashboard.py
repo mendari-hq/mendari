@@ -1340,6 +1340,30 @@ def test_a_note_shows_to_whoever_may_read_it_and_is_sealed_for_others(
     expect(dialog).not_to_contain_text(note)
 
 
+def test_a_rating_s_note_that_cannot_be_opened_says_so_on_the_feedback_page(
+    page: Page, live_server: str
+) -> None:
+    """As a deployment without its key answers it (Playwright routing:
+    tests/test_unreadable_texts.py makes the state itself)."""
+    decision = decide_triage(live_server, REFILL)
+    httpx.post(
+        f"{live_server}/api/audit/{decision['id']}/feedback",
+        json={"rating": "down", "reporter": "note-test", "note": "Wanted a 90-day supply"},
+    )
+
+    def unreadable(route: Route) -> None:
+        items = route.fetch().json()
+        for item in items:
+            if item.get("note_status"):
+                item.update(note_status="unreadable", note=None)
+        route.fulfill(json=items)
+
+    page.route("**/api/feedback?*", unreadable)
+    open_agent(page, TRIAGE, "feedback")
+    card = page.locator(".feedback-card", has=page.locator(f'a[href="#audit/{decision["id"]}"]'))
+    expect(card).to_contain_text("Note: kept, but this deployment cannot open it.")
+
+
 def test_phi_mode_hash_offers_no_note_field(page: Page) -> None:
     """PHI mode hash keeps no free text (the server refuses a note), so there is none to fill."""
 
