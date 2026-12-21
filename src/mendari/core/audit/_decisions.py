@@ -625,16 +625,16 @@ class _Decisions(_Replays):
         closed: set[str] = set()
         for row in rows if readable or unopened else ():
             try:
-                found = self._opened(row)
+                if readable:
+                    opened[row["decision_id"]] = self._opened(row)
+                else:  # shown to nobody: whether it opens is all that is asked
+                    self._opens(row)
             except Unavailable:
                 raise
             except (MendariError, RecursionError):
                 if not unopened:
                     raise
                 closed.add(row["decision_id"])
-            else:
-                if readable:
-                    opened[row["decision_id"]] = found
         # Who read what: inputs, then notes; outside mode off a note opens for a reader only.
         reads: dict[str, list[str]] = {decision_id: [] for decision_id in opened}
         gated = self.phi.mode != "off"
@@ -722,6 +722,14 @@ class _Decisions(_Replays):
             value = NOT_SHOWN
         details = row["details"]
         return value, self.phi.open_details(decision_id, details) if details else {}
+
+    def _opens(self, row: Mapping[str, Any]) -> None:
+        """Refuse what `_opened` cannot decrypt, reading none of it: an input can be long, and
+        parsing it is most of what opening it costs. (Evidence that decrypts and is nested
+        deeper than this interpreter reads, kept by another, is told to a reader alone.)"""
+        self.phi.check("input", row["ciphertext"], row["decision_id"])
+        if row["details"]:
+            self.phi.check("details", row["details"], row["decision_id"])
 
     def withhold_inputs(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Lists show no input. Outside mode `off`, a record that holds input values itself (its

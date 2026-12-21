@@ -38,7 +38,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   failed, or showed a note changed in the database. The same goes for a decision's input: it is
   withheld with `input_status: "unreadable"`, where one input under a lost key answered a signed-in
   reviewer `400` for the whole queue. Feedback lists and dataset exports still fail on one, so that
-  no case is left out unsaid. A held text whose note is empty with no erasure in the trail is `missing`, not
+  no case is left out unsaid. A rating's note that does not open no longer fails them: each rating
+  in an export now has `note_status`, which tells `unreadable` or `erased` from no note at all. A held text whose note is empty with no erasure in the trail is `missing`, not
   `erased`. The console offers no release for any of these, says why and what to do, and tells a screen
   reader what confirming still waits for. On an encrypted server without sign-in, where a kept text is
   `sealed` for everyone, a review can still release it: turn sign-in on. **If you confirm reviews over the

@@ -104,6 +104,10 @@ ERASED = (
     "Cannot be released: its text was erased before this review, so nobody can read what it "
     "would do. Confirming the recommendation denies it."
 )
+UNSHOWN = (
+    "Not recorded: the agent was asked for another action after this card was opened, and nobody "
+    "can read it here. Reload this page to see it and deny it: you then choose again on this card."
+)
 TEXT_ERASED = "not released: its text was erased before the review"
 NOT_NAMED = "not released: the review did not name it"
 ASKED = "asked for after the decision"
@@ -762,11 +766,7 @@ def test_an_action_this_card_never_showed_and_that_does_not_open_sends_the_revie
         if not readable:
             page.route(url, lambda route: route.fulfill(status=503))
         confirm(held, "Other").click()
-        expect(held.locator(".review-error")).to_have_text(
-            "Not recorded: the agent was asked for another action after this card was opened, "
-            "and nobody can read it here. Reload this page to see it and deny it: you then "
-            "choose again on this card."
-        )
+        expect(held.locator(".review-error")).to_have_text(UNSHOWN)
         assert record(held_server, decided["id"])["review_status"] == "pending"
         page.reload()
         action_of(held, "Assign queue").get_by_role("checkbox", name=DENY).check()
@@ -775,6 +775,28 @@ def test_an_action_this_card_never_showed_and_that_does_not_open_sends_the_revie
         assert acted(record(held_server, decided["id"])) == [
             ("assign_queue", "denied", "reviewer_denied")
         ]
+
+
+def test_a_card_that_must_be_read_again_says_that_before_what_went_of_its_own(
+    browser: Browser, held_server: str, held_root: Path
+) -> None:
+    """Its own actions no longer open, and nor does one asked for since, which it never showed.
+    Its rows are drawn again, but denying those alone would be refused again: what the reviewer
+    is told is the way on, reading the queue again."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        for name in ("chart_note", "reply_draft"):
+            verdict(held, name, WITHHOLD)
+        ask(held_server, WRITER, decided["id"], "assign_queue", queue="front_desk")
+        garble(held_root, decided["id"])
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_have_text(UNSHOWN)
+        for name in ("Assign queue", "Send reply"):
+            expect(action_of(held, name).locator(".release-erased")).to_have_text(UNOPENED)
 
 
 def test_a_card_whose_record_cannot_be_read_still_denies_what_the_server_names(

@@ -26,6 +26,7 @@ from mendari import AuditStore
 from mendari.core import tenancy
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError, ReviewError, StoreBusy
+from mendari.evals.feedback import feedback_dataset
 from mendari.server.app import create_app
 from tests.conftest import HASH_KEY_B64, message, signed_in
 from tests.test_erased_actions import CONFIRM, WITHHOLD, erase, note_of
@@ -364,6 +365,33 @@ def test_an_input_that_does_not_open_hides_no_other_decision(
             assert len(store.feedback()) == 2
 
 
+@pytest.mark.parametrize("reader", [None, "rn-1"])
+def test_an_input_shown_to_nobody_is_not_parsed_to_say_whether_it_opens(
+    db_target: str, writer: Path, reader: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue and the record say whether it opens to whoever asks. An input can be long, and
+    a queue holds many: one that nobody is shown is decrypted, never parsed."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        result = held(store, writer)(message(LETTER))
+        with store._db.session(exclusive=True) as db:  # evidence, sealed beside the input
+            beside = store.phi.seal_details(result.id, {"evidence": {}})
+            db.all("UPDATE decision_inputs SET details = ?", (beside,))
+        parsed: list[str] = []
+        opening = PhiPolicy.open
+
+        def seen(self: PhiPolicy, kind: Any, token: str, *ids: str) -> tuple[Any, str]:
+            parsed.append(kind)
+            return opening(self, kind, token, *ids)
+
+        monkeypatch.setattr(PhiPolicy, "open", seen)
+        (queued,) = store.pending_reviews(reader=reader)
+        for item in (queued, shown(store, result.id, reader=reader)):
+            assert "input_status" not in item
+            assert (item["record"]["input"] is not None) is bool(reader)
+        assert "note" in parsed
+        assert parsed.count("input") == parsed.count("details") == (2 if reader else 0)
+
+
 def test_evidence_too_deep_to_read_is_unreadable_and_a_store_that_cannot_answer_is_not(
     db_target: str, writer: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -467,6 +495,31 @@ def test_a_rating_s_note_that_cannot_be_opened_says_so(db_target: str, writer: P
     with AuditStore(db_target, phi=MODES["off"]) as store:
         (rating,) = store.feedback()
         assert (rating["note_status"], rating["note"]) == ("unreadable", None)
+
+
+@pytest.mark.parametrize("way", ["another key", "garbled", "erased", None])
+def test_an_export_of_ratings_says_which_note_it_could_not_give(
+    db_target: str, writer: Path, way: str | None
+) -> None:
+    """The decision's input opens, so its case is exported. A note the rater wrote and nobody
+    can read is not told as no note."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        result = held(store, writer)(message(LETTER))
+        rating = store.record_feedback(result.id, rating="down", reporter="r", note="a note")
+        store.record_feedback(result.id, rating="down", reporter="another")
+        if way == "garbled":
+            damage(store, rating["id"], way)
+        elif way == "erased":
+            store.erase_note(rating["id"], erased_by="operator", reason="request")
+        elif way:
+            sealed = OTHER_KEY.seal_note(rating["id"], result.id, {"text": "a note"})
+            with store._db.session(exclusive=True) as db:
+                db.all("UPDATE notes SET sealed = ? WHERE id = ?", (sealed, rating["id"]))
+        (record,), skipped = feedback_dataset(store, agent_id=result.agent_id, reader="rn-1")
+        assert skipped == 0 and record["input"] == message(LETTER)
+        said = {f["reporter"]: (f["note_status"], f["note"]) for f in record["feedback"]}
+        stands = {None: ("open", "a note"), "erased": ("erased", None)}
+        assert said == {"r": stands.get(way, ("unreadable", None)), "another": (None, None)}
 
 
 def test_whether_a_note_opens_is_found_before_the_chain_s_lock(

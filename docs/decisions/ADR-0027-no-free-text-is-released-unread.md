@@ -161,7 +161,8 @@ record), on the review this one builds.
    it. An agent that keeps held texts keeps its input too, so with the key gone the queue would
    otherwise fail for exactly the people who may review, and the way on would be on no screen. A
    list made to be exported (feedback, reviewed cases) still fails on such an input: a case left
-   out unsaid is worse there than an error. The console offers no release for any of these and
+   out unsaid is worse there than an error. A rating's note that does not open leaves its case
+   whole, so the case is exported, and its `note_status` says the note is not there. The console offers no release for any of these and
    says what to do, and confirming waits until each action that does not open is denied. A card
    drawn before the key went denies by name each action the server says nobody can read. One
    the card never showed, asked for since, is not denied from it: the card sends its reviewer
