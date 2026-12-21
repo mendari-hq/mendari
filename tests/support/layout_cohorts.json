@@ -247,6 +247,8 @@
   "reason": "Opens a database that holds another application's tables.",
   "nodes": [
    "tests/test_access_cli.py::test_the_read_commands_leave_the_database_as_it_was",
+   "tests/test_erasure_restore.py::test_a_mistyped_kept_database_is_refused_before_anything_is_done[postgres]",
+   "tests/test_erasure_restore.py::test_a_mistyped_kept_database_is_refused_before_anything_is_done[sqlite]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit export]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify --notes]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify]",
@@ -1615,6 +1617,13 @@
    "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_observers_own_pytest_processes_declare_themselves_the_collectors",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Two processes write to the store the test opened first, while its recovery journal changes generation.",
+  "nodes": [
+   "tests/test_recovery_lane.py::test_a_generation_is_changed_beside_processes_that_write_all_the_while[postgres]"
   ]
  },
  {

@@ -600,7 +600,7 @@ say_refused() {
 
 # journal_stops: a restore's erasures could not all be made again: what to do, the journal lost too.
 journal_stops() {
-    die "what was erased since the backup could not all be erased again. Put right what the lines above say, then resume. If the recovery journal is lost for good, acknowledge that (mendari recovery erasures --acknowledge, docs/operations/incident-runbook.md) and resume. Erase nothing by hand before the restore has ended: it could never be resumed."
+    die "what was erased since the backup could not all be erased again. Put right what the lines above say, then resume. If the recovery journal is lost for good, acknowledge that with mendari recovery erasures --acknowledge (docs/operations/incident-runbook.md) and resume. Erase nothing by hand before the restore has ended: it could never be resumed."
 }
 
 # Whether $image, about to take $current's place, stops the recovery journal: a release from
