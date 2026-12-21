@@ -667,7 +667,9 @@ task: {code_text: ..., performer_system: ..., performer: ..., description: ...}
 
 The input MAY be a Bundle, a single resource, or a CDS Hooks prefetch object whose values are
 resources or search Bundles. All are flattened, and resources are de-duplicated by type and id.
-Only the focus must be unique. The mapping is YAML held to §3.2: among other rules, no mapping
+Only the focus must be unique. A search Bundle with a `next` link, anywhere in the input, is only
+part of a list: the decision is `ABSTAIN` with `could not read <key>: not_fetched`, the key being
+the agent's own prefetch key that holds it, or `record` when none does. The mapping is YAML held to §3.2: among other rules, no mapping
 in it gives a key twice. It is checked whenever it is read: when an agent the deployment does
 not own loads, when a decision reads FHIR, and by `mendari validate`.
 

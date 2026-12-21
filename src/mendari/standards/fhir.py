@@ -1576,6 +1576,25 @@ def iter_entries(
                     stack.append((item, None))
 
 
+def cut_short(value: Any) -> bool:
+    """Whether a search Bundle in `value` (as `iter_entries` walks it) says it has another page:
+    a `next` link, with an address or without. It holds only part of what was asked for. For
+    input the structural R4 check passed: `link` and `entry` are lists of objects."""
+    left = [value]
+    while left:
+        current = left.pop()
+        if isinstance(current, list):
+            left.extend(current)
+        elif isinstance(current, Mapping):
+            if current.get("resourceType") == "Bundle":
+                if any(link.get("relation") == "next" for link in current.get("link") or ()):
+                    return True
+                left.extend(entry.get("resource") for entry in current.get("entry") or ())
+            elif "resourceType" not in current:
+                left.extend(current.values())
+    return False
+
+
 def _wrong_type(expression: str, expected: str) -> dict[str, str]:
     element = expression.rsplit(".", 1)[-1].split("[")[0]
     return {

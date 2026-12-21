@@ -130,7 +130,9 @@ malformed field, a required resource you sent something else for) is still a `4x
 may also read what a link in the record points to (a note's Binary, a Coverage's payer, a
 MedicationRequest's drug) from your `fhirServer`, at most 50 notes and 50 followed references a
 decision and 100 reads a request; a link it does not read is a reason too, and `fhir/decide` and
-`$decide` never read one ([linked data](connecting-an-ehr.md#linked-data)). An agent reads a note as text only when it
+`$decide` never read one, nor a search's next page: sent a search Bundle with a `next` link, they
+answer `ABSTAIN` with `could not read record: not_fetched` (or the agent's prefetch key), so send
+every entry ([linked data](connecting-an-ehr.md#linked-data)). An agent reads a note as text only when it
 is text/plain or text/html: an RTF, PDF or CDA note abstains with `could not read <field>:
 unsupported_type`.
 A decision that read a value through the deployment's site code map is never automated: its

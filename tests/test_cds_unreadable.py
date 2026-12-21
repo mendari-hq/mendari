@@ -449,6 +449,22 @@ def test_a_search_sent_whole_is_still_read(
     assert record["data_coverage"]["lists"]["conditions"]["resources"] == 1
 
 
+def test_a_search_cut_short_under_an_undeclared_key_abstains(app: TestClient) -> None:
+    """What an undeclared key holds is read with the record, so a page of a search there counts:
+    the decision abstains, the key the client made up is not named, and a retry of the request
+    gets the same card back."""
+    body = patient_view(CASE.resources())
+    body["prefetch"]["made-up-key"] = _bundle(CONDITION, link=[NEXT[0]])
+    headers = {"Idempotency-Key": str(uuid.uuid4())}
+    response = app.post(SERVICE, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    [card] = response.json()["cards"]
+    assert "- record: not_fetched" in card["detail"] and "made-up-key" not in response.text
+    assert recorded(app, card)["record"]["reasons"] == ["could not read record: not_fetched"]
+    again = app.post(SERVICE, json=body, headers=headers)
+    assert again.status_code == 200 and again.json() == response.json()
+
+
 def test_a_required_resource_sent_cut_short_is_a_read_that_failed(app: TestClient) -> None:
     """The chart fixture requires a Patient. One sent as a search cut short is answered as one
     whose read failed (an OperationOutcome sent for it): a recorded decision that uses nothing

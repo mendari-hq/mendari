@@ -436,7 +436,7 @@ function prefetchLine(prefetch) {
   const failed = entries.filter(([, p]) => !p.not_offered).map(([key, p]) => `<span class="mono">${esc(key)}</span>${p.resource ? ` (${esc(p.resource)})` : ""}: ${esc(p.reason)}${p.status ? `, HTTP ${esc(String(p.status))}` : ""}`);
   const offered = entries.filter(([, p]) => p.not_offered).map(([key, p]) => `<span class="mono">${esc(key)}</span> (${esc(p.resource)})`);
   return [
-    failed.length ? `<p class="muted mt-2">Prefetch reads that failed: ${failed.join("; ")}.</p>` : "",
+    failed.length ? `<p class="muted mt-2">Could not be read: ${failed.join("; ")}.</p>` : "",
     offered.length ? `<p class="muted mt-2">Not offered by this EHR, as the site declared, so not asked for: ${offered.join("; ")}.</p>` : "",
   ].join("");
 }

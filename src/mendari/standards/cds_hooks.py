@@ -90,7 +90,7 @@ from mendari.errors import (
 from mendari.standards import fhir_structure
 from mendari.standards.data_coverage import source_type
 from mendari.standards.ehr_declarations import EhrDeclaration
-from mendari.standards.fhir import FhirAdapter, SiteCodes
+from mendari.standards.fhir import FhirAdapter, SiteCodes, cut_short
 from mendari.standards.fhir_client import FhirClient, check_allowed
 from mendari.standards.linked import Linker, reads_links
 from mendari.standards.terminology import (
@@ -345,7 +345,7 @@ def invoke(
         if key in hooks.prefetch and _outcome(value):
             unreadable[key] = "operation_outcome"  # the client's own read failed
             continue
-        if key in hooks.prefetch and _cut_short(value):
+        if key in hooks.prefetch and _resource(value) and cut_short(value):
             # The rest is held only by the link: the part sent is set aside, as the pages read
             # are when a later one fails, never decided on as the whole list.
             unreadable[key] = "not_fetched"
@@ -605,30 +605,15 @@ def _left_out(sent: Mapping[str, Any], key: str) -> bool:
 
 def _no_data(value: Any) -> bool:
     """A value that holds no data: null (CDS Hooks 2.0's "no data"), or a Bundle with no
-    entries that names no further page (`_cut_short`)."""
+    entries that names no further page (`cut_short`)."""
     if value is None:
         return True
     return (
         isinstance(value, Mapping)
         and value.get("resourceType") == "Bundle"
         and not value.get("entry")
-        and not _cut_short(value)
+        and not cut_short(value)
     )
-
-
-def _cut_short(value: Any) -> bool:
-    """A search Bundle the client sent that says it has another page (a `next` link, with an
-    address or without), or a Bundle that holds one: only part of what was asked for."""
-    left = [value]
-    while left:
-        bundle = left.pop()
-        if not isinstance(bundle, Mapping) or bundle.get("resourceType") != "Bundle":
-            continue
-        # What was sent passed the structural R4 check: `link` and `entry` are lists of objects.
-        if any(link.get("relation") == "next" for link in bundle.get("link") or ()):
-            return True
-        left.extend(entry.get("resource") for entry in bundle.get("entry") or ())
-    return False
 
 
 def _require_one_patient(

@@ -1634,6 +1634,12 @@ class Decision:
         refused (`decide`). The result carries its data-coverage record
         (`standards/data_coverage.py`) in every case.
 
+        A search Bundle in `resources` with a `next` link (`fhir.cut_short`) is part of a list,
+        never taken for the whole: its prefetch key, or `record` where no key of the agent's
+        holds it, could not be read (`not_fetched`), so the decision abstains too. What it holds
+        stays, so the Task names the focus; a required resource it does not hold is refused as
+        missing.
+
         `links` (a CDS hook's, the SMART launch's decide: LP-23h) reads what the mapping
         reaches by a link the record does not hold, a note's Binary or a followed reference,
         from the EHR's FHIR server, into the record before it is mapped (`standards/linked.py`),
@@ -1663,7 +1669,14 @@ class Decision:
         a reason whatever the outcome. `statuses` is the HTTP status of each `unreadable` key
         whose read failed with one, which the data-coverage record keeps (a number only)."""
         from mendari.standards import data_coverage, fhir_structure, us_core
-        from mendari.standards.fhir import TOO_LARGE, FhirAdapter, overlong, text_limits
+        from mendari.standards.fhir import (
+            NOT_FETCHED,
+            TOO_LARGE,
+            FhirAdapter,
+            cut_short,
+            overlong,
+            text_limits,
+        )
 
         refuse_too_deep(resources)  # as `decide` does its input: before anything reads it
         refuse_too_deep(focus)
@@ -1692,6 +1705,13 @@ class Decision:
                     for i in malformed
                 ]
             )
+        if cut_short(resources):
+            # By the agent's own key where one holds the page; a key the client made up is
+            # never named.
+            keyed = {} if "resourceType" in resources else resources
+            pages = [key for key in templates if key in keyed and cut_short(keyed[key])]
+            for key in pages or [WHOLE_RECORD]:
+                failed.setdefault(key, NOT_FETCHED)
         issues = []
         if self.fhir_validation != "off":
             issues = fhir_structure.merge(base, us_core.validate(given))
@@ -1799,6 +1819,9 @@ Policed = Callable[
     tuple[PolicyResult, PolicyInputs, Outcome | None],
 ]
 SHADOW_NOTE = "shadow mode: held for clinician comparison"
+# What a decision could not read when the record it was sent is a search's page and no prefetch key
+# of the agent says which part of it (`Decision.decide_fhir`).
+WHOLE_RECORD = "record"
 QUOTA_NOTE = "this organization's daily decisions quota is used up"
 
 
