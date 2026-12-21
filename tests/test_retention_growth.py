@@ -278,6 +278,14 @@ def small(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def few(monkeypatch: pytest.MonkeyPatch) -> int:
+    """A batch of two, where the purge runs on the store as it is: the lock's baselines
+    (tests/baselines/lock_*.json) hold what each site sends in it, by the largest batch seen."""
+    monkeypatch.setattr(_retention, "PURGE_BATCH", 2)
+    return 2
+
+
+@pytest.fixture
 def targets(db_target: str, tmp_path: Path) -> Iterator[tuple[str, str]]:
     """Two empty stores of one kind, for the same work at two sizes."""
     if db_target.startswith("postgres"):
@@ -360,13 +368,13 @@ def test_a_purge_batch_does_not_pass_over_what_the_sweep_already_took(
 
 
 def test_a_purge_of_written_texts_with_none_due_takes_no_lock(
-    db_target: str, small: None, monkeypatch: pytest.MonkeyPatch
+    db_target: str, few: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Erased items keep their rows, so each later purge passes over them all to find nothing:
     never under the chain's lock."""
     with AuditStore(db_target) as store:
-        _written(db_target, 3 * BATCH)
-        assert store.purge_written(30) == 3 * BATCH
+        _written(db_target, 3 * few)
+        assert store.purge_written(30) == 3 * few
         with _costed(store, monkeypatch) as cost:
             assert store.purge_written(30) == 0
         assert cost.locked == []
@@ -405,15 +413,15 @@ def test_a_purge_still_takes_an_older_row_that_came_behind_it(
 @pytest.mark.parametrize("what", list(PURGED))
 @pytest.mark.parametrize("held", ["readers", "readers and unchained"])
 def test_a_purge_needs_no_connection_that_others_can_hold(
-    small: None, monkeypatch: pytest.MonkeyPatch, what: str, held: str
+    few: int, monkeypatch: pytest.MonkeyPatch, what: str, held: str
 ) -> None:
     """A purge finishes while exports hold every reader, without a wait for one, and while uploads
     hold the unchained connections too: it then looks under the chain's lock, as it must."""
     plant, table, column = PURGED[what]
     monkeypatch.setenv("MENDARI_DB_CONNECT_WAIT_S", "0.5")
     with postgres_target() as target, AuditStore(target) as store:
-        _decisions(target, 3 * BATCH)
-        plant(target, 3 * BATCH)
+        _decisions(target, 3 * few)
+        plant(target, 3 * few)
         backend: Any = store._db
         pools = [(backend._readers, backend.bounds.readers)]
         if held != "readers":
@@ -430,7 +438,7 @@ def test_a_purge_needs_no_connection_that_others_can_hold(
             for pool, size in pools:
                 for _ in range(size):
                     holding.enter_context(pool.connection())
-            assert _purge(store, what) == 3 * BATCH
+            assert _purge(store, what) == 3 * few
         assert set(looked) == {held == "readers"}  # True: the look was made at once
         assert _left(store, table, f"WHERE {column} IS NOT NULL") == 0
 
