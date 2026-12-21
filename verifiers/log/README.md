@@ -55,6 +55,53 @@ It prints no payload, salt or key. `verify-receipt` keeps nothing between two ru
 the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`, and
 `follow` does for the heads of a log.
 
+## Memory and time
+
+`verify-dir` reads an export a tile and a bundle at a time and keeps neither, so its memory does not
+follow the number of leaves. Peak resident memory, and processor time, of Node 24 on an Apple M2 Pro
+that was busy with other work (2026-12-19), of exports with one head, all in one stream and, in
+brackets, with 20 leaves a stream:
+
+| Leaves | Memory | Processor time |
+|---|---|---|
+| 10,000 | 70 MiB (71) | 0.5 s (0.5) |
+| 100,000 | 91 MiB (93) | 3.3 s (3.3) |
+| 1,000,000 | 93 MiB (100) | 30 s (44) |
+| 10,000,000 | 193 MiB (220) | 369 s (355) |
+
+Most of that is Node's own and garbage not collected yet: the step up by ten million is V8 letting its
+young objects take more room, up to a limit of its own, and not something kept. The ten million were
+written by a script, not exported by an engine.
+
+What it must keep, measured in Node once its garbage is collected:
+
+| For each | Kept | Bytes |
+|---|---|---|
+| Tile of 256 hashes | The SHA-256 of its bytes | 32: 0.13 a leaf, 1.3 MB for ten million |
+| Organization's stream | Its name, and the index of its last leaf | About 65, and the name's length |
+| Head of another size | Its size, root, time and `recalls` | About 375 |
+| Recalled version (a registry's log) | Its name, and its event's hash | About 150, and the name's length; more while they are sorted and hashed |
+
+A name's length is in characters, and twice that where one of them is past U+00FF. Section 10.4's
+`org_prev` check needs each stream's last index, so a log where every leaf is another organization's
+takes that much a leaf: 78 bytes with names of 12 characters, 103 with 36 (a UUID) and 318 with 255,
+the longest there is. For ten million such organizations that is 0.8, 1.0 and 3.2 GB.
+
+**A file that changes while it is checked.** A tile of level 0 and every bundle are read once, and
+the entries are hashed and decoded from one copy, taken before anything else is asked for. A
+bundle's entries are held to the hash of the tile that the signed root was computed from, so a valid
+log rests on no second reading. The tile is read again only where the two differ, which is `tiles`
+whatever is read then, to say which entry is the first: one that no longer has that hash is not
+believed, and the place is the bundle's first leaf. `heads.jsonl` is read twice, as section 10.4 has
+every line in its form before any head is verified, and the second reading is checked whole, its
+form included.
+
+**What each step finds waits for its turn.** The leaves are read along with the entries, and the heads
+held to them on the way, but what is refused first is what section 10.4 refuses first.
+
+`test/memory.test.ts` holds what is kept for a leaf, between logs of 10,001 and 40,001, under half of
+one hash, for a stream under 160 bytes, and for a head, between 500 and 5,500 of them, under 600.
+
 ## Following a log
 
 `follow` is one client of section 10.3 that lasts from run to run. It keeps the last head it
@@ -139,8 +186,8 @@ there for it.
 Every vector is run strictly: a code at another place, or a file, a form or a member that the runner
 (`test/cases.ts`) does not know, fails. `test/own.ts` holds only what no vector can: how WebCrypto and
 a reader of files are asked, a caller's buffers and mistakes, the library's answers, and trees and
-lists too large to keep. Both run in Node and in Chromium; `test/files.test.ts` and `test/cli.test.ts`,
-the files on disk and the command line, in Node alone. A check that a vector could hold belongs in
+lists too large to keep. Both run in Node and in Chromium; `test/files.test.ts`, `test/cli.test.ts`
+and `test/memory.test.ts`, the files on disk, the command line and the memory, in Node alone. A check that a vector could hold belongs in
 `tests/vectors/log/`, where any implementation is held to it, and not here.
 
 `test/known-answers.json` is 21 of Wycheproof's tests, one or more for each way an ML-DSA-65

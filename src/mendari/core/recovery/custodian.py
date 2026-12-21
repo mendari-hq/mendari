@@ -350,13 +350,15 @@ def custodian_url(url: str) -> str:
     return url.strip().rstrip("/")
 
 
-def _refusal(answer: httpx.Response) -> str:
+def _refusal(answer: httpx.Response, until: float) -> str:
     """The code a custodian refuses with; none where the answer is not one of a custodian's."""
     data = bytearray()
     for part in answer.iter_bytes():
         data += part
         if len(data) > MAX_REFUSAL_BYTES:
             return ""
+        if clock.monotonic() > until:
+            raise JournalUnreachable("the custodian's answer took too long")
     try:
         code = json.loads(data)["error"]
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -418,7 +420,7 @@ class HttpCustodian:
                 if answer.status_code == 401:
                     raise JournalUnreachable("the custodian refuses the token", "token")
                 if answer.status_code == 422:
-                    code = _refusal(answer)
+                    code = _refusal(answer, until)
                     if method == "GET" and code:  # what it holds, and not what it was sent
                         raise JournalRefused(code)
                     raise JournalUnreachable(f"the custodian refused what it was sent ({code})")

@@ -56,9 +56,89 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   database has the journal at a time: recovering a copy takes it, and the same command on the
   original takes it back. Only the custodian's own answer counts, not a proxy's page
   ([how to set one up](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
+  A note that retention erases because its decision's input went is recorded as any other. What
+  retention empties with no event (an improvement dataset holding an erased input, an ended
+  invitation's address) is in no journal: the next retention run on the restored database
+  empties it again, and `--apply` says so.
   There is no custodian for the hosted deployment yet. Six settings (`MENDARI_RECOVERY_*`,
   [every setting](docs/deploying-with-phi.md)). With none of them set, and no store enrolled,
   an erasure and every request do what they did.
+- **An action whose text was erased before its review can no longer be released.** A held
+  action's name and arguments can be erased while it waits: on request, by retention, or with
+  its decision's input. A reviewer could then still release it, by its name or, where its
+  arguments are a menu, by confirming the label, with nobody able to read what it would do.
+  Confirming the label now denies it with a new reason, `text_erased`, and a review that names
+  it in `release_actions` is refused (`409`) before anything is recorded. The console shows
+  why and offers no release. An override and a reviewer's own refusal keep their reasons, and
+  an action whose text is never kept (PHI mode `hash`, an agent that keeps only hashes) is
+  reviewed as before. The console, the API and `mendari phi erase` say, where a person erases,
+  that the decision's waiting actions can then never be released. In the audit trail the denial
+  is `not_named` with a new optional key, `text_erased: true`: 0.6.0 refuses a reason it does
+  not know, and reads this one as `not_named`. No table, event kind or writer mark changes, and
+  a release already recorded stands. In the review queue and the record, an action whose note
+  is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
+  beside this version on one database, a review sent to it still follows the old rule**: finish
+  the rollout first.
+- **The log's second verifier checks an export in memory that does not follow its size.**
+  `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
+  leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It
+  also takes less processor time. It still keeps 32 bytes for each tile of 256 leaves, and
+  each organization's last leaf, each exported head and, on a registry's log, each recall. It
+  gives the same answers and refuses the same first fault. Four test vectors are new: two faults in
+  one log, where the check that comes first names the one to report.
+- **The hosted log archive's runs no longer grow with its history.** Every run of
+  the S3 export read the whole archive again, so its requests rose by 4 to 8 for
+  each head ever published, and a run would have passed its time limit after a few
+  months. A run now starts from the newest head this deployment verified, kept
+  sealed in its own database, and reads what is new: 61 to 69 objects at 100 past
+  heads and at 2,000. The whole archive is still read again, about 2,048 objects a
+  run, in a check that begins every seven days and resumes where the last run
+  stopped. The job's answer (`archive.full_check`) and the operator's checks say how
+  old the last complete one is, and ask for attention past 30 days. A fault below
+  the checkpoint is therefore found by that check, not by the next run; it stops
+  signing and publishing until a check from the first head passes. Where S3 gives
+  that check no answer, the next run asks again before it signs anything. An object
+  S3 hides behind a delete marker, or serves without its lock or with another
+  checksum, now alerts `log.untrusted`, not `log.failed`. The first run on
+  an existing archive, or after the database lost the row, makes that check first
+  and signs nothing until it ends, over several runs if it must. An archive put back
+  to an earlier state is now refused. `mendari log rotate-key` works as before: run
+  it once the export has caught up. No table, event or writer mark changes:
+  [the full check](docs/operations/log-export.md#the-full-check).
+- **Retention follows an erased input, and empties ended invitations.** Each retention run
+  (the scheduled route and `mendari phi purge`) now also erases the notes still kept about a
+  decision whose input was erased or purged, whatever their age (an action's arguments only
+  once its decision no longer awaits a review), the improvement datasets that hold such an
+  input, and the address of an invitation that ended more than 30 days ago. Each is counted in
+  the answer (`later_notes`, `erased_datasets`, `invitation_addresses`), named when it fails,
+  and leaves the rest of the run to go on. No table, event kind, payload key or writer mark
+  changes: the last two chain no event. **The first run after the upgrade applies
+  to what is already stored, and cannot be undone.** An improvement dataset it erased is listed
+  as `erased`, and an invitation with an empty address.
+- The docs say what is kept: the audit history and signed reports for at least six years, with
+  no automatic deletion, a period a healthcare lawyer confirms before real patient data.
+- **Turns between organizations (a trial, off by default).** With `MENDARI_TURNS` set, a busy
+  organization's decisions wait their turn while another organization's run in the same
+  process, so that the first does not slow the second. No decision is refused for want of a turn,
+  each wait is bounded, and it never automates a decision. On a machine short of processor time it
+  lowers what the process can do, and both organizations are then refused sooner.
+  Unset, nothing waits and nothing is different. Its trial
+  (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
+  slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **A failed evaluation job no longer repeats an error written for another reader.** The
+  reason a job of the agent store failed is kept on its row and shown to everyone in the
+  organization who may read the job, and it was the text of any error of Mendari's own, a
+  provider's or a registry's included. It is now a sentence the agent store wrote, what is
+  wrong in the agent's files, or the error's type with a provider's fixed code: `the job could
+  not go on (ProviderError: not_configured)`. The same holds for a job that cannot be made, for
+  a version's tests that cannot run and for two jobs that cannot be compared: what is wrong in
+  the agent's files or the dataset, and why two runs are not comparable, are still said in full,
+  and a provider that is not set up is named by its code, no longer with the setting it lacks.
+  Likewise, a store version that does not load is
+  refused with what is wrong in its files, or with the error's type alone. The reason a job
+  already keeps is not changed. The other answers that code scanning named carried only
+  Mendari's own sentences, and say the same words as before. No decision changes.
 
 ## 0.6.0
 

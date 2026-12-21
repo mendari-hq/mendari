@@ -12,7 +12,10 @@ and [E7 sections 4 and 5](e7-organization-data-and-scale.md#4-inventory-by-conte
 After source erasure, both dataset readers refused access, yet the sealed
 improvement dataset still held the input. A previously accepted proposal
 and its event retained the case ID. A later review note or action argument
-can also carry input text past a scheduled purge. The chains still verified.
+could also carry input text past a scheduled purge. The chains still verified.
+Since 2026-12-19 each retention run erases the sealed copy and the later
+notes, and an ended invitation's address 30 days after its end
+([the rules](#the-retention-rules)).
 
 Four additional findings matter for a cleanup design.
 
@@ -154,7 +157,7 @@ inspector only. No such edit counts as a cleanup operation.
 
 ### Counting the evidence
 
-**72 named observations reach 348 distinct fields in 75 of 79 tables.** The
+**73 named observations reach 348 distinct fields in 75 of 79 tables.** The
 remaining 244 fields have inventory rules and no direct lifetime observation
 here. [Why none of the 244 can hold text](#which-fields-can-hold-text) is below. The [count check](../../tests/test_data_lifetime.py) counts a named
 operation once across parameters. Each link joins one operation to one
@@ -163,18 +166,19 @@ storage modes do not multiply the operation count.
 
 | Disposition | 0.5.2 observations | Current observations | 0.5.2 links | Current links | 0.5.2 distinct fields | Current distinct fields |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Covered | 13 | 25 | 35 | 86 | 27 | 62 |
-| Retained | 24 | 46 | 118 | 318 | 96 | 292 |
+| Covered | 13 | 29 | 35 | 90 | 27 | 64 |
+| Retained | 24 | 43 | 118 | 315 | 96 | 292 |
 | Unsupported | 1 | 1 | 1 | 1 | 1 | 1 |
-| Total, fields counted once | 38 | 72 | 154 | 405 | 112 | 348 |
+| Total, fields counted once | 38 | 73 | 154 | 406 | 112 | 348 |
 
 `covered` means the specified removal, omission or other scoped operation
 was observed. `retained` identifies a surviving value or link, including
 intentional history. `unsupported` identifies the refused direct erase.
-In the current union 56 fields have covered observations alone, 286 have
-retained observations alone, five have both and `decisions.record` has all
-three. The five are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
-`memberships.pending_email` and `idempotency_keys.principal`. No status applies to every use
+In the current union 56 fields have covered observations alone, 284 have
+retained observations alone, seven have both and `decisions.record` has all
+three. The seven are `notes.sealed`, `store_files.data`, `decision_inputs.ciphertext`,
+`memberships.pending_email`, `idempotency_keys.principal`, `store_datasets.data` and
+`invitations.email`. No status applies to every use
 of a field. The count excludes incidental reads and values first created
 by cleanup, such as the registry deletion reason.
 
@@ -246,10 +250,10 @@ since the method that writes each takes what its caller gives.
 | staging | covered | A compressed synthetic member appeared in a two-part upload, a staged registry archive and a staged engine file. Finishing the upload and the two orphan sweeps each removed only their own copy. |
 | immutable_input | unsupported | With off/full storage and no separate body, a direct erase was refused. The original input and evidence remained in the record. |
 | legacy | retained | With a separate plain note, erase cleared the note and reported `still_in_chain`. The immutable input and evidence survived purge and reopening under encrypt, byte for byte. |
-| improvement | retained | Erasing one of two sources blocked reuse, a proposal, creation of another copy and a queued job. The original seal still opened to both complete cases. The second organization's dataset remained usable. |
+| improvement | covered | Erasing one of two sources blocked reuse, a proposal, creation of another copy and a queued job. The original seal still opened to both complete cases until the next retention run, whose sweep emptied it whole. The second organization's dataset remained usable. |
 | proposal | retained | After reopening, the proposal still named the accepted case and its dataset. The creation and acceptance events each retained the dataset ID in both the subject and payload. Both `dataset_bytes` and `dataset_records` raised `StoreError` with status 409. Opening the seal recovered the original JSON Lines byte for byte. The input text appeared only in that dataset body. |
-| younger_note | retained | A review note made two days later repeated the source marker. A one-day scheduled-age purge removed the input but the note still disclosed it to a reviewer. The next tested purge beyond the note's own deadline cleared it. |
-| action_note | retained | A caller repeated the input in an action two days later. A reviewer and the inspector found both the escaped Unicode marker and the ASCII control in separate trials after the scheduled purge. Only the encrypted input was removed. The next purge cleared the note in both modes, leaving the off/full record intact. |
+| younger_note | covered | A review note made two days later repeated the source marker. A one-day scheduled-age purge removed the input but the note still disclosed it to a reviewer. The later note sweep of the same retention run cleared it, before the note's own deadline. |
+| action_note | covered | A caller repeated the input in an action two days later. A reviewer and the inspector found both the escaped Unicode marker and the ASCII control in separate trials after the scheduled purge. Only the encrypted input was removed. The later note sweep then cleared the note under encrypt. Under off the source is in the record, so the note waited for its own deadline and the record stayed intact. |
 | registry | retained | The refused claim's note remained in the claim and registry event. The display name remained in the namespace after an engine purge in the shared file. This is separate registry history. |
 
 ### Additional observations from the integrated snapshot
@@ -312,7 +316,8 @@ does not establish expiry. No stored timestamp or event was rewritten.
 
 | Observation | Status | Specific evidence |
 | --- | --- | --- |
-| invitation_address | retained | An accepted and a revoked invitation both kept the invited address, the token's digest and who ended it. No purge reads the table. |
+| invitation_address | retained | An accepted and a revoked invitation both kept the invited address, the token's digest and who ended it, as they ended. |
+| ended_address | covered | 30 days after an invitation was accepted, revoked or left to expire, the sweep emptied its address. The row stayed, and the person who accepted kept the address on their own. |
 | bound_address | covered | Binding at sign-in cleared the pending address from the membership. The person's own row then held it. |
 | removed_membership | retained | Removal ended access. The bound row kept the person's id. The pending one kept the address it was made for, with nobody ever having signed in. |
 | api_keys | retained | A revoked and an expired key kept their label, digest and scope, and each label is in an event for good. The secret was on no row. |
@@ -462,10 +467,116 @@ Two findings came out of this. Neither is asserted as right by a test.
   out: `JobStore.advance` would need a terminal write of its own on every keyed step's path
   (the settled key, the pause, the report's step), the most intricate code of the store, for a
   window that a scheduled retention bounds at a day.
-- **Nothing ages out of 37 of the 49 fields that hold text.** They have retained observations
-  alone. Among them are a person's name and address, a promotion's note, a registry's reasons and
-  signed reports, and an evaluation's ledger. Each is history by design or has no retention rule
-  yet. Which is which is the owner's decision.
+- **Nothing aged out of 37 of the 49 fields that hold text.** They had retained observations
+  alone. The owner has decided their retention: [the rules](#the-retention-rules) below. Two of
+  the 37 now have a sweep, 26 are the record, and nine are kept as doubtful.
+
+### The retention rules
+
+Decided by the owner, built 2026-12-19 at `mendari-engine/6`, whose tables, event kinds and
+payload keys do not change.
+
+- **(a) Invitation.** The address of an ended invitation (accepted, withdrawn, refused or expired)
+  is erased 30 days after it ended.
+- **(b) Source.** Personal text that is not part of the record is erased when its source is,
+  later notes and sealed copies included.
+- **(c) Record.** Audit history and signed reports are kept at least six years. No automatic
+  deletion of them is built, and a healthcare lawyer confirms the period before real patient data.
+- **Doubtful.** Kept, deleted by nothing, until the owner decides.
+
+A field is under (c) when a chained event or a signature covers the value, or the event repeats
+it: changing the row would break a verification, or leave the same words in the chain.
+[A test](../../tests/test_retention_sources.py) holds this table to the 37 fields.
+
+| Field | Rule | Why |
+| --- | --- | --- |
+| `invitations.email` | (a) | The chain has a digest alone. Emptied by `erase_invitation_addresses`. |
+| `store_datasets.data` | (b) | An improvement dataset is a sealed copy of reviewed inputs. Emptied by `erase_datasets`. An uploaded dataset has no source here and nothing erases it: that half is doubtful. |
+| `audit_events.payload` | (c) | The chain. |
+| `automation_holds.reason` | (c) | `automation.held` repeats it. |
+| `governance_approvals.reference` | (c) | `governance.approved` repeats it. |
+| `registry_approvals.reference` | (c) | `registry_agent.approved` repeats it. |
+| `api_keys.name` | (c) | `key.created` repeats it. |
+| `oauth_clients.name` | (c) | `client.registered` repeats it. |
+| `feedback.expected_label` | (c) | `feedback.recorded` repeats it. |
+| `eval_reports.report` | (c) | `eval.recorded` has its hash. |
+| `eval_reports.ledger` | (c) | `eval.recorded` has its hash. |
+| `eval_reports.dataset` | (c) | The report repeats it, and both are compared when it is read. |
+| `written_rounds.header` | (c) | Verification holds it to what `written.round_created` chained. |
+| `written_rounds.ledger` | (c) | `written.round_created` has its hash. |
+| `hub_events.payload` | (c) | The registry's chain. |
+| `hub_claims.note` | (c) | The registry's chain has the hash of the row. |
+| `hub_deletions.reason` | (c) | The same. |
+| `hub_evaluations.body` | (c) | The same, and the publisher signed it. |
+| `hub_evaluations.dataset` | (c) | The same. |
+| `hub_key_revocations.reason` | (c) | The same. |
+| `hub_namespaces.display_name` | (c) | The same. |
+| `hub_publisher_tokens.name` | (c) | The same. |
+| `hub_reviews.note` | (c) | The same, and `agent.reviewed` repeats it. |
+| `hub_site_reports.body` | (c) | The same, and the site signed it. |
+| `hub_sites.name` | (c) | The same, and `site.registered` repeats it. |
+| `hub_sites.note` | (c) | The same, and `site.verified` or `site.refused` repeats it. |
+| `hub_versions.metadata` | (c) | The same. |
+| `hub_yanks.record` | (c) | The same, and the recall is signed. |
+| `users.email` | doubtful | A person's own address. What ends a person's record (their last membership, or time since a sign-in) is not decided. |
+| `users.name` | doubtful | The same. Reviews and events name the person by id, which the name explains. |
+| `organizations.name` | doubtful | The chain has its digest alone. Nothing ends an organization. |
+| `alert_deliveries.body` | doubtful | Organization, agent and counts, and no patient's text in what was read. Useful only while it is being delivered, but the only copy of what was sent. |
+| `store_datasets.name` | doubtful | The uploader's label. Reports repeat it. |
+| `store_datasets.report` | doubtful | The check's counts and case ids. An uploader's case id can be anything. |
+| `store_jobs.header` | doubtful | No event has it. A finished job's report repeats it. |
+| `store_promotions.reference` | doubtful | Who signed a version off, and on what. `store_version.promoted` does not repeat it, so the row is the only record. |
+| `store_promotions.note` | doubtful | The same. |
+
+Outside the 37, `memberships.pending_email` of a membership removed before its person ever
+signed in keeps the address. It is not an invitation, so rule (a) does not name it: doubtful,
+and kept.
+
+**What a retention run does now**, after the purge by age, in the command and in the
+schedule. Each step fails apart, is named when it does, and can be run again.
+
+| Step | Counted as | What it erases |
+| --- | --- | --- |
+| `AuditStore.erase_later_notes` | `later_notes` | Each note still kept about a decision with an `input.erased` or `input.purged` event, whatever the note's age: reviews, ratings, held texts and an action's arguments. An action's arguments wait while the decision still awaits its review, which may release the action by name (ADR-0027): the first run after the review erases them, or the purge at their own age. Chained `note.erased`, reason `retention`, with the `retention_days` of the run, which the stored format requires: no key says the note went with its source. |
+| `AgentStore.erase_datasets` | `erased_datasets` | Each improvement dataset with such a decision among its cases, whole: `data` empty, `state` `erased`. It was refused whole already. No event. |
+| `AuditStore.erase_invitation_addresses` | `invitation_addresses` | The address of an invitation that ended more than 30 days ago, by the earliest of its acceptance, revocation and expiry. No event. |
+
+Limits that follow from building it on the current tables:
+
+- "Refused" is no state of an invitation: one refused to somebody (another address, already a
+  member) stays open, and ends when it is accepted, revoked or expires.
+- Between a source's erasure and the next retention run its copies are still there. A note
+  written after the input went lasts until the next run, then goes.
+- Under PHI mode `off` the record holds the input, nothing erases it, and so nothing follows it.
+- An improvement dataset's cases are named only inside its body. Each run opens every one still
+  kept. One it cannot read (its key is gone, its body is damaged, its row is past the bound of a
+  read) is left, and the step is reported failed at every run until somebody looks, since a copy
+  may remain.
+- The purge by age, and an erasure on request, still take the arguments of an action that waits
+  for its review, as they did before these rules. A review can then release that action by name
+  without reading what it does: nothing refuses it. Refusing it would change what a reviewer may
+  do, so it is the owner's decision, and is not built.
+- A grading round's item does not say which decision, if any, its text came from. It goes when its
+  round closes, or at the retention age.
+- Neither the dataset's nor the address's erasure is in the chain, and the purge's chained
+  summary counts none of the three. The notes' own events are there.
+
+**What needs the mark after `/6`, not built.** Each changes a table, an event kind or a payload
+key.
+
+| Change | Exactly | Why |
+| --- | --- | --- |
+| The dataset's erasure, chained | An event kind `store_dataset.erased` on `store_dataset:<id>` with `org`, `dataset`, `reason` and, where a schedule did it, `retention_days` | Who reads the chain learns that the copy went, and when |
+| The address's erasure, chained | An event kind `invitation.address_erased` on `invitation:<id>` with `org`, `id` and `reason` | The same |
+| What the cases came from | A table `store_dataset_sources (dataset_id, decision_id)`, its primary key both, an index on `decision_id`, filled by `add_dataset` and, for older rows, by the migration where the body opens | The sweep finds a dataset by its source, opens nothing, and needs no key |
+| An erased value that is no value | `invitations.email` and `store_datasets.data` nullable, with `invitations.email_erased_at` and `store_datasets.erased_at` | An empty string and the `erased` state stand in for them now |
+| The summary's counts | Keys `later_notes`, `datasets` and `invitation_addresses` in `retention.purged` | The chained summary then counts all a run erased |
+| Why a later note went | A key `because` in `note.erased`, with the one value `source_erased` | The event reads as an erasure by age, though the note was younger |
+| The item's source | A nullable `written_items.decision_id` | A graded text can then go with its decision's input |
+
+A rule for any doubtful field above may need one too: erasing a person's name or address needs an
+event kind of its own (`user.erased`), and the promotion's note needs a commitment in
+`store_version.promoted` before its row can be emptied and the history still checked.
 
 ### Every value a store sends
 
@@ -551,11 +662,12 @@ from tests.support import data_lifetime as lifetime
 base = lifetime.parse(check_output(["git", "show", "v0.5.2:tests/contracts/data_lifetime.json"]))
 current = lifetime.read()
 added = set(current["observations"]) - set(base["observations"])
-assert "expired_upload" in added and len(added) == 34
+assert "expired_upload" in added and len(added) == 35
 base["text"] = current["text"]  # v0.5.2 had no classification: the counts do not use it
 assert {k for k, v in base["observations"].items() if current["observations"][k] != v} == {
     "open_assignment", "expired_token", "idle_sessions",
     "proposal", "invitation_address", "alerts", "sqlite_pages",
+    "improvement", "younger_note", "action_note",
 }
 for snapshot, data in (("v0.5.2", base), ("current", current)):
     rules = lifetime.checked(data)
@@ -602,7 +714,7 @@ as rows alone. Its dead tuples, WAL and replicas, a provider's snapshots, and
 recipient copies, caches, traces and external retention need independent
 evidence. 244 fields have no direct observation. None of them can hold text, by its type, the
 source or a review.
-The fields retained above still need a retention decision. A logical upload
+The nine doubtful fields above still need a retention decision. A logical upload
 sweep establishes nothing about earlier backups or physical media. Beyond one
 [pooled run](../../tests/test_data_lifetime_identity.py) of the upload and expired
 access sweeps, no pooler claim follows, and no scale, release or deployment claim does.

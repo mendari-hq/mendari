@@ -33,7 +33,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from mendari.core import clock, failpoints
+from mendari.core import clock, failpoints, turns
 from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
 from mendari.retrying import READ_WITHIN, read_within
@@ -236,7 +236,7 @@ class GuardedHttp:
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
-            with self._client.stream(method, url, **kwargs) as response:
+            with turns.away(), self._client.stream(method, url, **kwargs) as response:
                 if response.is_redirect:
                     raise _redirected(response.status_code)
                 body = bytearray()

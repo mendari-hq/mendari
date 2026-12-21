@@ -192,14 +192,14 @@ wait_for_engine() {
 }
 
 retention() {
-    # The kept inputs and notes commit first. The file, upload, idle job and sign-in sweeps
-    # fail independently.
+    # The kept inputs and notes commit first. The sweeps after them fail
+    # independently.
     if ! body=$(call GET /api/internal/retention); then
         problem "retention: kept inputs past their retention were not deleted"
         return
     fi
     case $body in
-    *'"store_files":"failed"'*|*'"store_uploads":"failed"'*|*'"idle_jobs":"failed"'*|*'"expired_access":"failed"'*)
+    *'"store_files":"failed"'*|*'"later_notes":"failed"'*|*'"erased_datasets":"failed"'*|*'"invitation_addresses":"failed"'*|*'"store_uploads":"failed"'*|*'"idle_jobs":"failed"'*|*'"expired_access":"failed"'*)
         say "retention: kept inputs and notes past their retention were deleted"
         ;;
     *)
@@ -209,6 +209,21 @@ retention() {
     case $body in
     *'"store_files":"failed"'*)
         problem "retention: the agent store's unnamed files were not deleted (the next run tries again)"
+        ;;
+    esac
+    case $body in
+    *'"later_notes":"failed"'*)
+        problem "retention: later note cleanup failed (the next run tries again)"
+        ;;
+    esac
+    case $body in
+    *'"erased_datasets":"failed"'*)
+        problem "retention: improvement dataset cleanup failed (the next run tries again)"
+        ;;
+    esac
+    case $body in
+    *'"invitation_addresses":"failed"'*)
+        problem "retention: invitation address cleanup failed (the next run tries again)"
         ;;
     esac
     case $body in

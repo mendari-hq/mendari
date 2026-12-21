@@ -372,6 +372,12 @@ After a restore, **before serving from it**:
      from a backup, or ends where this backup does, it says that it does not have all that was
      erased: erase the rest by hand, from an older copy of the database if there is one (on the
      one-machine install an earlier `mendari_before_<time>`).
+     Two things no event names, so the command does not either: an improvement dataset that holds an
+     erased input, and the address of an invitation that ended more than 30 days ago. The next
+     retention run on the restored database empties both again; run it at once with `mendari phi
+     purge --db "$RESTORE_URL"` (on the one-machine install, once the restore has ended). Until then the dataset is refused to everyone, and administrators
+     see the address. An invitation that the restore made open again keeps its address until 30 days
+     after it expires: revoke it again.
      Where the deployment has a [recovery journal](../decisions/ADR-0042-erasures-survive-a-restore.md),
      leave `--from` out if no incident's database is left: the same command, with the
      engine's `MENDARI_RECOVERY_*` settings and every engine stopped, erases again from the
@@ -553,6 +559,9 @@ Keep the original public root and the independent mapping key unchanged.
 Supply the same archive settings and a fresh production identity through a
 private pipe to `mendari log rotate-key --archive-token-stdin --db "$DATABASE_URL"`.
 The command must verify the independent history before writing an introduction.
+It reads the checkpoint and what is prepared after it, not the history below. Run
+it only after a scheduled job has answered `"more": false` under `archive`, which
+says that this deployment has checked the archive up to its checkpoint.
 Wait for a successful export containing that introduction and compare the new
 head with a client-held head. Keep the old and new public evidence. If a restore
 requires a new origin, preserve the old prefix and prepare a fresh one under

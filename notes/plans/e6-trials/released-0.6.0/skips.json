@@ -1,0 +1,795 @@
+{
+ "format": "mendari.previous-suite-skips/1",
+ "paired": {
+  "Postgres keeps only UTF-8 text": {
+   "nodes": [
+    "tests/test_verify_complete.py::test_text_that_is_not_utf8_fails_verification[postgres-audit_events-decision_id-payload]",
+    "tests/test_verify_complete.py::test_text_that_is_not_utf8_fails_verification[postgres-audit_events-payload-payload]",
+    "tests/test_verify_complete.py::test_text_that_is_not_utf8_fails_verification[postgres-decisions-record-decision]",
+    "tests/test_verify_complete.py::test_text_that_is_not_utf8_fails_verification[postgres-decisions-reviewer-decision]",
+    "tests/test_verify_complete.py::test_text_that_is_not_utf8_fails_verification[postgres-notes-sealed-None]"
+   ],
+   "sha256": "c6e9e52fbf9d53ba3d9990d5613586cd0f91ee005fd92f0af951bfecca578b80",
+   "tests": 5
+  },
+  "Postgres pipelines only": {
+   "nodes": [
+    "tests/test_log_identities.py::test_an_old_registry_opened_without_migration_reads_no_engine_tables[sqlite]"
+   ],
+   "sha256": "8137feda3a4948448caf480c6613286f96e88cba30b88b77a7f29b98a717654d",
+   "tests": 1
+  },
+  "Postgres primary keys cannot be null": {
+   "nodes": [
+    "tests/test_verify_paging.py::test_no_lower_bound_can_skip_the_first_unchained_row[postgres-None]"
+   ],
+   "sha256": "14df26ab429c2d5b9bcba6aabd3cfd376f044039ae8e354c2c640472d8e8fe41",
+   "tests": 1
+  },
+  "Postgres row locks": {
+   "nodes": [
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_finishes_beside_another_purge_of_the_oldest_rows[sqlite-oauth_tokens]",
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_finishes_beside_another_purge_of_the_oldest_rows[sqlite-smart_sessions]",
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_passes_over_held_rows_and_keeps_a_renewed_one[sqlite-oauth_tokens]",
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_passes_over_held_rows_and_keeps_a_renewed_one[sqlite-smart_sessions]",
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_rechecks_a_row_renewed_after_its_page_was_chosen[sqlite-oauth_tokens]",
+    "tests/test_data_lifetime_identity.py::test_an_access_sweep_rechecks_a_row_renewed_after_its_page_was_chosen[sqlite-smart_sessions]",
+    "tests/test_hosted_data.py::test_retention_removes_expired_access_rows_whoever_holds_one[sqlite-True-command]",
+    "tests/test_hosted_data.py::test_retention_removes_expired_access_rows_whoever_holds_one[sqlite-True-schedule]",
+    "tests/test_job_expiry.py::test_a_job_another_connection_holds_is_passed_over_and_its_end_stands[sqlite]",
+    "tests/test_unchained_sites.py::test_an_upload_sweep_skips_the_locked_parent_and_reclaims_it_later[sqlite]"
+   ],
+   "sha256": "1246abe2c7fe62c05d6f1b9279b28f0aeacdcf8d91ac1efe0416155821335a3b",
+   "tests": 10
+  },
+  "Postgres's advisory lock": {
+   "nodes": [
+    "tests/test_bounds.py::test_the_schema_s_lock_at_start_is_waited_for_a_bounded_time[sqlite]"
+   ],
+   "sha256": "21e9b440333802a3e4a7d51c31b5b036e4a841d846eb18d2b740a0acc3da0b0d",
+   "tests": 1
+  },
+  "Postgres's lock_timeout": {
+   "nodes": [
+    "tests/test_migrate.py::test_an_open_that_migrates_nothing_and_waits_too_long_is_not_said_to_be_the_migration[sqlite]"
+   ],
+   "sha256": "70a012b258a0104cbeaee3b35998b3e8451afc18767546ed569f3cf7dc3879f4",
+   "tests": 1
+  },
+  "Postgres's pool": {
+   "nodes": [
+    "tests/test_bounds.py::test_a_writer_stalled_on_a_budget_row_holds_no_reader_and_each_counter_the_lock_bound[sqlite]"
+   ],
+   "sha256": "db7dcae539a03a55908c83d1bba5965615b070a5f498afc31712987631ee907d",
+   "tests": 1
+  },
+  "Postgres's pools": {
+   "nodes": [
+    "tests/test_bounds.py::test_readers_never_wait_behind_writers[sqlite]"
+   ],
+   "sha256": "e7e8b5776b8ccdee49b9d74c2834881e132518e8e22ff04f77ea9d2fbb829e39",
+   "tests": 1
+  },
+  "Postgres's round trip": {
+   "nodes": [
+    "tests/test_client_bounds.py::test_the_round_trip_that_takes_the_chain_s_lock_and_reads_is_given_both_bounds[sqlite]"
+   ],
+   "sha256": "2f92d0549512cc6ba6be1a4ce62691f2b175330945e12019ec38be1718515dd0",
+   "tests": 1
+  },
+  "Postgres's settings": {
+   "nodes": [
+    "tests/test_bounds.py::test_a_named_long_read_takes_the_longer_bound[sqlite]",
+    "tests/test_bounds.py::test_a_transaction_holds_its_bounds_and_they_end_with_it[sqlite]"
+   ],
+   "sha256": "00ec1f5f62ad16fd422c784a609021f5f90cdeb8a548cb76113a081fe484e1ed",
+   "tests": 2
+  },
+  "Postgres's statement bound": {
+   "nodes": [
+    "tests/test_client_bounds.py::test_a_migration_keeps_the_long_read_s_bound[sqlite]",
+    "tests/test_client_bounds.py::test_the_probe_asks_whether_a_table_holds_a_row_never_how_many[sqlite]"
+   ],
+   "sha256": "d22b4b6dc6e1a7f9ae70bc2ae22b0c7a1ece1f600fd1ca115e93a766599f6fe2",
+   "tests": 2
+  },
+  "Postgres's table locks": {
+   "nodes": [
+    "tests/test_bounds.py::test_an_open_whose_schema_is_current_waits_for_no_table[sqlite]",
+    "tests/test_client_bounds.py::test_the_probe_waits_for_a_table_the_lock_s_bound[sqlite]"
+   ],
+   "sha256": "08906b7d10b558763ff955674aa46bf04790b2931ed0691cb7f2e4a64ed24265",
+   "tests": 2
+  },
+  "Postgres-only behaviour": {
+   "nodes": [
+    "tests/test_audit.py::test_postgres_store_survives_server_closed_connections[sqlite]",
+    "tests/test_audit_integrity.py::test_a_snapshot_is_repeatable_read_for_its_own_transaction_only[sqlite]",
+    "tests/test_audit_integrity.py::test_concurrent_writers_never_fork_whatever_the_servers_isolation[sqlite]"
+   ],
+   "sha256": "dfc976a5935438e0177fe55593b090a900df1575dcd2b1d5af7e0ec803e19def",
+   "tests": 3
+  },
+  "Postgres: a schema with no tables": {
+   "nodes": [
+    "tests/test_read_only_commands.py::test_an_empty_postgres_schema_is_refused_and_left_empty[sqlite]"
+   ],
+   "sha256": "facbd25b414fac02251931e5a60e39e39fb1a402f3dcf3a86a6b6eebbf9afa64",
+   "tests": 1
+  },
+  "SQLite has no idle bound": {
+   "nodes": [
+    "tests/test_bounds.py::test_an_idle_transaction_is_ended_by_the_server_and_frees_the_chain_s_lock[sqlite]"
+   ],
+   "sha256": "79a8553f2074dca9383bae7326dbac46b99dad6ef501344efe2df12688f0e577",
+   "tests": 1
+  },
+  "SQLite has no logins and no row security: ADR-0041 tries it separately": {
+   "nodes": [
+    "tests/test_e7_scope_trial.py::test_a_binding_copied_out_of_a_savepoint_still_binds[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_callers_own_code_and_settings_see_no_foreign_row[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_fixed_login_for_each_owner_confines_too[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_missing_part_has_no_digest[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_a_missing_part_has_no_digest[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_a_plain_setting_leaks_and_the_binding_does_not[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_plan_confirms_a_guessed_foreign_value[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a definer without its path]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a function open to all]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a login past the policies]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a login that may become the owner]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a missing policy]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a permissive second policy]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a readable key]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-a wrong owner]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-an insert unchecked]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-none]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-row security not forced]",
+    "tests/test_e7_scope_trial.py::test_a_planted_fault_is_detected[sqlite-row security off]",
+    "tests/test_e7_scope_trial.py::test_a_replayed_proof[sqlite]",
+    "tests/test_e7_scope_trial.py::test_a_single_use_binding_dies_with_its_record[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_a_single_use_proof_is_spent_by_a_commit[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_a_statement_resolves_its_scope_once[sqlite]",
+    "tests/test_e7_scope_trial.py::test_each_part_of_the_binding_is_checked[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_each_part_of_the_binding_is_checked[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_editing_the_setting_after_binding_never_widens[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_editing_the_setting_after_binding_never_widens[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_only_a_proof_for_this_login_audience_scope_and_time_binds[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_only_a_proof_for_this_login_audience_scope_and_time_binds[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_reads_joins_counts_and_prepared_statements[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_reads_joins_counts_and_prepared_statements[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_scope_never_outlives_its_transaction_on_one_backend[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_scope_never_outlives_its_transaction_on_one_backend[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_shared_volume_and_peers_stay_visible_to_raw_sql[sqlite]",
+    "tests/test_e7_scope_trial.py::test_the_binding_rides_in_the_opening_pipeline[sqlite]",
+    "tests/test_e7_scope_trial.py::test_the_catalog_is_what_the_design_says[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_the_catalog_is_what_the_design_says[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_the_key_gone_refuses[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_the_key_gone_refuses[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_the_trial_leaves_no_role_and_no_session[sqlite]",
+    "tests/test_e7_scope_trial.py::test_the_walk_through_a_pooler[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_the_walk_through_a_pooler[sqlite-once]",
+    "tests/test_e7_scope_trial.py::test_writes_stay_with_their_owner_and_tell_nothing_of_another[sqlite-bound]",
+    "tests/test_e7_scope_trial.py::test_writes_stay_with_their_owner_and_tell_nothing_of_another[sqlite-once]"
+   ],
+   "sha256": "de699989835472cb8a29bbe5adcbb48943d16743883d444e8df4606ffda7b639",
+   "tests": 44
+  },
+  "SQLite has no statement bound": {
+   "nodes": [
+    "tests/test_bounds.py::test_a_statement_past_its_bound_ends_and_its_connection_serves_again[sqlite]"
+   ],
+   "sha256": "3a86385a5befd0713290242e90fcd8f28f76a1bf091d9022e71758d1ca6358b8",
+   "tests": 1
+  },
+  "SQLite has no statement bound, and no pool": {
+   "nodes": [
+    "tests/test_bounds.py::test_a_statement_and_a_connection_its_own_time_ended_are_that_time_s[sqlite]"
+   ],
+   "sha256": "e948d1945ded1e48e1772d92e53e5bf990938531b481971a9964b25b34345a5f",
+   "tests": 1
+  },
+  "SQLite holds no transaction while it signs": {
+   "nodes": [
+    "tests/test_log_integrator.py::test_a_signer_slower_than_the_idle_bound_loses_its_batch[sqlite]"
+   ],
+   "sha256": "b7bbf46a59c0b2e2efc8acfad377c9b21a2e16379c6dee66b680aaa7903674e1",
+   "tests": 1
+  },
+  "SQLite local commit refusal": {
+   "nodes": [
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-cancel-None]",
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-cancel-synthetic-store-key-never-echo]",
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-erasure-None]",
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-erasure-synthetic-store-key-never-echo]",
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-read-None]",
+    "tests/test_job_usage_handoff.py::test_a_real_rollback_does_not_own_usage_or_count_a_read_twice[postgres-read-synthetic-store-key-never-echo]"
+   ],
+   "sha256": "7a4fd8a7c00f94bd286539a79d94fabf05bf358d88138345fcb5f7c26bf8c1ca",
+   "tests": 6
+  },
+  "SQLite's commit has no round trip to cut": {
+   "nodes": [
+    "tests/test_log_integrator.py::test_a_turn_whose_commit_was_cut_is_looked_up[sqlite-False]",
+    "tests/test_log_integrator.py::test_a_turn_whose_commit_was_cut_is_looked_up[sqlite-True]"
+   ],
+   "sha256": "fdca510cc76effa0b6301aa3ce7fc9507264f0038f964dcdb34aad224a95473d",
+   "tests": 2
+  },
+  "SQLite's integrator takes no lock of the log's: its write's guard decides": {
+   "nodes": [
+    "tests/test_log_integrator.py::test_an_integrator_that_does_not_get_the_lock_reads_nothing_more[sqlite]"
+   ],
+   "sha256": "5961f59de5f44ab03fb3a117c97c3e6759a0755ebb45f79ab75972b2aaab0b0c",
+   "tests": 1
+  },
+  "SQLite's one writer holds the whole database: no row is held apart": {
+   "nodes": [
+    "tests/test_site_tickets.py::test_a_forgetting_passes_over_a_nonce_another_transaction_holds_at_once[sqlite]"
+   ],
+   "sha256": "895fe98de256b7f5fff6660d841aa5a2351fd1446c2313790cf001e158cd01b1",
+   "tests": 1
+  },
+  "SQLite's unchained session waits once, for the database's write lock": {
+   "nodes": [
+    "tests/test_unchained_sites.py::test_an_unchained_sessions_waits_together_end_by_its_instant[sqlite]"
+   ],
+   "sha256": "9fd16a4de4a6b9d8420d8f0d763bcc7be851edcb71cff8ea47dcde9bb33eff84",
+   "tests": 1
+  },
+  "a 2 MB record under the lock: held to its bound on SQLite, not ratcheted": {
+   "nodes": [
+    "tests/test_replay_writer.py::test_a_record_past_the_reader_s_limits_is_kept_and_counted[postgres]"
+   ],
+   "sha256": "f3a7b9a8e08e7046b5b57d3e0664525b5f52931156dcfa79220e4378f8eaf267",
+   "tests": 1
+  },
+  "a launch reaches the EHR before it writes: its route is covered by the page": {
+   "nodes": [
+    "tests/test_store_busy.py::test_a_browser_signing_in_or_launched_meets_a_busy_store_on_a_page[route-/smart/launch]"
+   ],
+   "sha256": "d8018fb09987f549896e31774080a3f724b1e477f7e430656bd1a2667ee8fdde",
+   "tests": 1
+  },
+  "a table held whole by another transaction: Postgres": {
+   "nodes": [
+    "tests/test_busy_evaluations.py::test_an_evaluation_behind_a_held_connections_table_saves_nothing[sqlite]",
+    "tests/test_store_busy.py::test_the_break_glass_behind_a_table_held_whole_holds_once_it_is_let_go[sqlite]"
+   ],
+   "sha256": "278247a15aa03e5bc27bc726455c5e21f697ce20f94a6515d6e3603ddf327318",
+   "tests": 2
+  },
+  "an advisory lock: Postgres": {
+   "nodes": [
+    "tests/test_unchained_sites.py::test_a_name_held_elsewhere_is_waited_for_outside_the_chains_lock[sqlite]"
+   ],
+   "sha256": "f781dcaccf93ff3ac381aa4da5a5888caabc3efa1be7233594384faadf4d4bcf",
+   "tests": 1
+  },
+  "build verifiers/log to check the offline copy with Node": {
+   "nodes": [
+    "tests/test_hosted_archive.py::test_private_reconstruction_after_cold_pages_and_heartbeats[postgres]",
+    "tests/test_hosted_archive.py::test_private_reconstruction_after_cold_pages_and_heartbeats[sqlite]"
+   ],
+   "sha256": "5f179e226d8e25200ba0e08d48c4b629d80dc2c83effb9f230b5901af9e18b17",
+   "tests": 2
+  },
+  "cosign is not installed: no signature or provenance was checked": {
+   "nodes": [
+    "tests/test_upgrade_rehearsal.py::test_the_pin_is_signed_by_its_release"
+   ],
+   "sha256": "270822c668c845581e0d0dc8e99b3f462425f56953797c8e78d44e278a056249",
+   "tests": 1
+  },
+  "could not import 'langgraph': No module named 'langgraph'": {
+   "nodes": [
+    "tests/test_agent_starters.py::test_each_starter_answers_an_upstream_key_it_answered_from_its_first_answer[langgraph-agent]",
+    "tests/test_agent_starters.py::test_the_engine_governs_the_starter_end_to_end[langgraph-agent]"
+   ],
+   "sha256": "07dfe974c9459262eb82f513fcce66cefa6d12b860a36527716ac1bba6bc79bd",
+   "tests": 2
+  },
+  "hl7.fhir.r4.core is not cached in var/": {
+   "nodes": [
+    "tests/test_fhir_structure.py::test_every_enumeration_is_a_required_binding_in_r4",
+    "tests/test_search.py::test_the_fixture_is_what_the_r4_core_package_says"
+   ],
+   "sha256": "ee6ed66b2ac8254dc0c18a187c7ebbbf0897aa974b8cf45569e6d9021ba3c637",
+   "tests": 2
+  },
+  "needs a case-insensitive filesystem": {
+   "nodes": [
+    "tests/test_spec.py::test_a_case_variant_of_a_left_out_path_is_refused[__pycache__/t.yaml-__PYCACHE__/t.yaml]",
+    "tests/test_spec.py::test_a_case_variant_of_a_left_out_path_is_refused[evals/t.yaml-EVALS/t.yaml]",
+    "tests/test_spec.py::test_a_case_variant_of_a_left_out_path_is_refused[logic/DECISION_CARD.md-logic/decision_card.md]",
+    "tests/test_spec.py::test_agent_path_refuses_a_case_variant_of_an_attestation"
+   ],
+   "sha256": "3188164b38c5f888c4dd69292065e89aaefa213cd7ba6ffe50668410913542d3",
+   "tests": 4
+  },
+  "nothing is signed without a key": {
+   "nodes": [
+    "tests/test_log_integrator.py::test_a_crash_leaves_nothing_half_written[pooled-log.sign-False]",
+    "tests/test_log_integrator.py::test_a_crash_leaves_nothing_half_written[postgres-log.sign-False]",
+    "tests/test_log_integrator.py::test_a_crash_leaves_nothing_half_written[sqlite-log.sign-False]"
+   ],
+   "sha256": "a38238e26247b28dfe49bad18ea0051c7631c4279b0341ae97ac57e3df4f1603",
+   "tests": 3
+  },
+  "only Postgres uses a separate identity lock": {
+   "nodes": [
+    "tests/test_log_identities.py::test_a_busy_identity_check_defers_creation_but_never_stops_a_current_open[sqlite]"
+   ],
+   "sha256": "e9fa0f60da8428b1147450dd916e19826d8dda7a2568de830d505783ebd7d039",
+   "tests": 1
+  },
+  "only SQLite keeps bytes in a text column": {
+   "nodes": [
+    "tests/test_verify_complete.py::test_a_note_row_no_check_can_read_breaks_verification[postgres-{}]",
+    "tests/test_verify_complete.py::test_an_event_column_that_is_not_text_fails_it_with_a_reason[postgres]"
+   ],
+   "sha256": "d55109a98b72ff1aabb74ba8e12244554655b10262feee1f17a5a67616e77e9c",
+   "tests": 2
+  },
+  "only SQLite keeps text in a BIGINT column": {
+   "nodes": [
+    "tests/test_system_routes.py::test_a_checkpoint_that_names_no_place_raises_the_alert[postgres]"
+   ],
+   "sha256": "c456e926e591b5262b0fb0f53698dccb171c8afaaf5fa91b7cf40296a0e496d8",
+   "tests": 1
+  },
+  "only SQLite keeps text or bytes in a BIGINT column": {
+   "nodes": [
+    "tests/test_verify_complete.py::test_a_checkpoint_that_names_no_place_fails_verification[postgres-hash-h]",
+    "tests/test_verify_complete.py::test_a_checkpoint_that_names_no_place_fails_verification[postgres-seq-2.5]",
+    "tests/test_verify_complete.py::test_a_checkpoint_that_names_no_place_fails_verification[postgres-seq-\\x01]",
+    "tests/test_verify_complete.py::test_a_checkpoint_that_names_no_place_fails_verification[postgres-seq-x]"
+   ],
+   "sha256": "caa4610a6eb4d86e8604e515138bc25b50d669557dbf3490174d1efef1a78a51",
+   "tests": 4
+  },
+  "over an hour: set MENDARI_DRILL=1 to run it": {
+   "nodes": [
+    "tests/test_recovery_drill.py::test_the_drill_is_measured_and_judged_from_its_witness"
+   ],
+   "sha256": "6c30e5628ee254e69cd8d6507ed0ca48ffea9dc90c75a98adef0e4631014bfdc",
+   "tests": 1
+  },
+  "round trips are counted on Postgres": {
+   "nodes": [
+    "tests/test_bounds.py::test_a_session_begins_in_one_round_trip[sqlite]"
+   ],
+   "sha256": "ed2decfbe68f856a55dfb897f6f553c8e2365dcb4eff8f8313a9cd3e8a3e7ce0",
+   "tests": 1
+  },
+  "run scripts/fhir_r4_schema.py once to cache HL7's schema": {
+   "nodes": [
+    "tests/test_fhir_structure.py::test_the_generator_is_reproducible_from_the_cached_download"
+   ],
+   "sha256": "ffd82b4702f2f14ddc3732c53c630dad4e3de82e982fbd4b513a58ba45ae3d34",
+   "tests": 1
+  },
+  "runs the one-machine install with Docker: set MENDARI_SITE_E2E=1 to run it": {
+   "nodes": [
+    "tests/test_recovery_drill.py::test_a_database_is_recovered_to_a_time_and_after_it_is_lost",
+    "tests/test_recovery_drill.py::test_a_recovery_cut_at_each_durable_step_ends_when_resumed",
+    "tests/test_recovery_drill.py::test_the_archive_goes_on_by_itself_and_says_when_it_does_not",
+    "tests/test_site_e2e.py::test_the_one_machine_install_end_to_end",
+    "tests/test_upgrade_rehearsal.py::test_a_return_is_a_restore_after_which_each_erasure_is_found_and_made_again",
+    "tests/test_upgrade_rehearsal.py::test_a_signed_registry_is_never_restored_over_and_a_second_build_repairs_forward",
+    "tests/test_upgrade_rehearsal.py::test_an_upgrade_across_the_mark_cut_at_each_durable_step_finishes_when_run_again",
+    "tests/test_upgrade_rehearsal.py::test_each_refusal_and_lost_reply_across_the_mark_leaves_one_way_on",
+    "tests/test_upgrade_rehearsal.py::test_the_pin_is_the_digest_its_release_published"
+   ],
+   "sha256": "ddf9e3e3cbbee2d3a1f45c757e4306cf5fff23ae6ad499c2b2203e8192bc79b1",
+   "tests": 9
+  },
+  "runs the site's database with Docker: set MENDARI_SITE_E2E=1 to run it": {
+   "nodes": [
+    "tests/test_archiver.py::test_a_base_taken_after_an_erasure_still_holds_what_was_erased",
+    "tests/test_archiver.py::test_another_database_in_the_archived_ones_place_is_not_archived",
+    "tests/test_archiver.py::test_nothing_is_proved_while_the_receiver_alone_is_stalled",
+    "tests/test_archiver.py::test_only_the_archive_role_comes_in_from_beside_the_database",
+    "tests/test_archiver.py::test_the_database_keeps_a_bounded_log_for_the_archive"
+   ],
+   "sha256": "2fc308579b5afdc11378a3858221243f2300d38dc14c02c72d0e851b935e24bd",
+   "tests": 5
+  },
+  "server_version_num 160016: NOT NULL is cataloged as a constraint from 18": {
+   "nodes": [
+    "tests/test_layout_manifests.py::test_a_not_null_made_not_valid_again_is_an_unknown_object",
+    "tests/test_layout_manifests.py::test_a_not_valid_not_null_constraint_is_an_unknown_object",
+    "tests/test_layout_manifests.py::test_a_server_that_catalogs_not_null_censuses_both_stores_as_installed"
+   ],
+   "sha256": "109b9f7fa1f08140971a0c70538f58b21cd7ae19e8e8ecd5c06f8e5a3e552515",
+   "tests": 3
+  },
+  "the advisory lock is Postgres's": {
+   "nodes": [
+    "tests/test_session_store.py::test_session_rows_are_served_while_the_chain_is_locked[sqlite]"
+   ],
+   "sha256": "48600fd902015b1d8336f1b78efb720c076f6e3f850c40754693929461b4696e",
+   "tests": 1
+  },
+  "the chain's lock is a Postgres advisory lock": {
+   "nodes": [
+    "tests/test_public_surface.py::test_the_capability_statement_answers_while_the_chain_is_locked[sqlite]"
+   ],
+   "sha256": "948371419693fe2596d75a0fd43311df0b67481cf74a2eacd129e4f839dd671c",
+   "tests": 1
+  },
+  "the log's own lock is Postgres's; SQLite has one writer at a time": {
+   "nodes": [
+    "tests/test_log_commands.py::test_reopen_is_refused_while_an_integrator_holds_the_log_never_waiting[sqlite]"
+   ],
+   "sha256": "0a8cf8cfab5515c3efd0be12dc75d8be6464aacd48954f00a3d20a5bf6d24837",
+   "tests": 1
+  },
+  "the operator's commands are tested on a SQLite file": {
+   "nodes": [
+    "tests/test_registry_review.py::test_the_operators_commands_set_a_type_review_recall_and_delete[postgres]"
+   ],
+   "sha256": "00da28b84812d262bf880e9366bf5862100028614e211d8d4e78e252fc826f76",
+   "tests": 1
+  },
+  "the pooler is Postgres's": {
+   "nodes": [
+    "tests/test_idempotency.py::test_a_committed_part_is_preserved_during_takeover_and_cannot_be_written_twice[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_forgotten_reservation_leaves_no_row[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_key_whose_lifetime_ended_cannot_be_claimed_while_awaiting_purge[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_lapsed_released_or_partial_row_is_taken_over_with_its_ids[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_premature_last_part_a_repeated_part_or_a_changed_id_is_fenced[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_purge_deletes_the_parts_of_the_rows_it_deletes_and_no_others[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_purge_does_not_switch_parents_when_the_first_expired_key_is_reused[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_recycled_generation_never_authorizes_an_old_claim[pooled-sqlite-forget]",
+    "tests/test_idempotency.py::test_a_recycled_generation_never_authorizes_an_old_claim[pooled-sqlite-partial]",
+    "tests/test_idempotency.py::test_a_recycled_generation_never_authorizes_an_old_claim[pooled-sqlite-release]",
+    "tests/test_idempotency.py::test_a_reservation_is_one_row_the_second_finds[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_row_past_its_day_taken_over_with_fewer_or_more_parts_keeps_only_the_new_ones[pooled-sqlite]",
+    "tests/test_idempotency.py::test_a_takeover_losing_its_observed_owner_cannot_claim_a_reinserted_request[pooled-sqlite]",
+    "tests/test_idempotency.py::test_expired_keys_are_purged_and_an_expired_row_counts_as_none[pooled-sqlite]",
+    "tests/test_idempotency.py::test_multipart_cleanup_bounds_each_child_delete_and_preserves_live_work[pooled-sqlite]",
+    "tests/test_idempotency.py::test_one_takeover_of_a_yielded_partial_has_exclusive_ownership[pooled-sqlite]",
+    "tests/test_idempotency.py::test_only_the_claimant_s_generation_gives_a_row_back[pooled-sqlite]",
+    "tests/test_idempotency.py::test_racing_reservations_hand_the_key_to_exactly_one[pooled-sqlite]",
+    "tests/test_outstanding.py::test_a_receipt_between_pages_waits_for_the_next_snapshot[pooled-sqlite]",
+    "tests/test_outstanding.py::test_an_empty_store_lists_nothing_and_strict_exits_0[pooled-sqlite]",
+    "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-1]",
+    "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-3]",
+    "tests/test_outstanding.py::test_an_older_store_holding_jobs_and_uploads_is_read_as_it_is[pooled-sqlite-4]",
+    "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-1]",
+    "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-3]",
+    "tests/test_outstanding.py::test_an_older_store_holding_keys_and_actions_is_read_as_it_is[pooled-sqlite-4]",
+    "tests/test_outstanding.py::test_cutover_counts_fresh_work_and_waits_for_the_real_receipt[pooled-sqlite]",
+    "tests/test_outstanding.py::test_cutover_counts_only_the_action_released_by_review[pooled-sqlite]",
+    "tests/test_outstanding.py::test_jobs_and_uploads_are_listed_under_their_own_organization[pooled-sqlite]",
+    "tests/test_outstanding.py::test_keys_and_effects_are_listed_by_id_and_settled_ones_are_not[pooled-sqlite]",
+    "tests/test_outstanding.py::test_the_report_is_the_modules_and_counts_no_observation[pooled-sqlite]",
+    "tests/test_outstanding.py::test_uploads_consumed_or_past_their_lifetime_are_listed_but_not_outstanding[pooled-sqlite]"
+   ],
+   "sha256": "10a6035f52b5486bba5e2d80e8d94468c47f862bfd2f0755584ef635c8516266",
+   "tests": 32
+  },
+  "the signed image requires cosign": {
+   "nodes": [
+    "tests/test_upgrade_rehearsal.py::test_the_signed_reader_extends_and_restores_both_stores_across_the_queue_layout",
+    "tests/test_upgrade_rehearsal.py::test_the_signed_release_across_the_mark_is_fenced_refused_and_restored"
+   ],
+   "sha256": "c53fc51581f5f686879adda00d5821c82494cce209d18d31e234d6caf8ba1544",
+   "tests": 2
+  },
+  "this volume tells case apart: one folder has one spelling": {
+   "nodes": [
+    "tests/test_bug_history.py::test_a_pulled_agents_folder_is_told_by_the_file_it_is_however_its_path_is_spelt"
+   ],
+   "sha256": "75210df266e2b8fd57867ce20cdd59571d3975dde523d82bf2f3db529e4886bd",
+   "tests": 1
+  },
+  "verifiers/log is not built here": {
+   "nodes": [
+    "tests/test_log_coverage.py::test_a_file_that_cannot_be_made_for_the_engines_head_does_not_put_the_export_off",
+    "tests/test_log_coverage.py::test_a_first_run_that_accepted_nothing_is_no_lost_state",
+    "tests/test_log_coverage.py::test_a_follower_that_lost_its_state_does_not_start_again_beside_its_evidence",
+    "tests/test_log_coverage.py::test_a_forked_head_is_saved_whatever_the_engine_then_drops_and_asked_about_again[keys]",
+    "tests/test_log_coverage.py::test_a_forked_head_is_saved_whatever_the_engine_then_drops_and_asked_about_again[proof]",
+    "tests/test_log_coverage.py::test_a_full_disk_is_no_verdict_and_leaves_no_half_line",
+    "tests/test_log_coverage.py::test_a_head_seen_again_is_not_saved_again_and_an_old_one_is_late",
+    "tests/test_log_coverage.py::test_a_head_the_engine_proves_later_covers_from_when_it_was_first_seen",
+    "tests/test_log_coverage.py::test_a_receipt_that_does_not_come_does_not_put_the_newest_head_off",
+    "tests/test_log_coverage.py::test_a_redirect_is_no_verdict",
+    "tests/test_log_coverage.py::test_a_stores_listing_times_each_head_of_a_whole_export",
+    "tests/test_log_coverage.py::test_an_engine_that_drops_the_connection_does_not_put_the_export_off[gone0]",
+    "tests/test_log_coverage.py::test_an_engine_that_drops_the_connection_does_not_put_the_export_off[gone1]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[http://archive.example]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[https://ENGINE.example:443/api/log]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[https://archive.example:none]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[https://engine.example./api/log]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[https://engine.example/api/log]",
+    "tests/test_log_coverage.py::test_an_export_is_read_over_https_from_another_host_than_the_engine[https://engine.example:8443/api/log]",
+    "tests/test_log_coverage.py::test_an_export_no_proof_could_be_asked_for_is_saved_and_no_verdict",
+    "tests/test_log_coverage.py::test_an_export_of_another_history_than_the_saved_heads_is_a_fork",
+    "tests/test_log_coverage.py::test_an_export_that_holds_a_link_is_no_verdict",
+    "tests/test_log_coverage.py::test_both_verifiers_check_a_receipt",
+    "tests/test_log_coverage.py::test_each_verifier_is_given_the_proof_from_the_head_it_keeps",
+    "tests/test_log_coverage.py::test_every_head_is_on_the_disk_before_a_verifier_reads_it",
+    "tests/test_log_coverage.py::test_evidence_that_cannot_be_written_does_not_put_a_late_export_off",
+    "tests/test_log_coverage.py::test_no_more_earlier_heads_are_asked_about_than_a_run_may",
+    "tests/test_log_coverage.py::test_nothing_is_written_after_a_line_cut_short",
+    "tests/test_log_coverage.py::test_one_follower_uses_a_folder_at_a_time",
+    "tests/test_log_coverage.py::test_the_gravest_thing_found_is_the_exit",
+    "tests/test_log_coverage.py::test_the_key_is_read_from_the_environment_and_goes_to_the_engine_alone",
+    "tests/test_log_coverage.py::test_verifiers_that_disagree_are_said_to",
+    "tests/test_log_coverage.py::test_what_is_wrong_on_this_machine_is_no_verdict_and_never_a_traceback"
+   ],
+   "sha256": "667f99c4cc9137ae4fe44b9476b868474760697daae50a3a8d8d2cc0e2c30d14",
+   "tests": 33
+  },
+  "verifiers/log is not built here (npm ci && npm run build)": {
+   "nodes": [
+    "tests/test_engine_log_check.py::test_a_receipt_of_another_decision_is_refused[postgres]",
+    "tests/test_engine_log_check.py::test_a_receipt_of_another_decision_is_refused[sqlite]",
+    "tests/test_engine_log_check.py::test_both_verifiers_follow_a_served_log_through_a_rotation[postgres]",
+    "tests/test_engine_log_check.py::test_both_verifiers_follow_a_served_log_through_a_rotation[sqlite]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-forked]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-rewritten]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[postgres-truncated]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-forked]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-rewritten]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_a_history_changed_by_whoever_holds_the_key[sqlite-truncated]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_an_export_left_behind_and_a_stopped_log_is_late[postgres]",
+    "tests/test_engine_log_check.py::test_both_verifiers_refuse_an_export_left_behind_and_a_stopped_log_is_late[sqlite]",
+    "tests/test_log_commands.py::test_reopen_opens_a_log_of_a_new_name_at_the_chains_last_event[postgres]",
+    "tests/test_log_commands.py::test_reopen_opens_a_log_of_a_new_name_at_the_chains_last_event[sqlite]",
+    "tests/test_log_export.py::test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers[postgres]",
+    "tests/test_log_export.py::test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers[sqlite]",
+    "tests/test_receipt_under_hash_mode.py::test_a_hash_mode_receipt_proves_the_answer_to_both_verifiers[postgres-a-reply-held]",
+    "tests/test_receipt_under_hash_mode.py::test_a_hash_mode_receipt_proves_the_answer_to_both_verifiers[postgres-actions-released]",
+    "tests/test_receipt_under_hash_mode.py::test_a_hash_mode_receipt_proves_the_answer_to_both_verifiers[sqlite-a-reply-held]",
+    "tests/test_receipt_under_hash_mode.py::test_a_hash_mode_receipt_proves_the_answer_to_both_verifiers[sqlite-actions-released]"
+   ],
+   "sha256": "053c2fa0d7d39b743c3d2e7316d6bdb4c17e7faa72fc1558e5e4450da2829b95",
+   "tests": 20
+  }
+ },
+ "sqlite": {
+  "Postgres pipelines only": {
+   "sha256": "8137feda3a4948448caf480c6613286f96e88cba30b88b77a7f29b98a717654d",
+   "tests": 1
+  },
+  "Postgres row locks": {
+   "sha256": "1246abe2c7fe62c05d6f1b9279b28f0aeacdcf8d91ac1efe0416155821335a3b",
+   "tests": 10
+  },
+  "Postgres's advisory lock": {
+   "sha256": "21e9b440333802a3e4a7d51c31b5b036e4a841d846eb18d2b740a0acc3da0b0d",
+   "tests": 1
+  },
+  "Postgres's lock_timeout": {
+   "sha256": "70a012b258a0104cbeaee3b35998b3e8451afc18767546ed569f3cf7dc3879f4",
+   "tests": 1
+  },
+  "Postgres's pool": {
+   "sha256": "db7dcae539a03a55908c83d1bba5965615b070a5f498afc31712987631ee907d",
+   "tests": 1
+  },
+  "Postgres's pools": {
+   "sha256": "e7e8b5776b8ccdee49b9d74c2834881e132518e8e22ff04f77ea9d2fbb829e39",
+   "tests": 1
+  },
+  "Postgres's round trip": {
+   "sha256": "2f92d0549512cc6ba6be1a4ce62691f2b175330945e12019ec38be1718515dd0",
+   "tests": 1
+  },
+  "Postgres's settings": {
+   "sha256": "00ec1f5f62ad16fd422c784a609021f5f90cdeb8a548cb76113a081fe484e1ed",
+   "tests": 2
+  },
+  "Postgres's statement bound": {
+   "sha256": "d22b4b6dc6e1a7f9ae70bc2ae22b0c7a1ece1f600fd1ca115e93a766599f6fe2",
+   "tests": 2
+  },
+  "Postgres's statistics": {
+   "sha256": "7ee5ae97ab16a4d93c72e39f283a676499bac9703a4b1747a7130f5df9b12642",
+   "tests": 1
+  },
+  "Postgres's table locks": {
+   "sha256": "08906b7d10b558763ff955674aa46bf04790b2931ed0691cb7f2e4a64ed24265",
+   "tests": 2
+  },
+  "Postgres-only behaviour": {
+   "sha256": "dfc976a5935438e0177fe55593b090a900df1575dcd2b1d5af7e0ec803e19def",
+   "tests": 3
+  },
+  "Postgres: a schema with no tables": {
+   "sha256": "facbd25b414fac02251931e5a60e39e39fb1a402f3dcf3a86a6b6eebbf9afa64",
+   "tests": 1
+  },
+  "SQLite has no idle bound": {
+   "sha256": "79a8553f2074dca9383bae7326dbac46b99dad6ef501344efe2df12688f0e577",
+   "tests": 1
+  },
+  "SQLite has no logins and no row security: ADR-0041 tries it separately": {
+   "sha256": "de699989835472cb8a29bbe5adcbb48943d16743883d444e8df4606ffda7b639",
+   "tests": 44
+  },
+  "SQLite has no statement bound": {
+   "sha256": "3a86385a5befd0713290242e90fcd8f28f76a1bf091d9022e71758d1ca6358b8",
+   "tests": 1
+  },
+  "SQLite has no statement bound, and no pool": {
+   "sha256": "e948d1945ded1e48e1772d92e53e5bf990938531b481971a9964b25b34345a5f",
+   "tests": 1
+  },
+  "SQLite holds no transaction while it signs": {
+   "sha256": "b7bbf46a59c0b2e2efc8acfad377c9b21a2e16379c6dee66b680aaa7903674e1",
+   "tests": 1
+  },
+  "SQLite's commit has no round trip to cut": {
+   "sha256": "fdca510cc76effa0b6301aa3ce7fc9507264f0038f964dcdb34aad224a95473d",
+   "tests": 2
+  },
+  "SQLite's integrator takes no lock of the log's: its write's guard decides": {
+   "sha256": "5961f59de5f44ab03fb3a117c97c3e6759a0755ebb45f79ab75972b2aaab0b0c",
+   "tests": 1
+  },
+  "SQLite's one writer holds the whole database: no row is held apart": {
+   "sha256": "895fe98de256b7f5fff6660d841aa5a2351fd1446c2313790cf001e158cd01b1",
+   "tests": 1
+  },
+  "SQLite's unchained session waits once, for the database's write lock": {
+   "sha256": "9fd16a4de4a6b9d8420d8f0d763bcc7be851edcb71cff8ea47dcde9bb33eff84",
+   "tests": 1
+  },
+  "a database made on the test server": {
+   "sha256": "5a7bcfd9ec5c1148a33e56ca68453949b8773f546ffaa42313129c22eb62cbbd",
+   "tests": 1
+  },
+  "a launch reaches the EHR before it writes: its route is covered by the page": {
+   "sha256": "d8018fb09987f549896e31774080a3f724b1e477f7e430656bd1a2667ee8fdde",
+   "tests": 1
+  },
+  "a table held whole by another transaction: Postgres": {
+   "sha256": "278247a15aa03e5bc27bc726455c5e21f697ce20f94a6515d6e3603ddf327318",
+   "tests": 2
+  },
+  "an advisory lock: Postgres": {
+   "sha256": "f781dcaccf93ff3ac381aa4da5a5888caabc3efa1be7233594384faadf4d4bcf",
+   "tests": 1
+  },
+  "build verifiers/log to check the offline copy with Node": {
+   "sha256": "7c1ba002839ef1146ab67a6c4ec0e951da637107cb853bda4b7364ed804dd400",
+   "tests": 1
+  },
+  "cosign is not installed: no signature or provenance was checked": {
+   "sha256": "270822c668c845581e0d0dc8e99b3f462425f56953797c8e78d44e278a056249",
+   "tests": 1
+  },
+  "could not import 'langgraph': No module named 'langgraph'": {
+   "sha256": "07dfe974c9459262eb82f513fcce66cefa6d12b860a36527716ac1bba6bc79bd",
+   "tests": 2
+  },
+  "hl7.fhir.r4.core is not cached in var/": {
+   "sha256": "ee6ed66b2ac8254dc0c18a187c7ebbbf0897aa974b8cf45569e6d9021ba3c637",
+   "tests": 2
+  },
+  "needs a case-insensitive filesystem": {
+   "sha256": "3188164b38c5f888c4dd69292065e89aaefa213cd7ba6ffe50668410913542d3",
+   "tests": 4
+  },
+  "needs direct Postgres or a pooler": {
+   "sha256": "a4b2a84e1ffe03b60269a3c7e513c398027a135723dea77ee73504561fe9eb32",
+   "tests": 12
+  },
+  "nothing is signed without a key": {
+   "sha256": "4132880a53a72ed1d901520978bbcd6ca5ecb16745eb1ddbf3959cce9f047898",
+   "tests": 1
+  },
+  "only Postgres uses a separate identity lock": {
+   "sha256": "e9fa0f60da8428b1147450dd916e19826d8dda7a2568de830d505783ebd7d039",
+   "tests": 1
+  },
+  "over an hour: set MENDARI_DRILL=1 to run it": {
+   "sha256": "6c30e5628ee254e69cd8d6507ed0ca48ffea9dc90c75a98adef0e4631014bfdc",
+   "tests": 1
+  },
+  "pooled path not configured": {
+   "sha256": "80a5842d2d0e5c26f7435e0561843057e5a2493ba7fd9e19417eb9c83c85d732",
+   "tests": 16
+  },
+  "requires the disposable Postgres fixture": {
+   "sha256": "65ef55844b8097b9920b82d7b64a0b14acd9f639f075d4e94b90847fdea26e83",
+   "tests": 1
+  },
+  "round trips are counted on Postgres": {
+   "sha256": "ed2decfbe68f856a55dfb897f6f553c8e2365dcb4eff8f8313a9cd3e8a3e7ce0",
+   "tests": 1
+  },
+  "run scripts/fhir_r4_schema.py once to cache HL7's schema": {
+   "sha256": "ffd82b4702f2f14ddc3732c53c630dad4e3de82e982fbd4b513a58ba45ae3d34",
+   "tests": 1
+  },
+  "runs the one-machine install with Docker: set MENDARI_SITE_E2E=1 to run it": {
+   "sha256": "ddf9e3e3cbbee2d3a1f45c757e4306cf5fff23ae6ad499c2b2203e8192bc79b1",
+   "tests": 9
+  },
+  "runs the site's database with Docker: set MENDARI_SITE_E2E=1 to run it": {
+   "sha256": "2fc308579b5afdc11378a3858221243f2300d38dc14c02c72d0e851b935e24bd",
+   "tests": 5
+  },
+  "select direct or pooled Postgres to exercise a lost pipeline reply": {
+   "sha256": "04da86a6d68003a2ef400b5b179bf870a537a82655bff2f69eb65b8fda643547",
+   "tests": 3
+  },
+  "set MENDARI_TEST_DATABASE_URL": {
+   "sha256": "869511759fda86487c6cccb1e7ce785dbc4f383d8e8fa8e71bced11df6e91e10",
+   "tests": 1
+  },
+  "set MENDARI_TEST_DATABASE_URL (and MENDARI_TEST_POOLER_URL) for this test": {
+   "sha256": "028a59688ec6f7505828e0e26d6dff1efa0bd9e9beb76fa3394e9239d336efb8",
+   "tests": 2
+  },
+  "set MENDARI_TEST_DATABASE_URL for Postgres": {
+   "sha256": "9be14af2d4ea2fa0c40c163ecd966d7951b508311a27ac5c05dce6fcb246d470",
+   "tests": 2
+  },
+  "set MENDARI_TEST_DATABASE_URL for the Postgres insert control": {
+   "sha256": "e002fdb415457f87896425b706e2ed8785731ff8fb029ccc3a1b986f0d4d6fe0",
+   "tests": 4
+  },
+  "set MENDARI_TEST_DATABASE_URL to run on Postgres": {
+   "sha256": "d2a6b1ba2c68985bfac06869513c5c29de81c1792b4727b0e647556bf6278f4d",
+   "tests": 2
+  },
+  "set MENDARI_TEST_DATABASE_URL to run the Postgres backend tests": {
+   "sha256": "c3e37c73c01b3d86f7a70210e0e6896fc85884857c0f21eec47ea4c0c1c28834",
+   "tests": 4924
+  },
+  "set MENDARI_TEST_DATABASE_URL: round trips are counted on Postgres": {
+   "sha256": "1bcf19c8471ef39080d69218b53fd5473839de1f88409d53c6236d0f12029a19",
+   "tests": 41
+  },
+  "set MENDARI_TEST_DATABASE_URL: the ratchet counts on Postgres": {
+   "sha256": "d8478add3fc6d35e19342093a1927be9bf4e5c715e4d60ef55f4db13022513de",
+   "tests": 8
+  },
+  "set MENDARI_TEST_POOLER_URL to run through a pooler (PgBouncer)": {
+   "sha256": "406f25c30763aab2f849d7248630c3a9de682bab3038b186b02b2094b0cd0a40",
+   "tests": 278
+  },
+  "the advisory lock is Postgres's": {
+   "sha256": "48600fd902015b1d8336f1b78efb720c076f6e3f850c40754693929461b4696e",
+   "tests": 1
+  },
+  "the benchmark's own databases, on Postgres": {
+   "sha256": "4283603f20dd34a029c0c9c6a36e26cf34e72e0cc946cf7455930f1d02a8d102",
+   "tests": 1
+  },
+  "the chain's lock is a Postgres advisory lock": {
+   "sha256": "948371419693fe2596d75a0fd43311df0b67481cf74a2eacd129e4f839dd671c",
+   "tests": 1
+  },
+  "the log's own lock is Postgres's; SQLite has one writer at a time": {
+   "sha256": "0a8cf8cfab5515c3efd0be12dc75d8be6464aacd48954f00a3d20a5bf6d24837",
+   "tests": 1
+  },
+  "the pooler is Postgres's": {
+   "sha256": "10a6035f52b5486bba5e2d80e8d94468c47f862bfd2f0755584ef635c8516266",
+   "tests": 32
+  },
+  "the signed image requires cosign": {
+   "sha256": "c53fc51581f5f686879adda00d5821c82494cce209d18d31e234d6caf8ba1544",
+   "tests": 2
+  },
+  "this volume tells case apart: one folder has one spelling": {
+   "sha256": "75210df266e2b8fd57867ce20cdd59571d3975dde523d82bf2f3db529e4886bd",
+   "tests": 1
+  },
+  "verifiers/log is not built here": {
+   "sha256": "667f99c4cc9137ae4fe44b9476b868474760697daae50a3a8d8d2cc0e2c30d14",
+   "tests": 33
+  },
+  "verifiers/log is not built here (npm ci && npm run build)": {
+   "sha256": "1dd458ac20b7d473044dc738332c70715901b60d174d6ddc4a5657e41f3c6be0",
+   "tests": 16
+  }
+ }
+}

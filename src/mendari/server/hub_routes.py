@@ -517,7 +517,7 @@ def add_hub_routes(
         except PhiRejected as error:
             refused("phi")
             return JSONResponse(
-                identified({"detail": str(error), "phi": error.report}), status_code=422
+                identified({"detail": error.said, "phi": error.report}), status_code=422
             )
         except StoreError as error:
             refused("checks")

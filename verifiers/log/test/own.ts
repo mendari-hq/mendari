@@ -10,6 +10,7 @@ import { mldsa65Verifies } from "../src/mldsa65.js";
 import known from "./known-answers.json" with { type: "json" };
 import {
   bridge,
+  chainOf,
   consistencyOf,
   ed25519,
   exportedHead,
@@ -19,6 +20,7 @@ import {
   leafHash,
   logKeys,
   mldsa65,
+  NONCE,
   ORIGIN,
   rootOf,
   signed,
@@ -304,8 +306,6 @@ async function clientBuffers(): Promise<void> {
     ok(equal(kept, given), "other evidence is kept");
   }
 }
-
-const NONCE = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
 
 /** A log of its bridge and one event, and that event's entry, payload and proof. */
 async function oneEvent(key: Signer) {
@@ -597,25 +597,6 @@ async function stateCaps(): Promise<void> {
   await ends("RangeError", () => log.readFollower(padded, entry), "a state past its cap");
 }
 
-/** A bridge and the events after it, all of one stream. */
-function chainOf(size: number): Bytes[] {
-  const hash = (i: number): string => `${i}`.padStart(64, "0");
-  const event = (i: number): Bytes =>
-    log.encodeLeaf("engine", {
-      type: "event",
-      seq: BigInt(i),
-      time: "1970-01-01T00:00:00.001+00:00",
-      org: "default",
-      subject: `d${i}`,
-      kind: "k",
-      orgPrev: BigInt(i - 1),
-      prevHash: hash(i - 1),
-      eventHash: hash(i),
-      nonce: NONCE,
-    });
-  return Array.from({ length: size }, (_, i) => (i === 0 ? bridge() : event(i)));
-}
-
 /** A reader may use one buffer again for every file: here for three tiles of a level, and as
  * many bundles, each of which would be lost to the next. */
 async function oneBuffer(): Promise<void> {
@@ -633,6 +614,90 @@ async function oneBuffer(): Promise<void> {
   };
   const { leaves, streams } = await log.verifyDirectory(reader, await entryOf(key));
   ok(leaves === 600n && streams === 1n, `${leaves} leaves, ${streams} streams`);
+}
+
+/** A bundle is hashed and decoded from one copy, and a tile hashed twice from one: a buffer that
+ * changes once the verifier has it changes no answer. It changes before any hash is ready, which
+ * takes a task of its own. */
+async function changedOnceGiven(): Promise<void> {
+  const key = await signer();
+  const entry = await entryOf(key);
+  const chain = chainOf(600);
+  const files = await exportOf(key, chain);
+  const other = await exportOf(key, chain.with(300, chain[301]!));
+  const run = (from: Readonly<Record<string, Bytes>>) => () =>
+    log.verifyDirectory(
+      {
+        ...held(from),
+        read: async (path) => {
+          const given = from[path]?.slice();
+          if (given === undefined) return null;
+          void (async () => {
+            for (let turn = 0; turn < 20; turn += 1) await null;
+            cleared(given);
+          })();
+          return given;
+        },
+      },
+      entry,
+    );
+  await ends("valid", run(files), "an honest export");
+  const bundle = "tile/entries/001";
+  await ends("tiles at 300", run({ ...files, [bundle]: other[bundle]! }), "another entry");
+}
+
+/** A reader that counts what it is asked for, and from the second time on gives `later`'s files. */
+function rereading(
+  files: Readonly<Record<string, Bytes>>,
+  later: Readonly<Record<string, Bytes | undefined>> = {},
+): { readonly reader: log.ExportFiles; readonly asked: Map<string, number> } {
+  const asked = new Map<string, number>();
+  const now = (path: string): Bytes | undefined => {
+    const before = asked.get(path) ?? 0;
+    asked.set(path, before + 1);
+    return before > 0 && path in later ? later[path] : files[path];
+  };
+  const reader = {
+    read: async (path: string) => now(path) ?? null,
+    async *parts(path: string) {
+      const bytes = now(path);
+      if (bytes !== undefined) yield bytes;
+    },
+  };
+  return { reader, asked };
+}
+
+/** No verdict rests on bytes that were not checked, whatever a second reading gives. */
+async function changedBetween(): Promise<void> {
+  const key = await signer();
+  const entry = await entryOf(key);
+  const chain = chainOf(600);
+  const files = await exportOf(key, chain);
+  const honest = rereading(files);
+  await log.verifyDirectory(honest.reader, entry);
+  const twice = [...honest.asked].filter(([, times]) => times > 1);
+  ok(`${twice}` === "heads.jsonl,2", `read again: ${twice}`);
+  ok(honest.asked.size === Object.keys(files).length, "a file that is not read");
+
+  // An entry that is not its hash's is placed by its tile, read again, and only by that tile.
+  const other = await exportOf(key, chain.with(300, chain[301]!));
+  const [bundle, tile] = ["tile/entries/001", "tile/0/001"];
+  const changed = { ...files, [bundle]: other[bundle]! };
+  const run = (later: Readonly<Record<string, Bytes | undefined>>, from = changed) => () =>
+    log.verifyDirectory(rereading(from, later).reader, entry);
+  await ends("tiles at 300", run({}), "the same tile");
+  await ends("tiles at 256", run({ [tile]: other[tile] }), "the tile of the changed bundle");
+  await ends("tiles at 256", run({ [tile]: files[tile]!.slice(1) }), "a shorter tile");
+  await ends("tiles at 256", run({ [tile]: undefined }), "no tile");
+
+  // The heads are in their form at the first reading: what is verified is the second, form and all.
+  const heads = files["heads.jsonl"]!;
+  await ends("malformed", run({ "heads.jsonl": heads.slice(1) }, files), "another form");
+  const forged = text(`${JSON.stringify({ note: await signed(headText(600, ROOT), key) })}\n`);
+  await ends("malformed", run({ "heads.jsonl": forged }, files), "another head, not the checkpoint");
+  const stranger = await exportOf(await signer(), chain);
+  const unsigned = { "heads.jsonl": stranger["heads.jsonl"] };
+  await ends("missing_signature at 600", run(unsigned, files), "another signer's");
 }
 
 export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<void>>> = {
@@ -654,6 +719,8 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "the third level of the tiles is held": thirdLevel,
   "heads.jsonl is read in parts, and no further than its first line past the cap": headsInParts,
   "a reader may use one buffer for every file": oneBuffer,
+  "a reader's buffer may change once it was given": changedOnceGiven,
+  "a file that changes while it is checked passes nothing": changedBetween,
   "an export's tiles give the proof from a smaller head": exportedProofs,
   "a follower measures how long each head waited, and reads back only its own state": followers,
   "a follower's state is read back with its entry's keys in another order": reordered,

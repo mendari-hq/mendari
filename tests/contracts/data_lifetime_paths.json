@@ -34,7 +34,8 @@
       "name",
       "org",
       "reason",
-      "reviewer"
+      "reviewer",
+      "text_erased"
     ],
     "action.started": ["action_id", "org", "requested_by", "runner", "start_id"],
     "agent_connection.cleared": ["agent_id", "changed_by", "org"],

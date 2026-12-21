@@ -22,11 +22,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
+import psycopg
 import pytest
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
-from mendari.core import failpoints
+from mendari.core import failpoints, tenancy
+from mendari.core.agent_store import AgentStore
 from mendari.core.db import Delete
 from mendari.core.recovery import custodian, erasures, journal, lane
 from mendari.core.recovery.custodian import FolderCustodian, HttpCustodian, Moved, custodian_url
@@ -39,6 +42,7 @@ from mendari.errors import (
     JournalUnreachable,
     MendariError,
     NoteError,
+    ReviewError,
     StoreBusy,
 )
 from tests.conftest import encrypt_mode, encrypted_store, message
@@ -48,6 +52,7 @@ from tests.test_cds_open_mode import free_port
 from tests.test_data_lifetime_media import _backups
 from tests.test_erasure_restore import (
     ERASED_AGAIN,
+    LATER,
     MARKS,
     Filled,
     by_hand,
@@ -61,6 +66,9 @@ from tests.test_erasure_restore import (
     writer_agent,
 )
 from tests.test_held_texts import writing
+from tests.test_improvement_sources import ORG_A, refused, reviewed
+from tests.test_retention_sources import ACTIONS_MINI
+from tests.test_retention_sources import ADDRESS as INVITED
 
 __all__ = ["filled", "the_run", "writer_agent"]  # fixtures
 
@@ -150,6 +158,159 @@ def test_an_erasure_is_recorded_first_and_made_again_after_a_restore(
                 assert again.generation == generation + 1
                 assert chain(restored) == before + added
         assert operations(line) == [("committed", n) for n in TARGETS[what]]
+
+
+def with_a_later_note(it: Filled) -> str:
+    """A note written about a decision once its input was erased: retention's to take."""
+    by_hand("input")(it)
+    before = set(live(it.store)["note"])
+    it.store.record_feedback(it.case, rating="down", reporter="rater", note=LATER)
+    (later,) = live(it.store)["note"] - before
+    return later
+
+
+def test_a_note_that_went_with_its_source_is_recorded_first_and_made_again(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path
+) -> None:
+    """Retention takes it whatever its age (`erase_later_notes`). A backup from between the two
+    erasures brings it back, and is recovered from the journal: the same event, once."""
+    store, later = enrolled.store, with_a_later_note(enrolled)
+    with _backups(db_target, tmp_path) as copies:
+        assert store.erase_later_notes(30) == 1 and store.erase_later_notes(30) == 0
+        assert operations(line) == [("committed", 2), ("committed", 1)]
+        (made,) = (json.loads(e["payload"]) for e in chain(store)[-1:])
+        assert (made["note_id"], made["reason"], made["retention_days"]) == (later, "retention", 30)
+        for copy in copies:
+            with restored_from(copy, line.lane()) as restored:
+                before = chain(restored)
+                assert later in live(restored)["note"]
+                assert ours(restored).status(restored).state == "erasures_pending"
+                assert ours(restored).recover(restored).erased == 1
+                assert live(restored) == live(store)
+                assert not inspect_store(copy, restored.phi, {"later": LATER})
+                (added,) = chain(restored)[len(before) :]
+                assert (added["event"], json.loads(added["payload"])) == ("note.erased", made)
+                assert restored.verify(notes=True)["ok"]
+
+
+def test_a_note_that_goes_with_its_source_stays_where_no_journal_hears_of_it(
+    enrolled: Filled, line: Line, db_target: str
+) -> None:
+    store = enrolled.store
+    with_a_later_note(enrolled)
+    before, kept = chain(store), live(store)
+    line.down = True
+    with pytest.raises(JournalUnreachable, match="Nothing was erased"):
+        store.erase_later_notes(30)
+    line.down = False
+    with (
+        encrypted_store(db_target) as another,  # a process with no journal's settings
+        pytest.raises(JournalUnreachable, match="MENDARI_RECOVERY_CUSTODIAN"),
+    ):
+        another.erase_later_notes(30)
+    assert (chain(store), live(store)) == (before, kept)
+    assert store.erase_later_notes(30) == 1
+
+
+def test_a_held_note_ends_the_sweep_that_named_it_and_no_erasure_is_confirmed(
+    enrolled: Filled, line: Line, db_target: str
+) -> None:
+    """With no journal the sweep passes over a row another transaction holds. What the journal
+    says is made has to be: a note kept under a `committed` entry would make a server whose
+    renewal was cut refuse every request."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("Postgres row locks")
+    store = enrolled.store
+    held = with_a_later_note(enrolled)
+    store.record_feedback(enrolled.case, rating="up", reporter="another", note=LATER)
+    before = chain(store)
+    with psycopg.connect(db_target) as owner:
+        owner.execute("SELECT id FROM notes WHERE id = %s FOR UPDATE", (held,))
+        with pytest.raises(StoreBusy):
+            store.erase_later_notes(30)
+    assert chain(store) == before
+    assert operations(line) == [("committed", 2), ("aborted", 2)]
+    assert store.erase_later_notes(30) == 2
+    assert operations(line)[-1] == ("committed", 2)
+
+
+def test_a_reviewed_actions_text_erased_again_leaves_nothing_to_release(
+    line: Line, db_target: str, tmp_path: Path
+) -> None:
+    """The backup is from while the action waited; its text went once it was reviewed. Recovered,
+    the review is to be made again, and nobody can read what the action would do."""
+    with encrypted_store(db_target) as store:
+        decide = Decision.from_path(ACTIONS_MINI, store=store, hold_source=lambda _: "a drill")
+        store.recovery = line.lane()
+        assert store.recovery.enrol(store).state == "ok"
+        case = decide(message("synthetic"))
+        store.erase_input(case.id, erased_by="operator", reason="request")
+        asked = decide.authorize_action(case.id, "file_note", {"note": LATER})
+        assert asked["disposition"] == "held" and store.erase_later_notes(30) == 0
+        final = str(case.recommendation)
+        with _backups(db_target, tmp_path) as copies:
+            store.resolve_review(
+                case.id, final_label=final, reviewer="r", release_actions=[asked["id"]]
+            )
+            assert store.erase_later_notes(30) == 1
+            for copy in copies:
+                with restored_from(copy, line.lane()) as restored:
+                    assert ours(restored).recover(restored).erased == 1
+                    assert not inspect_store(copy, restored.phi, {"later": LATER})
+                    with pytest.raises(ReviewError, match="erased before this review"):
+                        restored.resolve_review(
+                            case.id, final_label=final, reviewer="r", release_actions=[asked["id"]]
+                        )
+                    done = restored.resolve_review(case.id, final_label=final, reviewer="r")
+                    (denied,) = (one for one in done["actions"] if one["id"] == asked["id"])
+                    assert (denied["disposition"], denied["reason"]) == ("denied", "text_erased")
+
+
+@pytest.mark.parametrize("source", ["erased since the backup", "erased before it"])
+def test_what_no_event_says_was_erased_goes_again_at_the_next_retention_run(
+    line: Line, db_target: str, tmp_path: Path, triage_agent: Agent, source: str
+) -> None:
+    """An improvement dataset holding an erased input, and an ended invitation's address: no event
+    names either, so no journal does. Each follows from what the restored store has, once the
+    input is erased again there: the dataset is refused to every reader until the sweep
+    empties it, and the address is shown to administrators until then."""
+    with encrypted_store(db_target) as store:
+        store.recovery = line.lane()
+        assert store.recovery.enrol(store).state == "ok"
+        cases = reviewed(store, tmp_path, triage_agent, ORG_A)
+        made, gone = cases.add()["id"], cases.records[0]["id"]
+        marks = {"case": cases.records[0]["input"]["message"]["body"], "address": INVITED}
+        store.create_organization(org=ORG_A, name="Synthetic clinic", created_by="operator")
+        store.create_invitation(org=ORG_A, email=INVITED, roles=["viewer"], created_by="operator")
+        with store._db.session(exclusive=False) as db:
+            db.all("UPDATE invitations SET expires_at = '2020-01-01T00:00:00.000+00:00'")
+
+        def erased() -> None:
+            with tenancy.acting_for(ORG_A):
+                store.erase_input(gone, erased_by="operator", reason="request")
+
+        def sweep(of: AuditStore) -> tuple[int, int]:
+            return AgentStore(of).erase_datasets(), of.erase_invitation_addresses()
+
+        if source == "erased before it":
+            erased()
+        with _backups(db_target, tmp_path) as copies:
+            if source == "erased since the backup":
+                erased()
+            before = chain(store)
+            assert sweep(store) == (1, 1) and chain(store) == before  # nothing says so
+            assert not inspect_store(db_target, store.phi, marks)
+            for copy in copies:
+                with restored_from(copy, line.lane()) as restored:
+                    ours(restored).recover(restored)
+                    agents, ended = AgentStore(restored), chain(restored)
+                    with refused():
+                        agents.dataset_records(ORG_A, made)
+                    (invited,) = restored.invitations(ORG_A)
+                    assert invited["email"] == INVITED
+                    assert sweep(restored) == (1, 1) and sweep(restored) == (0, 0)
+                    assert not inspect_store(copy, restored.phi, marks)
+                    assert chain(restored) == ended and restored.verify(notes=True)["ok"]
 
 
 def test_the_journal_holds_no_id_reason_or_text(
@@ -1998,6 +2159,29 @@ def test_a_connection_is_not_used_as_the_custodian_closes_it(
         assert len(connections) == 2
         reached._client.close()
         served.shutdown()
+
+
+@pytest.mark.parametrize("status", [200, 422])
+def test_an_answer_that_never_ends_is_left(
+    clock_override: Callable[..., None], status: int
+) -> None:
+    now = [0.0]
+    clock_override(monotonic=lambda: now[0])
+
+    def dripped() -> Iterator[bytes]:
+        while now[0] < 10 * custodian.WITHIN_S:
+            now[0] += 1.0
+            yield b" "
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers=[custodian.SIGN], content=dripped())
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as client,
+        pytest.raises(JournalUnreachable, match="took too long"),
+    ):
+        HttpCustodian(ADDRESS, TOKEN, client=client).trusted("0" * 32)
+    assert now[0] <= custodian.WITHIN_S + 1
 
 
 @pytest.mark.parametrize(

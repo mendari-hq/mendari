@@ -27,7 +27,7 @@ MODULE = "tests/test_example.py"
 FIRST, SECOND, OTHER = [f"{MODULE}::test_{name}" for name in ("one", "two", "browser")]
 SOURCE = {
     "version": LATEST.version,
-    "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
+    "writers": {"engine": "mendari-engine/6", "registry": "mendari-registry/4"},
     "module": "src/mendari/__init__.py",
     "python": "3.12.12",
     "interpreter": ".venv/bin/python",
@@ -862,6 +862,8 @@ def test_final_command_status_includes_late_session_finish_failures(
         with pytest.raises(ValueError):
             suite._run(root, output, 1, postgres=False)
     observed = json.loads(output.read_bytes())
+    # On one line: a whole run, indented, is more than the last job reads.
+    assert output.read_bytes().count(b"\n") == 1
     assert observed["exitstatus"] == observed["workers"]["gw0"]["exitstatus"] == 0
     if late == "exception":
         assert observed["worker_returncodes"].get("gw0") is None
@@ -953,7 +955,7 @@ def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
 
 
 ENGINE = {
-    "mark": "mendari-engine/5",
+    "mark": "mendari-engine/6",
     "layout": None,
     "objects": 2,
     "catalog_sha256": "a" * 64,
@@ -1011,7 +1013,7 @@ def on_the_template() -> Document:
         "catalogs": {
             CATALOG: {
                 "reads": 2,
-                "marks": {"settings": ["mendari-engine/5"]},
+                "marks": {"settings": ["mendari-engine/6"]},
                 "triggers": ["b" * 64],
                 "objects": 2,
                 "catalog_sha256": "a" * 64,
@@ -1040,7 +1042,7 @@ def test_a_template_requires_the_releases_own_hook(
     pinned = suite.release()
     monkeypatch.setattr(suite, "release", lambda: pinned)
     path = tmp_path / "template.json"
-    named = layout_hook.write(path, layout_hook.build(tmp_path, revision=1))
+    named = layout_hook.write(path, layout_hook.build(tmp_path))
     pinned["layout_hook"] = False
     out = tmp_path / "evidence"
     with pytest.raises(ValueError, match="ships no layout hook"):
@@ -1175,24 +1177,31 @@ def test_aggregate_totals_do_not_prove_which_nodes_read_the_layout(damage: str) 
 # -- the reviewed rerun --------------------------------------------------------------------------
 
 FAILED = [["setup", "passed"], ["call", "failed"], ["teardown", "passed"]]
-STALLS = (
-    "tests/test_load_stalls.py::"
-    "test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen"
+# 0.6.0 has no rule (RERUNS is empty). What a rule allows and refuses is tested with two synthetic
+# ones, of the small session's two tests: an assertion, and an error of another type.
+RACE = suite.Rerun(
+    release=LATEST.version,
+    node=FIRST,
+    reason="A race in the test: the watch can miss a pause between two ticks.",
+    signature=(
+        r"\nE +AssertionError: \('(?:server|client)', \[\], [0-9]+\)\n(?:E .*\n)*"
+        r"\ntests/test_example\.py:344: AssertionError\Z"
+    ),
 )
-DRAIN = (
-    "tests/test_read_back_after_the_drain.py::"
-    "test_reads_back_past_the_drain_answer_as_while_serving[postgres]"
+PAUSE = suite.Rerun(
+    release=LATEST.version,
+    node=SECOND,
+    reason="A race in the test: a refused release leaves a step unconfirmed.",
+    error="mendari.errors.JobPaused",
+    signature=(
+        r"\nE +mendari\.errors\.JobPaused: The previous step ended without confirmation\.\n"
+        r"\nsrc/mendari/evals/store_jobs\.py:830: JobPaused\Z"
+    ),
 )
-JOBS = tuple(
-    "tests/test_job_steps.py::"
-    f"test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job[{backend}]"
-    for backend in ("sqlite", "postgres")
-)
-REFUSALS = "Counter({'answered': 151, 'StoreBusy(connection)': 7, 'StoreBusy(statement)': 2})"
 
 
 def late(whose: str = "server", seen: str = "[]", line: int = 344) -> str:
-    """The end of pytest's text, as 0.5.2's race leaves it (CI runs 49977847984 and 50004311106)."""
+    """The end of pytest's text, as the first synthetic rule's race leaves it."""
     return (
         '        for whose, stalled in (("server", server), ("client", told)):\n'
         '            late = [each["woke"] - each["due"] for each in stalled["late"]]\n'
@@ -1201,48 +1210,27 @@ def late(whose: str = "server", seen: str = "[]", line: int = 344) -> str:
         "E           assert 0.0 >= 0.1\n"
         "E            +  where 0.0 = max([], default=0.0)\n"
         "\n"
-        f"tests/test_load_stalls.py:{line}: AssertionError"
-    )
-
-
-def refused(said: str = REFUSALS, line: int = 89) -> str:
-    """The end of pytest's text when a Postgres stalls past a read back's two seconds, as 0.5.2's
-    test reports it (CI run 50068400391, paired-expanded-1)."""
-    return (
-        "            deadline._STOP = None\n"
-        '>       assert said == {"answered": 160}, said\n'
-        f"E       AssertionError: {said}\n"
-        "E       assert Counter({'ans...atement)': 2}) == {'answered': 160}\n"
-        "E         \n"
-        "E         Differing items:\n"
-        "E         {'answered': 151} != {'answered': 160}\n"
-        "E         Use -v to get more diff\n"
-        "\n"
-        f"tests/test_read_back_after_the_drain.py:{line}: AssertionError"
+        f"tests/test_example.py:{line}: AssertionError"
     )
 
 
 def paused(said: str = "The previous step ended without confirmation", line: int = 830) -> str:
-    """The end of pytest's text when a slice's read and its claim's release were both refused, as
-    0.5.2's test reports it (CI run 50438698989, paired-ordinary-2)."""
+    """The same for the second, whose call ends in an error and not an assertion."""
     return (
-        "                if paused is not None:\n"
-        "                    if step is None:\n"
         ">                       raise paused\n"
-        f"E                       mendari.errors.JobPaused: {said}. Advancing may repeat paid "
-        "calls. Check the job and confirm before trying again.\n"
+        f"E                       mendari.errors.JobPaused: {said}.\n"
         "\n"
         f"src/mendari/evals/store_jobs.py:{line}: JobPaused"
     )
 
 
-def reviewed(node: str) -> suite.Rerun:
-    """The reviewed rule that names `node`."""
-    (found,) = [rule for rule in suite.RERUNS if rule.node == node]
-    return found
-
-
-def failing(run: Document, node: str = FIRST, worker: str = "local", text: str = "") -> Document:
+def failing(
+    run: Document,
+    node: str = FIRST,
+    worker: str = "local",
+    text: str = "",
+    error: str = "AssertionError",
+) -> Document:
     """The run as the race leaves it: that test alone failed, at its call."""
     run["reports"][worker][node] = copy.deepcopy(FAILED)
     run["failures"] = [
@@ -1250,7 +1238,7 @@ def failing(run: Document, node: str = FIRST, worker: str = "local", text: str =
             "worker": worker,
             "node": node,
             "phase": "call",
-            "type": "AssertionError",
+            "type": error,
             "text": text or late(),
         }
     ]
@@ -1286,10 +1274,9 @@ def attempt(passed: bool, node: str = FIRST) -> Document:
 
 
 def move_rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
-    """The reviewed rule, moved onto the small session's first test."""
-    moved = replace(reviewed(STALLS), node=FIRST)
-    monkeypatch.setattr(suite, "RERUNS", (moved,))
-    return moved
+    """The first synthetic rule, alone."""
+    monkeypatch.setattr(suite, "RERUNS", (RACE,))
+    return RACE
 
 
 @pytest.fixture
@@ -1297,22 +1284,22 @@ def rule(monkeypatch: pytest.MonkeyPatch) -> suite.Rerun:
     return move_rule(monkeypatch)
 
 
-def test_the_rule_names_one_test_of_the_pinned_release_its_reason_and_its_signature() -> None:
-    rule = reviewed(STALLS)
-    assert rule.release == LATEST.version == "0.5.2"
-    assert rule.attempts == 3
-    assert "#509" in rule.reason and "3619ad69" in rule.reason
-    # The test is in the release's subprocess cohort: it runs on a fresh store of its own.
-    cohorts = json.loads(
-        subprocess.run(
-            ["git", "show", f"{suite.release()['tag']}:tests/support/layout_cohorts.json"],
-            cwd=suite.ROOT,
-            capture_output=True,
-            check=True,
-            timeout=60,
-        ).stdout
-    )
-    assert STALLS in json.dumps(cohorts)
+def test_no_test_of_the_pinned_release_is_run_again() -> None:
+    """0.6.0's own suite fixed the races 0.5.2's rules named. With no rule, a failure of any one
+    test, whatever it says, fails the cell, and attempts do not change that."""
+    assert suite.RERUNS == ()
+    suite.check_reruns()
+    for node, text, error in (
+        (FIRST, late(), RACE.error),
+        (SECOND, paused(), PAUSE.error),
+    ):
+        run = failing(session(), node, text=text, error=error)
+        assert suite.rerun_rule(run) is None
+        with pytest.raises(ValueError):
+            compare(run, session())
+        run["reruns"] = [attempt(True, node)]
+        with pytest.raises(ValueError, match="no reviewed rule allows"):
+            compare(run, session())
 
 
 @pytest.mark.parametrize(
@@ -1334,24 +1321,25 @@ def test_the_rule_names_one_test_of_the_pinned_release_its_reason_and_its_signat
         "another test failed unrecorded",
     ],
 )
-def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(change: str) -> None:
+def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(
+    rule: suite.Rerun, change: str
+) -> None:
     text = {
         "client": late("client"),
         "a late tick": late(seen="[0.25]"),
         "another line": late(line=345),
-        "another file": late().replace("test_load_stalls.py:344", "test_load_stall.py:344"),
+        "another file": late().replace("test_example.py:344", "test_examples.py:344"),
     }.get(change, late())
     run = session()
-    run["reports"]["local"][STALLS] = []
-    failing(run, STALLS, text=text)
+    failing(run, text=text)
     (failure,) = run["failures"]
     if change == "another type":
         failure["type"] = "ValueError"
     elif change == "at setup":
         failure["phase"] = "setup"
     elif change == "another test":
-        del run["reports"]["local"][STALLS]
-        failing(run, FIRST, text=text)
+        run["reports"]["local"][FIRST] = copy.deepcopy(PASSED)
+        failing(run, SECOND, text=text)
     elif change == "a second failure":
         run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
         run["failures"].append({**failure, "node": SECOND})
@@ -1360,7 +1348,7 @@ def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(cha
     elif change == "no text":
         del failure["text"]
     elif change == "setup failed too":
-        run["reports"]["local"][STALLS][0][1] = "failed"
+        run["reports"]["local"][FIRST][0][1] = "failed"
     elif change == "another worker":
         failure["worker"] = "gw0"
     elif change == "another test failed unrecorded":
@@ -1369,140 +1357,37 @@ def test_the_signature_is_the_empty_late_list_at_line_344_of_that_test_alone(cha
     found = suite.rerun_rule(run)
     assert (found is not None) == (change in ("server", "client")), change
     if found is not None:
-        assert found.node == STALLS
-
-
-def tagged_line(node: str, line: int) -> str:
-    """The line of the release's own test that a rule's signature names."""
-    shown = subprocess.run(
-        ["git", "show", f"{suite.release()['tag']}:{node.partition('::')[0]}"],
-        cwd=suite.ROOT,
-        capture_output=True,
-        check=True,
-        timeout=60,
-    )
-    return shown.stdout.decode().splitlines()[line - 1].strip()
-
-
-def test_three_races_are_reviewed_each_for_its_own_test() -> None:
-    assert [rule.node for rule in suite.RERUNS] == [STALLS, DRAIN, *JOBS]
-    assert tagged_line(STALLS, 344).startswith("assert max(late, default=0.0) >= 0.1")
-
-
-def test_the_drain_rule_names_the_refused_read_backs_of_the_pinned_release() -> None:
-    rule = reviewed(DRAIN)
-    assert rule.release == LATEST.version == "0.5.2"
-    assert rule.attempts == 3
-    assert "d21e9ce5" in rule.reason and "ADR-0029" in rule.reason
-    assert tagged_line(DRAIN, 89) == 'assert said == {"answered": 160}, said'
+        assert found is rule
 
 
 @pytest.mark.parametrize(
-    ("said", "matches"),
-    [
-        (REFUSALS, True),
-        ("Counter({'answered': 158, 'StoreBusy(connection)': 2})", True),
-        ("Counter({'answered': 159, 'StoreBusy(statement)': 1})", True),
-        ("Counter({'StoreBusy(connection)': 120, 'answered': 40})", True),
-        (
-            "Counter({'StoreBusy(statement)': 90, 'answered': 60, 'StoreBusy(connection)': 10})",
-            True,
-        ),
-        ("Counter({'answered': 150, 'none': 10})", False),
-        ("Counter({'answered': 150, 'StoreBusy(connection)': 9, 'none': 1})", False),
-        ("Counter({'answered': 150, 'StoreBusy(lock)': 10})", False),
-        ("Counter({'answered': 150, 'StoreBusy(connection)': 9, 'StoreBusy(lock)': 1})", False),
-        ("Counter({'answered': 150, 'ProviderError': 10})", False),
-        ("Counter({'StoreBusy(connection)': 160})", False),
-        ("Counter({'StoreBusy(connection)': 100, 'StoreBusy(statement)': 60})", False),
-        ("Counter({'answered': 159})", False),
-        ("Counter()", False),
-        # A Counter orders its keys by count, so another key can come first.
-        ("Counter({'none': 100, 'answered': 50, 'StoreBusy(connection)': 10})", False),
-        ("Counter({'StoreBusy(lock)': 100, 'answered': 50, 'StoreBusy(connection)': 10})", False),
-        ("Counter({'ProviderError': 100, 'StoreBusy(statement)': 50, 'answered': 10})", False),
-    ],
+    "change",
+    ["none", "another pause", "another line", "more after it", "another type", "at setup"],
 )
-def test_the_drain_signature_is_answers_and_store_busy_refusals_alone(
-    said: str, matches: bool
+def test_a_rule_names_the_error_its_failed_call_raised(
+    monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    run = session()
-    run["reports"]["local"][DRAIN] = []
-    failing(run, DRAIN, text=refused(said))
-    found = suite.rerun_rule(run)
-    assert (found is not None) == matches, said
-    if found is not None:
-        assert found is reviewed(DRAIN)
-
-
-@pytest.mark.parametrize(
-    "change",
-    ["another line", "another file", "another type", "at setup", "sqlite", "the stall watch's"],
-)
-def test_the_drain_signature_is_that_assertion_of_that_test_alone(change: str) -> None:
-    text = {
-        "another line": refused(line=90),
-        "another file": refused().replace("drain.py:89", "drains.py:89"),
-        "the stall watch's": late(),
-    }.get(change, refused())
-    node = DRAIN.replace("[postgres]", "[sqlite]") if change == "sqlite" else DRAIN
-    run = session()
-    run["reports"]["local"][node] = []
-    failing(run, node, text=text)
-    (failure,) = run["failures"]
-    if change == "another type":
-        failure["type"] = "ValueError"
-    elif change == "at setup":
-        failure["phase"] = "setup"
-    assert suite.rerun_rule(run) is None
-    # Nor does the stall watch's rule take the read back's text, or the read back's rule its own.
-    stalls = session()
-    stalls["reports"]["local"][STALLS] = []
-    failing(stalls, STALLS, text=refused())
-    assert suite.rerun_rule(stalls) is None
-
-
-@pytest.mark.parametrize("node", JOBS)
-def test_the_paused_job_rule_names_the_unconfirmed_step_of_the_pinned_release(node: str) -> None:
-    rule = reviewed(node)
-    assert rule.release == LATEST.version == "0.5.2" and rule.attempts == 3
-    assert "839477cc" in rule.reason and "50438698989" in rule.reason
-    assert tagged_line("src/mendari/evals/store_jobs.py", 830) == "raise paused"
-    run = session()
-    run["reports"]["local"][node] = []
-    failing(run, node, text=paused())
-    run["failures"][0]["type"] = "mendari.errors.JobPaused"
-    assert suite.rerun_rule(run) is rule
-
-
-@pytest.mark.parametrize(
-    "change",
-    ["another pause", "another line", "more after it", "another type", "at setup", "another test"],
-)
-def test_the_paused_job_signature_is_that_pause_of_that_test_alone(change: str) -> None:
+    monkeypatch.setattr(suite, "RERUNS", (RACE, PAUSE))
     text = {
         "another pause": paused("The provider refused the previous step"),
         "another line": paused(line=831),
         "more after it": paused() + "\nmore",
     }.get(change, paused())
-    node = DRAIN if change == "another test" else JOBS[0]
-    run = session()
-    run["reports"]["local"][node] = []
-    failing(run, node, text=text)
-    (failure,) = run["failures"]
-    if change != "another type":
-        failure["type"] = "mendari.errors.JobPaused"
+    error = "AssertionError" if change == "another type" else PAUSE.error
+    run = failing(session(), SECOND, text=text, error=error)
     if change == "at setup":
-        failure["phase"] = "setup"
-    assert suite.rerun_rule(run) is None
+        run["failures"][0]["phase"] = "setup"
+    assert suite.rerun_rule(run) is (PAUSE if change == "none" else None)
+    # Neither rule takes the other's failure.
+    assert suite.rerun_rule(failing(session(), FIRST, text=paused(), error=PAUSE.error)) is None
+    assert suite.rerun_rule(failing(session(), SECOND, text=late())) is None
 
 
 def two_rules(monkeypatch: pytest.MonkeyPatch) -> tuple[suite.Rerun, suite.Rerun]:
-    """Both reviewed rules, moved onto the small session's two tests."""
-    first = replace(reviewed(STALLS), node=FIRST)
-    second = replace(reviewed(DRAIN), node=SECOND)
-    monkeypatch.setattr(suite, "RERUNS", (first, second))
-    return first, second
+    """Both rules, each ending in an assertion, as an attempt's record here does."""
+    second = replace(PAUSE, signature=RACE.signature, error=RACE.error)
+    monkeypatch.setattr(suite, "RERUNS", (RACE, second))
+    return RACE, second
 
 
 @pytest.mark.parametrize("which", [0, 1])
@@ -1511,10 +1396,9 @@ def test_either_rule_reruns_its_own_test_when_it_is_the_runs_only_failure(
 ) -> None:
     rules = two_rules(monkeypatch)
     rule = rules[which]
-    run = failing(session(), rule.node, text=(late(), refused())[which])
+    run = failing(session(), rule.node)
     assert suite.rerun_rule(run) is rule
-    failed = failing(attempt(True, rule.node), rule.node, text=(late(), refused())[which])
-    run["reruns"] = [failed, attempt(True, rule.node)]
+    run["reruns"] = [attempt(False, rule.node), attempt(True, rule.node)]
     clean = session()
     clean["reports"]["local"][rule.node] = copy.deepcopy(PASSED)
     summary = compare(run, clean)
@@ -1538,9 +1422,9 @@ def test_both_rules_failing_in_one_run_fail_the_cell(monkeypatch: pytest.MonkeyP
     """Each rule allows its test to be the run's only failure: two reviewed races in one run
     are two failures, and the cell fails, whatever attempts it brings."""
     first, second = two_rules(monkeypatch)
-    run = failing(session(), FIRST, text=late())
+    run = failing(session(), FIRST)
     assert suite.rerun_rule(run) is first
-    alone = failing(session(), SECOND, text=refused())
+    alone = failing(session(), SECOND)
     assert suite.rerun_rule(alone) is second
     run["reports"]["local"][SECOND] = copy.deepcopy(FAILED)
     run["failures"] += alone["failures"]
@@ -1680,12 +1564,14 @@ def test_a_failed_run_without_its_attempts_is_refused_as_before(rule: suite.Reru
         compare(passing, session())
 
 
-def test_the_rule_lapses_with_its_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_rule_lapses_with_its_release(
+    rule: suite.Rerun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Whoever moves the pin removes the rule: the proof will not run with it."""
     from tests.support import older
 
     compare(session(), session())
-    monkeypatch.setattr(older, "LATEST", replace(older.LATEST, version="0.5.3"))
+    monkeypatch.setattr(older, "LATEST", replace(older.LATEST, version="0.6.1"))
     with pytest.raises(ValueError, match="lapsed"):
         compare(session(), session())
     out = tmp_path / "evidence"
@@ -1750,7 +1636,7 @@ def test_the_observer_runs_the_named_test_alone_and_nothing_else(
     config: Any = SimpleNamespace(
         rootpath=root,
         inipath=root / "pyproject.toml",
-        args=[STALLS],
+        args=[FIRST],
         option=SimpleNamespace(markexpr=writer_pin.DEFAULT_MARKS, keyword=""),
     )
     simulated = SimpleNamespace(
@@ -1762,9 +1648,9 @@ def test_the_observer_runs_the_named_test_alone_and_nothing_else(
     monkeypatch.setattr(observe, "sys", simulated)
     with pytest.raises(ValueError, match="default"):
         observe.source(config)
-    config.option.previous_suite_rerun = STALLS
+    config.option.previous_suite_rerun = FIRST
     assert observe.source(config)["module"] == "src/mendari/__init__.py"
-    config.args = [STALLS, FIRST]
+    config.args = [FIRST, SECOND]
     with pytest.raises(ValueError, match="default"):
         observe.source(config)
 
@@ -1799,9 +1685,8 @@ def test_a_real_failure_is_run_again_alone_until_it_passes(
         "observer.source = source\n"
     )
     node = "test_example.py::test_one"
-    stalls = reviewed(STALLS)
-    signature = stalls.signature.replace(r"tests/test_load_stalls\.py:344", r"test_example\.py:6")
-    rule = replace(stalls, node=node, signature=signature)
+    signature = RACE.signature.replace(r"tests/test_example\.py:344", r"test_example\.py:6")
+    rule = replace(RACE, node=node, signature=signature)
     monkeypatch.setattr(suite, "RERUNS", (rule,))
     run = subprocess.run
 

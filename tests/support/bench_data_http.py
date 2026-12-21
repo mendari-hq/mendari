@@ -19,9 +19,10 @@ import sys
 import threading
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -42,17 +43,21 @@ from tests.support.bench_data import (
     JSON,
     PATHS,
     ROOT,
+    SIZES,
     Cell,
+    Recipe,
     digest,
     elapsed,
     encoded,
     grid,
     grid_offered,
     latencies,
+    scheduled,
 )
 from tests.support.bench_data_engine import EMPTY, HOT, MARKER, PRIMARY, PRIORITIES, SMALL
 from tests.support.bench_data_fixture import Scenario, count, require
 from tests.support.bench_data_stream import list_digest
+from tests.support.bench_scale_limits import process_peak_bytes
 from tests.support.delay_proxy import proxy
 from tests.support.metered import USAGE, ledger_counts
 
@@ -293,8 +298,14 @@ class _QueueAudit:
 
 
 def _queue(
-    store: AuditStore, client: httpx.Client, fixture: JSON, witness: Path, counter: Any
+    store: AuditStore,
+    client: httpx.Client,
+    fixture: JSON,
+    witness: Path,
+    counter: Any,
+    samples_each: int | None = None,
 ) -> JSON:
+    samples_each = samples_each or (1 if fixture["events"] == SIZES[0] else 5)
     pending = _ExpectedQueue(witness, fixture)
     audit = _QueueAudit(store)
     total_ms = 0.0
@@ -310,7 +321,7 @@ def _queue(
                 )
                 timings = []
                 samples = []
-                for _ in range(1 if fixture["events"] == 200 else 5):
+                for _ in range(samples_each):
                     with audit.request(expected):
                         if counter is not None:
                             counter.take()  # discard setup and evidence traffic
@@ -441,6 +452,7 @@ def _operations(
     counter: Any,
     key: str,
     seen: set[str],
+    repeats: int,
 ) -> JSON:
     """One caller, one engine: what each kind of decision costs, one after another."""
     headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
@@ -469,7 +481,6 @@ def _operations(
         send(routine, "warm")
     if counter is not None:
         counter.take()
-    repeats = 2 if fixture["events"] == 200 else 20
     start = time.perf_counter_ns()
     for n in range(repeats):
         parent = send(routine, "unkeyed")
@@ -502,12 +513,21 @@ def _operations(
 class _Callers:
     """`cell.callers` callers, each with a connection kept open to every engine of the cell."""
 
-    def __init__(self, chain: Any, servers: Sequence[Any], key: str, cell: Cell) -> None:
+    def __init__(
+        self,
+        chain: Any,
+        servers: Sequence[Any],
+        key: str,
+        cell: Cell,
+        person: dict[str, str] | None = None,
+    ) -> None:
         body = chain._routine_message()
         self.each = [
             [chain.Caller(server.port, key, body) for server in servers]
             for _ in range(cell.callers)
         ]
+        for connection in (c for each in self.each for c in each) if person else ():
+            connection.headers = {"content-type": "application/json", **(person or {})}
 
     def close(self) -> None:
         for caller in self.each:
@@ -549,10 +569,17 @@ class _Callers:
 
 
 def _benchmark(
-    chain: Any, servers: Sequence[Any], key: str, cell: Cell, offered: int, seen: set[str]
+    chain: Any,
+    servers: Sequence[Any],
+    key: str,
+    cell: Cell,
+    offered: int | Callable[[float], int],
+    seen: set[str],
+    person: dict[str, str] | None = None,
 ) -> JSON:
-    """One cell: the callers flat out, for what they can complete, then `offered` requests on a
-    fixed schedule at OFFERED_SHARE of it. Each decision answered joins `seen`."""
+    """One cell: the callers flat out, for what they can complete, then `offered` requests (or
+    what it gives for that rate) on a fixed schedule at OFFERED_SHARE of it. Each decision
+    answered joins `seen`. The callers sign in as `person`, where one is given."""
 
     def settle(answers: Sequence[tuple[float, Any]]) -> tuple[list[float], int]:
         took, refused = [], 0
@@ -566,7 +593,7 @@ def _benchmark(
             took.append(waited)
         return took, refused
 
-    callers = _Callers(chain, servers, key, cell)
+    callers = _Callers(chain, servers, key, cell, person)
     try:
         answers, flat_out = callers.together(
             [0.0] * (max(chain.WARM, 2 * cell.callers) * len(servers))
@@ -574,6 +601,8 @@ def _benchmark(
         warm, warm_refused = settle(answers)
         require(warm, "every request of the warm-up was refused")
         per_s = OFFERED_SHARE * len(warm) / flat_out
+        if callable(offered):
+            offered = offered(per_s)
         for server in servers:
             server.take()  # what the warm-up cost is no part of the cell
         answers, whole = callers.together([n / per_s for n in range(offered)])
@@ -612,6 +641,7 @@ def _populated(
     key: str,
     seen: set[str],
     logs: Path,
+    recipe: Recipe | None = None,
 ) -> JSON:
     """Every cell of the cut's grid on this one copy, reconciled before the next begins. Later
     cells meet the few decisions earlier ones added. Each says the calls it was `metered` and,
@@ -643,8 +673,18 @@ def _populated(
                     chain._servers(processes, database, {**shown, **agent}, logs)
                 )
                 for cell in group:
-                    offered = grid_offered(fixture["events"])
-                    got = _benchmark(chain, servers, key, cell, offered, seen)
+                    if recipe is None or not recipe.signed_in:
+                        offered = recipe.offered if recipe else grid_offered(fixture["events"])
+                        got = _benchmark(chain, servers, key, cell, offered, seen)
+                    else:
+                        person, _ = _person(store, HOT, "reviewer")
+                        got = _benchmark(
+                            chain, servers, key, cell, partial(scheduled, recipe), seen, person
+                        )
+                        got["signed_in"] = True
+                        got["server_peak_bytes"] = [
+                            process_peak_bytes(server.process.pid) for server in servers
+                        ]
                     if store.backend == "postgres":
                         reached["observed_path"] = _observed_path(target, servers)
                     due = calls + got["warmup"] + got["created"]
@@ -653,6 +693,10 @@ def _populated(
                     cells[cell.label] = {**got, "metered": held - calls, **reached}
                     calls = held
     return cells
+
+
+def _client(url: str, recipe: Recipe) -> httpx.Client:
+    return httpx.Client(base_url=url, trust_env=False, timeout=recipe.reply_seconds)
 
 
 def requests(
@@ -688,15 +732,17 @@ def requests(
         os.environ.update(settings)
         app = create_app(db_path=target, agents_paths=[ROOT / "agents/portal-message-agent"])
         url = stack.enter_context(_serve(app))
-        client = stack.enter_context(httpx.Client(base_url=url, trust_env=False, timeout=30))
+        client = stack.enter_context(_client(url, scenario.recipe))
         if job == "queue":
-            return _queue(store, client, fixture, folder.parent / "seed/queue.jsonl", counter)
+            witness = folder.parent / "seed/queue.jsonl"
+            return _queue(store, client, fixture, witness, counter, scenario.recipe.queue_samples)
         key = store.create_api_key(name="development", role="service", org=HOT, created_by="bench")[
             "key"
         ]
         seen: set[str] = set()
-        result = _operations(store, client, fixture, chain, counter, key, seen)
+        repeats = scenario.recipe.repeats
+        result = _operations(store, client, fixture, chain, counter, key, seen, repeats)
     # The engine above has stopped: the grid's engines have the store to themselves.
     folder.mkdir(exist_ok=True)
-    cells = _populated(store, target, pooler, fixture, chain, key, seen, folder)
+    cells = _populated(store, target, pooler, fixture, chain, key, seen, folder, scenario.recipe)
     return {**result, "grid": cells}

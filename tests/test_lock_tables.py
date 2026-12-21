@@ -399,7 +399,13 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
         "mendari.core.recovery.lane:ErasureLane._keep_refused",
         "mendari.core.recovery.lane:ErasureLane._tell_refused",
     ),
-    "log.archive.": ("mendari.core.log.archive_session:project",),
+    # An organization's binding, and what the exporter checked of the archive: both sealed, the
+    # second replaced only where it is still the row the run read.
+    "log.archive.": (
+        "mendari.core.log.archive_checks:Memory.doubt",
+        "mendari.core.log.archive_checks:Memory.remember",
+        "mendari.core.log.archive_session:project",
+    ),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and
 # deleted by `mendari log reopen` under the lock, apart by the log's own lock as the log's tables

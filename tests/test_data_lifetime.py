@@ -173,7 +173,7 @@ def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -
     assert len(paths["audit_events.payload"]) == 65
     assert len(paths["hub_events.payload"]) == 29
     assert len(paths) - 2 == 21
-    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1582
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1583
 
 
 def test_every_compatible_grading_path_is_required_in_the_reviewed_inventory() -> None:
@@ -219,6 +219,7 @@ def test_even_one_missing_or_unknown_nested_path_fails(change: str) -> None:
         ("settings", "schema"),
         ("settings", "phi_key_known:" + "a" * 16),
         ("settings", "log.archive." + "f" * 64 + "." + "b" * 64),
+        ("settings", "log.archive." + "f" * 64 + ".checks"),
         ("hub_meta", "log.root-introduction"),
         ("smart_sessions", "oidc-pending"),
     ],
@@ -265,19 +266,19 @@ def test_evidence_counts_distinguish_observations_links_and_distinct_fields() ->
     }
     # A field can have several observations under one status and several statuses.
     assert Counter(o["status"] for o in data["observations"].values()) == {
-        "covered": 25,
-        "retained": 46,
+        "covered": 29,
+        "retained": 43,
         "unsupported": 1,
     }
     assert Counter(o.status for r in observed.values() for o in r.evidence) == {
-        "covered": 86,
-        "retained": 318,
+        "covered": 90,
+        "retained": 315,
         "unsupported": 1,
     }
     assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
         ("covered",): 56,
-        ("retained",): 286,
-        ("covered", "retained"): 5,
+        ("retained",): 284,
+        ("covered", "retained"): 7,
         ("covered", "retained", "unsupported"): 1,
     }
 

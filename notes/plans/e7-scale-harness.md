@@ -6,6 +6,9 @@ registry are independent profiles. There is no deployment, migration or release
 step. The dependency at `b0f11208` identifies itself as 0.5.1 in the fixture.
 Production remains at 0.5.0.
 
+The run that can qualify is another command, with a profile of its own:
+[the qualifying run](e7-qualifying-run.md).
+
 ## Run a single engineering cut
 
 Use a clean shell in this checkout. The runner refuses inherited deployment,

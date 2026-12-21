@@ -19,7 +19,7 @@ from mendari.core import clock, ids
 from mendari.core.audit import AuditStore
 from mendari.core.log import archive_stage, hosted
 from mendari.core.log.integrator import Integrator
-from mendari.core.log.s3 import Conflict
+from mendari.core.log.s3 import Conflict, Damaged
 from mendari.core.log.s3 import Object as Version
 from tests.support.log_tables import trusted
 from tests.test_log_export import CLI, NODE, entry_file
@@ -48,7 +48,7 @@ class Bucket:
         with self.lock:
             value = self.objects[path][-1] if path in self.objects else None
         if value is not None and len(value.data) > limit:
-            raise ValueError("object too large")
+            raise Damaged("archive_limit")
         return value
 
     def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:

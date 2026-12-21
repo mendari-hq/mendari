@@ -7,9 +7,10 @@ of a backup made before it
 ([ADR-0028](../decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
 
 **What is tested.** The compatibility suite uses only the latest published release,
-currently 0.5.2. Earlier migrations are tested on databases built in each historical
-layout. From an older release, try the upgrade on a restored copy of your database
-first and keep the backup. The sections below record what was checked at release time.
+currently 0.6.0. Earlier migrations, the one from 0.5.2 (`/5`) included, are tested on
+databases built in each historical layout. From an older release, try the upgrade on a
+restored copy of your database first and keep the backup. The sections below record what
+was checked at release time.
 
 ## The mark
 
@@ -292,7 +293,8 @@ This upgrade was rehearsed on disposable sites with the published 0.5.2 image, b
 local build of this release: each step of the one-machine upgrade cut and resumed, a writer
 started by hand against a stale backup, a refused rollback, a restore with its erasures made
 again, and a forward repair beside a registry that had signed
-(`tests/test_upgrade_rehearsal.py`). No deployment with real data has been through it.
+(`tests/test_upgrade_rehearsal.py`, as it stands at the tag `v0.6.0`). No deployment with real
+data has been through it.
 
 #### Checking the records after the upgrade
 

@@ -51,6 +51,11 @@ STATES: tuple[State, ...] = ("ok", "attention", "not_set", "not_applicable")
 OVERDUE = timedelta(hours=36)
 # The hosted log runs twice an hour. Allow for jitter and a missed invocation.
 LOG_OVERDUE = timedelta(hours=1)
+# The last complete check of the hosted archive's whole history may have begun this long ago. One
+# begins a week after the one before it (`core/log/archive_checks.py`) and takes as many runs as it
+# needs, so past this it does not finish.
+FULL_CHECK_OVERDUE_S = 30 * 86_400
+CLOCKS_APART_S = 300
 # How long the registry's answer is reused, and how long the first check of an instance waits
 # for it (later ones never wait: they get the last answer while a new one is read).
 REGISTRY_SECONDS = 300.0
@@ -852,7 +857,8 @@ def _log(d: Deployment) -> SystemCheck:
     at = str(run["ran_at"]) if run else None
     status = run["outcome"] if run else None
     progress = re.fullmatch(
-        r"([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,20})", str(run.get("detail") if run else "")
+        r"([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,20})(?::([0-9]{1,20}))?",
+        str(run.get("detail") if run else ""),
     )
     if status == "failed":
         issue = "The independent archive could not be verified."
@@ -864,13 +870,20 @@ def _log(d: Deployment) -> SystemCheck:
         issue = f"The archive is missing {int(progress[3]):,} signed leaves."
     elif status != "ok":
         issue = "The archive job has more work to finish."
+    elif not (began := int(progress[4] or 0)):
+        issue = "No check of the archive's whole history has finished yet."
+    elif (checked := int(d.now.timestamp()) - began) > FULL_CHECK_OVERDUE_S:
+        issue = f"The last complete check of the archive's history began {_duration(checked)} ago."
+    elif checked < -CLOCKS_APART_S:
+        issue = "The last complete check of the archive's history is dated ahead of this clock."
     else:
         return _check(
             "log",
             AUDIT,
             label,
             "ok",
-            f"{detail} The independent archive covers {int(progress[1]):,} leaves.",
+            f"{detail} The independent archive covers {int(progress[1]):,} leaves. The "
+            f"last complete check of its history began {_duration(max(0, checked))} ago.",
             at=at,
         )
     return _check(

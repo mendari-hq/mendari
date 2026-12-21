@@ -86,6 +86,7 @@ MADE: dict[tuple[str, str], str] = {
     ("core/written.py", "record_grades"): "a salt",
     ("core/log/integrator.py", "_built"): "a nonce",
     ("core/log/archive_session.py", "project"): "a nonce",
+    ("core/log/archive_checks.py", "_sealed"): "a nonce",
     ("core/log/archive_store.py", "mapping"): "an id",
     # an answer's salt (ADR-0039, point 5): drawn once for a decision, served only in its
     # answer's receipt, kept nowhere; the commitment it salts holds no secret of the deployment
@@ -106,10 +107,10 @@ MADE: dict[tuple[str, str], str] = {
     # ADR-0037: no secret, and never seeded, so a simulation's records keep their draws.
     ("core/idempotency.py", "ids_claim"): "an idempotency key's claim: a reservation's own id",
     # an erasure's or a generation's name in the recovery journal (ADR-0042), kept there in clear
+    ("core/recovery/lane.py", "_acknowledged"): "an id",
     ("core/recovery/lane.py", "_intent"): "an id",
     ("core/recovery/lane.py", "_seal"): "an id",
     ("core/recovery/lane.py", "_start"): "an id",
-    ("core/recovery/lane.py", "enrol"): "an id",
     ("core/migration.py", "checked_targets"): (
         "a transaction-scoped advisory lock coordinate used to match two database connections"
     ),

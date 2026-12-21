@@ -199,6 +199,13 @@ def review(base: str, decision_id: str, label: str, **more: Any) -> dict[str, An
     return resolved
 
 
+def erase(base: str, decision_id: str) -> None:
+    """Erase on request what a decision keeps apart from the chain: its texts, its actions'."""
+    url = f"{base}/api/audit/{decision_id}/erase"
+    answer = httpx.post(url, json={"reason": "request"}, timeout=30)
+    assert answer.status_code == 200, answer.text
+
+
 def elapse(page: Page, decision_id: str) -> None:
     """Let the five seconds of a review that waits for Undo pass, and wait for the server's
     answer to it. The page's clock is the test's (`page.clock.install()`, before the queue is

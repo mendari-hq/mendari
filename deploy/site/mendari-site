@@ -1920,6 +1920,10 @@ EOF
     fi
     say "      $(kept_export --administrative)"
     say "      $(kept_export '')"
+    if [ -z "$rollback_from" ]; then
+        say "  - Improvement datasets that hold an erased input, and the addresses of invitations that"
+        say "    ended, may be back. The next daily retention run empties them again."
+    fi
     say "  - The database as it was is kept as $before. When the incident is closed:"
     say "    ./mendari-site forget $before"
     say "  - backups/$name still holds what was erased since it was made."

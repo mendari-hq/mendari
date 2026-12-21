@@ -238,7 +238,7 @@ client is "You", a member's name, or what the chain recorded (an e-mail address 
 | Route | Does |
 |---|---|
 | `POST /api/auth/invitations` | Invites an address (`email`) with `roles`, valid `days` (7, at most 30). The answer holds the `link` (`/invite#<token>`: put the deployment's address before it; the dashboard shows the whole URL), once. |
-| `GET /api/auth/invitations` | Lists them, newest first, with their `status`: `open`, `accepted`, `revoked` or `expired`. Never a token. |
+| `GET /api/auth/invitations` | Lists them, newest first, with their `status`: `open`, `accepted`, `revoked` or `expired`. Never a token. The `email` is empty once retention erased it, 30 days after the invitation ended. |
 | `DELETE /api/auth/invitations/{id}` | Revokes an open (or expired) one. |
 | `POST /api/auth/invitations/accept` | A person's own: accepts one with its `token`, signed in with the address it names, verified. |
 | `GET /api/auth/members` | Lists the memberships in force: each person's name and address, or the address a pending one waits for. |

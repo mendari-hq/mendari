@@ -240,6 +240,20 @@ def test_an_offer_whose_deadline_passed_before_a_worker_was_free_is_never_sent()
     assert not driven.score["checks_ok"]
 
 
+def test_some_minutes_alone_are_sent_at_their_own_instants_and_never_make_a_whole_run() -> None:
+    plan = small(Virtual())
+    clock = Virtual(plan.minute(3).start_ns - NS)
+    stub = Stub(clock)
+    driven = drive(plan, stub.dispatch, stub, clock=clock, only=range(3, 5))
+    assert stub.sent == [*plan.offers(3), *plan.offers(4)]
+    minutes = driven.score["minutes"]
+    assert [m["minute"] for m in minutes if not m["failures"]] == [3, 4]
+    assert len(minutes) == plan.total_minutes and not driven.complete
+    for wrong in (range(0), range(3, 11), range(0, 4, 2)):
+        with pytest.raises(ValueError, match="invalid minutes"):
+            drive(plan, stub.dispatch, stub, clock=clock, only=wrong)
+
+
 @pytest.mark.parametrize("after", [1, 50])
 def test_an_early_stop_charges_every_slot_never_sent(after: int) -> None:
     clock = Virtual()

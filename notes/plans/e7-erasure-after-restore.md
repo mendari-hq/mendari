@@ -198,6 +198,37 @@ Where the code differs from this page, the code's facts were followed:
 - **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
   store behaves as it did.
 
+### What retention erases since #555
+
+Main gave retention three sweeps after this page was written, and #563 a rule for an action whose
+text is erased before its review. The design's rule is applied to each: what an event names is
+recorded before it is erased, and erased again exactly; what no event names is never guessed at from
+a journal, and must follow from the restored rows themselves. A sweep of everything due, run by
+`--apply`, was not taken: on a deployment that runs no retention it would erase what nobody had.
+
+| What is emptied | Treatment | After a restore |
+|---|---|---|
+| A note about a decision whose input is gone (`erase_later_notes`), whatever its age | **Recorded before it is made**, as every other note: one operation a page, the notes the page found. Chained `note.erased` with the run's `retention_days`, so both sources name it | Erased again by `restore`, `recover` and `--apply`, and refused until then where there is a journal. The next run would take it too, but a day later, and the text would be served meanwhile |
+| An improvement dataset that holds an erased input (`erase_datasets`) | **Not recorded: the retention run erases it again.** No event says it, and the journal's end of an erasure is an event | The input is erased again first, so its event is in the chain and every reader refuses the whole dataset from then on (`checked_dataset`). Its sealed body stays in the database until the next run |
+| The address of an invitation that ended 30 days ago (`erase_invitation_addresses`) | **Not recorded: the retention run empties it again**, by the invitation's own times. No event says it, and it is no patient's text | Administrators of the organization see the address again until the next run. Where the restore also undid the revocation or acceptance that ended the invitation, that is 30 days after it expires instead. `--apply`, the site's last message and the runbook say so |
+| An upload and its parts, a job's ledger lines (30 days), expired sign-in rows and tokens | As before: each by its own age, in the same run | No reader is given an upload or a ledger line. A site's restore ends every session |
+
+- **The sweep names what it erases, all of it.** With no journal it passes over a note another
+  transaction holds (a key rotation, say). With one that would leave a note live under a `committed`
+  entry, and a server that then met a renewal cut half way would refuse every request. So there a held
+  note refuses its page (`StoreBusy`), the operation is `aborted`, and the next run takes the page.
+- **Decision 12 leaves less behind.** A note made between an input erasure's request and its lock is
+  not the request's; the next retention run takes it, whatever its age.
+- **An action's arguments erased again before a second review.** They go once the decision was
+  reviewed. A backup from before the review has the decision waiting again, and the arguments are
+  erased again there: #563's rule then denies the action (`text_erased`), and no review can release
+  what nobody can read. The agent is asked for a new decision.
+
+Tests, on SQLite and Postgres: `tests/test_recovery_lane.py` (the note recorded first and made again
+once, refused with the custodian away or no settings, a held note, the reviewed action, the dataset
+and the address), `tests/test_erasure_restore.py` (the note, from the database kept). The model's
+retention runs now write such notes and sweep them, drawn aside.
+
 ### The model's proof
 
 On 2026-12-19, with the model and the code as committed in `c6abc1b3`. A seed names another
@@ -250,6 +281,10 @@ leaves out: the site's scripts, the wire, an old generation's file altered, cloc
 With both, seeds 0 to 3,999 broke nothing on SQLite (2026-12-19). A first run of 3,000 stopped at five:
 four were the model's own accounts of what it had added, and one was a page that did not say that a
 database left for longer than the horizon is as old a copy as a backup of that age. The guide says it.
+
+With main's retention rules the model also draws, aside, notes about a decision whose input went and
+the retention of them. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20); 62 of the 162 sweeps in
+them erased a note, few enough that `tests/test_recovery_lane.py` is what holds that erasure.
 
 What needs the mark after `/6`, and is not built:
 

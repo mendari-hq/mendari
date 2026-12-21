@@ -2,25 +2,31 @@
 
 This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
 and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
-The collector runs the predecessor's own default tests twice. **0.5.2's suite has passed on
-the `/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
-one attempt that `verify` accepted** ([the passing run](#the-passing-run)). Engineering
-statement 8 stays open for what that run cannot show: what the child processes without a report
-of their own opened, and the rehearsal across the mark with both images signed ([one is](#the-signed-release-across-the-mark)). **Each
-child now reports what it opened from inside itself, and `verify` accepts a launch only by that
-report** ([Child processes, observed from inside](#child-processes-observed-from-inside)); no
-dispatch has run it yet, so the first part stays open until one passes. The results before it are under
+The collector runs the predecessor's own default tests twice. **The predecessor is now 0.6.0,
+whose proof passed on 20 December 2026** ([the passing run on 0.6.0](#the-passing-run-on-060)),
+every launch of a child process accounted for. Before it, 0.5.2's suite passed on the
+`/5` revision 1 template (the two queue indexes), on SQLite and on the paired databases, in
+one attempt that `verify` accepted ([the passing run](#the-passing-run)). That run did not show
+what the child processes without a report of their own opened. Each child now reports that from
+inside itself, and `verify` accepts a launch only by that report
+([Child processes, observed from inside](#child-processes-observed-from-inside)). Four dispatches
+with this check were made on 0.5.2 and none passed: one for lack of a record of who made a
+copied store, one in `prepare` (run 50437997541), and two for races in 0.5.2's own tests
+(runs 50438698989 and 50446952621, [the last](#the-last-dispatch-on-052)). With the rehearsal across
+the mark made with both images signed ([one is](#the-signed-release-across-the-mark)), engineering
+statement 8 has nothing still to hold. The results before it are under
 [Ordinary predecessor observations](#ordinary-predecessor-observations).
 
 | Source | Engine | Registry | Layout evidence |
 | --- | --- | --- | --- |
-| Published `v0.5.2`, commit `78deca9089889ac4dfa856f52879fe4f69db2b14` | `/5` | `/4` | The first release with its own whole-suite hook. See the [tag inventory](#version-052). |
+| Tagged `v0.6.0`, commit `05a796d26751cf99997bf296b8240bc7e5f67bcc` | `/6` | `/4` | The pinned predecessor. Its hook knows revisions 0 and 1; `/6` has revision 0 alone. See the [tag inventory](#version-060). |
+| Published `v0.5.2`, commit `78deca9089889ac4dfa856f52879fe4f69db2b14` | `/5` | `/4` | The first release with its own whole-suite hook. Its results are [kept as evidence](#version-052). |
 | Published `v0.5.0`, commit `99732607858e146aa3134bd4bef9c67493974b1b` | `/5` | `/3` | No `tests/support/next_layout.py` in the tag. Ordinary predecessor fixtures only. |
 | Published `v0.5.1`, commit `f5a3b8fce90e82dbf152132caff9f716568ad886` | `/5` | `/4` | It has `tests/support/next_layout.py` and checks its own layout, and no whole-suite hook. Ordinary predecessor fixtures only. |
 | Local bridge dependency `4e61ad1d` | `/5` | `/4` | The bridge's layout reader and separate two-node SQLite trial do not change the tag's fixtures. |
 
 The collector observes the newest release whose [contract evidence](../../tests/contracts/README.md)
-was reviewed, currently 0.5.2. The
+was reviewed, currently 0.6.0. The
 [existing trial](../../tests/contracts/README.md#comparison-and-layout-boundaries)
 checks a baseline template and a deliberately broken insert separately. This
 command accepts no test paths, marker override or fixture list. It accepts a template
@@ -32,7 +38,7 @@ without that hook can only supply ordinary observations.
 
 Use only synthetic data and an offline host with the project's dependencies cached.
 Start at the bridge root. Set `PREVIOUS` to a dedicated, clean, full-history Git
-checkout already at `v0.5.2` with the annotated tag and a merge base with
+checkout already at `v0.6.0` with the annotated tag and a merge base with
 `origin/main` or `main`. No part of its path may hold the word `private`
 (so not macOS's `/private/tmp`): one of the tag's tests reads a report that names the
 checkout, and refuses that word in it. The installation step prepares the tag's own editable
@@ -42,7 +48,7 @@ inside the collector.
 
 ```sh
 set -eu
-: "${PREVIOUS:?set PREVIOUS to the local v0.5.2 checkout}"
+: "${PREVIOUS:?set PREVIOUS to the local v0.6.0 checkout}"
 PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
 evidence=$(mktemp -d)
 workers=2
@@ -80,19 +86,21 @@ plugins and configuration, the application, conftest, tests and fixtures. The
 environment disables dependency downloads and strips inherited selectors,
 credentials and pin-writing controls. The operator provides network isolation.
 
-### Repeat on the proposed queue layout
+### Repeat on the proposed layout
 
 Keep the same release checkout, lock, interpreter and worker count. Generate the
 two templates using the candidate. Their checked digests name the exact DDL
 and objects supplied to the tag. Nothing is applied to a deployment. The
-SQLite-only template must be made without the Postgres setting.
+SQLite-only template must be made without the Postgres setting. The layout is the newest this
+tree knows at the release's mark (`newest` in
+[check_previous_layout.py](../../scripts/check_previous_layout.py)): at `/6`, revision 0.
 
 ```sh
 sqlite=$(unset MENDARI_TEST_DATABASE_URL
   uv run --offline --frozen python -m tests.support.layout_hook \
-    --revision 1 --out "$evidence/sqlite-queue.json")
+    --revision 0 --out "$evidence/sqlite-proposed.json")
 paired=$(uv run --offline --frozen python -m tests.support.layout_hook \
-  --revision 1 --out "$evidence/paired-queue.json")
+  --revision 0 --out "$evidence/paired-proposed.json")
 uv run --offline --frozen python scripts/previous_suite.py \
   --checkout "$PREVIOUS" --workers "$workers" --out "$evidence/sqlite-expanded" \
   --layout "$sqlite" --ordinary "$evidence/sqlite-ordinary/summary.json"
@@ -126,13 +134,14 @@ The independent wheel tests in [test_layout_releases.py](../../tests/test_layout
 verify an interrupted and a complete return from layout 1 using a populated
 database. They compare all rows across each layout change, compare the original
 catalog after removing the two test indexes and marker, and check that a fresh
-released process can extend both chains. No writer mark changes in this trial.
+released process can extend both chains. No writer mark changes in this trial. *(0.5.2's, as
+those tests stand at the tag `v0.6.0`.)*
 
 ## Reading the evidence
 
 - `collection.json` records the controller's imports, module inventory, default
   node IDs in order, excluded IDs with their markers and pytest warnings. Every
-  tagged test module must contribute a node. The 0.5.2 tree lists 621 test
+  tagged test module must contribute a node. The 0.5.2 tree listed 621 test
   modules by filename, including 43 browser modules. This is a static inventory.
   The observer checks the tag's
   `writer_pin.whole_run` and accepts exactly the tag's browser, slow and older
@@ -236,6 +245,55 @@ establish repeatability on the release's own databases. Only a tag that includes
 the [whole-suite hook](e6-fixture-observer.md#the-whole-suite-hook) can supply
 the corresponding run on an expanded catalog.
 
+### Version 0.6.0
+
+0.6.0 was tagged on 19 December 2026 at `05a796d2` (tree `cb704e4e`). It writes `/6` and `/4`, the
+marks of this tree, so its suite can run on this tree's catalog and nothing is fenced. `/6` has one
+layout, so the proposed template is that layout, as this tree makes it. What the proof
+shows is that the release's whole default suite passes on the catalog this tree makes, and
+that its children read that catalog. On a template equal to the release's own layout a child's read
+of either is `template`: the two cannot be told apart. So the refusal of a store at the release's
+own layout that neither a child nor a parent was seen to make cannot fire for 0.6.0: such a store is
+accepted whoever made it. Its catalog is the one proposed, so what the proof shows stands
+(`tests/test_previous_suite_children.py`). The distinction counts again at the next revision or
+mark.
+
+What is here:
+
+- The [published controls](e6-trials/released-0.6.0/published-controls.json), made on 19 December
+  2026 by `previous_suite_evidence.py prepare` from a clone of the tag, on this Mac with Postgres
+  16: on each backend a decision and a publication pass on the normal and proposed templates, and
+  the engine is refused, with the layout message, on the nullable and the required column.
+- The [recorded CI inventory](e6-trials/candidate-0.6.0/) from
+  [run 50474841284](https://github.com/mendari-hq/mendari/actions/runs/50474841284) on the merge
+  commit `de042782`, whose tree is the tag's: 28,583 tests selected, 23,086 passed and 5,497
+  skipped on SQLite, 28,352 passed and 231 skipped with Postgres, and on each the same results
+  digest on the ordinary stores and on layout 0. All four reports name one collection. Their
+  `source_sha256` is one for each backend, because the source says whether Postgres was configured.
+  The two Postgres jobs were cancelled at first and run again, whole, in the run's second attempt.
+- The [signed image's two restores](e6-trials/released-0.6.0/signed-layout.json), run on 19 December
+  2026 on arm64 with the published index, its signature and provenance checked first.
+- The [environment](e6-trials/released-0.6.0/environment.json), whose digest is the one that run
+  recorded.
+- The [reviewed skips](e6-trials/released-0.6.0/skips.json), made from
+  [run 50502713538](https://github.com/mendari-hq/mendari/actions/runs/50502713538) on 19 December
+  2026. Its four ordinary cells ran the whole suite with no failure and ended at the missing list,
+  as a first dispatch must. 5,496 tests are skipped on SQLite and 230 on the paired databases. Read
+  against 0.5.2's list, what is new needs Docker, cosign, a built `verifiers/log` (its own CI job
+  runs those) or the other database.
+
+**One outcome differs from the one CI recorded, and only the tag can make it so.**
+`tests/test_writer_pin.py` compares the pin of `/6` with the one the last tag holds. CI records a
+release's outcomes on its pull request, before its tag exists, so the test skipped there. In the
+tag's own checkout it runs and passes. Running CI's jobs again does not help: the pull request's
+commit does not descend from the tag. `BEFORE_THE_TAG` in `scripts/previous_suite.py` names that
+test and the words it skipped with, for 0.6.0 alone. The proof requires it to pass, puts the
+recorded skip in its place, and then holds every test's every phase to CI's digest as before. The
+next release that raises a mark needs its own entry.
+
+What is not here: **the proof.** Dispatch `previous-suite.yml` with that list, and `verify` must
+pass ([what one dispatch must show](#child-processes-observed-from-inside)). Record the run here.
+
 ### Version 0.5.2
 
 The annotated tag at `78deca90` passed the checkout and inventory checks on
@@ -316,7 +374,8 @@ repository.
 
 ### Published controls and supplemental command checks
 
-The [published controls](e6-trials/released-0.5.2/published-controls.json)
+*This section and the two after it are 0.5.2's, kept as evidence. 0.6.0's controls are
+[above](#version-060).* The [published controls](e6-trials/released-0.5.2/published-controls.json)
 ran a decision and a registry publication on each backend. With the proposed
 indexes, both passed. With either an undeclared nullable column or an
 undeclared required column, the engine refused the catalog and pytest
@@ -364,8 +423,8 @@ after dropping the first index left the entire expansion in place. The
 complete reversal changed only the two indexes and the layout marker. Both
 histories retained their exact prefixes through all three writes.
 
-The [rehearsal](../../tests/test_upgrade_rehearsal.py) uses no host port or
-mount. To reproduce it with Docker, Cosign and the locked dependencies, run
+The rehearsal (`tests/test_upgrade_rehearsal.py`, as it stood at the tag `v0.5.2`) used no
+host port or mount. It was run with Docker, Cosign and the locked dependencies by
 
 ```sh
 MENDARI_SITE_E2E=1 MENDARI_REHEARSAL_REPORT="$evidence/signed.jsonl" \
@@ -388,15 +447,16 @@ recovery time, loss limits or permission to restore a live registry.
 
 ### The signed release across the mark
 
-The engine's mark rose to `/6`, so `tests/test_previous_layout.py` refuses the
-release's version without a second proof,
+The engine's mark rose to `/6` after 0.5.2, so `tests/test_previous_layout.py` asks for a
+second proof of that release,
 [`signed-crossing.json`](e6-trials/released-0.5.2/signed-crossing.json). The
 published 0.5.2 image writes both stores, at each of its two layouts. With an
 engine of it still open, a local build of this tree migrates them. The open
 engine's next write is refused by the database, a new one is refused at open,
 and a restore of the dump made before serves 0.5.2 again with its exact rows
-and chains. This writes the proof, from a clean checkout, with Docker, Cosign
-and the locked dependencies.
+and chains. This wrote the proof, from a clean checkout, with Docker, Cosign
+and the locked dependencies. It is skipped here, where the pinned release is at this tree's
+marks: make it again from the tag `v0.6.0`.
 
 ```sh
 MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider \
@@ -411,8 +471,8 @@ engine's hook and flag, the mark each chained row names, and `cli.py`, whose
 those names and fails on a file that is neither bound nor listed as apart with
 a reason. Change a bound file and the release needs the proof made again. It names the commit it was made at for information only: the squash
 merge and the version change make another. The candidate in it is signed by
-nobody, and it says so. Both images signed are rehearsed after publication
-(`MENDARI_REHEARSAL_DIGEST`).
+nobody, and it says so. Both images signed are rehearsed after publication, from the tag
+`v0.6.0` (`MENDARI_REHEARSAL_DIGEST`, the engine plan's step 10).
 
 Where Cosign is not installed, Sigstore's own image of it can stand in through
 a `cosign` on the path that runs `docker run --rm -i` on it, by digest.
@@ -420,10 +480,10 @@ a `cosign` on the path that runs `docker run --rm -i` on it, by digest.
 ## The proof on GitHub
 
 [previous-suite.yml](../../.github/workflows/previous-suite.yml) runs the release's
-default suite, without its 668 browser, slow and older tests, on GitHub's Ubuntu
+default suite, without its browser, slow and older tests, on GitHub's Ubuntu
 runners. The paired sessions have the direct server, PgBouncer and the lock check,
-as the CI jobs that recorded the same tree did. It has passed once
-([the passing run](#the-passing-run)). Only a person starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
+as the CI jobs that recorded the same tree did. It has passed once, on 0.5.2
+([the passing run](#the-passing-run)), and has not run on 0.6.0. Only a person starts it, from the Actions page or with `gh workflow run previous-suite.yml`,
 once the file is on `main`. It takes no input and changes nothing.
 
 | Job | What it does | Cut at |
@@ -481,7 +541,7 @@ as before.
 Every job, a failed one too, seals its files with their SHA-256 and hands the
 seal's digest to `verify` as a job output, outside the artifact. Evidence names
 the run, the attempt, the commit and the earlier attempts and dispatches.
-Nothing is started again automatically but the one test the rule below names, and
+Nothing is started again automatically but a test a rule below names (none for 0.6.0), and
 one attempt cannot use another's evidence. After "Re-run failed jobs" the proof fails by design. Use "Re-run all
 jobs" or a new run, and record what failed here. The artifacts are kept for 90
 days and anyone signed in to GitHub can download them from a public repository.
@@ -526,20 +586,138 @@ What it does not show:
   the child opens the store the test opened first, the template (a worker that exits during a
   request, another process holding a lock, a command or a crashing writer, another Python
   process writing to the same file). A declared reason cannot establish what the child read.
-  The observation that closes this is built and has not run on GitHub
+  The observation that closes this passed on 0.6.0
   ([Child processes, observed from inside](#child-processes-observed-from-inside)).
-- **Any `/6` store.** `/6` raises the engine's mark, so 0.5.2 is fenced from it, and its suite
-  cannot pass there: once the mark rises, the fence scenarios hold it
-  (`tests/test_older_releases.py`), not this proof. A further `/5` revision would need the hook
+- **Any `/6` store.** `/6` raised the engine's mark, so 0.5.2 is fenced from it, and its suite
+  cannot pass there: the fence scenarios held it (`tests/test_older_releases.py`, as it ran at the
+  tag `v0.6.0`), not this proof. A further `/5` revision would need the hook
   and this workflow extended first (both know revisions 0 and 1 alone).
 - The 668 browser, slow and older tests, and the 158 skips listed below.
+
+### The last dispatch on 0.5.2
+
+[Run 50446952621](https://github.com/mendari-hq/mendari/actions/runs/50446952621), attempt 1, on
+19 December 2026 from `main` 864b3554, **did not pass.** `prepare`, the four ordinary cells and
+three of the four expanded cells succeeded. `paired-expanded-2` failed, so `verify` refused
+without comparing anything. The cell had two failures, both of 0.5.2's own tests:
+
+- `tests/test_no_wait_under_lock.py::test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock[hub_archives]`:
+  the row was read before the server had committed it.
+- `tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen`:
+  the watch missed a pause that fell between two of its ticks.
+
+A rule could have run the second again alone, but two failures fail a cell whatever the rules
+say. Both tests are repaired in 0.6.0. The proof moved to 0.6.0 with the pin, and 0.5.2's is not
+run again. The three expanded cells that succeeded had each accepted every launch of their
+children (`check_children`); without `verify` that is no proof.
+
+### The first dispatch on 0.6.0 (19 December 2026)
+
+Run 50514837290 did not pass. Its four ordinary cells did. Of the four expanded ones,
+`paired-expanded-1` never started (bpftrace ended before it began: see "Two kinds of runner"), and the three others failed with the same 14 tests: 13 of
+`tests/test_previous_suite_children.py` and
+`tests/test_previous_suite.py::test_pytest_reports_survive_the_worker_handoff_without_a_second_process`.
+
+**Cause.** 0.6.0 is the first release whose suite holds the tests of this tool. The installed
+recorder and the one those tests load had one module name, `_previous_suite_child`. The tests'
+line does nothing where that name is loaded, so their recorder never started; and the release's
+copy of the observer, imported by a test, found the installed recorder by that name.
+
+**Behind it**, hidden by the failed tests, from the saved reports with those 14 taken as passed (in a
+copy, for diagnosis alone). The results, skips, layouts and cohorts are as recorded, in each of the
+three cells. `check_children` refused 23 launches of the same two files, in each cell. The same name
+was the cause of all: a pytest that a test starts under the release's own observer declared the
+installed recorder's process one of the collector's (31 processes with no ledger), and in an
+environment a test makes, the test's recorder loads first and kept the installed one out. Then two
+faults of the last job, apart from the name:
+
+- The run's report on the paired databases was 134,883,631 bytes, indented, and the last job reads
+  134,217,728 at most. It is written on one line now (about 81.6 MB); the limit is unchanged.
+- `gather` did not copy what the exec observer printed into the pair's folder, where the independent
+  check reads it, so that check refused every expanded run. It is copied now.
+
+**Fix.** A recorder's module name is made from its session's folder of reports. The observer finds
+its recorder by the file beside its own copy, never by a name, so one a test imports finds none. Two
+recorders now share a process, in either order, 0.6.0's published one included: each wrapper carries
+the marks of those beneath it, the finder does not answer one it is asking, and a fork begins at its
+first event, whichever recorder's fork hook runs first.
+
+**Shown**, on macOS and in a Linux container (arm64, Python 3.12.16, bpftrace 0.27.1), one file a
+session, serially, on the proposed template: with the tool as it was, the 14 fail and the same
+launches are refused; with the fix, no test of 0.6.0's two files fails and `check_children` accepts
+every launch. On SQLite on both systems, and on the paired databases on macOS alone. Apart from
+bytecode that only a first run writes, the installed recorder recorded everything it had, and 30
+processes more in one file and 31 in the other, which had reported nothing. This tree's copies of the
+two files pass under its own recorder too, as the next release's will run.
+`test_two_recorders_in_one_process_each_record_the_whole` holds each order, with this tree's
+recorder and 0.6.0's. With every refusal above repaired in the copy, `gather` and the independent
+check pass; there `paired-expanded-2` stood for the half that never ran, and six launches for the
+reports they now make.
+
+**After review.** A fork made during an import, the observer's own `session()` call and a process
+whose test replaces `os.getpid` each have a test that fails without what they need; the recorder
+keeps the true `os.getpid` from its start. Under `coverage run`, a program's own connection is now
+its own: the calling code alone is asked whether it is coverage's, not every frame below it.
+
+**Still to be proven** by a new run: the whole suite, with four workers, on the runner's x86_64
+kernel; the first half of the paired expanded pair; and `verify` on evidence nobody amended.
+
+### Two kinds of runner (19 December 2026)
+
+Run 50547587517, on the branch that mended the recorder, lost `sqlite-expanded-1` and
+`paired-expanded-1` before any test: bpftrace ended five times out of five with "open dir error".
+The cause is the machine. GitHub serves one image, `ubuntu-26.04`, on machines with an Azure
+kernel and on others with an AWS one (`7.0.0-1024-azure`, `7.0.0-1021-aws`). bpftrace's file is an
+archive that mounts itself through FUSE to run. On ten Azure machines and two AWS ones (run 50554242456) it ran 10
+times out of 10 on each Azure one and never on an AWS one; unpacked first, it ran 10 times out of
+10 on both. `paired-expanded-1` of run 50514837290 had been given an AWS machine too. The second
+launch added in a75c0f92, for what was taken for a race, could not help and is gone: root unpacks
+the checked file once, and one start is enough. The kernel is sealed with each cell's evidence and
+is not one of the things two cells must share.
+
+### The passing run on 0.6.0
+
+[Run 50558915792](https://github.com/mendari-hq/mendari/actions/runs/50558915792), attempt 1, from 00:22 to 03:04
+UTC on 20 December 2026, on `main` `4be83103`: `prepare`, all eight cells and `verify` passed.
+`verify` bound the proof to the tag (`v0.6.0`, commit `05a796d2`, writers `mendari-engine/6` and
+`mendari-registry/4`) and to the template's digest
+(`f0bdc3de21fadcd0dbff5eba55754fc8cfdedcd43d56e6b83d424f5f0cb8ebeb`).
+
+| Backend | Selected | Passed | Skipped | Deselected | Runs again | Launches, each repetition |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| SQLite | 28,583 | 23,087 | 5,496 | 670 | none | 426 |
+| Paired (direct and pooled Postgres) | 28,583 | 28,353 | 230 | 670 | none | 529 |
+
+The figures are each repetition's, and both repetitions of each backend agreed, ordinary and
+expanded. One test more passes and one fewer is skipped than CI recorded, as `BEFORE_THE_TAG`
+says. Every launch was accepted by what its processes reported or executed, but for the two with
+`-I -S`, accepted by their command line. None was accepted by a declared reason:
+
+| What the launch did | SQLite | Paired |
+| --- | ---: | ---: |
+| Read the template's catalog (`template`) | 122 | 162 |
+| Read only stores a child of its own test made (`own`) | 4 | 13 |
+| Read a catalog, in a test the tag names for making its own (`own-catalog`) | 28 | 41 |
+| Read no catalog, and connected to a database outside a store (`connected`) | 41 | 41 |
+| Read no catalog and made no such connection (`nothing`) | 223 | 264 |
+| Started no Python, by the kernel's record (`no-python`) | 6 | 6 |
+| Started a Python with `-I -S` (`site-less`) | 2 | 2 |
+
+The two paired ordinary cells ran on AWS machines and the six others on Azure ones. So the
+unpacked bpftrace's starts on AWS are shown by its own trial ("Two kinds of runner"), not by this
+run. The sealed reports are the run's artifacts, kept for 90 days.
+
+What it does not show: a catalog other than the one 0.6.0 makes itself, so who made a store at that
+layout is not checked ([Version 0.6.0](#version-060)); and the 670 browser, slow and older tests
+and the [reviewed skips](e6-trials/released-0.6.0/skips.json).
 
 ### Child processes, observed from inside
 
 Built after the passing run, in `tests/support/previous_suite_child.py`, the observer's
 `Ledger` (`tests/support/previous_suite.py`) and `check_children` in
 [previous_suite.py](../../scripts/previous_suite.py). It runs only on a template (the expanded
-cells and their reruns), and **has not run on GitHub**.
+cells and their reruns). On GitHub it ran on 0.5.2 in dispatches that did not pass, and then passed
+on 0.6.0 ([the passing run on 0.6.0](#the-passing-run-on-060)).
 
 - **From inside each child.** For one session the collector adds a `.pth` file to the tag's own
   `.venv` site-packages, and removes it after (a second one in the same environment is refused).
@@ -640,8 +818,8 @@ own copy for its child, a database made on the test server with `TEMPLATE` and r
 another port, an in-memory database, and another environment's Python with and without the
 collector's line in its site-packages are covered too.
 
-**What one dispatch must show.** Once this is on `main`, start the workflow from the Actions
-page or with
+**What one dispatch must show.** Once 0.6.0's [missing files](#version-060) are on `main`, start
+the workflow from the Actions page or with
 
 ```sh
 gh workflow run previous-suite.yml --ref main
@@ -649,15 +827,15 @@ gh workflow run previous-suite.yml --ref main
 
 and `verify` must pass. In `verified.json`, `cases.paired.observations` and
 `cases.sqlite.observations` each hold `children` for the two expanded repetitions:
-`launches` 478 and 396 as before (the hook's own count), every launch in `classes` as
+`launches` (478 and 396 on 0.5.2; 0.6.0's are not known yet), every launch in `classes` as
 `template`, `own`, `parent`, `nothing`, `connected`, `site-less`, `own-catalog` or `no-python`,
-no `missing` or `other`, and `spare` only processes that opened nothing. `no-python` is the six
-shells on each backend below, and nothing else; a seventh means a launch that reported nothing
+no `missing` or `other`, and `spare` only processes that opened nothing. On 0.5.2 `no-python` was
+to be the six shells on each backend below. Any other on 0.6.0 is a launch that reported nothing
 and ran no Python, and is read before the row closes. `verify` prints the same to the run's summary. A refusal names
 the owner and what was not shown. Record the run here, as for the passing run, before
 closing the first half of statement 8's open column.
 
-**The first dispatch.** [Run 50251697094](https://github.com/mendari-hq/mendari/actions/runs/50251697094),
+**The first dispatch**, on 0.5.2. [Run 50251697094](https://github.com/mendari-hq/mendari/actions/runs/50251697094),
 attempt 1, on 18 December: `prepare` and the four ordinary cells passed; each of the four
 expanded cells refused with the same text, and so did `verify`. Every other launch was accepted
 by its report. Two kinds were refused:
@@ -689,9 +867,9 @@ by its report. Two kinds were refused:
   would give each one's executable path, with a count of records lost; this is not built, and
   the launches stay refused, each named with the program it ran.
 
-So the next dispatch must show every launch of the first kind as `parent` (or `own` or
+So a later dispatch had to show every launch of the first kind as `parent` (or `own` or
 `template`), and the six of the second as `no-python` by the exec record below, with no launch
-refused. Statement 8's first part stays open until one does.
+refused. None that did passed `verify`.
 
 ### What a launch with no report executed
 
@@ -762,14 +940,15 @@ x86_64 build are first exercised by the next dispatch.
 
 Runs that agree with each other can all skip the same test for want of a program
 or a server. So each session, and `verify` again, is held to the
-[reviewed list](e6-trials/released-0.5.2/skips.json): for each backend every skip
+reviewed list of the pinned release ([0.5.2's](e6-trials/released-0.5.2/skips.json), and 0.6.0's
+once [it is made](#version-060)): for each backend every skip
 reason, how many tests it covers and the digest of their ids, with the ids
 themselves for the paired run. A test more, fewer or skipped for another reason
 fails and is named. The digest of every test's phases must then equal the
-[recorded CI report's](e6-trials/candidate-0.5.2/). `verify` also refuses a
+recorded CI report's ([0.6.0's](e6-trials/candidate-0.6.0/)). `verify` also refuses a
 machine without `pg_dump`, git, uv or Node, even if all eight lack it.
 
-The list was rebuilt from the local raw reports of 16 December and checked
+0.5.2's list was rebuilt from the local raw reports of 16 December and checked
 against CI's digests, because CI kept no test ids. These differences gave exactly
 the recorded SQLite digest `71ec2ae1` and paired digest `c3184cab`:
 
@@ -788,7 +967,16 @@ Cosign, the three that need HL7's cached packages, the last part of the ten
 above, the two that need LangGraph, the five that need a file system that
 ignores case and the three that need PostgreSQL 18.
 
-### Two tests are run again, each by a reviewed rule
+### No test of 0.6.0 is run again
+
+`RERUNS` in [previous_suite.py](../../scripts/previous_suite.py) is empty. It held a rule for each
+of three of 0.5.2's own tests, described below, and 0.6.0 repaired all three. The mechanism
+stays, held by synthetic rules (`tests/test_previous_suite.py`), and a rule names the one release
+it is for. A race found in 0.6.0's own suite gets a rule only after the same review: its cause, its
+repair on `main`, and a signature narrow enough to refuse any other failure. Otherwise one
+failure fails the cell.
+
+#### The rules 0.5.2 had
 
 0.5.2's own `tests/test_load_stalls.py::test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen`
 failed twice in CI (runs 49977847984 and 50004311106), each time on SQLite at its
@@ -822,8 +1010,7 @@ reach back to the test's own line, so the same pause in the test's first job, on
 free store, would read alike; that job meets no refusal, and would pause again in
 every attempt.
 
-So `RERUNS` in [previous_suite.py](../../scripts/previous_suite.py), beside the
-reviewed skips, names each test, the release it is for, the reason and its
+So `RERUNS`, beside the reviewed skips, named each test, the release it is for, the reason and its
 signature, the end of pytest's text of a failed call, and the type it raised (an
 `AssertionError`, but for the paused job's):
 for the stall watch `('server', [], N)` or `('client', [], N)` at
@@ -859,8 +1046,9 @@ with both is better run again whole than passed by two sets of attempts.
 ### What the runner must match, and what differs
 
 Before its hour of tests each job refuses any other interpreter, installed
-dependency or test than the [recorded CI inventory](e6-trials/candidate-0.5.2/)
-of the same tree. Its source digest is reproduced by the
+dependency or test than the recorded CI inventory ([0.6.0's](e6-trials/candidate-0.6.0/))
+of the same tree. The rest of this section is 0.5.2's
+([inventory](e6-trials/candidate-0.5.2/)). Its source digest is reproduced by the
 [values seen on 16 December](e6-trials/released-0.5.2/environment.json) in the
 local container, Python 3.12.16 among them, so the two environments had the same
 interpreter version, packages and 26,798 tests. macOS names nine tests

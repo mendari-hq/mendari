@@ -12,16 +12,16 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The latest published release alone (tests/support/older.py: 0.5.2), from PyPI (cached in
+# The latest published release alone (tests/support/older.py: 0.6.0), from PyPI (cached in
 # var/older-releases), against this tree (ADR-0028). Set MENDARI_TEST_DATABASE_URL for
 # Postgres and MENDARI_TEST_POOLER_URL for PgBouncer on that same disposable server.
 # Both CI release checks set both variables. Without the pooler six retry cases skip.
 # A new release replaces the pin (tests/test_older_releases_rule.py). At the current marks
-# (the release at engine /5, this tree at /6, both at registry /4) the two sharing cases of
-# test_older_releases.py and the fence case of test_older_registry.py are skipped, and switch when
-# that store's marks are equal, or differ. No other test switches: test_older_digest.py,
-# test_layout_releases.py, test_retry_predecessor.py and the site's rehearsals are written for an
-# engine mark that rose, and whoever moves the pin to a release at this mark rewrites those that fail.
+# (the release and this tree both at engine /6 and registry /4) the four fence cases of
+# test_older_releases.py and the one of test_older_registry.py are skipped until that store's mark
+# rises, and then run in place of the sharing ones. No other test switches: test_older_digest.py,
+# test_layout_releases.py, test_retry_predecessor.py, test_older_replay.py and the site's rehearsals
+# are written for equal marks, and whoever raises one rewrites those that fail.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older -rs
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
@@ -99,12 +99,13 @@ uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules fr
 docker compose up --build                 # HAPI FHIR + engine + worker sandbox, on the demo agent
 # The one-machine install (deploy/site), run for real with Docker: builds the image, a few minutes.
 MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
-# The upgrade from the published 0.5.2, by digest, to this tree across the raise of the mark, cut
-# at each durable step; the return by a restore and its erasures; the repair forward (about a
-# quarter of an hour; cosign for the signed cases; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
+# The upgrade from the published 0.6.0, by digest, to this tree and back, and cut at each durable
+# step; a registry that signed, never restored over (about a quarter of an hour; cosign for the
+# signed cases; MENDARI_REHEARSAL_REPORT=<file> keeps each result).
 MENDARI_SITE_E2E=1 uv run pytest tests/test_upgrade_rehearsal.py -n0 -p no:cacheprovider
 # The proof the release commit of new marks needs (tests/test_previous_layout.py): from a clean
-# checkout, and again whenever a file it names changes (tests/support/signed_crossing.py).
+# checkout, and again whenever a file it names changes (tests/support/signed_crossing.py). Skipped
+# while the release's marks are this tree's.
 MENDARI_SITE_E2E=1 MENDARI_SIGNED_CROSSING=write uv run pytest -n0 -p no:cacheprovider \
   tests/test_upgrade_rehearsal.py -k signed_release_across_the_mark
 # After publication, on the new release tag, before advancing the predecessor pin.
@@ -203,7 +204,9 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   an automated or a blocked decision returns none and keeps none, and no outcome changes. A
   held text is the note of `output.held`, kept only where the input is; a review gives each a
   verdict and releases only by name free text and an action asked for after the decision
-  (`AuditStore.resolve_review`: `texts`, `release_actions`, `not_named`; `actions.by_name`).
+  (`AuditStore.resolve_review`: `texts`, `release_actions`, `not_named`; `actions.by_name`),
+  and never an action whose kept text was erased while it waited (`text_erased`;
+  `actions.erased`).
   `tests/test_agent_outputs.py`, `tests/test_held_texts.py`,
   `tests/test_held_text_routes.py`.
 - **A calibration is tied to the service version it was fitted for** (ADR-0024): when the

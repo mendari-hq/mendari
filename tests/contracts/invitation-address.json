@@ -1,0 +1,37 @@
+[
+  {
+    "fields": [
+      {
+        "after": "a8d4713e52b1b5c6931eee61b8120898f072483a50e17300f3cd5ad9582b0d2a",
+        "before": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/auth/invitations",
+          "hub"
+        ]
+      },
+      {
+        "after": "a8d4713e52b1b5c6931eee61b8120898f072483a50e17300f3cd5ad9582b0d2a",
+        "before": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/auth/invitations",
+          "memberships"
+        ]
+      },
+      {
+        "after": "a8d4713e52b1b5c6931eee61b8120898f072483a50e17300f3cd5ad9582b0d2a",
+        "before": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/auth/invitations",
+          "registry"
+        ]
+      }
+    ],
+    "reason": "The description alone: an ended invitation's address is empty once retention erased it, 30 days after the invitation ended. The answer's shape does not change, and the address was always text."
+  }
+]

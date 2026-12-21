@@ -659,7 +659,7 @@ its sixty pairs, and each reader takes only reports under its own key and rule, 
 dispatched up to where it stopped. A run of `main`'s `--move-callers` keeps its windows under
 `late_refusal_runs` with no rule, so neither reads it.
 
-Four dispatch inputs of `load.yml`, each ten runs on runners of their own beside the ordinary job,
+Five dispatch inputs of `load.yml`, each ten runs on runners of their own beside the ordinary job,
 at the install's shape straight to Postgres, reported and never judged:
 
 | Input | Title | What it runs | Read by |
@@ -667,6 +667,7 @@ at the install's shape straight to Postgres, reported and never judged:
 | `late_refusal` | `load: late refusal runs` | `--move-callers` on the shipped server | no rule: for the record |
 | `gil_sampling` | `load: GIL sampling` | the same with py-spy ([who holds the lock](#who-holds-the-lock)) | no rule: a diagnostic |
 | `isolation_calibration` | `load: isolation calibration (mendari-isolation-aa/1)` | the orgs part with nobody beside B ([the noise floor](#the-isolation-checks-noise-floor)) | `mendari-isolation-aa/1` |
+| `org_isolation` | `load: organization isolation pairs (mendari-org-isolation/1)` | ten pairs: both parts as shipped and with `MENDARI_TURNS=1` on one runner ([its note](org-isolation.md)) | `mendari-org-isolation/1` |
 | `matched_cap` | `load: matched cap pairs (mendari-matched-cap/1)` | ten pairs: both parts with 32 slots and with 12 on one runner ([below](#the-matched-cap-trial-mendari-matched-cap1)) | `mendari-matched-cap/1` |
 
 **Each new mode ran end to end once before its runs were read.** Their tests replace the servers,

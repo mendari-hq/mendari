@@ -275,7 +275,10 @@ function parseHead(note: SignedNote, kind: LogKind): Head {
 }
 
 /** Two heads of one size say one tree: one root, and on a registry's log one list of recalls. */
-export function isOneTree(a: Head, b: Head): boolean {
+export function isOneTree(
+  a: Pick<Head, "root" | "recalls">,
+  b: Pick<Head, "root" | "recalls">,
+): boolean {
   const none = new Uint8Array();
   return equal(a.root, b.root) && equal(a.recalls ?? none, b.recalls ?? none);
 }

@@ -57,7 +57,9 @@ TAMPERED = {
     "heads-line-long-cut", "heads-line-before-long", "heads-long-not-ended",
     "keys-before-heads-missing", "heads-before-checkpoint-missing",
     "checkpoint-missing-before-tiles", "walk-before-recall", "recall-before-next-walk",
-    "recall-before-times", "recall-before-recalls",
+    "recall-before-times", "recall-before-recalls", "entries-before-leaves-earlier-bundle",
+    "leaves-in-order-earlier-bundle", "leaves-before-times-earlier-bundle",
+    "leaves-before-recalls",
 }  # fmt: skip
 
 

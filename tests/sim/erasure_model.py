@@ -5,7 +5,8 @@
 the real lane (`core/recovery/lane.py`), the real custodian (`FolderCustodian`, behind answers the
 model can lose) and the real guard (`server/erasures.py`). Two to four workers each do some
 operations, drawn from the seed: decisions, notes, grading rounds; every erasure the journal covers
-(an input on request, one note, retention by age, a round's close); backups, and the restore of any
+(an input on request, one note, retention by age and then of the notes whose input went, a round's
+close); backups, and the restore of any
 of them, under the running processes, with everything stopped, or as another database that they
 leave, and come back to later, the journal gone on with the other; an empty database in its place;
 an erasure by a process that has no journal's settings, over an enrolled store; enrolments, renewals
@@ -635,9 +636,10 @@ class World:
         self.faults = random.Random(f"faults/{seed}")
         self.slow = random.Random(f"commits/{seed}")
         self.slowly = self.slow.choice((0.0, 0.2, 0.6))  # how often a write waits to commit
-        # Drawn aside, so that a history without either is the one its seed always gave.
+        # Drawn aside, so that a history without any is the one its seed always gave.
         self.returns = random.Random(f"returns/{seed}")
         self.unset = random.Random(f"unset/{seed}")
+        self.sources = random.Random(f"sources/{seed}")
         self.scheduler = Scheduler(seed, held=self._held, seen=self.seen)
         self.steps: list[str] = []
         self.processes: list[Process] = []  # those whose store is open
@@ -1242,6 +1244,15 @@ class World:
         days, by = self.draw.choice((0, 0, 1, 2)), self.process()
         if by is not None:
             by.store.purge(days, source="command")
+            gone = self.place.reader.all(
+                "SELECT id FROM decisions WHERE id NOT IN "
+                "(SELECT decision_id FROM decision_inputs) ORDER BY id"
+            )
+            if gone and self.sources.random() < 0.5:
+                about = str(self.sources.choice(gone)["id"])
+                by.store.record_feedback(about, rating="up", reporter="rater", note="a later note")
+            if self.sources.random() < 0.5:
+                by.store.erase_later_notes(days)
 
     def do_close(self) -> None:
         held, by = self.one("round"), self.process()

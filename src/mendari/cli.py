@@ -14,6 +14,7 @@ import shutil
 import sys
 import textwrap
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -4181,6 +4182,7 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_purge(args: argparse.Namespace) -> int:
+    from mendari.core.accounts import INVITE_ADDRESS_DAYS
     from mendari.core.agent_store import IDLE_JOB_DAYS, AgentStore
     from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
@@ -4207,23 +4209,45 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
         # The main retention work has already committed. A busy sweep must not stop the other,
         # say that the command changed nothing or reveal any part of what it failed on.
         failed: dict[str, Exception] = {}
-        try:
-            if uploads := AgentStore(store).purge_uploads():
-                print(f"{uploads} temporary upload(s) removed after consumption or expiry")
-        except Exception as error:
-            failed["temporary upload cleanup failed"] = error
-        try:
-            if idle := AgentStore(store).end_idle_jobs():
-                print(
-                    f"{idle} evaluation job(s) failed, unfinished {IDLE_JOB_DAYS} days after made"
-                )
-        except Exception as error:
-            failed["idle evaluation job cleanup failed"] = error
-        try:
-            if expired := store.purge_access():
-                print(f"{expired} expired sign-in or token row(s) removed")
-        except Exception as error:
-            failed["expired sign-in and token cleanup failed"] = error
+        agents = AgentStore(store)
+        steps: tuple[tuple[str, Callable[[], int], str], ...] = (
+            (
+                "later note cleanup",
+                partial(store.erase_later_notes, days),
+                "note(s) erased, written about a decision whose input is gone",
+            ),
+            (
+                "improvement dataset cleanup",
+                agents.erase_datasets,
+                "improvement dataset(s) erased, holding an input erased since",
+            ),
+            (
+                "invitation address cleanup",
+                store.erase_invitation_addresses,
+                f"invitation address(es) erased, {INVITE_ADDRESS_DAYS} days after the end",
+            ),
+            (
+                "temporary upload cleanup",
+                agents.purge_uploads,
+                "temporary upload(s) removed after consumption or expiry",
+            ),
+            (
+                "idle evaluation job cleanup",
+                agents.end_idle_jobs,
+                f"evaluation job(s) failed, unfinished {IDLE_JOB_DAYS} days after made",
+            ),
+            (
+                "expired sign-in and token cleanup",
+                store.purge_access,
+                "expired sign-in or token row(s) removed",
+            ),
+        )
+        for what, step, said in steps:
+            try:
+                if count := step():
+                    print(f"{count} {said}")
+            except Exception as error:
+                failed[f"{what} failed"] = error
         # SQLite: the log's frames still hold what was just erased until it is folded into the
         # file and truncated, which waits for readers (the lock's bound), whatever else failed,
         # as the scheduled purge does. Postgres: None.
@@ -4300,6 +4324,8 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
         f"decision {args.decision}: {' and '.join(kept)} erased; backups, the database's "
         "history and earlier exports still hold them"
     )
+    if erased["notes"]:
+        print("an action of it that still waited for its review can no longer be released")
     if erased["still_in_chain"]:
         print(
             "its chained record or events still hold input, evidence or note text: only "
@@ -4444,6 +4470,12 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                     "backup: it ends where the backup does, or was itself restored since. What "
                     "else was erased is here until it is erased again by hand"
                 )
+        if args.apply:
+            print(
+                "the next retention run (mendari phi purge) empties again what no event names: an "
+                "improvement dataset holding an erased input, which is refused until then, and the "
+                "address of an invitation that ended, which administrators see until then"
+            )
         if journal is not None or status.state != "off":
             why = f" ({status.detail})" if status.detail else ""
             print(f"recovery journal: {status.state}{why}")
@@ -6480,7 +6512,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rotate.set_defaults(handler=cmd_phi_rotate)
     phi_erase = phi_cmd.add_parser(
-        "erase", help="erase one decision's kept input, evidence and notes, on request"
+        "erase",
+        help="erase one decision's kept input, evidence and notes, on request",
+        description="Erase one decision's kept input, evidence and notes, on request. If it "
+        "still waits for its review, the actions it holds can then never be released.",
     )
     phi_erase.add_argument(
         "--db", default="var/mendari.db", help="SQLite path or postgresql:// URL"
@@ -6496,7 +6531,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="notes_command", required=True
     )
     erase = notes_cmd.add_parser(
-        "erase", help="erase a note (its chained commitment stays, and verifies)"
+        "erase",
+        help="erase a note (its chained commitment stays, and verifies)",
+        description="Erase a note (its chained commitment stays, and verifies). An action "
+        "whose arguments the note keeps, and that still waits for its review, can then never "
+        "be released.",
     )
     erase.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     erase.add_argument("--id", required=True, help="the note's id (its event's note_ref.id)")

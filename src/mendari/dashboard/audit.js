@@ -527,7 +527,7 @@ function actionLine(e) {
   if (!e.event.startsWith("action.")) return "";
   const p = e.payload;
   return `<p class="event-note">${actionName(p)} ${effectBadge(p.effect)} ${dispositionBadge(p.disposition)}
-    <span class="muted">${esc(actionReason(p.reason))}${p.reviewer ? ` · ${esc(p.reviewer)}` : ""}</span></p>`;
+    <span class="muted">${esc(actionReason(p.text_erased === true ? "text_erased" : p.reason))}${p.reviewer ? ` · ${esc(p.reviewer)}` : ""}</span></p>`;
 }
 
 // A held text's event in a line: which text, where it stood then, and who gave its verdict.

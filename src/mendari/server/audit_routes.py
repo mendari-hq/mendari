@@ -454,11 +454,12 @@ def add_audit_routes(
         """On request (`reason`: `request`, or `error` for one recorded by mistake), delete what
         a decision keeps apart from the chain: its encrypted input and evidence, and its notes.
         The record and the chain stay, so `/api/audit/verify` still passes; each erasure is
-        chained (`input.erased`, `note.erased`). Backups, the database's history and earlier
-        exports still hold it. A decision recorded under PHI mode `off` holds its input in its
-        chained record, and an older record its evidence: nothing erases those without breaking
-        the chain, so `still_in_chain` says they remain (and a `422` when nothing else is
-        kept)."""
+        chained (`input.erased`, `note.erased`). **If the decision still waits for its review,
+        the actions it holds can then never be released**: nobody can read what they would do,
+        and confirming the label denies them (`text_erased`). Backups, the database's history and
+        earlier exports still hold it. A decision recorded under PHI mode `off` holds its input in
+        its chained record, and an older record its evidence: nothing erases those without breaking
+        the chain, so `still_in_chain` says they remain (and a `422` when nothing else is kept)."""
         if store.item(decision_id) is None:
             raise HTTPException(404, f"unknown decision {decision_id}")
         principal = principal_of(request)

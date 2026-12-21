@@ -38,6 +38,7 @@ from tests.test_recovery_lane import (
     confirmation_lost,
     enrolled,
     line,
+    operations,
     small,
     stopped_before_its_write,
     stops,
@@ -108,6 +109,17 @@ def refused(client: TestClient, case: str, code: str) -> None:
     assert client.get("/api/health/live").status_code == 200
     assert client.get("/api/health").json()["status"] == "ok"
     assert client.get("/api/health/ready").status_code == 503 and state(client) == code
+
+
+def test_an_erasure_asked_twice_under_one_key_is_recorded_and_made_once(
+    enrolled: Filled, line: Line, server: Server, db_target: str
+) -> None:
+    app, headers = server(db_target), {"Idempotency-Key": "erased-once"}
+    path, body = f"/api/audit/{enrolled.letter}/erase", {"reason": "request"}
+    first, again = (app.post(path, json=body, headers=headers) for _ in range(2))
+    assert first.status_code == again.status_code == 200, first.text + again.text
+    assert again.json() == {**first.json(), "replay": {"complete": True, "unavailable": {}}}
+    assert [state for state, _ in operations(line)] == ["committed"]
 
 
 def test_a_restored_store_is_refused_until_its_erasures_are_made_again(

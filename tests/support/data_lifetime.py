@@ -394,6 +394,7 @@ _VARIANTS = {
         "recovery.round_withheld:{uuid}",
         "recovery.refused:{id}",
         "log.archive.{sha}.{sha}",
+        "log.archive.{sha}.checks",
     },
     "hub_meta.value": {
         "schema",

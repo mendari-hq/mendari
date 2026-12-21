@@ -196,6 +196,26 @@ def test_what_was_erased_after_the_backup_is_erased_again_and_once(
                 assert chain(restored) == before + added
 
 
+def test_a_note_that_went_with_its_source_is_erased_again_from_the_database_kept(
+    filled: Filled, db_target: str, tmp_path: Path
+) -> None:
+    """Retention takes a note about an erased input whatever its age: in the replaced database it
+    is one more note erased by retention."""
+    by_hand("input")(filled)
+    filled.store.record_feedback(filled.case, rating="down", reporter="rater", note=LATER)
+    with _backups(db_target, tmp_path) as copies:
+        assert filled.store.erase_later_notes(30) == 1
+        for copy in copies:
+            with encrypted_store(copy) as restored:
+                found = compared(filled.store, restored)
+                (one,) = found.lost
+                assert (one.what, one.reason, one.retention_days) == ("note", None, 30)
+                assert erasures.apply(restored, found.lost).erased == 1
+                assert live(restored) == live(filled.store)
+                assert not inspect_store(copy, restored.phi, {"later": LATER})
+                assert restored.verify(notes=True)["ok"]
+
+
 def test_a_backup_taken_after_the_erasure_lacks_nothing(
     filled: Filled, db_target: str, tmp_path: Path
 ) -> None:
@@ -392,7 +412,8 @@ def test_the_command_checks_applies_and_says_what_is_left(
         assert main(["recovery", "erasures", "--check", "--from", copy, "--db", copy]) == 1
         assert "not the restored one" in capsys.readouterr().err
         assert main(["recovery", "erasures", "--apply", "--from", db_target, "--db", copy]) == 0
-        assert "still to erase again: nothing" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "still to erase again: nothing" in out and "the next retention run" in out
         erase = ["phi", "erase", "--db", copy, "--decision", filled.letter, "--reason", "request"]
         assert main([*erase, "--by", RESTORE_ID]) == 1
 

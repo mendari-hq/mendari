@@ -254,6 +254,7 @@ OWN: tuple[str, ...] = (
     "core/recovery/records.py",
     "core/log/__init__.py",
     "core/log/archive_stage.py",  # checked database rows under an exact signed head
+    "core/log/archive_checks.py",  # its own sealed row, read only after authentication
     "core/log/archive_session.py",  # encrypted local projection read only after authentication
     "core/log/hosted.py",  # private progress authenticated by archive_store before decoding
     "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
@@ -349,6 +350,7 @@ NO_INPUT: tuple[str, ...] = (
     "core/slo.py",  # puts a day's service levels together from counts the store read
     "core/status.py",
     "core/tenancy.py",
+    "core/turns.py",  # whose decision runs next, from its organization's name and the clock
     "hub/__init__.py",
     "hub/badge.py",
     "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out

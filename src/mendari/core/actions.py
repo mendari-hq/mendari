@@ -48,6 +48,7 @@ RESOLVED = "action.resolved"  # the event of a held action's release or denial
 # reported. The truth replaces the guess: a runner's `done` or `failed` stands over `unknown`.
 STARTED = "action.started"
 EFFECTED = "action.effected"
+NOTE_ERASED = "note.erased"  # a kept note is gone: a proposal's, when it names that one
 EFFECT_OUTCOMES = ("done", "failed", "unknown")
 FINAL_OUTCOMES = ("done", "failed")
 
@@ -81,6 +82,11 @@ Reason = Literal[
     # withheld (ADR-0027).
     "not_named",
 ]
+
+# Why a review denied an action whose kept name and arguments were erased while it waited:
+# nobody could read what releasing it would let out (ADR-0027). Answers and records give it as
+# the action's `reason`. It is no `Reason`: what is stored says it beside one (`stored_reason`).
+TEXT_ERASED = "text_erased"
 # The reasons that refuse a proposal for what it is, whatever its decision: each also stops the
 # decision from being automated (`policy.action_stops`).
 REFUSALS: frozenset[str] = frozenset(
@@ -371,10 +377,13 @@ def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A decision's actions as they stand, read from its events in chain order: one item for
     each `action.proposed`, updated by its `action.resolved`. `arguments_status` is the
     proposal's note as `AuditStore.reveal_inputs` showed it (`open`, `sealed`, `erased` or
-    `missing`; `not_kept` when nothing was kept); `arguments`, and for an undeclared action
-    `proposed_name`, only when it is open. `free_text` (True, or no key) marks an action whose
-    arguments can hold free text, which a review releases by name (ADR-0027): one whose
-    proposal says so, and a declared action that still waits and whose proposal says nothing.
+    `missing`; `not_kept` when nothing was kept), except that the chain alone says `erased`,
+    as it does for a review: wherever the events hold its `note.erased`, shown or not, and
+    nowhere else (a note emptied with no such event is `missing`, which `verify --notes`
+    reports). `arguments`, and for an undeclared action `proposed_name`, only when it is open.
+    `free_text` (True, or no key) marks an action whose arguments can hold free text, which a
+    review releases by name (ADR-0027): one whose proposal says so, and a declared action that
+    still waits and whose proposal says nothing.
     That one was chained before proposals said either way; nothing says its arguments cannot
     hold free text, so it is read as one whose can.
 
@@ -383,6 +392,7 @@ def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     a runner's `done` or `failed` standing over an administrator's `unknown`."""
     found: dict[str, dict[str, Any]] = {}
     unsaid: set[str] = set()
+    noted: dict[Any, str] = {}  # the action each kept note is of
     for event in events:
         payload = event.get("payload")
         if not isinstance(payload, Mapping):
@@ -408,18 +418,22 @@ def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 item["free_text"] = True
             elif payload.get("free_text") is not False and item["name"] is not None:
                 unsaid.add(action_id)
-            if isinstance(payload.get("note_ref"), Mapping):
-                item["arguments_status"] = event.get("note_status") or "sealed"
+            if isinstance(ref := payload.get("note_ref"), Mapping):
+                noted[ref.get("id")] = action_id
+                status = event.get("note_status") or "sealed"
+                item["arguments_status"] = "missing" if status == "erased" else status
                 kept = _kept(event.get("note")) if item["arguments_status"] == "open" else None
                 if kept is not None:
                     item["arguments"] = kept["arguments"]
                     if item["name"] is None:
                         item["proposed_name"] = kept["name"]
             found[action_id] = item
+        elif event.get("event") == NOTE_ERASED and payload.get("note_id") in noted:
+            found[noted[payload["note_id"]]]["arguments_status"] = "erased"
         elif event.get("event") == RESOLVED and action_id in found:
             found[action_id].update(
                 disposition=payload.get("disposition"),
-                reason=payload.get("reason"),
+                reason=shown_reason(payload),
                 resolved_at=event.get("created_at"),
                 resolved_by=payload.get("reviewer"),
             )
@@ -457,6 +471,26 @@ def _kept(note: Any) -> dict[str, Any] | None:
 def held(actions: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The actions that still wait for their decision's reviewer."""
     return [action for action in actions if action.get("disposition") == "held"]
+
+
+def stored_reason(reason: str) -> str:
+    """A shown reason as the chain and a key's row hold it. 0.6.0 writes the same mark and
+    refuses a `Reason` it does not know where it answers for an action again, so
+    `text_erased` is stored as `not_named`, which is true of it too: no review that names such
+    an action is taken. Its `action.resolved` says the rest (`TEXT_ERASED`, true)."""
+    return "not_named" if reason == TEXT_ERASED else reason
+
+
+def shown_reason(resolved: Mapping[str, Any]) -> Any:
+    """The reason an `action.resolved` payload gives, as answers and records show it."""
+    return TEXT_ERASED if resolved.get(TEXT_ERASED) is True else resolved.get("reason")
+
+
+def erased(action: Mapping[str, Any]) -> bool:
+    """Whether what was kept of this action, its name and arguments, was erased (the chain
+    says so): nobody can read it any more, so no review releases it (ADR-0027). One whose text
+    was never kept (`not_kept`) was not erased."""
+    return action.get("arguments_status") == "erased"
 
 
 def by_name(action: Mapping[str, Any]) -> bool:

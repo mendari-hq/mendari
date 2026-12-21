@@ -347,6 +347,7 @@ def test_a_restore_erases_again_what_the_replaced_database_had_erased(tmp_path: 
     assert steps[-3:] == ["erasures", "checkpoint", "ready"]
     assert receipt["progress"][-1]["audit"].startswith("11:")
     assert "was erased again" in done.stdout and "inputs erased on request" not in done.stdout
+    assert "daily retention run empties them again" in done.stdout
 
 
 def test_a_restore_with_nothing_erased_since_goes_straight_to_its_checkpoint(

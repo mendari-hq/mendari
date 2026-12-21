@@ -5,12 +5,11 @@ point 5, and its note of 2026-12-15). Both name an agent by one digest of one se
 what one admitted, measured, published or held is the same agent's to the other. `uv run pytest
 -m older`, with `tests/test_older_releases.py`.
 
-- **(a) A version the release admitted** keeps its name here once the store migrates to this
-  tree's mark (`mendari migrate`): this tree serves it under the digest the release computed;
-  whoever wrote it, or added it from a registry, approves it on neither route (first review,
-  F1); a job here and a report the release made both count toward its promotion (F2); `mendari
-  store verify` calls it intact and lists no NUL byte (F3). The release, deployed again after
-  it, is refused the store it cannot write: nothing changes. An author's benchmark and the
+- **(a) A version the release admitted** keeps its name here: this tree serves it under the
+  digest the release computed; whoever wrote it, or added it from a registry, approves it on
+  neither route (first review, F1); a job here and a report the release made both count toward
+  its promotion (F2); `mendari store verify` calls it intact and lists no NUL byte (F3). The
+  release, deployed again after it, serves it as promoted here. An author's benchmark and the
   window the release's server started stay the agent's here (second review, F8), shown on an
   agent from disk: a store version keeps no benchmark and records no deployment.
 - **(b) This tree's registry, served to the release over HTTP:** the release pulls a version
@@ -19,7 +18,7 @@ what one admitted, measured, published or held is the same agent's to the other.
 - **(c) A hold** the release set holds this tree's decisions, by the one name both compute
   (second review, F3), on one set of files both serve from disk: a copy of the demo agent the
   release bundles, so that the name compared is of the same files whatever either bundles.
-  The store migrates between the two, and the release's decision after it is refused.
+  Lifted here, it is lifted for the release too.
 
 A version held before ADR-0034 with a NUL byte in a covered file, which a release up to 0.3.1
 admitted, is made here as that release left it: `tests/test_nul_bytes.py`.
@@ -43,7 +42,6 @@ from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core.accounts import person_id
-from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.card import card_of
 from mendari.evals.harness import evaluation, resolve_dataset
 from mendari.evals.monitoring import monitor, recorded_providers
@@ -73,7 +71,6 @@ from tests.support.older import (
     verify_with_current,
 )
 from tests.support.registry import HTTPS
-from tests.support.released import catalog, contents
 from tests.test_auth import IDP
 from tests.test_older_releases import installed
 from tests.test_store_uploads import _env
@@ -175,8 +172,7 @@ def test_a_version_the_release_admitted_keeps_its_name_its_authors_and_its_repor
     on each too, and promotes each on both reports (F2); it serves each under the digest the release
     computed; it refuses ada's governance approval of hers and bo's registry approval of his,
     and takes each from someone who wrote neither (F1); `store verify` calls both intact and
-    lists no NUL byte (F3). Between the two the store migrates, by this tree's named step; the
-    release, deployed again, is refused the newer mark and writes nothing."""
+    lists no NUL byte (F3). The release, deployed again, serves both as promoted here."""
     release = installed()
     evidence = Evidence()
     uploaded = copied(CLINICAL_DIR, UPLOADED, tmp_path / "uploaded")
@@ -216,8 +212,6 @@ def test_a_version_the_release_admitted_keeps_its_name_its_authors_and_its_repor
         f"{his['digest']}; this tree names them {named}"
     )
     evidence.add(f"{BEFORE}'s jobs: {[(j['state'], j['report_id']) for j in theirs.values()]}")
-    migrated = current_command("migrate", "--db", db_target)
-    evidence.add(f"mendari migrate: exit {migrated.returncode}: {said(migrated)}")
     with signed_in(db_target, monkeypatch) as (client, db):
         author = member(db, org=ORG_A, roles=["agent_author"], sub="cy")
         governance = member(db, org=ORG_A, roles=["governance"], sub="dee")
@@ -262,10 +256,10 @@ def test_a_version_the_release_admitted_keeps_its_name_its_authors_and_its_repor
     verified = current_command("store", "verify", "--db", db_target)
     evidence.add(f"mendari store verify: exit {verified.returncode}: {said(verified)}")
     found = json.loads(verified.stdout) if verified.returncode == 0 else {}
-    before_again = catalog(db_target), contents(db_target)
     with older_engine(release, tmp_path / "again") as engine:
         reopened = engine.step("open", target=db_target)
-    evidence.add(f"{BEFORE}, deployed again: {reopened.summary()}")
+        served_again = engine.step("served", org=ORG_A) if reopened.ok else reopened
+    evidence.add(f"{BEFORE}, deployed again, serves: {served_again.result or served_again.error}")
     chain = verify_with_current(db_target)
     evidence.add(f"the chain, verified by this tree: {chain.get('ok')}")
     assert (
@@ -282,10 +276,8 @@ def test_a_version_the_release_admitted_keeps_its_name_its_authors_and_its_repor
         and found.get("problems") == []
         and found.get("versions") == 2
         and found.get("nul_bytes", {}).get("versions") == []
-        and migrated.returncode == 0
-        and not reopened.ok
-        and f"/{ENGINE_SCHEMA.version}" in (reopened.error or "")
-        and (catalog(db_target), contents(db_target)) == before_again
+        and served_again.result
+        == {agent_id: {"digest": digest} for agent_id, digest in named.items()}
         and chain.get("ok") is True
     ), f"versions {BEFORE} admitted, here:\n{evidence}"
 
@@ -454,9 +446,8 @@ def test_a_hold_the_release_set_holds_this_trees_decisions_by_the_one_name_both_
     an id of its own, so that neither serves the agent it bundles. The release's server automates
     a refill with it, recording the build it ran, and the release holds that build (`mendari
     automation hold --digest`, the name it computed). This tree's decision of the same refill
-    waits for a person, on that hold, once the store has migrated to this tree's mark; lifted
-    here, this tree automates the refill again. The release's decision after it is refused the
-    newer mark and writes nothing. The chain verifies."""
+    waits for a person, on that hold; lifted here, this tree automates the refill again, and so
+    does the release. The chain verifies."""
     release = installed()
     evidence = Evidence()
     agents = tmp_path / "agents"
@@ -474,19 +465,18 @@ def test_a_hold_the_release_set_holds_this_trees_decisions_by_the_one_name_both_
     set_there = older_command(release, cli, *hold, "--digest", theirs, "--db", db_target, env=found)
     assert set_there.returncode == 0, said(set_there)
     held_there = json.loads(set_there.stdout)
-    migrated = current_command("migrate", "--db", db_target)
-    evidence.add(f"mendari migrate: exit {migrated.returncode}: {said(migrated)}")
     here = json.loads(current_command(*decide, env=found).stdout)
     lifted = current_command("automation", "lift", held_there["id"], "--db", db_target, env=found)
     free = json.loads(current_command(*decide, env=found).stdout)
     ours = str(free["agent"]["digest"])
-    before_again = catalog(db_target), contents(db_target)
     again = older_command(release, cli, *decide, env=found)
-    evidence.add(f"{BEFORE}, after this tree lifted it: exit {again.returncode}: {said(again)}")
+    assert again.returncode == 0, said(again)
+    there = json.loads(again.stdout)
     for who, answer in (
         (f"{BEFORE}'s server", first.json()),
         (f"this tree, under {BEFORE}'s hold {held_there['id']}", here),
         (f"this tree, after it lifted that hold (exit {lifted.returncode})", free),
+        (f"{BEFORE}, after this tree lifted it", there),
     ):
         evidence.add(f"{who}: {answer.get('outcome')} {answer.get('reasons')}")
     verified = verify_with_current(db_target)
@@ -498,9 +488,7 @@ def test_a_hold_the_release_set_holds_this_trees_decisions_by_the_one_name_both_
         and f"automation is on hold: hold {held_there['id']}" in here["reasons"]
         and lifted.returncode == 0
         and free["outcome"] == "AUTO"
-        and migrated.returncode == 0
-        and again.returncode != 0
-        and f"/{ENGINE_SCHEMA.version}" in said(again)
-        and (catalog(db_target), contents(db_target)) == before_again
+        and there["outcome"] == "AUTO"
+        and there["agent"]["digest"] == theirs
         and verified.get("ok") is True
     ), f"a hold set by either release:\n{evidence}"

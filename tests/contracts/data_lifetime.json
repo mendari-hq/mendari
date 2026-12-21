@@ -107,8 +107,8 @@
     },
     "note": {
       "clock": "Own created_at before the UTC cutoff. Zero days includes the current tick",
-      "erasure": "erase_note, erase_input or purge_notes clears sealed, including salt",
-      "residual": "Row, owner, erasure actor, time and commitment stay. A newer note can outlive timed source deletion"
+      "erasure": "erase_note, erase_input, purge_notes or, once the decision's input is gone and, for an action's arguments, its review is over, erase_later_notes clears sealed, including salt",
+      "residual": "Row, owner, erasure actor, time and commitment stay. A newer note outlives timed source deletion until the same retention run's sweep"
     },
     "grading": {
       "clock": "Close or own created_at before the UTC cutoff. Zero days includes the current tick",
@@ -117,8 +117,8 @@
     },
     "dataset": {
       "clock": "Version creation. A reviewed source can become unavailable before the dataset",
-      "erasure": "No demonstrated body erasure. Source eligibility can deny application reuse",
-      "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
+      "erasure": "erase_datasets empties an improvement dataset once a source's input is gone. Nothing erases an uploaded body. Source eligibility denies application reuse before then",
+      "residual": "An uploaded body survives, as do every dataset's name, digest and check report. A refused read is not deletion"
     },
     "job": {
       "clock": "Creation, lease, progression and completion. The retention sweep empties the lines an earlier release left on a failed job, and fails a job still running more than 30 days after it was made",
@@ -147,8 +147,8 @@
     },
     "invitation": {
       "clock": "expires_at, acceptance or revocation",
-      "erasure": "Invalidate pending access. No age-based row removal established",
-      "residual": "Address, token digest, actors and invitation history may remain"
+      "erasure": "Invalidate pending access. erase_invitation_addresses empties the address 30 days after the earliest of them. No age-based row removal established",
+      "residual": "Token digest, actors and invitation history may remain, and the address until a retention run"
     },
     "credential": {
       "clock": "Active through the configured validity interval until expiry, replacement or revocation",
@@ -248,9 +248,9 @@
       "scope": "Off/full record bytes remain after note erasure, zero-day purge and reopening under encrypt"
     },
     "improvement": {
-      "status": "retained",
+      "status": "covered",
       "fields": ["store_datasets.data"],
-      "scope": "A sealed correction still opens with both cases after one source erase despite denied reuse, proposal and queued work"
+      "scope": "A sealed correction opens with both cases after one source erase, though reuse, proposal and queued work are refused. The improvement dataset sweep of the next retention run empties it whole. The other organization's stays"
     },
     "proposal": {
       "status": "retained",
@@ -273,14 +273,14 @@
       "scope": "Each caller removes an expired bucket at equality on a shared file"
     },
     "younger_note": {
-      "status": "retained",
+      "status": "covered",
       "fields": ["notes.sealed"],
-      "scope": "A newer review note echoes its input. It remains readable after the scheduled-age source purge until its own cutoff"
+      "scope": "A newer review note echoes its input. The scheduled-age source purge leaves it, and the later note sweep of the same retention run erases it before its own cutoff"
     },
     "action_note": {
-      "status": "retained",
+      "status": "covered",
       "fields": ["notes.sealed"],
-      "scope": "A later action repeats ASCII or escaped Unicode input in its arguments until the note cutoff. The earlier purge removes the encrypted source. Off/full keeps the source in the record"
+      "scope": "A later action repeats ASCII or escaped Unicode input in its arguments. The purge removes the encrypted source and the later note sweep the copy. Off/full keeps the source in the record, and the copy until the note cutoff"
     },
     "staging": {
       "status": "covered",
@@ -361,6 +361,11 @@
       "status": "retained",
       "fields": ["invitations.email", "invitations.token_sha256", "invitations.accepted_at", "invitations.accepted_by", "invitations.revoked_at", "invitations.revoked_by", "invitations.created_by", "users.email", "invitations.org", "invitations.roles"],
       "scope": "An accepted and a revoked invitation each kept the invited address, the token's digest and who ended it, after a zero-day purge and reopening. The person who accepted kept the same address on their own row. Neither token was stored and neither address reached an event"
+    },
+    "ended_address": {
+      "status": "covered",
+      "fields": ["invitations.email"],
+      "scope": "An accepted, a revoked and an expired invitation each lost the invited address at the sweep 30 days after its end. The row stayed. The person who accepted kept the same address on their own row"
     },
     "bound_address": {
       "status": "covered",
@@ -647,11 +652,11 @@
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "notes.erased_at": {"code": "fca517ceb55a", "through": [
+          "notes.erased_at": {"code": "9b0f9b9913d4", "through": [
             "mendari.core.audit._notes._Notes._made_note",
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "store_jobs.claimed_until": {"code": "faae679f4f2d"},
+          "store_jobs.claimed_until": {"code": "f65e85e7b545"},
           "store_jobs.created_at": {"code": "44acabd3ffe9"},
           "store_jobs.finished_at": {"code": "d741b64e62b5"},
           "store_pins.pinned_at": {"code": "85abb6fcef0d"},
@@ -783,14 +788,14 @@
           "idempotency_parts.key_hash": {"code": "3e1be5ec17a7", "through": [
             "mendari.core.request_key.key_hash"
           ]},
-          "store_datasets.sha256": {"code": "b18d4ddadc6b", "through": [
+          "store_datasets.sha256": {"code": "a9c2fa0bb521", "through": [
             "mendari.evals.harness.load_dataset"
           ]},
           "store_files.sha256": {"code": "3687955f9d3a", "through": [
             "mendari.core.agent_store.AgentStore._insert",
             "mendari.core.agent_store._prepare"
           ]},
-          "store_jobs.dataset_sha256": {"code": "2d18891c7dcf", "through": [
+          "store_jobs.dataset_sha256": {"code": "317f49992a13", "through": [
             "mendari.evals.harness.load_dataset"
           ]},
           "written_rounds.rubric_sha256": {"code": "1769a4328440", "through": [
@@ -944,7 +949,7 @@
           "decisions.priority": {"code": "0ee0aad43dc5", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
-          "decisions.review_status": {"code": "ad7b0d501b56", "through": [
+          "decisions.review_status": {"code": "424ebbe0b817", "through": [
             "mendari.core.audit._decisions._Decisions._prepared"
           ]},
           "hub_evaluations.rerun": {"code": "7d5623f13b97"},
@@ -957,7 +962,7 @@
           ]},
           "idempotency_keys.state": {"code": "11a18f9d6ddc"},
           "idempotency_parts.state": {"code": "288a02ceaff0"},
-          "store_jobs.state": {"code": "6b3a8c25342d"},
+          "store_jobs.state": {"code": "680f029f9aaa"},
           "store_versions.source": {"code": "636799a2dae7", "through": [
             "mendari.core.agent_store.AgentStore.admit",
             "mendari.core.agent_store.AgentStore.put",
@@ -2599,7 +2604,7 @@
       "stores": ["engine"],
       "purpose": "Offer time-limited membership roles",
       "source": "Inviter, recipient and acceptance",
-      "writers": ["core/audit/_accounts.py"],
+      "writers": ["core/audit/_accounts.py", "core/audit/_retention.py"],
       "owner": "Recorded organization",
       "readers": "Inviter, recipient, membership resolver",
       "lifetime": "invitation",
@@ -2616,7 +2621,7 @@
           "proofs": ["invitation_address"]
         },
         "org": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
-        "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
+        "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address", "ended_address"]},
         "roles": {
           "sql": "TEXT",
           "check": "content",
@@ -3081,7 +3086,8 @@
         "core/agent_store.py",
         "core/audit/_log.py",
         "core/log/integrator.py",
-        "core/log/archive_session.py"
+        "core/log/archive_session.py",
+        "core/log/archive_checks.py"
       ],
       "owner": "Per key. Includes deployment, membership, organization pin and archive stream",
       "readers": "Key-specific configuration, maintenance and log consumers",
@@ -3113,7 +3119,8 @@
             "recovery.round_withheld:{uuid}": "When a round's close could not be made again after a restore",
             "recovery.refused:{id}": "When an erasure was refused and its recovery journal could not be told, removed once it was",
             "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
-            "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
+            "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size",
+            "log.archive.{sha}.checks": "Sealed place of the archive's checks: digests, object names of receipts, counts and times, no organization"
           },
           "proofs": ["rotation_settings"]
         }

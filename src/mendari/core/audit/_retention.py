@@ -6,12 +6,13 @@ period, each erasure chained."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from mendari.core import clock, idempotency
+from mendari.core import accounts, clock, idempotency
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
 from mendari.core.audit._replay import _Replays
@@ -65,8 +66,27 @@ def _a_person(erased_by: str) -> None:
         raise NoteError(f"{RESTORE_ID} is Mendari's own name for an erasure made again: give yours")
 
 
+def _known(asked: Sequence[Asked], _: _Session) -> Sequence[Asked]:
+    """What an erasure is to take, where its caller has read it already (`recording`)."""
+    return asked
+
+
 # What erasing a note sets on its row (`notes`), in order after its id.
 _ERASED = ("sealed", "erased_at", "erased_by")
+
+# That a note's decision had its input erased or purged: its source is gone.
+_SOURCE_GONE = (
+    "EXISTS (SELECT 1 FROM audit_events e WHERE e.decision_id = n.decision_id "
+    "AND e.event IN ('input.erased', 'input.purged'))"
+)
+
+# The notes that go with their source: all but an action's arguments while the decision still
+# awaits its review. That review may release the action by name (ADR-0027), so whoever makes it
+# can still read what the action does.
+_FOLLOWS = (
+    f"({_SOURCE_GONE} AND NOT (n.event = 'action.proposed' AND EXISTS (SELECT 1 "
+    "FROM decisions p WHERE p.id = n.decision_id AND p.review_status = 'pending')))"
+)
 
 
 class _Retention(_Replays):
@@ -289,7 +309,7 @@ class _Retention(_Replays):
                 group[-1]["hash"],
             )
             when = None if claim is None else GUARD
-            writes: list[Write] = self.key_written(db, claim, answered)
+            writes: list[Write] = self.key_written(db, claim, answered, read=2)
             if kept is not None:
                 writes.append(
                     Delete("decision_inputs", ("decision_id",), ((decision_id,),), when=when)
@@ -468,6 +488,108 @@ class _Retention(_Replays):
         with self._db.session(exclusive=True, reads=[]) as db:  # its event, its one write
             self._append(db, RETENTION_CHAIN, "retention.purged", summary)
         return summary
+
+    def erase_later_notes(self, retention_days: int) -> int:
+        """Erase each note still kept about a decision whose input was erased or purged, however
+        young: a review, a rating or an action's arguments written later can repeat the text
+        that went. How many it erased, each chained as `purge_notes` chains it, with the
+        `retention_days` of the run that did it: no key says yet that the note went with its
+        source, not at that age (it needs the mark after `/6`). A note about an input
+        the record itself holds (PHI mode `off`), or that was never kept (`hash`), has no erased
+        source, and keeps its own deadline. An action's arguments
+        keep theirs too while the decision awaits its review (`_FOLLOWS`); the run after the
+        review erases them.
+
+        A step of its own, after `purge`. The kept notes are read a page at a time by id on a
+        reader, each page once, outside the chain's lock; a page's own are read again and
+        erased with their events in one transaction, passing over a row another holds (the next
+        run finds it). With a recovery journal a held row refuses its page instead, and the next
+        run takes both: what the journal is told was erased has to be gone, all of it."""
+        retention = {"reason": "retention", "retention_days": retention_days}
+        total, after = 0, ""
+        while True:
+            with self._db.session(exclusive=False) as db:
+                page = db.all(
+                    f"SELECT n.id, CASE WHEN {_FOLLOWS} THEN 1 ELSE 0 END AS gone "
+                    "FROM notes n WHERE n.sealed IS NOT NULL AND n.id > ? ORDER BY n.id LIMIT ?",
+                    (after, PURGE_BATCH),
+                )
+            found = tuple(row["id"] for row in page if row["gone"])
+            if found:
+                read = Read(
+                    "SELECT n.id, n.decision_id, (SELECT d.org FROM decisions d "
+                    "WHERE d.id = n.decision_id) AS org FROM notes n "
+                    f"WHERE n.id IN ({', '.join('?' for _ in found)}) "
+                    f"AND n.sealed IS NOT NULL AND {_FOLLOWS} ORDER BY n.id",
+                    found,
+                    lock=True,
+                    skip=self.recovery is None,
+                )
+                asked: list[Asked] = [(aged(retention_days), [("note", str(n)) for n in found])]
+                with (
+                    self.recording(partial(_known, asked)) as said,
+                    self._db.session(exclusive=True, reads=[read, *said.reads]) as db,
+                ):
+                    said.opened(db.found)
+                    doomed = db.found[0]
+                    if doomed:
+                        at = _now()
+                        rows = tuple((row["id"], None, at, "retention") for row in doomed)
+                        erased = [
+                            (
+                                row["decision_id"],
+                                self._bound({"note_id": row["id"], **retention}, row["org"]),
+                            )
+                            for row in doomed
+                        ]
+                        said.chained(self._append_many(db, "note.erased", erased))
+                        db.commit_with([Update("notes", ("id",), _ERASED, rows)], "")
+                total += len(doomed)
+            if len(page) < PURGE_BATCH:
+                return total
+            after = str(page[-1]["id"])
+
+    def erase_invitation_addresses(self) -> int:
+        """Empty the address of each invitation that ended more than `INVITE_ADDRESS_DAYS` ago:
+        accepted, revoked or expired, whichever came first. One refused to somebody stays open
+        until one of those. How many it emptied. The rest of the row stays, and so does the
+        chain, which never held the address, only a digest. No event says it: none exists for
+        it at this mark. So no recovery journal does either: a restored database has the
+        address again until this runs there (ADR-0042).
+
+        The invitations that keep an address are read a page at a time by id, each page once,
+        and the ended ones of a page locked and emptied in one transaction under the chain's
+        lock, as whatever else changes one, passing over a row another holds. A time that cannot
+        be read ends nothing."""
+        cutoff = clock.utc_now() - timedelta(days=accounts.INVITE_ADDRESS_DAYS)
+        ends = ("accepted_at", "revoked_at", "expires_at")
+        columns = f"SELECT id, {', '.join(ends)} FROM invitations WHERE email <> ''"
+
+        def ended(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+            return tuple(
+                row["id"]
+                for row in rows
+                if any(row[end] and clock.before(row[end], cutoff) for end in ends)
+            )
+
+        total, after = 0, ""
+        while True:
+            with self._db.session(exclusive=False) as db:
+                page = db.all(
+                    f"{columns} AND id > ? ORDER BY id LIMIT ?", (after, SESSION_PURGE_BATCH)
+                )
+            if found := ended(page):
+                marks = ", ".join("?" for _ in found)
+                locked = Read(
+                    f"{columns} AND id IN ({marks}) ORDER BY id", found, lock=True, skip=True
+                )
+                with self._db.session(exclusive=True, reads=[locked]) as db:
+                    if rows := tuple((ident, "") for ident in ended(db.found[0])):
+                        db.commit_with([Update("invitations", ("id",), ("email",), rows)], "")
+                total += len(rows)
+            if len(page) < SESSION_PURGE_BATCH:
+                return total
+            after = str(page[-1]["id"])
 
     def purge_access(self) -> int:
         """Delete expired sign-in, launch and claim rows and expired machine tokens, even if

@@ -1031,7 +1031,9 @@ Publication, by hand, each step the owner's to start or approve:
     `SOURCES` needs the proof of step 0 again. Moving the pin to 0.6.0 makes the marks equal again, so
     `tests/test_upgrade_rehearsal.py`, `tests/test_older_digest.py`,
     `tests/test_layout_releases.py` and `tests/test_retry_predecessor.py` are rewritten with it,
-    and 0.6.0 needs its own `released-0.6.0/` evidence.
+    and 0.6.0 needs its own `released-0.6.0/` evidence. Done on 2026-12-19 but for what the
+    publication gives ([what is left to fill](#what-only-the-publication-gives)). That change merges
+    only after steps 9 and 10.
 
 **TestPyPI is left out above, and is the owner's to add.** The head of `release.yml` asks for a
 rehearsal there first, from a pre-release tag. Only 0.1.0 had one (`v0.1.0rc1`). Every release
@@ -1066,6 +1068,47 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
 - **Control:** a policy altered in the test names exactly the affected decisions and exits 1.
 - Then update row 7, and row 8's migration and restore item.
 
+#### What was done, 2026-12-19
+
+From the tag `v0.6.0` (`05a796d2`), before its publication, with the wheel built from the tag as the
+release builds it:
+
+- **The pin** is 0.6.0 (`tests/support/older.py`), alone, and so are the contract baseline
+  (`scripts/check_contracts.py`, `tests/contracts/releases/0.6.0/`), the provenance check and the
+  previous suite's proof.
+- **The marks are equal again.** The sharing cases run and the fence cases are skipped.
+  `tests/test_upgrade_rehearsal.py` goes to this tree and back with the work of both, and is cut at each durable step.
+- **`/5` stays tested without 0.5.2.** Stores made at `/5`, at each of its two layouts, are
+  migrated by this tree (`tests/test_layout_manifests.py`, `tests/test_site_upgrade.py`), and by
+  0.6.0 and by this tree to the same store (`tests/test_layout_releases.py`). Production writes
+  `/5` until it is converted.
+- **What proved the crossing is evidence now:** `e6-trials/released-0.5.2/signed-crossing.json` and
+  the rehearsal at the tag `v0.6.0`.
+- **`tests/test_older_replay.py`** holds the two tests above and the control. It leaves out two
+  fixtures, `omitted-bounds` and `omitted-no-basis`: they are the two reasons a record
+  keeps no facts, so `unavailable` is the right answer to each, and the corpus holds them.
+- **The rerun rules of 0.5.2 are removed** and 0.6.0 has none
+  ([the previous suite](e6-previous-suite.md#no-test-of-060-is-run-again)).
+
+#### What the publication gave, 2026-12-19
+
+0.6.0 was published by [run 50487084424](https://github.com/mendari-hq/mendari/actions/runs/50487084424).
+The wheel PyPI serves is, byte for byte, the one built from the tag before it.
+
+- **The published facts** are in `tests/support/older.py`, `scripts/check_contracts.py`,
+  `scripts/check_provenance.py` and `tests/contracts/releases/0.6.0/`, the attestation included.
+  Both scripts pass, and `pytest -m older` passes on SQLite, Postgres and the pooler (80 passed, 10
+  skipped until a mark rises).
+- **The corpus** made again with the published wheel is the frozen bytes on Python 3.11, 3.12 and
+  3.13, and `tests/test_older_replay.py` passes with that wheel. Row 7 is held.
+- **The crossing with both images signed** passed from the tag on arm64, all 8 tests:
+  [each transition](e6-trials/released-0.6.0/upgrade-from-0.5.2.json).
+- **The signed image's two restores** passed: [the report](e6-trials/released-0.6.0/signed-layout.json).
+- **The previous suite on 0.6.0** passed on 20 December 2026, in run 50558915792
+  ([the run](e6-previous-suite.md#the-passing-run-on-060)), and row 8 has nothing still to hold. Its
+  sentence that says who made a store is not checked for 0.6.0 stays until the template is another
+  layout than the release's own.
+
 ## 9. Left out
 
 - **Scanning a store before it migrates.** At this upgrade every row is `legacy`. Add it
@@ -1089,7 +1132,7 @@ since went from step 8 to step 9. If it is wanted, there are two ways:
 | Offline evaluator, capture, scan | Met, in memory only |
 | Member stored | Batch 4 |
 | Corpus of an emitting release | Batch 6 makes it (done, as a candidate), 7 freezes it, 8 checks it |
-| Stored decisions compared across releases | Batch 8 |
+| Stored decisions compared across releases | Met, with the published wheel of 0.6.0 |
 | Upgrade, cuts and repair across a mark | Batches 5 and 7 |
 | Hosted activation | Not approved. The owner's |
 

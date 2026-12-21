@@ -110,7 +110,12 @@ is the design.
   none is lost; one can be refused, or made by another engine.
 - A kept database proves what was erased after a backup only where it went on from that backup and
   was not put back itself. The command and the site's restore say where it did not.
-- An input erasure no longer reaches a note created between the request and the lock.
+- An input erasure no longer reaches a note created between the request and the lock. The next
+  retention run does: it takes the notes of an erased input whatever their age, and records them here
+  first as any other.
+- What retention empties with no event is in no journal: an improvement dataset holding an erased
+  input, and an ended invitation's address. The next retention run on the restored store empties both
+  again. Until then every reader refuses the dataset, and the address is shown to administrators.
 - A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from
   the one lost with the suffix, and so can whether the judge's figure is shown. A refused re-close

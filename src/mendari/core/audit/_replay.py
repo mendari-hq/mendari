@@ -64,12 +64,14 @@ class _Replays(_Notes):
             (*lookup.params, *read.params),
         )
 
-    def key_written(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> list[Write]:
+    def key_written(
+        self, db: Any, claim: Claim | None, answered: Sequence[str], *, read: int = -1
+    ) -> list[Write]:
         """The reservation a keyed converted site's list starts with (its guard), stamped with
-        the time its opening read last; none without a key."""
+        the time its opening read, last unless `read` says which; none without a key."""
         if claim is None:
             return []
-        return [self.idempotency.reservation(claim, answered, int(db.found[-1][0]["now"]))]
+        return [self.idempotency.reservation(claim, answered, int(db.found[read][0]["now"]))]
 
     def key_settled(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> None:
         """Once a keyed converted site committed: `KeyRaced` where its reservation was short
@@ -523,30 +525,38 @@ class _Replays(_Notes):
                     answer.setdefault("actions", []).append(
                         {
                             "id": payload["action_id"],
-                            **{
-                                key: payload[key]
-                                for key in ("name", "effect", "disposition", "reason")
-                            },
+                            **{key: payload[key] for key in ("name", "effect", "disposition")},
+                            "reason": actions.shown_reason(payload),
                         }
                     )
             return self._with_note(db, Replay(answer), decision, org, "review.resolved")
 
     def replay_action(
-        self, decision_id: str, action_id: str, *, tokens: bool = False
+        self,
+        decision_id: str,
+        action_id: str,
+        *,
+        tokens: bool = False,
+        judged: tuple[str, str] | None = None,
     ) -> Replay | None:
         """An action's answer as `/actions` first gave it (its `action.proposed`), never as it
         stands now: its id, disposition and reason. None: no such action. `tokens`: the
-        deployment signs release tokens, which a replay never carries."""
+        deployment signs release tokens, which a replay never carries. `judged`: the disposition
+        and the reason its key's row holds, which the answer gave when they are not the
+        proposal's; `text_erased` is stored as `not_named` (`actions.stored_reason`), and the
+        action's own resolution, which is final, says which it was."""
         scope, scoped = _scope()
         with self._db.session(exclusive=False) as db:
             found = db.all(
-                "SELECT e.payload FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
-                f"WHERE e.decision_id = ? AND e.event = ? AND {scope} ORDER BY e.seq",
-                (decision_id, actions.PROPOSED, *scoped),
+                "SELECT e.event, e.payload FROM audit_events e "
+                "JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.decision_id = ? AND e.event IN (?, ?) AND {scope} ORDER BY e.seq",
+                (decision_id, actions.PROPOSED, actions.RESOLVED, *scoped),
             )
-        for event in found:
-            payload = json.loads(event["payload"])
-            if payload.get("action_id") == action_id:
+        said = [(event["event"], json.loads(event["payload"])) for event in found]
+        mine = [(kind, payload) for kind, payload in said if payload.get("action_id") == action_id]
+        for kind, payload in mine:
+            if kind == actions.PROPOSED:
                 body = {
                     "id": action_id,
                     "decision_id": decision_id,
@@ -556,6 +566,11 @@ class _Replays(_Notes):
                     },
                     **_checked(payload),
                 }
+                if judged is not None:
+                    body["disposition"], body["reason"] = judged
+                    shown = {actions.shown_reason(p) for k, p in mine if k == actions.RESOLVED}
+                    if judged[1] == "not_named" and actions.TEXT_ERASED in shown:
+                        body["reason"] = actions.TEXT_ERASED
                 replay = Replay(body=body)
                 if tokens and body["disposition"] == "released" and "check" in body:
                     replay.unavailable["release"] = "not_replayed"  # ask again for a fresh one
@@ -600,7 +615,7 @@ class _Replays(_Notes):
 
 def action_kind(answer: Mapping[str, Any]) -> str:
     """The finite result of this ask. No arguments or display text in a key row."""
-    disposition, reason = answer["disposition"], answer["reason"]
+    disposition, reason = answer["disposition"], actions.stored_reason(answer["reason"])
     if disposition not in get_args(actions.Disposition) or reason not in get_args(actions.Reason):
         raise ValueError("unrecognized action judgment")
     check = _checked(answer).get("check", "none")

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A test-only SQLite template hook and catalog census. Inert unless explicitly loaded.
 
-This adapter runs two named tests independently of the whole-suite hook in 0.5.2.
+This adapter runs two named tests independently of the whole-suite hook a release ships.
 After the release's db_target fixture returns a private path, supply an unchanged empty
 store at that path. Nothing replaces a fixture, assertion, store, policy or writer fence.
 In the separate control, the release must refuse the broken layout at open. The full
@@ -104,7 +104,7 @@ REFUSALS = {
     INSERT_REFUSED: ("IntegrityError", "NOT NULL constraint failed: decisions.e6_required"),
     LAYOUT_REFUSED: (
         "LayoutError",
-        "mendari-engine/5 layout mismatch: changed table decisions (1).",
+        "mendari-engine/6 layout mismatch: changed table decisions (1).",
     ),
 }
 
