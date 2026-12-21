@@ -18,11 +18,12 @@ from typing import Any
 import pytest
 
 from mendari import Agent
+from mendari.core.recovery import erasures
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import Recorded
 from mendari.evals.written import WrittenRun
 from tests.conftest import POSTGRES_URL
-from tests.sim.erasure_model import Parts, Violation, history
+from tests.sim.erasure_model import Parts, Violation, history, kept_history
 from tests.test_erasure_restore import the_run, writer_agent
 
 __all__ = ["the_run", "writer_agent"]  # fixtures
@@ -55,6 +56,38 @@ def test_no_history_breaks_an_invariant(
     parts = Parts(triage_agent, writer_agent, the_run)
     for seed in group:
         history(tmp_path / str(seed), kind, parts, seed)
+
+
+@pytest.mark.parametrize("kind, group", CASES, ids=[f"{kind}-{group[0]}" for kind, group in CASES])
+def test_no_restore_from_the_database_kept_breaks_one(
+    kind: str, group: list[int], tmp_path: Path, triage_agent: Agent, writer_agent: Agent,
+    the_run: WrittenRun,
+) -> None:  # fmt: skip
+    if kind == "postgres" and not POSTGRES_URL:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL to run the Postgres backend tests")
+    parts = Parts(triage_agent, writer_agent, the_run)
+    for seed in group:
+        kept_history(tmp_path / str(seed), kind, parts, seed)
+
+
+def test_a_fault_in_reading_the_database_kept_is_found(
+    tmp_path: Path, triage_agent: Agent, writer_agent: Agent, the_run: WrittenRun,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """An event is passed over where the row it is of was lost since."""
+    whole = erasures._erasing
+
+    def with_its_row(db: Any, after: int) -> Any:
+        for event in whole(db, after):
+            note = event[3].get("note_id")
+            if note is None or db.all("SELECT id FROM notes WHERE id = ?", (note,)):
+                yield event
+
+    monkeypatch.setattr(erasures, "_erasing", with_its_row)
+    parts = Parts(triage_agent, writer_agent, the_run)
+    with pytest.raises(Violation, match=r"^K: "):
+        for seed in range(60):
+            kept_history(tmp_path / str(seed), "sqlite", parts, seed)
 
 
 def test_a_seed_is_a_history(

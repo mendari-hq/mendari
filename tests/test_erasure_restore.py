@@ -23,11 +23,12 @@ from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.recovery import erasures
 from mendari.core.recovery.records import RESTORE_ID, RESTORED, Erasure
 from mendari.core.written import CLOSED, CLOSING, WrittenStore
-from mendari.errors import ErasuresUnproven, MendariError, NoteError
+from mendari.errors import ErasuresUnproven, MendariError, NoteError, StoreBusy
 from mendari.evals import resolve_dataset, written
 from mendari.evals.written import WrittenRun
 from mendari.providers.judge import Judge
 from tests.conftest import encrypt_mode, encrypted_store, message
+from tests.sim.erasure_model import Damaged
 from tests.support.data_lifetime_scan import inspect_store
 from tests.test_data_lifetime_media import _backups
 from tests.test_deploy import SITE
@@ -580,7 +581,9 @@ def test_what_was_lost_and_not_erased_comes_back_and_is_listed(
 
             assert step() == "erasures"
             code, said = ran("--apply")
-            assert code == 0 and "2 item(s) kept here" in said and "no event there says how" in said
+            assert (
+                code == 0 and "2 item(s) kept here" in said and "no event there names them" in said
+            )
             assert live(restored) == {**before, "item": set()}
             assert step() == "checkpoint"
             assert restored.record_checkpoint()["ok"]
@@ -592,3 +595,150 @@ def test_what_was_lost_and_not_erased_comes_back_and_is_listed(
             assert live(restored)["input"] == {filled.letter}
             with pytest.raises(restore["Refused"], match="unexpected event"):
                 step()
+
+
+@pytest.mark.parametrize("what", ERASED_AGAIN)
+@pytest.mark.parametrize("some", [False, True], ids=["all its rows", "some of its rows"])
+def test_what_an_event_names_is_erased_again_though_its_row_was_lost_since(
+    filled: Filled, db_target: str, tmp_path: Path, what: str, some: bool
+) -> None:
+    """The accident a restore is for comes after erasures too: what the kept chain names is erased
+    again, whatever rows are left, and only what no event names comes back."""
+    with _backups(db_target, tmp_path) as copies:
+        by_hand(what)(filled)
+        kept = live(filled.store)
+        with filled.store._db.session(exclusive=True) as db:
+            for table in ("written_assignments", "written_items", "notes", "decision_inputs"):
+                key = "decision_id" if table == "decision_inputs" else "id"
+                rows = db.all(f"SELECT {key} AS id FROM {table} ORDER BY {key}")
+                for row in rows[: len(rows) // 2] if some else rows:
+                    db.all(f"DELETE FROM {table} WHERE {key} = ?", (row["id"],))
+        for copy in copies:
+            with encrypted_store(copy) as restored:
+                before = chain(restored)
+                found = compared(filled.store, restored)
+                assert found.lost and not found.uncounted
+                erasures.apply(restored, found.lost)
+                assert live(restored) == kept
+                counts: dict[str, int] = {}
+                for event in chain(restored)[len(before) :]:
+                    counts[event["event"]] = counts.get(event["event"], 0) + 1
+                assert counts == ERASED_AGAIN[what]
+                again = compared(filled.store, restored)
+                assert not again.lost
+                lost = {key for _, key in again.unexplained}
+                assert lost == set().union(*kept.values()) - set().union(
+                    *live(filled.store).values()
+                )
+                assert restored.verify(notes=True)["ok"]
+
+
+def test_a_rounds_erasure_that_only_a_count_tells_of_is_named(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Retention cut between two batches took two texts of four, and their rows are gone: which two
+    is not to be told. Nothing is guessed, and the round is named."""
+    encrypt_mode(monkeypatch)
+    with _backups(db_target, tmp_path) as copies:
+        with filled.store._db.session(exclusive=True) as db:
+            rows = db.all("SELECT id, created_at FROM written_items ORDER BY id")
+            for row in rows[2:]:
+                db.all(
+                    "UPDATE written_items SET created_at = ? WHERE id = ?",
+                    ("2999-01-01T00:00:00+00:00", row["id"]),
+                )
+        assert filled.store.purge_written(0) == 2
+        with filled.store._db.session(exclusive=True) as db:
+            db.all("DELETE FROM written_items WHERE body IS NULL")
+        for copy in copies:
+            with encrypted_store(copy) as restored:
+                found = compared(filled.store, restored)
+                assert not found.lost and found.uncounted == (filled.round,)
+                assert {key for _, key in found.unexplained} == {row["id"] for row in rows[:2]}
+        capsys.readouterr()
+        command = ["recovery", "erasures", "--check", "--from", db_target, "--db", str(copies[0])]
+        assert main(command) == 0
+        assert f"retention erased texts of round {filled.round} there" in capsys.readouterr().out
+
+
+def damaged(db: Any, table: str) -> Any:
+    return Damaged(db, table)
+
+
+DAMAGED = ("decision_inputs", "decisions", "notes", "written_items")
+
+
+@pytest.mark.parametrize("table", DAMAGED)
+def test_a_kept_database_with_a_damaged_table_still_says_what_its_events_name(
+    filled: Filled, db_target: str, tmp_path: Path, table: str
+) -> None:
+    with _backups(db_target, tmp_path) as copies:
+        for what in ("input", "round"):
+            by_hand(what)(filled)
+        for copy in copies:
+            with encrypted_store(copy) as restored:
+                with filled.store._db.snapshot() as kept, restored._db.snapshot() as after:
+                    found = erasures.compare(damaged(kept, table), after)
+                assert found.damaged and found.lost and not found.unexplained
+                erasures.apply(restored, found.lost)
+                assert live(restored) == live(filled.store)
+
+
+def test_a_restore_from_a_damaged_database_ends(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The step of the site's restore and its command, over a kept database whose audit trail cannot
+    be read, then one whose notes cannot. A database that only did not answer is not
+    taken for a damaged one."""
+    encrypt_mode(monkeypatch)
+    restore = site_scripts(tmp_path, monkeypatch)
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(filled)
+        with encrypted_store(copies[0]) as restored:
+            plan, marks = site_plan(restore, restored)
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
+
+            whole = erasures._Kept.__init__
+
+            def damage(table: str) -> None:
+                monkeypatch.setattr(
+                    erasures._Kept, "__init__", lambda one, db: whole(one, damaged(db, table))
+                )
+
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(
+                        restore["next_step"](
+                            db, plan, marks, plan.final_log, filled.store._db.snapshot
+                        )[0]
+                    )
+
+            damage("audit_events")
+            assert step() == "checkpoint"
+
+            def busy(*_: Any, **__: Any) -> None:
+                raise StoreBusy("statement")
+
+            damage("notes")
+            with monkeypatch.context() as slow:
+                slow.setattr(Damaged, "all", busy)
+                with pytest.raises(StoreBusy):
+                    step()
+            assert step() == "erasures"
+            capsys.readouterr()
+            command = ["recovery", "erasures", "--from", db_target, "--db", str(copies[0])]
+            assert main([*command, "--apply"]) == 0
+            assert "is damaged: some of its rows cannot be read" in capsys.readouterr().out
+            assert step() == "checkpoint"
+            assert live(restored) == live(filled.store)

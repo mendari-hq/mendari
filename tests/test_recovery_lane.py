@@ -2305,3 +2305,8 @@ def test_a_store_with_no_journal_asks_nothing_of_one(
         with store._db.snapshot() as db:
             assert db.one("SELECT name FROM settings WHERE name = ?", (ENROLMENT,)) is None
         assert RESTORE_ID not in json.dumps([e["payload"] for e in chain(store)])
+
+
+def test_the_guide_gives_a_slow_link_the_time_the_code_does() -> None:
+    guide = Path(__file__).parents[1] / "docs" / "guides" / "install-at-your-site.md"
+    assert f"in parts of 1 MiB with {custodian.WITHIN_S:.0f} s for each" in guide.read_text("utf-8")

@@ -61,6 +61,7 @@ STOP_WAIT_S = 5.0
 FIRST_WAIT_S = 30.0  # for another request's question, while none was answered yet
 SERVES = ("ok", "off")
 AWAY = ("unreachable", "token", "contended")  # details that say nothing of the store
+FULL = "full"  # the one of a store that is served, and whose next erasure is refused
 
 # What answers whatever the state is: exact paths, and the prefixes of sign-in and the console's
 # own files. Nothing here reads an input, a note, a decision or a grade.
@@ -104,7 +105,8 @@ class ErasureGuard:
         self._told = float("-inf")  # when that status was
         self._seen: tuple[int, str] | None = None  # the last event read, and its hash
         self._lacking: tuple[Status, float] | None = None  # a state found to lack, and until when
-        # Why the custodian could not be asked when last tried (`AWAY`); "" where it answered.
+        # Why the journal took no erasure when last asked: its custodian did not answer (`AWAY`), or
+        # it is `FULL`. "" where it would take one.
         self.away = ""
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
@@ -210,10 +212,11 @@ class ErasureGuard:
             if again or not (kept and same) or (found is None and self._thread is None):
                 found = self._question()
             away = found is not None and found.detail in AWAY
-            if found is not None and away and not self.away:
-                logger.warning("%s: no erasure is made", UNKNOWN[found.detail])
             if found is not None:
-                self.away = found.detail if away else ""
+                why = found.detail if away or found.detail == FULL else ""
+                if why and not self.away:
+                    logger.warning("%s: no erasure is made", UNKNOWN[why])
+                self.away = why
             if away and kept and same:
                 found = None
         except Exception as error:

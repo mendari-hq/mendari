@@ -367,13 +367,21 @@ After a restore, **before serving from it**:
      and the incident's has erased, chained with the same reason as `mendari:restore`. Run it
      again after an interruption: what is done is not done twice. A round closed since is closed
      again over the grades the restored database holds, so its report can differ. It stops and
-     erases nothing when the two databases are not the same one's history (`erasures_unknown`).
+     erases nothing when the two databases are not the same one's history (`erasures_unknown`), or
+     when the incident's audit trail cannot be read: erase again by hand then what was erased since.
+     Its audit trail is what counts: an item it says was erased is erased again although the
+     incident's database has since lost the row. Where it is damaged, and only some rows cannot be
+     read, the command says so and goes by the audit trail (`kept_is_damaged` with `--json`).
+     Retention's event for a grading round gives a count, not the texts: where fewer than all were
+     erased and their rows are gone, it names the round (`rounds_uncounted`) and leaves its texts.
+     Close that round, or let the next retention run take them.
      What the incident's database lacks with no event that says it was erased, as after an accidental loss
      of rows, is not taken for erased: the restored database keeps it, and the command lists it
      (`unexplained` with `--json`). Erase by hand what should be gone, on the one-machine install
      only once the restore has ended. Where the incident's database was itself put back
-     from a backup, or ends where this backup does, it says that it does not have all that was
-     erased: erase the rest by hand, from an older copy of the database if there is one (on the
+     from a backup, it says that it does not have all that was
+     erased. Where it ends where this backup does, nothing was done in it since, unless it is such a
+     copy itself. Erase the rest by hand, from an older copy of the database if there is one (on the
      one-machine install an earlier `mendari_before_<time>`).
      Two things no event names, so the command does not either: an improvement dataset that holds an
      erased input, and the address of an invitation that ended more than 30 days ago. The next

@@ -23,7 +23,7 @@ from starlette.testclient import TestClient
 from mendari.cli import main
 from mendari.core.db import Delete
 from mendari.core.recovery import erasures as recovery_erasures
-from mendari.core.recovery import lane
+from mendari.core.recovery import journal, lane
 from mendari.errors import JournalUnreachable, StoreBusy
 from mendari.mcp import McpServer
 from mendari.server import erasures
@@ -650,6 +650,45 @@ def test_what_answers_in_the_custodians_place_stops_no_request(
     time.later()
     guard(client).tend()
     assert database()["state"] == "ok" and journal() == "ok"
+
+
+def test_a_full_journal_is_said_while_the_store_is_served(
+    enrolled: Filled,
+    line: Line,
+    server: Server,
+    db_target: str,
+    time: Time,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every erasure is refused, and nothing else: readiness, the System view and the command say
+    so, with the setting that helps, until a renewal has made room."""
+    client = server(db_target)
+
+    def says() -> tuple[str, str]:
+        time.later()
+        guard(client).tend()
+        ready = client.get("/api/health/ready").json()
+        checks = client.get("/api/system/checks").json()["checks"]
+        (found,) = [one for one in checks if one["key"] == "database"]
+        assert ready["status"] != "unready" and ready["checks"]["database"] == "ok"
+        assert client.get(f"/api/audit/{enrolled.case}").status_code == 200
+        return ready["checks"]["journal"], found["detail"]
+
+    assert says()[0] == "ok"
+    by_hand("note")(enrolled)
+    with monkeypatch.context() as full:
+        full.setattr(lane, "ROOM", journal.MAX_LANE_ENTRIES - 2)
+        state, detail = says()
+        assert state == "unavailable" and "MENDARI_RECOVERY_HORIZON_DAYS" in detail
+        said = client.post(f"/api/audit/{enrolled.case}/erase", json={"reason": "request"})
+        assert said.status_code == 503 and "Nothing was erased" in said.text
+        capsys.readouterr()
+        assert main(["recovery", "erasures", "--check", "--db", db_target]) == 0
+        printed = capsys.readouterr()
+        assert "recovery journal: ok (full)" in printed.out
+        assert "MENDARI_RECOVERY_HORIZON_DAYS" in printed.err
+    assert says()[0] == "ok"
 
 
 def test_settings_taken_away_are_not_a_store_with_no_journal(

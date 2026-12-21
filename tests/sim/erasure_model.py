@@ -60,12 +60,15 @@ clean (S), then, where it is refused, recovered (R).
 
 **What it does not cover.** The custodian's folder put back or altered, keys changed, and a person's
 acknowledgement (`tests/test_recovery_lane.py` has each); erasures made before the enrolment; the
-site's scripts and `--from`; a restore seen half done (one is a single step here); two databases
+site's scripts; a restore seen half done (one is a single step here); two databases
 served at once under one journal; engines whose wall clocks are apart (all read one clock here:
 `tests/test_recovery_lane.py` sets two apart); an enrolment beside an engine still running; what a
 database orders inside one transaction, but for a write stamped and not committed yet; more than one
 writer at that point; and the wire (the custodian is called as its service calls it). A seed is
-searched, not proved."""
+searched, not proved.
+
+**With no journal** there is another, smaller one (`KeptWorld`): what was erased is read from the
+database a restore replaced (`--from`), which can have lost rows since, or be damaged."""
 
 from __future__ import annotations
 
@@ -1580,4 +1583,217 @@ def history(folder: Path, kind: str, parts: Parts, seed: int, size: int = 24) ->
     return world
 
 
-__all__ = ["Parts", "Violation", "World", "history"]
+# -- a restore with no journal -------------------------------------------------------------------
+
+
+class Damaged:
+    """A session that cannot read one table, as where a page of it is damaged: the driver's own
+    error, which on Postgres ends the transaction."""
+
+    def __init__(self, db: Any, table: str):
+        self._db, self._table = db, table
+
+    def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        sql = sql.replace(f"FROM {self._table} ", "FROM synthetic_damaged ")
+        rows: list[dict[str, Any]] = self._db.all(sql, params)
+        return rows
+
+
+KEPT = {"decide": 5, "note": 2, "round": 2, "erase": 3, "erase_note": 3, "purge": 2, "cut": 2,
+        "close": 2, "lose": 3, "backup": 3, "time": 3}  # fmt: skip
+ROWS = {"decision_inputs": "decision_id", "notes": "id", "written_items": "id"}
+
+
+class KeptWorld:
+    """A store with no journal, one operation at a time, rows lost with no event among them. Then
+    each of its backups is restored beside it, and what was erased since is erased again from it,
+    now and then with a table of it damaged. The invariants:
+
+    - **K, what an event names is not served.** Of what Mendari erased after the backup nothing is
+      left in the restored store, whatever rows the kept one lost since. The one exception is
+      said: a round of whose texts the kept chain says how many were erased and not which, their
+      rows gone (`uncounted`). So is a chain that cannot be read, which says nothing.
+    - **A, nothing else is.** What was only lost is live again, and listed where the kept
+      database's rows can be read. A round closed since takes all its texts.
+    - **E, it ends.** The next comparison finds nothing left (with a damaged table, the one
+      after it: a table is no longer read once nothing here asks for its rows), every event added
+      is one a site's restore accepts, and the restored chain verifies as the backup's did."""
+
+    def __init__(self, folder: Path, kind: str, parts: Parts, seed: int, size: int):
+        self.folder, self.kind, self.parts = folder, kind, parts
+        self.seed, self.size, self.draw = seed, size, random.Random(f"kept/{seed}")
+        self.steps: list[str] = []
+        self.erased: dict[Target, int] = {}  # what an erasure of Mendari's took, and at which step
+        self.lost: set[Target] = set()
+        self.closed: dict[str, int] = {}
+        self.backups: list[tuple[int, Any]] = []
+
+    def violated(self, letter: str, what: str) -> Violation:
+        steps = "\n".join(self.steps)
+        return Violation(f"{letter}: {what}\nseed {self.seed} on {self.kind}:\n{steps}")
+
+    def run(self) -> None:
+        time = Scheduler(self.seed)
+        with ExitStack() as stack:
+            for context in (
+                ids.seeded(self.seed),
+                clock.override(utc=time.utc, monotonic=time.monotonic, chain_uses_clock=True),
+                mock.patch.object(written_store, "check_stored", lambda *_: (None, 0)),
+                mock.patch.object(_retention, "PURGE_BATCH", self.draw.choice((1, 2, 3))),
+                mock.patch.object(again, "PAGE", 1),
+            ):
+                stack.enter_context(context)
+            self.databases = Databases(self.folder, self.kind, stack)
+            target = self.databases.fresh()
+            self.store = stack.enter_context(encrypted_store(target))
+            self.place = Place("kept", target, 0, pristine=True)
+            stack.callback(self.place.reader.close)
+            for step in range(1, self.size + 1):
+                name = "decide" if step == 1 else self.draw.choices(
+                    list(KEPT), list(KEPT.values()))[0]  # fmt: skip
+                time.now += 1000
+                self.steps.append(f"{step:>4} {name}")
+                with suppress(MendariError, KeyboardInterrupt):
+                    self.do(name, time)
+                gone = self.place.look(step)
+                self.steps[-1] += f": {World._named(gone)} gone"
+                if name == "lose":
+                    self.lost |= gone
+                else:
+                    self.erased |= dict.fromkeys(gone, step)
+                    self.closed |= {key: step for what, key in gone if what == "round"}
+                if name == "backup":
+                    content = self.databases.backup(target, len(self.backups))
+                    self.backups.append((step, content))
+            for step, content in self.backups:
+                self.restored(step, content, stack)
+
+    def one(self, kind: str) -> str:
+        found = sorted(key for what, key in self.place.since if what == kind)
+        if not found:
+            raise MendariError("there is none")
+        return self.draw.choice(found)
+
+    def do(self, name: str, time: Scheduler) -> None:
+        store = self.store
+        if name == "decide":
+            made = Decision(self.parts.triage, store=store)(message("synthetic")).id
+            store.record_feedback(made, rating="up", reporter="rater", note="synthetic note")
+        elif name == "note":
+            store.record_feedback(
+                self.one("input"), rating="up", reporter="rater", note="synthetic"
+            )
+        elif name == "round":
+            WrittenStore(store).create_round(
+                CLINIC, self.parts.writer, RUBRIC, self.parts.run, sample=3, created_by="ops"
+            )
+        elif name == "erase":
+            store.erase_input(self.one("input"), erased_by="operator", reason="request")
+        elif name == "erase_note":
+            store.erase_note(self.one("note"), erased_by="operator", reason="error")
+        elif name == "purge":
+            store.purge(self.draw.choice((0, 1, 2)), source="command")
+        elif name == "cut":
+            self.cut(
+                self.draw.choice((store.purge_written, partial(store.purge, source="command")))
+            )
+        elif name == "close":
+            WrittenStore(store).close(self.one("round"), by="operator")
+        elif name == "time":
+            time.now += self.draw.choice((1, DAY_S, 2 * DAY_S)) * 1000
+        elif name == "lose":
+            self.lose()
+
+    def cut(self, purge: Callable[..., Any]) -> None:
+        """A retention run whose process ends between two of its batches."""
+        left, whole = [self.draw.randrange(1, 5)], self.store.recording
+
+        def recording(find: Any) -> Any:
+            left[0] -= 1
+            if left[0] < 0:
+                raise KeyboardInterrupt
+            return whole(find)
+
+        with mock.patch.object(self.store, "recording", recording):
+            purge(0)
+
+    def lose(self) -> None:
+        """Rows gone with no event, erased ones and live ones alike: a table's, or some."""
+        table = self.draw.choice(list(ROWS))
+        key, share = ROWS[table], self.draw.choice((0.5, 1.0))
+        with self.store._db.session(exclusive=True) as db:
+            for row in db.all(f"SELECT {key} AS id FROM {table} ORDER BY {key}"):
+                if self.draw.random() < share:
+                    if table == "written_items":
+                        db.all("DELETE FROM written_assignments WHERE item_id = ?", (row["id"],))
+                    db.all(f"DELETE FROM {table} WHERE {key} = ?", (row["id"],))
+
+    def restored(self, step: int, content: Any, stack: ExitStack[bool | None]) -> None:
+        target = self.databases.fresh()
+        encrypted_store(target).close()
+        self.databases.restore(content, target)
+        place = Place("restored", target, 0, pristine=False)
+        stack.callback(place.reader.close)
+        damage = self.draw.choice(("", "", "", *ROWS, "audit_events"))
+        self.steps.append(
+            f"-- the backup of step {step} is restored, {damage or 'nothing'} damaged"
+        )
+
+        def compared(store: AuditStore) -> tuple[again.Comparison, int]:
+            with self.store._db.snapshot() as kept, store._db.snapshot() as mine:
+                read: Any = Damaged(kept, damage) if damage else kept
+                found = again.compare(read, mine)
+                last = again.placed(found.anchor)[0]
+            with self.store._db.snapshot() as kept, store._db.snapshot() as mine:
+                again.only_these(kept, mine, last)
+            return found, last
+
+        with encrypted_store(target) as store:
+            before, sound = set(place.since), store.verify(notes=True)["ok"]
+            try:
+                found, _ = compared(store)
+            except again.KeptSaysNothing:
+                if damage != "audit_events":
+                    raise self.violated("K", "a chain that can be read says nothing") from None
+                return
+            if damage == "audit_events":
+                raise self.violated("K", "a chain that cannot be read was read")
+            again.apply(store, found.lost)
+            if damage:  # what is erased by now is not asked for: more of the rest may be read
+                again.apply(store, compared(store)[0].lost)
+            place.look(1)
+            for one in place.since:
+                if one[0] == "round":
+                    continue  # open again, and it holds no text but its items'
+                said = one[0] == "written_item" and place.round_of[one[1]] in found.uncounted
+                if self.erased.get(one, 0) > step and not said:
+                    raise self.violated("K", f"{one} is served, erased at step {self.erased[one]}")
+            taken = before - set(place.since)
+            for one in taken:
+                closed = one[0] == "written_item" and place.round_of[one[1]] in self.closed
+                if self.erased.get(one, 0) <= step and not closed:
+                    raise self.violated("A", f"{one} was erased again, and nobody had erased it")
+            listed = {(what, key) for what, key in found.unexplained}
+            lost = {one for one in place.since if one in self.lost and one[0] != "round"}
+            if listed - set(place.since) or (not damage and not lost <= listed):
+                raise self.violated("A", f"{lost ^ listed} are not listed as what was lost")
+            try:
+                more, _ = compared(store)
+            except MendariError as refused:
+                raise self.violated("E", f"the site's restore stops: {refused}") from None
+            if more.pending or store.verify(notes=True)["ok"] is not sound:
+                raise self.violated("E", f"left after it: {more.pending}")
+
+
+def kept_history(folder: Path, kind: str, parts: Parts, seed: int, size: int = 24) -> KeptWorld:
+    """One history of a store with no journal, and the restore of each of its backups."""
+    folder.mkdir()
+    world = KeptWorld(folder, kind, parts, seed, size)
+    try:
+        world.run()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return world
+
+
+__all__ = ["Damaged", "KeptWorld", "Parts", "Violation", "World", "history", "kept_history"]

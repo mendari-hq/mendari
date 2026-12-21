@@ -118,6 +118,11 @@ is the design.
   again. Until then every reader refuses the dataset, and the address is shown to administrators.
 - An item the kept database lacks with no event that says it was erased is not taken for erased:
   a restore that undoes a loss of rows is made for just that. It is kept, listed, and left to a person.
+- An item an event of the kept database names is taken for erased, whether its row is still there or
+  not. `written.erased` gives a round and a count, so where the rows are gone and the count is not
+  the whole round's, the round is named and its texts are left to a person or the next retention run.
+- A damaged kept database never keeps a restore from ending. Its audit trail is used where it can be
+  read, whatever else cannot; where it cannot, the restore says that what was erased is back.
 - A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from
   the one lost with the suffix, and so can whether the judge's figure is shown. A refused re-close

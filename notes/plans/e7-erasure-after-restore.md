@@ -155,8 +155,18 @@ Where the code differs from this page, the code's facts were followed:
 - **A round's close is recorded after its report**, just before its texts go: the report can take longer
   than an intent has. The journal is asked before it, so that an unreachable one costs no report. A
   refusal after it leaves the round `closing`, as a cut close does, and closing it again ends it.
-- **A lane is read in parts** (`?from=`, 1 MiB each): one answer had 10 s for the whole of it, which a
+- **A lane is read in parts** (`?from=`, 1 MiB each): one answer had 30 s for the whole of it, which a
   long journal over a slow link never met, and every restarted server then refused every request.
+- **A full journal is `unavailable` too** (`ErasureGuard.away`, `FULL`): it refuses every erasure as an
+  absent custodian does.
+- **The kept database is read by its events first** (`compare`). An event that names an item erases it
+  again though the row has been lost since; a round's close takes the whole round, and a count
+  that is less than the round's texts names the round only (`uncounted`). A table that cannot be read
+  leaves the events (`damaged`); a trail that cannot be read ends the site's restore with a warning
+  (`KeptSaysNothing`), as 0.6.0 ended it. On Postgres the first damaged read ends the
+  transaction, so no row is read after it. A busy or lost database still stops the restore,
+  which can be run again.
+- **The site says what a restore left before it starts the engine**: a start that failed used to hide it.
 - **The jobs read readiness's body with `nc`**, since busybox's `wget` shows none of a refusal, in the
   wait they make anyway. It was run by hand in the install's own Postgres image on 2026-12-19.
 - **A release with no journal is named by what it lacks**: `rollback` asks the image for the module
@@ -298,6 +308,14 @@ them erased a note, few enough that `tests/test_recovery_lane.py` is what holds 
 The model's rounds now take up to 200 s to make their report, and its custodian answers a lane in
 parts, of 2,000 bytes in some histories. With the close recorded before its report again, L breaks: the
 erasure's time passes meanwhile. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20).
+
+A later review's two worst faults were outside the model, which had left out the restore from the
+database kept. `KeptWorld` (the same file) now draws it: a store with no journal, rows lost with no
+event before and after their erasure, retention cut between two batches, each backup restored, and one
+table of the kept database, or its audit trail, unreadable in about half of the restores. It holds three
+invariants (K, A, E). With events whose note's row is gone passed over, K breaks within the first 60
+seeds, which the suite plants. Seeds 0 to 3,999 broke nothing on SQLite and 0 to 39 on Postgres
+(2026-12-21). The damage is an error raised by the statement, not a damaged page.
 
 What needs the mark after `/6`, and is not built:
 

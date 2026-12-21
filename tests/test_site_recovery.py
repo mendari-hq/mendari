@@ -371,6 +371,56 @@ def test_a_restore_that_brings_back_what_was_lost_ends_and_lists_it(
     assert "by hand" not in done.stderr
 
 
+@pytest.mark.parametrize("table", ["notes", "decision_inputs", "written_items", "audit_events"])
+def test_a_restore_made_because_the_database_is_damaged_ends(tmp_path: Path, table: str) -> None:
+    """A damaged page is a main reason to restore. What its audit trail names is erased again; one
+    that cannot be read says nothing, and the end says that what was erased is back."""
+    site = ordinary_restore(tmp_path)
+    site_state(site, erased_since=True, damaged=table)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert site.running() == sorted(LONG_RUNNING)
+    silent = table == "audit_events"
+    assert any("erasures --apply" in line for line in site.lines()) is not silent
+    assert ("WHAT WAS ERASED AFTER THE BACKUP IS BACK" in done.stdout) is silent
+    assert ("THE DATABASE THAT WAS KEPT IS DAMAGED" in done.stdout) is not silent
+
+
+@pytest.mark.parametrize(
+    ("found", "says"),
+    [
+        ({"put_back": True, "erased_since": True}, "WAS ITSELF PUT BACK"),
+        ({"unrelated": True}, "WHAT WAS ERASED AFTER THE BACKUP IS BACK"),
+        ({"lost_since": True}, "NOT IN THE DATABASE THAT WAS KEPT"),
+        ({"uncounted": True}, "WHICH CANNOT BE TOLD"),
+    ],
+)
+def test_what_is_back_is_said_before_a_start_that_can_fail(
+    tmp_path: Path, found: dict[str, bool], says: str
+) -> None:
+    """`start` then serves, and knows nothing of the restore."""
+    site = ordinary_restore(tmp_path)
+    site_state(site, **found, rules=[{"when": "up -d", "status": 1}])
+    failed = site.run("restore", KEPT, "--yes")
+    assert failed.returncode == 1 and "./mendari-site start" in failed.stderr
+    assert says in failed.stdout and "is above" in failed.stderr
+    site_state(site, rules=[])
+    done = site.run("start")
+    assert done.returncode == 0 and site.running() == sorted(LONG_RUNNING)
+
+
+def test_a_kept_database_with_nothing_after_the_backup_is_not_said_to_be_put_back(
+    tmp_path: Path,
+) -> None:
+    """A quiet site that restores its latest backup."""
+    site = ordinary_restore(tmp_path)
+    site_state(site, quiet=True)
+    done = site.run("restore", KEPT, "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "HAS NOTHING AFTER THAT BACKUP" in done.stdout
+    assert "PUT BACK" not in done.stdout and "mendari_before_ database" not in done.stdout
+
+
 def test_a_restore_with_nothing_erased_since_goes_straight_to_its_checkpoint(
     tmp_path: Path,
 ) -> None:
@@ -390,7 +440,10 @@ def test_a_backup_of_another_database_restores_and_says_nothing_was_erased_again
     done = site.run("restore", KEPT, "--yes")
     assert done.returncode == 0, done.stdout + done.stderr
     assert not any("erasures --apply" in line for line in site.lines())
-    assert "could not be matched" in done.stdout and "inputs erased on request" in done.stdout
+    assert (
+        "not matched to the backup's history" in done.stdout
+        and "inputs erased on request" in done.stdout
+    )
 
 
 @pytest.mark.parametrize("kept", ["another database's", "the same store's"])
@@ -525,10 +578,25 @@ def test_status_says_that_the_engine_keeps_no_journal(tmp_path: Path, ready: str
 
     site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
     configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
-    site_state(site, journal="none", readiness=ready)
+    before = [{"when": "core.recovery.lane", "status": 1}]
+    site_state(site, journal="none", readiness=ready, rules=before)
     said = site.run("status").stdout
     assert "Recovery journal: NOT KEPT" in said and "ERASURES ARE MADE" in said
     assert "may be refused" not in said and "recovery erasures" not in said
+
+
+def test_status_says_that_the_engine_was_started_before_the_journal_was_set(tmp_path: Path) -> None:
+    """Its release can keep one, and it was not started again: the database refuses its erasures
+    once enrolled. What it needs is a start, and no backup is to be deleted."""
+    from tests.test_site_upgrade import configured
+
+    site = Site(tmp_path, image=CURRENT, previous=OTHER, marks="5.4", writers=WRITERS)
+    configured(site, MENDARI_RECOVERY_CUSTODIAN="https://custodian.example:8443")
+    site_state(site, journal="none")
+    said = site.run("status").stdout
+    assert "Recovery journal: NOT IN USE" in said and "EVERY ERASURE IS REFUSED" in said
+    assert "./mendari-site start" in said
+    assert "ERASURES ARE MADE" not in said and "delete" not in said
 
 
 def test_a_refused_empty_database_is_pointed_to_a_restore(tmp_path: Path) -> None:

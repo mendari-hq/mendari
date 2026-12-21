@@ -453,11 +453,8 @@ class ErasureLane:
             raise JournalUnreachable(UNKNOWN["no_journal"])
         if row != {"deployment": self.deployment, "generation": held.generation}:
             raise JournalUnreachable("the store and the journal are not of one generation")
-        if held.marks[ORDINARY].entries > journal.MAX_LANE_ENTRIES - ROOM:
-            raise JournalUnreachable(
-                "the journal is full of erasures a backup may still undo: set "
-                "MENDARI_RECOVERY_HORIZON_DAYS, or begin another with new keys"
-            )
+        if _full(held):
+            raise JournalUnreachable(UNKNOWN["full"])
         return held.generation
 
     def _intent(self, targets: Sequence[Target], fact: Fact) -> Entry:
@@ -573,7 +570,7 @@ class ErasureLane:
             return said("erasures_pending", "carried")
         if self._behind(store, found):
             return said("erasures_pending", "witness")
-        return said("ok")
+        return said("ok", "full" if _full(found) else "")
 
     def begun_after(self, store: AuditStore, end: str | None = None) -> bool | None:
         """Whether this journal was begun after the backup `store` was restored from was made: it
@@ -1060,6 +1057,11 @@ def _begun(held: Trusted) -> bool:
     return held.generation > 1 or held.marks[ORDINARY].entries > 0
 
 
+def _full(held: Trusted | Followed) -> bool:
+    """Whether the lane takes no erasure more: what is left of it is for ends and its seal."""
+    return held.marks[ORDINARY].entries > journal.MAX_LANE_ENTRIES - ROOM
+
+
 def _goes_on(last: _Read, held: Trusted, data: dict[str, bytes]) -> bool:
     """Whether the lanes are the ones read last, and no shorter."""
     return last.held.generation == held.generation and all(
@@ -1207,6 +1209,8 @@ UNKNOWN = {
     "good, set up another custodian, set its address, with the same two keys if you have them, "
     "and acknowledge that this journal is lost (mendari recovery erasures --acknowledge "
     "no_journal --by <you>)",
+    "full": "the journal is full of erasures a backup may still undo: set "
+    "MENDARI_RECOVERY_HORIZON_DAYS, or begin another with new keys",
     "generation": "this database was restored, or another copy of it was recovered since and has "
     "the journal now. With every engine on it stopped, mendari recovery erasures --apply erases "
     "again what is missing and makes the journal this database's",

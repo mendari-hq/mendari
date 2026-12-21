@@ -487,26 +487,25 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
     """Whether the restored database still keeps what the replaced one had erased, and its last
     event, once every event after the sign-out is one of those erasures. A backup of another
     database (a new machine's first restore) shares no history with the replaced one, which then
-    says nothing of it: no event may follow the sign-out but what the store's recovery journal,
-    where it has one, knew was erased (`mendari-site` asks it before the checkpoint). An item the
-    replaced one lacks and no event there explains, a lost table's say, stays: the restore can be
-    what brings it back, and its end lists such items for a person."""
+    says nothing of it, and so does one whose audit trail cannot be read: a damaged database is a
+    reason to restore, and must not keep the restore from ending. No event may then follow the
+    sign-out but what the store's recovery journal, where it has one, knew was erased
+    (`mendari-site` asks it before the checkpoint). An item the replaced one lacks and no event
+    there names, a lost table's say, stays: the restore can be what brings it back, and its end
+    lists such items for a person."""
     from mendari.core.recovery import erasures
     from mendari.errors import ErasuresUnproven
 
     last = db.one("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
     try:
-        erasures.shared(kept, db)
-    except ErasuresUnproven:
-        kept = None
-    try:
-        erasures.only_these(kept, db, since)
-        if kept is None:
+        try:
+            erasures.only_these(kept, db, since)
+            return bool(erasures.compare(kept, db).pending), last
+        except erasures.KeptSaysNothing:
+            erasures.only_these(None, db, since)
             return False, last
-        found = erasures.compare(kept, db)
     except ErasuresUnproven as error:
         raise Refused(error.args[0]) from None
-    return bool(found.pending), last
 
 
 def next_step(

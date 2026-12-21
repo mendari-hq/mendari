@@ -281,11 +281,12 @@ trail before using it**, puts it in place while keeping the database as it was b
 all automation, signs everyone out, **erases again what was erased since that backup**, and
 starts. It reads those erasures from the database it replaced, and from the
 [recovery journal](#a-recovery-journal-on-another-machine) where you keep one. The audit trail names them
-`mendari:restore`. No other data is deleted. It ends by saying what to do next: what else was done
+`mendari:restore`. No other data is deleted. Before it starts, it says what to do next: what else was done
 after that backup (people or keys removed, approvals revoked) must be done again, as the
 [incident runbook](../operations/incident-runbook.md) describes. Where the replaced database
-could not be matched to the backup, or was itself put back from a backup or the archive, it says so:
-what was erased then can be in neither database, and is yours to erase again. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
+could not be read, could not be matched to the backup, or was itself put back from a backup or the
+archive, it says so: what was erased then is back, and is yours to erase again. Read that part even
+if the start fails: it is not repeated. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
 drop the kept database with `./mendari-site forget <name>` when the incident is closed.
 
 The wrapper needs the original database to check the registry history. A fresh,
@@ -429,14 +430,16 @@ takes to be older. With clocks further apart than that none is lost, but one can
 nothing, or made by the other engine.
 
 **A slow link.** An engine reads the whole journal before its first answer, about 4 KB for each entry,
-in parts of 1 MiB with 10 s for each. Afterwards it reads it again only when it has changed.
+in parts of 1 MiB with 30 s for each. Afterwards it reads it again only when it has changed.
 
 **What stands between.** An answer that does not come from the custodian itself, such as a proxy's
 error page, counts as no answer. Erasures are refused until the custodian is reached again, and a
 running engine goes on.
 
 **A release from before the journal does not keep it** (0.6.0 and earlier). `rollback` to one says
-so: what is erased while it runs is recorded nowhere else, and `status` says `NOT KEPT`. Erase nothing on it that can wait. Once
+so: what is erased while it runs is recorded nowhere else, and `status` says `NOT KEPT`.
+(`NOT IN USE` is another matter: the engine was started before `.env` named the journal. Run
+`./mendari-site start`; until then an enrolled database refuses every erasure.) Erase nothing on it that can wait. Once
 back, make a backup and delete those made before the last such erasure.
 
 **An older copy of its folder is not always noticed.** Put back, it stops the engine only if the

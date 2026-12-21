@@ -14,10 +14,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   recovery erasures --apply --db <restored> --from <the database it replaced>` finds the last
   event both hold and erases again every input, note and graded text the restored one still
   keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
-  only counts. A second run changes nothing. It says when the database given with `--from` was itself
+  only counts. A second run changes nothing. An event that names an item is enough, also where the
+  replaced database has since lost the row, or is damaged; where its audit trail cannot be read,
+  the site's restore ends and says that what was erased is back. It says when the database given with `--from` was itself
   put back, and so does the site's restore, `recover` after a lost database included: what was
   erased after the backup can then be in neither. An item the replaced database lost with no event
-  that says it was erased comes back, and is listed. No one may use `mendari:restore` as a name.
+  that says it was erased comes back, and is listed, as is a grading round of whose texts it only
+  says how many retention erased. No one may use `mendari:restore` as a name.
   The one-machine install's `restore` and `recover` do it themselves before they start anything,
   under the hold and before the restore's checkpoint, and can be resumed in the middle of it.
   `rollback --restore` still prints what to erase again by hand: the older image has no such

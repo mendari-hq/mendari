@@ -5,11 +5,16 @@ first of its three sources), and their re-application.
 A backup made before an erasure brings the item back, and its chain verifies: it is a prefix of
 the one it was taken from. The evidence is in the part the restore removed, so this reads it
 where that part still is. What is erased again is what the two databases' **rows** say: an item
-kept in the restored one and erased in the other. The kept chain's events, after the point both
-share, say only how each was erased, so that it is chained again with the same kind, reason and
-retention days. An item the kept database lacks and no event there explains is never guessed at:
-it was erased by other means than Mendari's, or it was lost there, which may be why somebody
-restored. It is kept, and listed for a person to say which (`Comparison.unexplained`).
+kept in the restored one and gone from the other. The kept chain's events, after the point both
+share, say which of them were erased and how, whether their rows are still there or were lost
+since, so that each is chained again with the same kind, reason and retention days. An item the
+kept database lacks and no event there explains is never guessed at: it was erased by other means
+than Mendari's, or it was lost there, which may be why somebody restored. It is kept, and listed
+for a person to say which (`Comparison.unexplained`).
+
+A damaged database is another reason to restore. Where its rows cannot be read, its events alone
+say what was erased (`Comparison.damaged`). Where its chain cannot, it says nothing
+(`KeptSaysNothing`), as a database of another store.
 
 The kept database is only read. Nothing here logs or returns a text: ids, kinds and counts."""
 
@@ -18,9 +23,9 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core.recovery.records import (
     ENROLMENT,
@@ -46,6 +51,13 @@ PAGE = 500  # rows of either database read at a time, and erasures made again in
 _ANCHOR = re.compile(r"0:-|[1-9][0-9]{0,18}:[0-9a-f]{64}")
 _DAYS_MOST = 1 << 31
 
+History = Literal["went_on", "ended", "put_back"]
+_Event = tuple[int, str, dict[str, Any]]  # an erasure's place, kind and payload
+
+
+class KeptSaysNothing(ErasuresUnproven):
+    """The kept database is of another store, or its chain cannot be read."""
+
 
 @dataclass(frozen=True)
 class Comparison:
@@ -59,10 +71,14 @@ class Comparison:
     # The rounds whose close was tried again and refused (`WITHHELD`): their items stay in
     # `lost`, and no grader is shown one.
     withheld: frozenset[str] = frozenset()
-    # Whether the kept database is the one that went on from there. One that ends there can be a
-    # copy made of the same backup, and one put back since lacks what its own restore removed:
-    # what was erased after the backup can then be in neither.
-    whole: bool = True
+    # Whether the kept database went on from there. One that ends there had nothing erased since, or
+    # is a copy made of the same backup. One put back since lacks what its own restore removed: what
+    # was erased after the backup can then be in neither.
+    history: History = "went_on"
+    # The rounds the kept chain says had texts erased since, and not which: their rows are gone.
+    uncounted: tuple[str, ...] = ()
+    # Whether rows of the kept database could not be read: what it lacks with no event is not known.
+    damaged: bool = False
 
     @property
     def pending(self) -> tuple[Erasure, ...]:
@@ -80,15 +96,76 @@ class Comparison:
         return found
 
 
+# -- a kept database that is damaged ------------------------------------------------------------
+
+
+_PASSING = ("40", "53", "72")  # SQLSTATE's classes: rolled back, out of resources, snapshot too old
+
+
+def _damage(error: Exception) -> str | None:
+    """The database's own code where an error says that what was asked for cannot be read, now or
+    later: a damaged page, a table that is gone. None for one that asking again can end."""
+    import sqlite3
+
+    from mendari.core.db import _busy, _unanswered
+
+    local = isinstance(error, sqlite3.Error)
+    if not local and not type(error).__module__.startswith("psycopg"):
+        return None
+    code = getattr(error, "sqlite_errorname" if local else "sqlstate", None)
+    if _busy(error) is not None or (
+        not local and (_unanswered(error) or str(code).startswith(_PASSING))
+    ):
+        return None
+    return str(code or type(error).__name__)
+
+
+class _Kept:
+    """The kept database's session. What its chain's reads cannot be given is a `KeptSaysNothing`.
+    A row that cannot be read ends its transaction, and no other is asked for (`damaged`)."""
+
+    def __init__(self, db: Session):
+        self._db, self.damaged = db, False
+
+    def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        try:
+            return self._db.all(sql, params)
+        except Exception as error:
+            code = _damage(error)
+            if code is None:
+                raise
+            raise KeptSaysNothing(
+                f"the database that was kept cannot be read ({code}): it does not say what was "
+                "erased"
+            ) from None
+
+    def one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
+        return next(iter(self.all(sql, params)), None)
+
+    def rows(self, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+        if self.damaged:
+            return []
+        try:
+            return self.all(sql, params)
+        except KeptSaysNothing:
+            self.damaged = True
+            return []
+
+    def among(self, sql: str, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """`sql`'s rows of these ids: it ends at the column they are looked up by."""
+        marks = ", ".join("?" for _ in ids)
+        return {str(row["id"]): row for row in self.rows(f"{sql} IN ({marks})", tuple(ids))}
+
+
 # -- the point both chains share --------------------------------------------------------------
 
 
-def _hash_at(db: Session, seq: int) -> str | None:
+def _hash_at(db: Session | _Kept, seq: int) -> str | None:
     row = db.one("SELECT hash FROM audit_events WHERE seq = ?", (seq,))
     return None if row is None else str(row["hash"])
 
 
-def _head(db: Session, until: int | None = None) -> tuple[int, str]:
+def _head(db: Session | _Kept, until: int | None = None) -> tuple[int, str]:
     """The last event at or before `until` (the last of all, if None); `(0, "-")` for none."""
     bound, params = ("", ()) if until is None else ("WHERE seq <= ? ", (until,))
     row = db.one(f"SELECT seq, hash FROM audit_events {bound}ORDER BY seq DESC LIMIT 1", params)
@@ -103,7 +180,7 @@ def placed(anchor: str) -> tuple[int, str]:
     return int(position), digest
 
 
-def shared(kept: Session, restored: Session, anchor: str | None = None) -> tuple[int, str]:
+def shared(kept: Session | _Kept, restored: Session, anchor: str | None = None) -> tuple[int, str]:
     """The last event both chains hold. Given (`anchor`, the restore's own record of it), it is
     looked up in both. Otherwise it is searched for: an event's hash covers every one before it,
     so each probe says on which side the two part. An `ErasuresUnproven` where they share none
@@ -132,7 +209,7 @@ def shared(kept: Session, restored: Session, anchor: str | None = None) -> tuple
         else:
             high = seq
     if found[0] == 0:
-        raise ErasuresUnproven(
+        raise KeptSaysNothing(
             "the two databases share no event: this is not the store that was restored"
         )
     return found
@@ -149,8 +226,9 @@ def _payload(text: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def _erasing(db: Session, after: int) -> Iterator[tuple[str, str, dict[str, Any]]]:
-    """Each erasure's event after `after`: its kind, subject and payload, each kind in order."""
+def _erasing(db: Session | _Kept, after: int) -> Iterator[tuple[int, str, str, dict[str, Any]]]:
+    """Each erasure's event after `after`: its place, kind, subject and payload, each kind in
+    order."""
     for kind in ERASURE_KINDS:
         seq = after
         while True:
@@ -160,7 +238,7 @@ def _erasing(db: Session, after: int) -> Iterator[tuple[str, str, dict[str, Any]
                 (kind, seq, PAGE),
             )
             for row in rows:
-                yield kind, str(row["decision_id"]), _payload(row["payload"])
+                yield int(row["seq"]), kind, str(row["decision_id"]), _payload(row["payload"])
             if len(rows) < PAGE:
                 break
             seq = int(rows[-1]["seq"])
@@ -168,7 +246,9 @@ def _erasing(db: Session, after: int) -> Iterator[tuple[str, str, dict[str, Any]
 
 def _facts(kind: str, payload: dict[str, Any]) -> tuple[str | None, int | None] | None:
     """An event's reason, or its retention days; None where it holds neither as this engine
-    writes them."""
+    writes them. A round's close has neither."""
+    if kind == ROUND_CLOSED:
+        return None, None
     days, reason = payload.get("retention_days"), payload.get("reason")
     aged = kind in (INPUT_PURGED, WRITTEN_ERASED) or (kind == NOTE_ERASED and reason == "retention")
     if aged:
@@ -191,12 +271,6 @@ def live_rows(db: Session, sql: str, key: str = "id") -> Iterator[list[dict[str,
         last = str(rows[-1]["id"])
 
 
-def _among(db: Session, sql: str, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """`sql`'s rows of these ids: it ends at the column they are looked up by."""
-    marks = ", ".join("?" for _ in ids)
-    return {str(row["id"]): row for row in db.all(f"{sql} IN ({marks})", tuple(ids))}
-
-
 def _since(db: Session, subject: str, after: int, holding: str = "") -> bool:
     """Whether the restored store made this after the point both share, so that the kept one
     never had it: every event on `subject` is after it, or (`holding`) one after it names it."""
@@ -209,11 +283,12 @@ def _since(db: Session, subject: str, after: int, holding: str = "") -> bool:
     return row is not None and row["first"] is not None and int(row["first"]) > after
 
 
-def _went_on(db: Session, after: int) -> bool:
-    """Whether a chain has events after this one, and none of a restore's: its hold, its sign-out,
-    the log it begins anew, an erasure made again."""
+def _history(db: _Kept, after: int) -> History:
+    """What became of a chain after this event: `ended` there, `put_back` where it has an event of
+    a restore's (its hold, its sign-out, the log it begins anew, an erasure made again), or else
+    it `went_on`."""
     if _head(db)[0] <= after:
-        return False
+        return "ended"
     rows = db.all(
         "SELECT event, payload FROM audit_events WHERE seq > ? "
         "AND event IN ('automation.held', 'sessions.ended', 'log.reopened')",
@@ -223,53 +298,55 @@ def _went_on(db: Session, after: int) -> bool:
         row["event"] == "log.reopened" or _payload(row["payload"]).get("reason") == RESTORED
         for row in rows
     ):
-        return False
-    return not any(
+        return "put_back"
+    again = any(
         RESTORE_ID in (payload.get("erased_by"), payload.get("by"))
-        for _, _, payload in _erasing(db, after)
+        for _, _, _, payload in _erasing(db, after)
     )
+    return "put_back" if again else "went_on"
 
 
-def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comparison:
-    """Every item kept in `restored` and erased in `kept`, each with how `kept` says it was
-    erased, read in one snapshot of each."""
-    seq, digest = shared(kept, restored, anchor)
+def compare(replaced: Session, restored: Session, anchor: str | None = None) -> Comparison:
+    """Every item kept in `restored` and erased in `replaced`, the database that was kept, each
+    with how that one says it was erased, read in one snapshot of each. `KeptSaysNothing` where
+    its chain cannot be read."""
+    kept = _Kept(replaced)
     lost: list[Erasure] = []
     unexplained: list[tuple[What, str]] = []
     inputs: dict[str, tuple[str, dict[str, Any]]] = {}
     notes: dict[str, dict[str, Any]] = {}
-    for kind, subject, payload in _erasing(kept, seq):
+    rounds: dict[str, list[_Event]] = defaultdict(list)
+    seq, digest = shared(kept, restored, anchor)
+    for at, kind, subject, payload in _erasing(kept, seq):
         if kind in (INPUT_ERASED, INPUT_PURGED):
             inputs[subject] = kind, payload
         elif kind == NOTE_ERASED:
             notes[str(payload.get("note_id"))] = payload
+        else:
+            rounds[subject].append((at, kind, payload))
+    history = _history(kept, seq)
 
     def add(what: What, key: str, subject: str, kind: str, payload: dict[str, Any] | None) -> None:
         facts = None if payload is None else _facts(kind, payload)
-        if facts is None:
-            unexplained.append((what, key))
-        else:
+        if facts is not None:
             lost.append(Erasure(what, key, subject, kind, *facts))
+        elif payload is not None or not kept.damaged:
+            unexplained.append((what, key))
 
     for page in live_rows(
         restored, "SELECT decision_id AS id FROM decision_inputs WHERE", "decision_id"
     ):
         ids = [str(row["id"]) for row in page]
-        held = _among(kept, "SELECT decision_id AS id FROM decision_inputs WHERE decision_id", ids)
-        made = _among(kept, "SELECT id FROM decisions WHERE id", ids)
+        held = kept.among("SELECT decision_id AS id FROM decision_inputs WHERE decision_id", ids)
+        made = kept.among("SELECT id FROM decisions WHERE id", ids)
         for key in ids:
             if key in held or (key not in made and _since(restored, key, seq)):
                 continue
-            told = inputs.get(key)
-            if told is None:
-                unexplained.append(("input", key))
-            else:
-                add("input", key, key, *told)
+            add("input", key, key, *inputs.get(key, (INPUT_ERASED, None)))
     for page in live_rows(
         restored, "SELECT id, decision_id FROM notes WHERE sealed IS NOT NULL AND"
     ):
-        found = _among(
-            kept,
+        found = kept.among(
             "SELECT id, sealed IS NOT NULL AS live FROM notes WHERE id",
             [str(row["id"]) for row in page],
         )
@@ -279,8 +356,8 @@ def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comp
                 continue
             if key not in found and _since(restored, subject, seq, holding=key):
                 continue
-            add("note", key, subject, NOTE_ERASED, notes.get(key) if key in found else None)
-    _written(kept, restored, seq, lost, unexplained)
+            add("note", key, subject, NOTE_ERASED, notes.get(key))
+    uncounted = _written(kept, restored, seq, rounds, add)
     closing = restored.all("SELECT id FROM written_rounds WHERE state = ?", ("closing",))
     marked = {str(row["id"]) for row in closing if _marked(restored, WITHHELD + str(row["id"]))}
     return Comparison(
@@ -288,7 +365,9 @@ def compare(kept: Session, restored: Session, anchor: str | None = None) -> Comp
         tuple(lost),
         tuple(unexplained),
         frozenset(marked),
-        _went_on(kept, seq),
+        history,
+        tuple(uncounted),
+        kept.damaged,
     )
 
 
@@ -297,20 +376,22 @@ def _marked(db: Session, name: str) -> bool:
 
 
 def _written(
-    kept: Session,
+    kept: _Kept,
     restored: Session,
     seq: int,
-    lost: list[Erasure],
-    unexplained: list[tuple[What, str]],
-) -> None:
+    since: dict[str, list[_Event]],
+    add: Callable[[What, str, str, str, dict[str, Any] | None], None],
+) -> list[str]:
     """The grading items, a round at a time. Their events name a round and a count, so a round's
-    items, in the order they were erased, are shared out among its events in theirs."""
+    items, in the order they were erased, are shared out among its events in theirs. Where its
+    rows are gone, or cannot be read, an event says it of an item only if it took the whole round:
+    its close, or the last of as many texts erased since as the round had then. The rounds of
+    which the events say less than that are returned."""
     rounds: dict[str, list[str]] = defaultdict(list)
     for page in live_rows(
         restored, "SELECT id, round_id FROM written_items WHERE body IS NOT NULL AND"
     ):
-        held = _among(
-            kept,
+        held = kept.among(
             "SELECT id, body IS NOT NULL AS live FROM written_items WHERE id",
             [str(row["id"]) for row in page],
         )
@@ -321,46 +402,65 @@ def _written(
             if key not in held and _since(restored, f"written:{round_id}", seq):
                 continue
             rounds[round_id].append(key)
+    uncounted = []
     for round_id, keys in rounds.items():
         subject = f"written:{round_id}"
-        events = kept.all(
-            "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? "
-            "AND event IN (?, ?) ORDER BY seq",
-            (subject, WRITTEN_ERASED, ROUND_CLOSED),
-        )
-        gone = kept.all(
+        here = [
+            (int(row["seq"]), str(row["event"]), _payload(row["payload"]))
+            for row in restored.all(
+                "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? "
+                "AND event = ? ORDER BY seq",
+                (subject, WRITTEN_ERASED),
+            )
+        ]
+        later = sorted(since.get(subject, ()), key=lambda event: event[0])
+        events = [event for event in here if event[0] <= seq] + later  # the kept chain's
+        counts = [_count(payload) for _, _, payload in events]
+        gone = kept.rows(
             "SELECT id FROM written_items WHERE round_id = ? AND body IS NULL "
             "ORDER BY erased_at, id",
             (round_id,),
         )
-        told: list[tuple[int, str, dict[str, Any]]] = []
-        for event in events:
-            payload = _payload(event["payload"])
-            count = payload.get("erased")
-            if type(count) is int and 0 <= count <= len(gone) - len(told):
-                told += [(int(event["seq"]), str(event["event"]), payload)] * count
-        by_item = (
-            {str(row["id"]): one for row, one in zip(gone, told, strict=True)}
-            if len(told) == len(gone)
-            else {}
+        by_item: dict[str, _Event] = {}
+        if sum(counts) == len(gone):
+            told = [event for event, n in zip(events, counts, strict=True) for _ in range(n)]
+            by_item = {str(row["id"]): event for row, event in zip(gone, told, strict=True)}
+        live = restored.all(
+            "SELECT id FROM written_items WHERE round_id = ? AND body IS NOT NULL", (round_id,)
         )
+        held_then = len(live) + sum(_count(event[2]) for event in here if event[0] > seq)
+        whole = next((event for event in later if event[1] == ROUND_CLOSED), None)
+        if whole is None and later and sum(_count(event[2]) for event in later) >= held_then:
+            whole = later[-1]
+        if whole is None and later and sum(counts) != len(gone):
+            uncounted.append(round_id)
         for key in keys:
-            at, kind, payload = by_item.get(key, (0, "", {}))
-            facts = (None, None) if kind == ROUND_CLOSED else _facts(kind, payload)
-            if at <= seq or facts is None:
-                unexplained.append(("written_item", key))
-            else:
-                lost.append(Erasure("written_item", key, subject, kind, *facts))
+            event = by_item.get(key)
+            if event is None or event[0] <= seq:
+                event = whole
+            add(
+                "written_item",
+                key,
+                subject,
+                *((WRITTEN_ERASED, None) if event is None else event[1:]),
+            )
+    return uncounted
+
+
+def _count(payload: dict[str, Any]) -> int:
+    """How many texts an event says it erased."""
+    count = payload.get("erased")
+    return count if type(count) is int and count > 0 else 0
 
 
 # -- what a restore may add ---------------------------------------------------------------------
 
 
-def only_these(kept: Session | None, restored: Session, since: int) -> tuple[int, str]:
+def only_these(replaced: Session | None, restored: Session, since: int) -> tuple[int, str]:
     """That every event the restored chain holds after `since` is an erasure the kept one chained
     too, made again as `mendari:restore`. A store in a recovery journal also holds what the journal
     alone knew of, made again under that name, which no person can give: what a person erases by
-    hand waits for the restore's end. `kept`: None where no kept database is of this store's
+    hand waits for the restore's end. `replaced`: None where no kept database is of this store's
     history. Returns the restored chain's last event. An `ErasuresUnproven` for anything else."""
     enrolled = restored.one("SELECT value FROM settings WHERE name = ?", (ENROLMENT,)) is not None
 
@@ -368,9 +468,10 @@ def only_these(kept: Session | None, restored: Session, since: int) -> tuple[int
         return kind, subject, str(payload.get("note_id")) if kind == NOTE_ERASED else ""
 
     told = set()
-    if kept is not None:
+    if replaced is not None:
+        kept = _Kept(replaced)
         seq, _ = shared(kept, restored)
-        told = {name(kind, subject, payload) for kind, subject, payload in _erasing(kept, seq)}
+        told = {name(kind, subject, payload) for _, kind, subject, payload in _erasing(kept, seq)}
     while True:
         rows = restored.all(
             "SELECT seq, decision_id, event, payload FROM audit_events WHERE seq > ? "
@@ -447,6 +548,7 @@ __all__ = [
     "RESTORE_ID",
     "Applied",
     "Comparison",
+    "KeptSaysNothing",
     "apply",
     "compare",
     "live_rows",

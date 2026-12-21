@@ -978,7 +978,7 @@ def test_the_jobs_name_the_journals_custodian_where_it_is_why_nothing_is_erased(
     ran = jobs.run("once")
     assert ran.returncode == 1 and "FAILED: retention" in ran.stderr
     said = ran.stderr.splitlines()
-    assert sum("recovery journal's custodian is away" in one for one in said) == 4
+    assert sum("recovery journal takes no erasure" in one for one in said) == 4
     assert not any("busy" in one and "retention" in one for one in said)
     assert sum("busy" in one and "checkpoint" in one for one in said) == 4
 
@@ -2239,6 +2239,9 @@ if ARGS[0] == "compose":
                         event(8, "decision.reviewed", "d-1", 1)
                         if not state.get("lost_since"):  # a row gone, and no event of it
                             c.execute("INSERT INTO decision_inputs VALUES('d-1')")
+                    # A table of it whose rows cannot be read, or the audit trail itself.
+                    if state.get("damaged"):
+                        c.execute(f"DROP TABLE {state['damaged']}")
                     try:
                         yield db, key, "", False
                     finally:
@@ -2341,12 +2344,19 @@ if ARGS[0] == "compose":
             if state.get("untold"):
                 begun = "it cannot be told whether the journal was begun after the backup\n"
             done(out=f"recovery journal: {found}\n{begun}")
-        if "recovery erasures --check" in asked and state.get("unrelated"):
+        no_trail = state.get("damaged") == "audit_events"
+        if "recovery erasures --check" in asked and (state.get("unrelated") or no_trail):
             done(status=2, err="erasures_unknown")
         if "recovery erasures --check" in asked and state.get("put_back"):
-            done(out="the database given with --from does not have all that was erased\n")
-        if "recovery erasures --check" in asked and state.get("lost_since"):
-            done(out="1 item(s) kept here are not in it, and no event there says how\n")
+            done(out="the database given with --from was itself restored since the backup\n")
+        if "recovery erasures --check" in asked:
+            said = {
+                "quiet": "the database given with --from ends where the backup does\n",
+                "damaged": "it is damaged: some of its rows cannot be read\n",
+                "uncounted": "retention erased texts of round r-1, and which cannot be told\n",
+                "lost_since": "1 item(s) kept here are not in it, and no event there names them\n",
+            }
+            done(out="".join(line for name, line in said.items() if state.get(name)))
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":

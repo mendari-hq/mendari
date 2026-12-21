@@ -4450,12 +4450,14 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             "generation": status.generation,
         },
         "journal_begun_after_backup": missing,
-        "kept_is_whole": None if found is None else found.whole,
+        "kept_is_whole": None if found is None else found.history == "went_on",
+        "kept_is_damaged": None if found is None else found.damaged,
         "erased_again": sum(one.erased for one in (applied, done) if one is not None),
         "rounds_closed_again": sorted(closed),
         "rounds_withheld": withheld,
         "left": {} if found is None else found.counts(),
         "unexplained": [{"what": what, "id": key} for what, key in unexplained],
+        "rounds_uncounted": [] if found is None else list(found.uncounted),
     }
     if args.json:
         _print_json(result)
@@ -4464,16 +4466,34 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
         if found is not None:
             left = ", ".join(f"{n} {what}(s)" for what, n in found.counts().items() if n)
             print(f"still to erase again: {left or 'nothing'}")
-            if not found.whole:
+            if found.history == "ended":
                 print(
-                    "the database given with --from does not have all that was erased after the "
-                    "backup: it ends where the backup does, or was itself restored since. What "
-                    "else was erased is here until it is erased again by hand"
+                    "the database given with --from ends where the backup does: nothing was erased "
+                    "in it since. If it is itself a copy put back, what was erased in the one "
+                    "before it is here until it is erased again by hand"
+                )
+            if found.history == "put_back":
+                print(
+                    "the database given with --from was itself restored since the backup: it does "
+                    "not have all that was erased. What else was erased is here until it is erased "
+                    "again by hand"
+                )
+            if found.damaged:
+                print(
+                    f"{kept_shown} is damaged: some of its rows cannot be read. What its audit "
+                    "trail says was erased is known. What was erased by other means than Mendari's "
+                    "is not, and is here until it is erased again by hand"
+                )
+            for round_id in found.uncounted:
+                print(
+                    f"retention erased texts of round {round_id} there, and which cannot be told: "
+                    "their rows are gone. They are here until the next retention run that is due "
+                    "(mendari phi purge), or until the round is closed"
                 )
             if unexplained:
                 print(
                     f"{len(unexplained)} item(s) kept here are not in {kept_shown}, and no event "
-                    "there says how: they were lost there, or erased by other means than "
+                    "there names them: they were lost there, or erased by other means than "
                     "Mendari's. Nothing was done to them, and --json lists them. Erase again by "
                     "hand any that was erased (mendari phi erase, mendari notes erase), at a site "
                     "once its restore has ended"
@@ -4492,7 +4512,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                 "the journal is this database's from now on: any other copy of it is refused until "
                 "this command is run on that one"
             )
-        if status.state == "erasures_unknown" or status.detail == "generation":
+        if status.state == "erasures_unknown" or status.detail in ("generation", "full"):
             print(lane.refused_for(status.detail), file=sys.stderr)
         if missing is None:
             print(
