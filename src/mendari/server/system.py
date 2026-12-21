@@ -210,6 +210,9 @@ class Deployment:
     # no start (`unstarted`).
     # None: not read.
     effects: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
+    # Why the recovery journal takes no erasure (ADR-0042), in words: its custodian does not answer,
+    # or it is full. None while it would take one, or with no journal.
+    journal_away: str | None = None
 
 
 def answer(deployment: Deployment, *, version: str) -> SystemChecks:
@@ -533,6 +536,42 @@ def _database(d: Deployment) -> SystemCheck:
             "A newer version of Mendari brought this database up to date under this server, "
             "which now writes nothing to it.",
             "Run the newer version, and retire this one.",
+        )
+    if state == "erasures_pending":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "The recovery journal has gone on without this database, which may hold what was "
+            "erased: it was restored from a backup, or another copy of it was recovered since. So "
+            "this server answers nothing but this page.",
+            "Stop every server on it and run `mendari recovery erasures --apply --db <the "
+            "database>`, which erases again what is missing and gives the journal to this copy. If "
+            "another copy is the one in use, retire this one instead.",
+        )
+    if state == "erasures_unknown":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "The recovery journal cannot say whether this database holds again what was erased, "
+            "so this server answers nothing but this page.",
+            "Run `mendari recovery erasures --check --db <the database>`: it says what is "
+            "missing, such as the journal's settings, its custodian or the enrolment.",
+        )
+    if state == "ok" and d.journal_away is not None:
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            f"The database ({storage}) answers. But {d.journal_away}. Until that is put right "
+            "every erasure is refused, and where its custodian does not answer a server started "
+            "now would answer nothing but this page.",
+            "Run `mendari recovery erasures --check --db <the database>`: it says what is wrong. "
+            "Put it right before the next restart or upgrade.",
         )
     if state != "ok":
         return _check(

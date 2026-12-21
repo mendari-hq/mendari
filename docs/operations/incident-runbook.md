@@ -354,12 +354,84 @@ After a restore, **before serving from it**:
    - automation approvals revoked (`governance.revoked`): revoke them again (the Decision Card);
    - memberships removed or roles lowered, invitations revoked: again (the Access view);
    - holds set: set them again;
-   - inputs and notes erased on request (`input.erased`, `note.erased`): erase them again
-     (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`, with the same
-     reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier export only
-     the decision's), then `mendari phi purge --db "$RESTORE_URL"` for those past retention. A note is
-     a reviewer's or a rater's, an action's arguments, or a text an agent wrote that was held
-     for review: erasing a decision's input erases all of its own.
+   - everything erased since the backup (inputs, notes, what retention erased, the texts of a
+     grading round that closed): erase it again from the incident's database, with one command.
+     The incident's database is only read. See what it would do first, with `--check`:
+
+     ```bash
+     mendari recovery erasures --check --db "$RESTORE_URL" --from "$INCIDENT_URL"
+     mendari recovery erasures --apply --db "$RESTORE_URL" --from "$INCIDENT_URL"
+     ```
+
+     It finds the last event both chains hold, and erases each item the restored database keeps
+     and the incident's has erased, chained with the same reason as `mendari:restore`. Run it
+     again after an interruption: what is done is not done twice. A round closed since is closed
+     again over the grades the restored database holds, so its report can differ. It stops and
+     erases nothing when the two databases are not the same one's history (`erasures_unknown`), or
+     when the incident's audit trail cannot be read: erase again by hand then what was erased since.
+     `mendari audit export` cannot list it either then: go by your own record of the requests, or by
+     a trail exported since the backup and kept elsewhere. The next retention run takes what is
+     past its days.
+     Its audit trail is what counts: an item it says was erased is erased again although the
+     incident's database has since lost the row. Where it is damaged, and only some rows cannot be
+     read, the command says so and goes by the audit trail (`kept_is_damaged` with `--json`).
+     Retention's event for a grading round gives a count, not the texts: where fewer than all were
+     erased and their rows are gone, it names the round (`rounds_uncounted`) and leaves its texts.
+     Close that round, or let the next retention run take them.
+     What the incident's database lacks with no event that says it was erased, as after an accidental loss
+     of rows, is not taken for erased: the restored database keeps it, and the command lists it
+     (`unexplained` with `--json`). Erase by hand what should be gone, on the one-machine install
+     only once the restore has ended. Where the incident's database was itself put back
+     from a backup, it says that it does not have all that was
+     erased. Where it ends where this backup does, nothing was done in it since, unless it is such a
+     copy itself. Erase the rest by hand, from an older copy of the database if there is one (on the
+     one-machine install an earlier `mendari_before_<time>`).
+     Two things no event names, so the command does not either: an improvement dataset that holds an
+     erased input, and the address of an invitation that ended more than 30 days ago. The next
+     retention run on the restored database empties both again; run it at once with `mendari phi
+     purge --db "$RESTORE_URL"` (on the one-machine install, once the restore has ended). Until then the dataset is refused to everyone, and administrators
+     see the address. An invitation that the restore made open again keeps its address until 30 days
+     after it expires: revoke it again.
+     Where the deployment has a [recovery journal](../decisions/ADR-0042-erasures-survive-a-restore.md),
+     leave `--from` out if no incident's database is left: the same command, with the
+     engine's `MENDARI_RECOVERY_*` settings and every engine stopped, erases again from the
+     journal. Until then every engine on the restored database answers `503`
+     (`erasures_pending`) to all but health, readiness, sign-in and the System view, and serves
+     again by itself once it is done. **`--apply` gives the journal to the database it is run on**, a
+     new branch of a hosted database too: an engine still on the original then answers `503`
+     (`erasures_pending`). Stop every engine on both first. To go back to the original, run the same
+     command on it, with every engine on either stopped. `erasures_unknown` means that the journal cannot say:
+     `--check` names why (a setting missing, the custodian not answering, `token` where it
+     answers and refuses `MENDARI_RECOVERY_TOKEN`, a journal altered or
+     of an older generation than the database's, or `not_enrolled`: neither the database nor the custodian
+     knows of a journal, which is so before the enrolment, and for a backup from before it once the journal is
+     lost). Put that right. Only when the journal is lost for good, **acknowledge that first, then
+     erase by hand**. Until a person acknowledges it, every erasure is refused, those by hand too:
+
+     1. set a new custodian, with the same keys if you have them, and begin a new journal there:
+        `mendari recovery erasures --db "$RESTORE_URL" --acknowledge <code> --by <you>`;
+     2. on the one-machine install, in the middle of a `restore` or `recover`: resume it
+        (`./mendari-site restore --resume`, or `recover --resume`) and let it end. Erase nothing by hand before that: the
+        restore could then never be resumed;
+     3. erase again by hand, at once, what you know was erased since the backup (the next point).
+        The database is served from the acknowledgement on, with what you have not erased yet.
+
+     On the one-machine install `restore` and `recover` ask the journal themselves, before they start
+     anything. After `rollback --restore` do it by hand, as next.
+
+     **A backup from before the journal was begun** lacks more than the journal knows: what was
+     erased between the two is in no journal. `--check` and `--apply` say `journal begun after the
+     backup` then, before the database is recovered or with the backup's last event (`--anchor`), and
+     so does the end of the site's restore. So is a backup from before a journal that took a lost one's place,
+     with the same keys or not. `it cannot be told` means that a part of the journal
+     since the backup cannot be read: act as if it was begun after the backup. Erase that again by hand, from the
+     incident's database if you have it (`--from`);
+   - with no incident's database left, or a release without that command (0.6.0 and earlier):
+     erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,
+     with the same reason; a note's id is the `note_id` detail of its event, and 0.5.2 and earlier
+     export only the decision's), then `mendari phi purge --db "$RESTORE_URL"` for those past
+     retention. A note is a reviewer's or a rater's, an action's arguments, or a text an agent
+     wrote that was held for review: erasing a decision's input erases all of its own.
 
    The backup you restored still holds what was erased after it was made, and so does each copy
    of it. On the one-machine install the jobs delete a daily backup after `BACKUP_KEEP_DAYS`, but

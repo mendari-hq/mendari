@@ -11,10 +11,16 @@ readinessProbe call:
   READY_TIMEOUT_S); or why this instance writes nothing to it (ADR-0028): `not_migrated` (an
   older schema nobody told it to migrate: run `mendari migrate`) or `fenced` (a newer release
   migrated it under this instance). A store under such a refusal is said at once, whatever the
-  last answer was: it never lifts while the instance runs;
+  last answer was: it never lifts while the instance runs. Or why it serves nothing (ADR-0042,
+  `server/erasures.py`): `erasures_pending` (a restore brought back what was erased since its
+  backup: run `mendari recovery erasures --apply`) or `erasures_unknown` (its recovery journal
+  cannot say). These lift while it runs, once the erasures are made again;
 - **the agents**: what start-up found, never rebuilt: `ok`; `degraded` when an agent did not load,
   build or get its terminology (signed-in `/api/health` lists it under `invalid`); `none` when
-  no agent is served.
+  no agent is served;
+- **the recovery journal**, where the database is in one or the settings name one (ADR-0042): `ok`,
+  or `unavailable` while no erasure can be recorded there, and so none is made. It changes no
+  answer: the instance goes on serving what it serves.
 
 `503` with `status: "unready"` when the database is not `ok` or no agent is served; otherwise
 `200`, `ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
@@ -47,7 +53,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from mendari import __version__
 from mendari.core import clock
@@ -71,6 +77,18 @@ def agents_state(*, built: int, problems: int) -> Agents:
     if built == 0:
         return "none"
     return "degraded" if problems else "ok"
+
+
+class Erasures(Protocol):
+    """Whether the store may hold erased text again (`server/erasures.py` `ErasureGuard`)."""
+
+    @property
+    def code(self) -> str | None: ...
+
+    @property
+    def journal(self) -> str: ...
+
+    def refusal(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -125,6 +143,11 @@ class Readiness:
         self._failing = False
         self._registry: Callable[[float], None] | None = None
         self._registry_refused: Callable[[], WritesRefused | None] = lambda: None
+        self._erasures: Erasures | None = None
+
+    def watch_erasures(self, erasures: Erasures) -> None:
+        """Attach the recovery journal's guard, where there is one, before serving."""
+        self._erasures = erasures
 
     def mount_registry(
         self, ping: Callable[[float], None], refused: Callable[[], WritesRefused | None]
@@ -149,7 +172,7 @@ class Readiness:
         if refusal := self._known_refusal():
             return refusal
         last = self._last
-        if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
+        if last is not None and self._fresh(last):
             return last[1]
         if last is not None:
             if not self._lock.acquire(blocking=False):
@@ -158,7 +181,7 @@ class Readiness:
             return self._answer("unreachable", "unchecked")  # first check outlived its bound
         try:
             last = self._last
-            if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
+            if last is not None and self._fresh(last):
                 return self._known_refusal() or last[1]  # checked while this caller waited
             checks = self._database()
             # A peer probe may have overlapped discovery of a writer fence.
@@ -168,6 +191,14 @@ class Readiness:
         finally:
             self._lock.release()
 
+    def _fresh(self, last: tuple[float, Answer]) -> bool:
+        """Recent, and no refusal of the erasures' guard began or ended since."""
+        if clock.monotonic() - last[0] >= READY_SECONDS:
+            return False
+        said = str(last[1].body["checks"]["database"])
+        waiting = None if self._erasures is None else self._erasures.code
+        return said == waiting or (waiting is None and not said.startswith("erasures_"))
+
     def _database(self) -> tuple[str, str]:
         """Check both marks within READY_TIMEOUT_S plus the single existing margin."""
         if self._reading is not None and self._reading.is_alive():
@@ -175,6 +206,8 @@ class Readiness:
         failure: list[BaseException] = []
         engine_ready = threading.Event()
         peer_started = threading.Event()
+        erasures_asked = threading.Event()
+        waiting: list[str] = []
 
         def read() -> None:
             try:
@@ -187,6 +220,11 @@ class Readiness:
                         raise TimeoutError
                     peer_started.set()
                     self._registry(left)
+                if self._erasures is not None:
+                    erasures_asked.set()
+                    code = self._erasures.refusal()
+                    if code is not None:
+                        waiting.append(code)
             except BaseException as error:  # a lost worker cannot affirm readiness
                 failure.append(error)
 
@@ -195,6 +233,9 @@ class Readiness:
         thread.join(READY_TIMEOUT_S + _MARGIN_S)
         if thread.is_alive():
             self._reading = thread
+            if erasures_asked.is_set():  # both databases answered: the journal has not yet
+                code = None if self._erasures is None else self._erasures.code
+                return code or "erasures_unknown", "ok"
             problem = self._failed("TimeoutError")
         elif failure:
             error = failure[0]
@@ -207,7 +248,7 @@ class Readiness:
             if self._failing:
                 ready_logger.warning("readiness: the database answers again")
             self._failing = False
-            return "ok", "ok"
+            return waiting[0] if waiting else "ok", "ok"
         if self._registry is not None and engine_ready.is_set():
             return "ok", problem if peer_started.is_set() else "unchecked"
         return problem, "unchecked"
@@ -228,5 +269,7 @@ class Readiness:
         checks = {"database": database, "agents": self._agents}
         if self._registry is not None:
             checks["registry"] = registry
+        if self._erasures is not None:
+            checks["journal"] = self._erasures.journal
         body = {"status": status, "version": __version__, "checks": checks}
         return Answer(503 if unready else 200, body)

@@ -7,7 +7,8 @@ method writes without chaining, a command, a scheduled job, and a module that ca
 `tests/test_recovery_inventory.py` reads the same operations from the code and requires exactly
 these, so a new path without a class fails.
 
-Nothing here is built: no journal exists yet, and no class says one does. An entry says what the
+Of this, what `ERASED` names is built (ADR-0042, `core/recovery/lane.py`), where a deployment
+enrols. Nothing else is, and no class says it is. An entry says what the
 recovery of ADR-0040 owes the operation when the restored copy is older than it. Each has one class:
 
 - `intent`: a durable intent precedes it, for the `facts` it protects (rows of ADR-0040's table);
@@ -278,6 +279,7 @@ _add(
     "store",
     intent(ERASED),
     """
+    core.audit._retention:_Retention.erase_again
     core.audit._retention:_Retention.erase_input
     core.audit._retention:_Retention.erase_later_notes
     core.audit._retention:_Retention.erase_note
@@ -459,6 +461,14 @@ _add(
 )
 _add(
     "unchained",
+    intent(ERASED),
+    """
+    core.written:WrittenStore.close_again settings
+    core.written:WrittenStore.close_again written_rounds
+    """,
+)
+_add(
+    "unchained",
     intent(SESSIONS),
     "core.audit._sessions:_Sessions.smart_claim smart_sessions",
 )
@@ -598,6 +608,9 @@ _add(
     excluded(COUNTS),
     """
     core.audit._log:_Log.log_alive settings
+    core.recovery.lane:ErasureLane._keep_refused settings
+    core.recovery.lane:ErasureLane._mark settings
+    core.recovery.lane:ErasureLane._tell_refused settings
     core.audit._operations:_Operations.claim_monitoring monitor_days
     core.audit._operations:_Operations.finish_monitoring monitor_days
     core.audit._operations:_Operations.list_monitoring monitor_days
@@ -809,6 +822,8 @@ _add(
     notes erase
     phi erase
     phi purge
+    recovery enrol
+    recovery erasures
     written round close
     """,
 )
@@ -974,6 +989,7 @@ _add(
     keys register
     log export
     log restore-archive
+    recovery custodian
     login
     new
     packet
@@ -1058,6 +1074,7 @@ _add(
 _add("outbound", intent(SPENT), "alerts.py\nproviders/http.py\nproviders/reach.py")
 _add("outbound", intent(STOPS), "hub/client.py")
 _add("outbound", ARCHIVED, "core/log/s3.py")
+_add("outbound", intent(ERASED), "core/recovery/custodian.py")
 _add(
     "outbound",
     excluded(OUTSIDE),

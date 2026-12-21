@@ -1619,7 +1619,8 @@ class AgentStore:
         refused whole from the moment one source goes (`checked_dataset`): its body is emptied
         and its state is `ERASED`, which no reader serves. How many it erased. Its name, hash,
         counts and check report stay, and so does what an evaluation on it recorded. No event
-        says it: none exists for it at this mark.
+        says it: none exists for it at this mark. So no recovery journal does either: a restored
+        database has the body again, refused as it was, until this runs there (ADR-0042).
 
         Nothing outside the body names its cases, so each dataset still kept is opened, one at
         a time, each once, on a reader; the row is then locked and emptied in a transaction of

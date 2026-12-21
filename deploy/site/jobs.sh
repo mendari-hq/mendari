@@ -132,6 +132,38 @@ ask() {
     fi
 }
 
+# wait_busy PATH: wait before PATH, refused with a 503, is asked again. It fails, and says why,
+# where the recovery journal keeps the engine from answering: asking again changes nothing. Where
+# it only takes no erasure (its custodian is away, or it is full), retention alone is refused, and
+# can be asked again. Only
+# the readiness route's body says either, and busybox's wget shows no body of a refusal: nc does. Its
+# input stays open for the wait, since the engine hangs up on a caller that closes first.
+wait_busy() {
+    at=${ENGINE_URL#*://}
+    at=${at%%/*}
+    case $at in *:*) port=${at##*:} ;; *) port=80 ;; esac
+    body=$(
+        {
+            trap '' PIPE
+            printf 'GET /api/health/ready HTTP/1.0\r\nHost: %s\r\n\r\n' "$at" 2>/dev/null
+            sleep "$BUSY_WAIT"
+        } | nc -w "$BUSY_WAIT" "${at%:*}" "$port" 2>/dev/null
+    ) || true
+    case $body in
+    *'"database":"erasures_'*)
+        say "the engine answers no request because of the recovery journal (HTTP 503 at $1). ./mendari-site status says what to do" >&2
+        return 1
+        ;;
+    *'"journal":"unavailable"'*)
+        if [ "$1" = /api/internal/retention ]; then
+            say "nothing is erased while the recovery journal takes no erasure (HTTP 503 at $1), its custodian away or the journal full: asking again. ./mendari-site status says what to do" >&2
+            return 0
+        fi
+        ;;
+    esac
+    say "the engine was busy (HTTP 503) at $1: asking again" >&2
+}
+
 # call METHOD PATH: the engine's answer to a scheduled route on stdout. It fails unless the
 # engine answered that the request went well; one too busy now (503) is asked again first.
 call() {
@@ -147,8 +179,7 @@ call() {
             rm -f "$status"
             return 1
         fi
-        say "the engine was busy (HTTP 503) at $2: asking again in $BUSY_WAIT s" >&2
-        sleep "$BUSY_WAIT"
+        wait_busy "$2" || return 1
         tries=$((tries + 1))
     done
 }
@@ -309,8 +340,7 @@ send() {
             rm -f "$status"
             return 1
         fi
-        say "the engine was busy (HTTP 503) at $1: asking again in $BUSY_WAIT s" >&2
-        sleep "$BUSY_WAIT"
+        wait_busy "$1" || return 1
         tries=$((tries + 1))
     done
 }

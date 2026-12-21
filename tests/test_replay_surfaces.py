@@ -372,6 +372,7 @@ READERS = {
     "core/audit/_replay_scan.py::_original": "scan",
     "core/audit/_replay_scan.py::_rows": "scan",
     "core/audit/_retention.py::<module>": "columns",  # the review status alone
+    "core/audit/_retention.py::_Retention.erase_again": "columns",
     "core/audit/_retention.py::_Retention.erase_later_notes": "columns",
     "core/audit/_retention.py::_Retention.erase_note": "columns",
     "core/audit/_retention.py::_Retention.purge_inputs": "columns",
@@ -401,6 +402,7 @@ READERS = {
     "core/audit/_write.py::<module>": "writes",
     "core/log/receipts.py::<module>": "columns",
     "core/outstanding.py::_action_events": "columns",
+    "core/recovery/erasures.py::compare": "columns",
 }
 # In the store's own modules, the column's name alone. Anywhere, SQL that names the column as a
 # decision's, or the `decisions` table as what it reads, whatever it calls it and whatever it takes.

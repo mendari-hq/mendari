@@ -48,7 +48,7 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
-from tests.support import part_runs, stored_contracts, suite_parts, writer_pin
+from tests.support import child_env, part_runs, stored_contracts, suite_parts, writer_pin
 
 # The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
 # MENDARI_LOCK_RATCHET is set. And, under a mutant, the report of what pytest says of the session,
@@ -279,6 +279,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         config.workeroutput["stored_contracts"] = stored_contracts.verdict(  # type: ignore[attr-defined]
             writer_pin.mark_versions()
         )
+        child_env.save_measured()
         return
     with tempfile.TemporaryDirectory() as folder:
         failed, lines = writer_pin.finish(config, int(exitstatus), Path(folder))

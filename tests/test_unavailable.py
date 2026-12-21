@@ -99,6 +99,8 @@ BOUNDARIES = {
     ("install.py", "main"): "the installer's last word: one line on stderr and exit 1",
     ("core/db.py", "outcome"): "a cut COMMIT's fate not told (ADR-0033): never `Unavailable`, "
     "which says nothing was kept, but None, and the cut's own driver's error stands",
+    ("core/recovery/lane.py", "recording"): "an erasure refused or its store busy is the same "
+    "here: nothing was committed, the journal is told so, and the error goes on",
 }
 
 

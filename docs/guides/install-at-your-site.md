@@ -278,10 +278,15 @@ For a supported restore, run
 
 It asks first. Then it restores the backup into a new database, **verifies the restored audit
 trail before using it**, puts it in place while keeping the database as it was beside it, holds
-all automation, signs everyone out, and starts. Nothing is deleted. It ends by saying what to do
-next: what was done after that backup (people or keys removed, approvals revoked, inputs
-erased) must be done again, as the [incident runbook](../operations/incident-runbook.md)
-describes. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
+all automation, signs everyone out, **erases again what was erased since that backup**, and
+starts. It reads those erasures from the database it replaced, and from the
+[recovery journal](#a-recovery-journal-on-another-machine) where you keep one. The audit trail names them
+`mendari:restore`. No other data is deleted. Before it starts, it says what to do next: what else was done
+after that backup (people or keys removed, approvals revoked) must be done again, as the
+[incident runbook](../operations/incident-runbook.md) describes. Where the replaced database
+could not be read, could not be matched to the backup, or was itself put back from a backup or the
+archive, it says so: what was erased then is back, and is yours to erase again. Read that part even
+if the start fails: it is not repeated. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
 drop the kept database with `./mendari-site forget <name>` when the incident is closed.
 
 The wrapper needs the original database to check the registry history. A fresh,
@@ -341,6 +346,118 @@ as before and the `jobs` container says `THE CONTINUOUS ARCHIVE IS NOT WHOLE` ev
 shown as unhealthy, and the daily jobs fail. The console's System view does not show the archive
 yet. The database keeps up to 4 GB of its log for an archive that has stopped, then goes on
 without it. That leaves a gap no time inside can be restored to, which the jobs also report.
+
+### A recovery journal on another machine
+
+Without it, what was erased after a backup is erased again only from the database a restore
+replaced. If that database is gone, with the machine say, nothing knows what was erased. A
+recovery journal does: the engine records each erasure there **before** it makes it, signed, as
+tags that name no patient ([ADR-0042](../decisions/ADR-0042-erasures-survive-a-restore.md)). It is off until
+you set it up, and it must be on a **second machine**: one on this machine is lost, or put back,
+with the database, so Mendari offers none.
+
+What it costs: from then on **an erasure is refused while that machine does not answer**, and an
+engine started, or a backup restored, without it answers nothing but health, sign-in and the System
+view. While the machine is away, `./mendari-site status` and the System view say so: put it right
+before you restart anything. Enrol only after you have restored one of your backups as a test, on a
+test install.
+
+**An enrolment is for good.** No command undoes it, and from then on the database refuses every
+erasure to an engine, or a command, that has no `MENDARI_RECOVERY_*` settings. To leave a
+custodian, set up another one, set its address in `.env` with the same two keys, stop the engine, and
+say that the first is gone: `mendari recovery erasures --db "$DATABASE_URL" --acknowledge no_journal
+--by <you>`, run as in step 3. Then make a backup and delete the older ones, as in step 4: the new
+journal does not have what the first one had. An older backup, restored, is erased again from what
+the new one has, and the command and the end of the restore say that it is from before that journal
+was begun. Only if the keys are lost make new ones. A backup from
+before that is then refused as `another_deployment`, until you acknowledge that too.
+
+1. On the second machine, make a folder with a certificate for its name, and run the custodian
+   with the engine's own image:
+
+   ```bash
+   mkdir -p mendari-custodian/journals mendari-custodian/tls && cd mendari-custodian
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 730 -subj "/CN=custodian.example" -addext "subjectAltName=DNS:custodian.example" -keyout tls/key.pem -out tls/cert.pem
+   umask 077 && printf 'MENDARI_RECOVERY_TOKEN=%s\n' "$(openssl rand -hex 32)" > token.env
+   docker run -d --name mendari-custodian --restart unless-stopped --user "$(id -u):$(id -g)" --env-file token.env -p 8443:8443 -v "$PWD/journals:/journals" -v "$PWD/tls:/tls:ro" --health-cmd 'python -c "import ssl, urllib.request as r; r.urlopen(\"https://127.0.0.1:8443/live\", context=ssl._create_unverified_context())"' <the engine's image> mendari recovery custodian --folder /journals --cert /tls/cert.pem --key /tls/key.pem
+   ```
+
+   `docker ps` calls it `healthy` once it answers. Without `--health-cmd` it would say
+   `unhealthy` for good: the image's own check asks for an engine, which this is not.
+
+2. On the engine's machine, add to `.env` the address, the same token, two new keys and the
+   certificate:
+
+   ```bash
+   printf 'MENDARI_RECOVERY_CUSTODIAN=https://custodian.example:8443\nMENDARI_RECOVERY_KEY=%s\nMENDARI_RECOVERY_TAG_KEY=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" >> .env
+   cat token.env >> .env
+   printf 'MENDARI_RECOVERY_CA=%s\n' "$(openssl base64 -A -in cert.pem)" >> .env
+   ```
+
+   Keep a copy of the two keys with your copy of `.env`, and never on the second machine: the
+   journal cannot be read for a restore without them.
+
+3. Stop every engine on this database, enrol it, and start. One left running with the old settings
+   records nothing, so its erasures are refused from then on; start it again with the new ones. Until
+   the database is enrolled, an engine with these
+   settings answers nothing but health, sign-in and the System view:
+
+   ```bash
+   docker compose stop engine jobs
+   docker compose run --rm --no-deps -T engine sh -c 'mendari recovery enrol --db "$DATABASE_URL"'
+   ./mendari-site start
+   ```
+
+4. Make a backup (`./mendari-site backup`), and delete the older ones, with their copies off the
+   machine, as soon as you can do without them. What was erased between such a backup and the enrolment is
+   in no journal: restored, it is back until you erase it again. The restore says so when the
+   backup is one of those.
+
+`restore` and `recover` then ask the journal themselves, before the restored database is served.
+`rollback --restore` does not: the older release has no such command. Whoever administers the second
+machine can delete the journal, though not change it unseen: a missing or altered one stops the
+engine from serving, and is never read as "nothing was erased". `start`, `upgrade`, `rollback`
+and `status` say when the engine is up and answers no request because of the journal, and what to
+run next.
+
+**One database has the journal at a time.** To recover another copy of the database, as a test or on
+another machine, with these settings takes the journal: the engine on the first one then answers
+nothing (`erasures_pending`). So test on a copy of the custodian's folder, behind a custodian of its
+own. If it happened, stop every engine on both, and run `mendari recovery erasures --apply --db
+"$DATABASE_URL"` on the one you keep. It takes the journal back, and erases what was erased on the copy.
+
+**Clocks.** Where several engines share the database, keep their clocks together (NTP): an erasure
+has 120 s to be made, by the clock of the engine that makes it, and another engine finishes one it
+takes to be older. With clocks further apart than that none is lost, but one can be refused for
+nothing, or made by the other engine.
+
+**A slow link.** An engine reads the whole journal before its first answer, about 4 KB for each entry,
+in parts of 1 MiB with 30 s for each. Afterwards it reads it again only when it has changed.
+
+**What stands between.** An answer that does not come from the custodian itself, such as a proxy's
+error page, counts as no answer. Erasures are refused until the custodian is reached again, and a
+running engine goes on.
+
+**A release from before the journal does not keep it** (0.6.0 and earlier). `rollback` to one says
+so: what is erased while it runs is recorded nowhere else, and `status` says `NOT KEPT`.
+(`NOT IN USE` is another matter: the engine was started before `.env` named the journal. Run
+`./mendari-site start`; until then an enrolled database refuses every erasure.) Erase nothing on it that can wait. Once
+back, make a backup and delete those made before the last such erasure.
+
+**An older copy of its folder is not always noticed.** Put back, it stops the engine only if the
+journal has begun a new generation since the copy was made (a restore does that, and a nearly full
+journal). Otherwise what was erased since that copy is in no journal, nothing says so, and a
+backup from before those erasures is served with what they erased. So back the folder up after
+each day's erasures, apart from the engine's own backups, and put a copy back only if the folder is
+lost. Then delete the engine's backups made before its last erasure, or erase again by hand after
+restoring one. If the journal is lost for good, the
+[incident runbook](../operations/incident-runbook.md#backup-and-restore) says how a person ends it.
+
+Say how old your oldest backup can be (`MENDARI_RECOVERY_HORIZON_DAYS`). With that, a nearly full
+journal begins again without the erasures no backup can undo. Without it nothing is ever left out,
+and after about 32,000 erasures the next one is refused. An older backup, or a database left longer
+ago than that, is still recovered whole: the parts of the journal before are kept in the custodian's
+folder. Delete none of them. If one cannot be read, the restore says that it cannot tell.
 
 ### Recover from the archive
 
@@ -568,9 +685,9 @@ image both refuse that switch. Prefer forward repair. If a restore is necessary,
 pause admission and queues and follow the [cutover precautions](#crossing-from-050-or-earlier-to-051-or-later)
 first.
 
-**Restoring loses work since the backup, and brings back what was erased since.** An input or
-a note erased after the backup is in the restored database until you erase it again, and stays
-in the backup file. Read [what a restore brings back](../operations/upgrades.md#what-a-restore-brings-back)
+**Going back with a restore loses work since the backup, and brings back what was erased since.**
+The older image cannot erase it again by itself, as `restore` does. An input or a note erased after
+the backup is in the restored database until you erase it again, and stays in the backup file. Read [what a restore brings back](../operations/upgrades.md#what-a-restore-brings-back)
 before you choose. A restore is unavailable
 for a signed registry or uncertain signing history. Only the dump named
 by the upgrade, with its original checksum, can be used. Keep the exact two images.

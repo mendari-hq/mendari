@@ -23,7 +23,14 @@ from mendari import __version__
 from mendari.core import clock, tenancy
 from mendari.core import ids as engine_ids
 from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
-from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    AgentValidationError,
+    ErasuresUnproven,
+    HubError,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+)
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -1017,6 +1024,7 @@ def cmd_written_round_close(args: argparse.Namespace) -> int:
     _written_resamples(args.resamples)  # before the database is opened
     store, shown = _written_store(args.db, writes=True)
     with store.store:
+        _recorded(store.store)
         closed = store.close(args.round_id, by=_command_line_actor(), resamples=args.resamples)
     if args.json:
         _print_json(closed["report"])
@@ -4195,6 +4203,7 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
         )
     _servers_database(args.db, used=False, tables=_EVERY_RELEASE)  # mistyped: refused
     with AuditStore(args.db, phi=phi_policy()) as store:
+        _recorded(store)
         summary = store.purge(days, source="command")
         print(
             f"{summary['inputs']} stored input(s) deleted and {summary['notes']} note(s) erased, "
@@ -4310,6 +4319,7 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
         raise MendariError("--by is an identifier, such as an email address")
     _servers_database(args.db, used=True, tables=_EVERY_RELEASE)  # mistyped: refused
     store = AuditStore(args.db, phi=phi_policy())
+    _recorded(store)
     erased = store.erase_input(args.decision, erased_by=args.by, reason=args.reason, truncate=False)
     kept = ["its input"] if erased["input"] else []
     kept += [f"{len(erased['notes'])} note(s)"] if erased["notes"] else []
@@ -4328,6 +4338,15 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
         )
     _say_truncated(store)
     return 0
+
+
+def _recorded(store: AuditStore) -> None:
+    """Refuse an erasure the store's recovery journal would not hear of (ADR-0042): it is enrolled
+    in one, and this shell's settings name none."""
+    from mendari.core.recovery import lane
+
+    if store.recovery is None:
+        lane.unrecorded(store)
 
 
 def _say_truncated(store: Any) -> None:
@@ -4349,12 +4368,224 @@ def cmd_notes_erase(args: argparse.Namespace) -> int:
 
     _servers_database(args.db, used=True, tables=_EVERY_RELEASE)  # mistyped: refused
     store = AuditStore(args.db, phi=phi_policy())
+    _recorded(store)
     erased = store.erase_note(args.id, erased_by=args.by, reason=args.reason, truncate=False)
     print(
         f"note {erased['note_id']} of decision {erased['decision_id']} erased; "
         "backups, the database's history and earlier exports still hold it"
     )
     _say_truncated(store)
+    return 0
+
+
+def cmd_recovery_erasures(args: argparse.Namespace) -> int:
+    """After a restore (ADR-0042): what the restored database holds that was erased since the
+    backup, and, with `--apply`, the same erasures made again, chained as they were. What was
+    erased is read from the recovery journal, where the settings name one, and from the database
+    the restore replaced (`--from`, only read). Ids and counts, never a text. `--check` exits 1
+    while anything is left; `--apply` again changes nothing more."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import phi_policy
+    from mendari.core.recovery import erasures, lane
+
+    shown = _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
+    if args.kept is not None:
+        kept_shown = _shown(args.kept)
+        if args.kept == args.db:
+            raise MendariError("--from is the database the restore replaced, not the restored one")
+    if (args.by is None) is (args.acknowledge is not None):
+        raise MendariError("--by is who acknowledges: give it with --acknowledge, and only then")
+
+    found, applied, done = None, None, None
+    changes = args.apply or args.acknowledge is not None
+    with (
+        # Opened first: a mistyped one is refused before anything is done. No row of it is asked
+        # for here: what of it cannot be read is `compare`'s to tell, as the site's restore does.
+        contextlib.nullcontext() if args.kept is None else _read_store(args.kept) as kept,
+        AuditStore(args.db, phi=phi_policy()) if changes else _read_store(args.db) as store,
+    ):
+        journal, status = store.recovery, lane.status_of(store, store.recovery)
+        if args.kept is None and journal is None and args.anchor is not None:
+            raise MendariError("--anchor is of both databases: give --from too")
+        if args.acknowledge is not None:
+            if journal is None or status.state != "erasures_unknown":
+                raise MendariError(f"there is nothing to acknowledge in {shown}: {status.state}")
+            if args.acknowledge != status.detail:
+                raise MendariError(f"what is to be acknowledged is {status.detail}")
+            status = journal.enrol(store, acknowledged=(status.detail, args.by))
+        # What was erased before the journal was begun is in none, whatever its state. Asked first:
+        # a recovered store no longer says it.
+        missing: bool | None = args.acknowledge is not None
+        if journal is not None and status.state != "erasures_unknown" and not missing:
+            missing = journal.begun_after(store, args.anchor)
+        if args.apply:
+            if status.state == "erasures_unknown":
+                raise ErasuresUnproven(lane.refused_for(status.detail))
+            if journal is not None:
+                done = journal.recover(store)
+                status = done.status
+        if journal is None and status.state == "off" and args.kept is None:
+            raise MendariError(
+                "give --from, the database the restore replaced: this one is in no recovery "
+                "journal that says what was erased"
+            )
+        if kept is not None:
+
+            def compared(kept: AuditStore = kept) -> erasures.Comparison:
+                with (
+                    store._db.snapshot(long=True) as restored,
+                    kept._db.snapshot(long=True) as before,
+                ):
+                    return erasures.compare(before, restored, args.anchor)
+
+            found = compared()
+            if args.apply:
+                if found.lost:
+                    applied = erasures.apply(store, found.lost)
+                found = compared()
+    lost = () if found is None else found.lost
+    pending = () if found is None else found.pending
+    unexplained = () if found is None else found.unexplained
+    withheld = sorted(
+        {one.round_id for one in lost} - {one.round_id for one in pending}
+        | set(() if done is None else done.withheld)
+    )
+    closed = {*(() if applied is None else applied.closed), *(() if done is None else done.closed)}
+    result = {
+        "anchor": None if found is None else found.anchor,
+        "journal": {
+            "state": status.state,
+            "detail": status.detail,
+            "generation": status.generation,
+        },
+        "journal_begun_after_backup": missing,
+        "kept_is_whole": None if found is None else found.history == "went_on",
+        "kept_is_damaged": None if found is None else found.damaged,
+        "erased_again": sum(one.erased for one in (applied, done) if one is not None),
+        "rounds_closed_again": sorted(closed),
+        "rounds_withheld": withheld,
+        "left": {} if found is None else found.counts(),
+        "unexplained": [{"what": what, "id": key} for what, key in unexplained],
+        "rounds_uncounted": [] if found is None else list(found.uncounted),
+    }
+    if args.json:
+        _print_json(result)
+    else:
+        print(f"{result['erased_again']} item(s) erased again in {shown}")
+        if found is not None:
+            left = ", ".join(f"{n} {what}(s)" for what, n in found.counts().items() if n)
+            print(f"still to erase again: {left or 'nothing'}")
+            if found.history == "ended":
+                print(
+                    "the database given with --from ends where the backup does: nothing was erased "
+                    "in it since. If it is itself a copy put back, what was erased in the one "
+                    "before it is here until it is erased again by hand"
+                )
+            if found.history == "put_back":
+                print(
+                    "the database given with --from was itself restored since the backup: it does "
+                    "not have all that was erased. What else was erased is here until it is erased "
+                    "again by hand"
+                )
+            if found.damaged:
+                print(
+                    f"{kept_shown} is damaged: some of its rows cannot be read. What its audit "
+                    "trail says was erased is known. What was erased by other means than Mendari's "
+                    "is not, and is here until it is erased again by hand"
+                )
+            for round_id in found.uncounted:
+                print(
+                    f"retention erased texts of round {round_id} there, and which cannot be told: "
+                    "their rows are gone. They are here until the next retention run that is due "
+                    "(mendari phi purge), or until the round is closed"
+                )
+            if unexplained:
+                print(
+                    f"{len(unexplained)} item(s) kept here are not in {kept_shown}, and no event "
+                    "there names them: they were lost there, or erased by other means than "
+                    "Mendari's. Nothing was done to them, and --json lists them. Erase again by "
+                    "hand any that was erased (mendari phi erase, mendari notes erase), at a site "
+                    "once its restore has ended"
+                )
+        if args.apply:
+            print(
+                "the next retention run (mendari phi purge) empties again what no event names: an "
+                "improvement dataset holding an erased input, which is refused until then, and the "
+                "address of an invitation that ended, which administrators see until then"
+            )
+        if journal is not None or status.state != "off":
+            why = f" ({status.detail})" if status.detail else ""
+            print(f"recovery journal: {status.state}{why}")
+        if done is not None and done.rolled:
+            print(
+                "the journal is this database's from now on: any other copy of it is refused until "
+                "this command is run on that one"
+            )
+        if status.state == "erasures_unknown" or status.detail in ("generation", "full"):
+            print(lane.refused_for(status.detail), file=sys.stderr)
+        if missing is None:
+            print(
+                "it cannot be told whether the journal was begun after the backup: an older "
+                "generation of it cannot be read. If it was, what was erased between the two is "
+                "here until it is erased again by hand, and so is what only that generation has"
+            )
+        if missing:
+            print(
+                "journal begun after the backup: what was erased between the two is in no journal, "
+                "and is here until it is erased again by hand. A site's restore comes first: an "
+                "erasure by hand before it has ended stops it for good"
+            )
+    for round_id in withheld:
+        print(
+            f"round {round_id} could not be closed again: it stays closing, no grader is shown a "
+            "text of it, and retention erases what it keeps (mendari written round close says why)",
+            file=sys.stderr,
+        )
+    return 1 if pending or status.state not in ("off", "ok") else 0
+
+
+def cmd_recovery_enrol(args: argparse.Namespace) -> int:
+    """Begin the recovery journal of a store (ADR-0042), with its engine stopped: from then on
+    every erasure is recorded at the custodian first, and the store is refused without it."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import phi_policy
+
+    shown = _servers_database(args.db, used=False)
+    with AuditStore(args.db, phi=phi_policy()) as store:
+        if store.recovery is None:
+            raise MendariError("set the recovery journal's settings first (MENDARI_RECOVERY_*)")
+        status = store.recovery.enrol(store)
+    print(f"recovery journal of {shown}: {status.state}, generation {status.generation}")
+    return 0 if status.state == "ok" else 1
+
+
+def cmd_recovery_custodian(args: argparse.Namespace) -> int:
+    """Keep other deployments' recovery journals on this machine (ADR-0042), over TLS. It holds
+    no database and reads none."""
+    import uvicorn
+
+    from mendari.core.recovery.custodian import SERVICE_IDLE_S, FolderCustodian
+    from mendari.server.custodian import custodian_app
+
+    token = os.environ.get("MENDARI_RECOVERY_TOKEN", "").strip()
+    if len(token) < 32:
+        raise MendariError(
+            "MENDARI_RECOVERY_TOKEN is at least 32 characters (openssl rand -hex 32)"
+        )
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        raise MendariError("--folder is a folder that exists: the journals are kept in it")
+    uvicorn.run(
+        custodian_app(FolderCustodian(folder), token=token),
+        host=args.host,
+        port=args.port,
+        ssl_certfile=args.cert,
+        ssl_keyfile=args.key,
+        access_log=False,
+        server_header=False,
+        timeout_keep_alive=SERVICE_IDLE_S,
+        timeout_graceful_shutdown=5,  # a batch cut by the stop is taken whole or not at all
+    )
     return 0
 
 
@@ -4734,6 +4965,7 @@ GROUPS = (
         (
             *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
             *("phi", "notes", "store", "registry", "packet", "release-key", "log"),
+            "recovery",
         ),
     ),
     Group("Standards", (), ("smart", "bulk", "sandbox")),
@@ -6348,6 +6580,55 @@ def build_parser() -> argparse.ArgumentParser:
         "--by", required=True, help="who erases it, as an identifier such as an email (chained)"
     )
     erase.set_defaults(handler=cmd_notes_erase)
+
+    recovery_cmd = sub.add_parser(
+        "recovery", help="after a restore: what the backup brought back"
+    ).add_subparsers(dest="recovery_command", required=True)
+    again = recovery_cmd.add_parser(
+        "erasures",
+        help="find, and make again, the erasures made after the backup was taken (ADR-0042)",
+    )
+    again.add_argument("--db", required=True, help="the restored database: path or URL")
+    again.add_argument(
+        "--from",
+        dest="kept",
+        help="the database the restore replaced, which still holds them (only read); needed "
+        "where the store has no recovery journal",
+    )
+    again.add_argument(
+        "--anchor",
+        help="the backup's last event, SEQ:HASH: where the two are compared from (default: the "
+        "last event both hold is searched for), and what says whether the journal was begun "
+        "after it",
+    )
+    how = again.add_mutually_exclusive_group(required=True)
+    how.add_argument(
+        "--check", action="store_true", help="change nothing: exit 1 while any is left"
+    )
+    how.add_argument("--apply", action="store_true", help="erase them again, each chained")
+    how.add_argument(
+        "--acknowledge",
+        metavar="CODE",
+        help="the journal is lost for good (the code --check shows), and what it would have said "
+        "is accepted as unknown: a new journal begins",
+    )
+    again.add_argument("--by", help="who acknowledges, as an identifier such as an email")
+    again.add_argument("--json", action="store_true", help="print the result as JSON")
+    again.set_defaults(handler=cmd_recovery_erasures)
+    enrol = recovery_cmd.add_parser(
+        "enrol", help="begin a store's recovery journal, with its engine stopped (ADR-0042)"
+    )
+    enrol.add_argument("--db", required=True, help="the engine's database: path or URL")
+    enrol.set_defaults(handler=cmd_recovery_enrol)
+    custodian = recovery_cmd.add_parser(
+        "custodian", help="keep deployments' recovery journals, on a machine of its own"
+    )
+    custodian.add_argument("--folder", required=True, help="where the journals are kept")
+    custodian.add_argument("--host", default="0.0.0.0", help="address to listen on")
+    custodian.add_argument("--port", type=int, default=8443)
+    custodian.add_argument("--cert", required=True, help="its TLS certificate (PEM)")
+    custodian.add_argument("--key", required=True, help="the certificate's key (PEM)")
+    custodian.set_defaults(handler=cmd_recovery_custodian)
 
     store = sub.add_parser(
         "store", help="organizations' agent stores: the operator's (LP-20)"

@@ -43,6 +43,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision, DecisionResult
 from mendari.core.registry import discover, resolve_agent
 from mendari.errors import MendariError
+from mendari.server.erasures import guard_for
 from mendari.server.recalls import RecallWatch
 
 # The protocol revisions this server speaks, newest first. A client asking for one of them gets
@@ -168,6 +169,7 @@ class McpServer:
         default as a running server reads them, in the background."""
         self.store = store
         self.recalls = RecallWatch(()) if recalls is None else recalls
+        self._erasures = guard_for(store)  # None without a recovery journal (ADR-0042)
         self._decisions: dict[str, Decision] = {}
         self._tools: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
             "list_agents": self._list_agents,
@@ -228,6 +230,8 @@ class McpServer:
         if not isinstance(arguments, dict):
             return _error(ident, INVALID_PARAMS, "arguments must be an object")
         try:
+            if self._erasures is not None:
+                self._erasures.require()
             content = tool(arguments)
         except MendariError as error:  # the caller's to correct: a tool error, not a crash
             return _result(ident, _content({"error": str(error)}, is_error=True))

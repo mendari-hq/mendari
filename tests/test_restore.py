@@ -173,6 +173,8 @@ def test_the_runbook_shows_the_commands_the_restore_test_runs() -> None:
         'mendari automation hold --all-orgs --reason "restore, incident 7" --db "$RESTORE_URL"',
         "mendari access end-sessions --kind all",
         "mendari audit export --administrative --since",
+        'mendari recovery erasures --check --db "$RESTORE_URL" --from "$INCIDENT_URL"',
+        'mendari recovery erasures --apply --db "$RESTORE_URL" --from "$INCIDENT_URL"',
         'mendari phi purge --db "$RESTORE_URL"',
         'pg_dump --format=custom --file mendari.dump "$DATABASE_URL"',
         'pg_restore --no-owner --dbname "$RESTORE_URL" mendari.dump',

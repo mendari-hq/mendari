@@ -839,7 +839,9 @@ holds what was erased for a time not bounded by how long the archive is kept: a 
 taken after the erasure copies the database's pages, which hold the erased bytes until the
 database writes over them. Its last upgrade's own backup is not deleted for its age: it holds
 what was erased since until another upgrade backs up with writers stopped, or until you delete
-it. **A restore brings back what was erased after the backup**: erase it again
+it. **A restore brings back what was erased after the backup**. While the database it replaced is
+kept, or with a [recovery journal](guides/install-at-your-site.md#a-recovery-journal-on-another-machine),
+`mendari recovery erasures` erases it again from there
 ([what a restore brings back](operations/upgrades.md#what-a-restore-brings-back)).
 
 **What no erasure removes from a record.** Since 0.6.0 a decision's record holds the facts its
@@ -1727,6 +1729,12 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_RELEASE_NEXT_KEY` | unset | During a rotation's first step: the introduction of the next key that `mendari release-key rotate` printed, signed by `MENDARI_RELEASE_KEY` for this deployment's issuer (`MENDARI_PUBLIC_URL`), published and not yet signed with; anything else stops the server | 3 |
 | `MENDARI_RELEASE_PREVIOUS_KEYS` | unset | After a rotation: the JSON list `mendari release-key rotate` printed (at most 8), each old key with the introduction it signed and its last day published (30 days on); tokens it signed are still checked until then, and not after, even while it stays listed | 3 |
 | `MENDARI_RELEASE_TTL_S` | 60 (10 to 60 seconds) | How long a release token lives; never above 60. Anything else stops the server | 3 |
+| `MENDARI_RECOVERY_CUSTODIAN` | unset: no erasure is recorded outside the database | The address (`https`, on another machine) of the custodian that keeps the [recovery journal](decisions/ADR-0042-erasures-survive-a-restore.md). Set with the next three or not at all. A name for this machine is refused; that the machine is really another one is yours to see to | 3 |
+| `MENDARI_RECOVERY_TOKEN` | unset | The custodian's bearer token, at least 32 characters, the same on both machines | 3 |
+| `MENDARI_RECOVERY_KEY` | unset | 32 random bytes in base64, the Ed25519 key that signs the journal and names the deployment. Keep a copy apart from the database's backups: without it the journal cannot be continued | 3 |
+| `MENDARI_RECOVERY_TAG_KEY` | unset | 32 other random bytes in base64, which turn each erased item's id into a tag. Keep a copy apart from the backups, and from the custodian: without it nothing can be erased again from the journal, and who has both it and the journal can try ids | 3 |
+| `MENDARI_RECOVERY_CA` | unset: the system's certificate authorities | The authority that signed the custodian's certificate, PEM in base64, for one of your own | 3 |
+| `MENDARI_RECOVERY_HORIZON_DAYS` | 0: every erasure is carried for good | How old the oldest backup you could restore is, in days. An erasure made longer ago than that is left out when a nearly full journal begins its next generation; a restore leaves none out. Its earlier generations are kept at the custodian, and a backup older than this is recovered from them too. With 0 a journal holds about 32,000 erasures (a retention run's 90 items are one), and then refuses the next | 3 |
 | `MENDARI_LOG_KEY` | unset: no head of the log over the audit trail is signed, and a server runs no integrator (its first turns with a key make the leaves) | 32 random bytes in base64, the Ed25519 key that signs the heads of the log ([ADR-0039](decisions/ADR-0039-the-log.md)); not another key's bytes. A malformed one is refused, and so is one without `MENDARI_LOG_ORIGIN`. Each process that integrates first walks the log, about 20 µs a leaf: from the checkpoint the integrator keeps under a key derived from this one (at most about 65,536 leaves behind the tip), or from leaf 0 where none holds (after a rotation, say: 21.5 s a million leaves on Postgres, measured) | 3 |
 | `MENDARI_LOG_NEXT_KEY` | unset | During a rotation of the log's key: the next key, in the same form, which the log introduces and then signs with. Refused without `MENDARI_LOG_KEY`, or equal to it | 3 |
 | `MENDARI_LOG_BATCH_MS` | 200 (50 to 1,000 milliseconds) | How often the events chained since are made leaves of the log under one signed head. No decision waits for it | 3 |

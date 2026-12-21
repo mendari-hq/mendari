@@ -20,6 +20,8 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
 from mendari.core import telemetry
+from mendari.core.recovery import erasures
+from mendari.core.recovery.records import RESTORE_ID
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError
 from mendari.server import wal_retry
@@ -691,9 +693,10 @@ def _backups(target: str, tmp_path: Path) -> Iterator[list[str]]:
         yield [f"{fresh}{separator}options=-csearch_path%3D{schema}"]
 
 
-def test_retained_restore(db_target: str, tmp_path: Path, triage_agent: Agent) -> None:
-    """A backup from before an erasure brings the item back. Nothing in the copy, nor beside
-    it, says the item was erased: the chain verifies, and its reader opens both texts."""
+def test_covered_restore(db_target: str, tmp_path: Path, triage_agent: Agent) -> None:
+    """A backup from before an erasure brings the item back. Nothing in the copy says the item
+    was erased: the chain verifies, and its reader opens both texts. The database the restore
+    replaced says it, and what was erased there is erased again from it (ADR-0042)."""
     marks = {"input": INPUT, "note": HEAD}
     with encrypted_store(db_target) as store:
         case = Decision(triage_agent, store=store)(message(INPUT))
@@ -717,7 +720,15 @@ def test_retained_restore(db_target: str, tmp_path: Path, triage_agent: Agent) -
                         "erased": 0,
                         "unchecked": 0,
                     }
-                    # The erasure is the operator's to make again. The copy takes it.
-                    restored.erase_input(case.id, erased_by="operator", reason="request")
+                    with store._db.snapshot() as kept, restored._db.snapshot() as mine:
+                        found = erasures.compare(kept, mine)
+                    assert [(e.what, e.subject) for e in found.lost] == [
+                        ("input", case.id),
+                        ("note", case.id),
+                    ]
+                    assert erasures.apply(restored, found.lost).erased
                     assert not inspect_store(copy, restored.phi, marks)
+                    (again,) = of(restored, case.id, "input.erased")
+                    assert again["payload"]["erased_by"] == RESTORE_ID
+                    assert again["payload"]["reason"] == "request"
                     assert restored.verify(notes=True)["ok"]

@@ -825,6 +825,14 @@ def monitor_answer(left: int, monitored: int, not_delivered: int = 0, started: i
     )
 
 
+# `nc`, as the jobs call it on a 503: the readiness route's whole answer, body included.
+NC = """#!/bin/sh
+IFS= read -r line
+printf '%s %s %s\\n' "$3" "$4" "$line" >>"$ANSWERS/ready.asked"
+[ ! -f "$ANSWERS/ready" ] || cat "$ANSWERS/ready"
+"""
+
+
 class Jobs:
     """`deploy/site/jobs.sh` in a folder of its own, with stand-ins on its PATH."""
 
@@ -835,6 +843,7 @@ class Jobs:
         for made in (self.backups, self.answers, self.tools):
             made.mkdir()
         tools = {"wget": WGET, "pg_dump": PG_DUMP, "pg_restore": PG_RESTORE, "sleep": SLEEP}
+        tools["nc"] = NC
         tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC, date=BACKUP_CLOCK)
         for name, script in tools.items():
             tool = self.tools / name
@@ -845,6 +854,7 @@ class Jobs:
         (self.answers / LOG_ROUTE).write_bytes(log_answer("none"))
         self.calls = folder / "calls"
         self.slept = folder / "slept"
+        self.ready_asked = self.answers / "ready.asked"
         self.synced_at = folder / "synced"
 
     def run(
@@ -931,6 +941,47 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
     os.utime(old, (0, 0))
     jobs.run("backup")
     assert old.name not in jobs.dumps() and dump in jobs.dumps()
+
+
+@posix
+@pytest.mark.parametrize("state", ["erasures_pending", "erasures_unknown"])
+def test_the_jobs_name_the_recovery_journal_and_do_not_call_the_engine_busy(
+    tmp_path: Path, state: str
+) -> None:
+    """Its 503 does not lift by asking again (ADR-0042), and only the readiness body says it."""
+    jobs = Jobs(tmp_path)
+    for job in ("retention", "checkpoint", "monitor", "log_export", "backup"):
+        (jobs.answers / f"_api_internal_{job}.busy").write_text("99")
+    (jobs.answers / "ready").write_text(
+        'HTTP/1.1 503 Service Unavailable\r\n\r\n{"status":"unready","checks":'
+        f'{{"database":"{state}"}}}}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and jobs.status() == "failed"
+    assert jobs.asked().count("GET /api/internal/retention ok") == 1
+    assert jobs.asked().count("POST /api/internal/log/export?daily=1 ok") == 1
+    assert "because of the recovery journal" in ran.stderr and "busy" not in ran.stderr
+    assert "engine.test 80 GET /api/health/ready HTTP/1.0" in jobs.ready_asked.read_text()
+
+
+@posix
+def test_the_jobs_name_the_journals_custodian_where_it_is_why_nothing_is_erased(
+    tmp_path: Path,
+) -> None:
+    """The engine serves on and is ready: only retention is refused, and may be asked again."""
+    jobs = Jobs(tmp_path)
+    for job in ("retention", "checkpoint"):
+        (jobs.answers / f"_api_internal_{job}.busy").write_text("99")
+    (jobs.answers / "ready").write_text(
+        'HTTP/1.1 200 OK\r\n\r\n{"status":"ready","checks":'
+        '{"database":"ok","agents":"ok","journal":"unavailable"}}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and "FAILED: retention" in ran.stderr
+    said = ran.stderr.splitlines()
+    assert sum("recovery journal takes no erasure" in one for one in said) == 4
+    assert not any("busy" in one and "retention" in one for one in said)
+    assert sum("busy" in one and "checkpoint" in one for one in said) == 4
 
 
 @posix
@@ -2091,6 +2142,10 @@ if ARGS[0] == "compose":
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
+        if service == "engine" and "api/health/ready" in asked and "journal" in asked:
+            done(out=state.get("journal", "ok") + "\n")
+        if service == "engine" and "api/health/ready" in asked and "checks" in asked:
+            done(out=state.get("database_check", "ok") + "\n")
         if service == "engine" and "api/health/ready" in asked:
             done(out=state.get("readiness", "ready") + "\n")
         if service == "jobs" and asked.startswith("check-stopped "):
@@ -2110,7 +2165,7 @@ if ARGS[0] == "compose":
             state["staged_id"] = "123-43"
             state["copy_origin"] = settings().get("MENDARI_LOG_ORIGIN", "original.example/log")
         if service == "jobs" and asked.startswith("swap "):
-            state["marks"] = state["restored"]
+            state["kept_marks"], state["marks"] = state["marks"], state["restored"]
             state["kept_id"] = state["database_id"]
             state["kept_name"] = rest[3]
             state["database_id"] = state["staged_id"]
@@ -2137,11 +2192,21 @@ if ARGS[0] == "compose":
                 db.marks = state["restored"] if name else state["marks"]
                 db.history = state.get("copy_history" if name else "history", "unsigned")
                 key = state["staged_id"] if name else state["database_id"]
+                replaced = name.startswith("mendari_before_")
+                if replaced:  # what the swap put aside: no event of the restore
+                    key, db.marks = state["kept_id"], state["kept_marks"]
                 c.executescript('''
                     CREATE TABLE pg_database(datname, oid);
                     CREATE TABLE settings(name, value);
                     CREATE TABLE hub_meta(key, value);
-                    CREATE TABLE audit_events(seq, event, payload, hash);
+                    CREATE TABLE audit_events(seq, event, payload, hash, decision_id);
+                    CREATE TABLE decisions(id);
+                    CREATE TABLE decision_inputs(decision_id);
+                    CREATE TABLE notes(id, decision_id, sealed);
+                    CREATE TABLE written_rounds(id, state);
+                    CREATE TABLE written_items(id, round_id, body, erased_at);
+                    INSERT INTO decisions VALUES('d-1'), ('d-2');
+                    INSERT INTO decision_inputs VALUES('d-2');
                     CREATE TABLE hub_events(seq, hash);
                     CREATE TABLE log_leaves(leaf, seq);
                     CREATE TABLE log_heads(note);
@@ -2161,15 +2226,37 @@ if ARGS[0] == "compose":
                         identity = state["kept_id" if label == "kept" else "staged_id"]
                         c.execute("INSERT INTO pg_database VALUES(?,?)",
                                   (state[label + "_name"], identity.split("-")[1]))
-                def event(seq, kind="", **payload):
-                    digest = f"{seq:064x}"
-                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?)",
-                              (seq, kind, json.dumps(payload), digest))
+                def event(seq, kind="", on="", salt=0, **payload):
+                    digest = f"{salt}{seq:063x}"
+                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?,?)",
+                              (seq, kind, json.dumps(payload), digest, on))
+                if replaced:
+                    if not state.get("unrelated"):
+                        event(7)
+                    # An input erased after the backup, as the replaced database holds it.
+                    if state.get("erased_since"):
+                        event(8, "input.erased", "d-1", 1, reason="request", erased_by="dpo")
+                    else:
+                        event(8, "decision.reviewed", "d-1", 1)
+                        if not state.get("lost_since"):  # a row gone, and no event of it
+                            c.execute("INSERT INTO decision_inputs VALUES('d-1')")
+                    # A table of it whose rows cannot be read, or the audit trail itself.
+                    if state.get("damaged"):
+                        c.execute(f"DROP TABLE {state['damaged']}")
+                    try:
+                        yield db, key, "", False
+                    finally:
+                        c.close()
+                    return
                 event(7)
+                if not state.get("erased_again"):
+                    c.execute("INSERT INTO decision_inputs VALUES('d-1')")
                 fresh = state["opens_log"] and not db.marks.startswith(state["writers"][image][0])
                 if image not in state.get("logless", []) and not fresh:
                     origin = state.get("new_origin", state["copy_origin"])
                     c.execute("INSERT INTO settings VALUES('log.origin',?)", (origin,))
+                if state.get("enrolled"):
+                    c.execute("INSERT INTO settings VALUES('recovery.enrolment','{}')")
                 if state.get("reopened"):
                     event(8, "log.reopened", previous=state["copy_origin"], origin=origin)
                 if state.get("hold_event"):
@@ -2181,8 +2268,14 @@ if ARGS[0] == "compose":
                     c.execute("INSERT INTO smart_sessions VALUES('member')")
                 if state.get("ended"):
                     event(10, "sessions.ended", reason=restore.REASON, kinds=restore.KINDS)
+                last = 10
+                if state.get("erased_again"):
+                    last = 11
+                    event(11, state.get("again_kind", "input.erased"), "d-1", reason="request",
+                          erased_by=state.get("again_by", "mendari:restore"))
                 if state.get("checkpoint"):
-                    c.execute("INSERT INTO audit_checkpoints VALUES(10, ?)", (f"{10:064x}",))
+                    c.execute("INSERT INTO audit_checkpoints VALUES(?, ?)",
+                              (last, f"{last:064x}"))
                 try:
                     yield db, key, "", not name
                 finally:
@@ -2244,6 +2337,27 @@ if ARGS[0] == "compose":
             state["held"] = state["hold_event"] = True
         if "access end-sessions" in asked:
             state["sessions"], state["ended"] = False, True
+        if "recovery erasures --apply" in asked:
+            state["erased_again"] = True
+        if "recovery erasures --check" in asked and "--from" not in asked:
+            found = "ok" if state.get("enrolled") else "off (not_enrolled)"
+            begun = "journal begun after the backup\n" if state.get("begun_after") else ""
+            if state.get("untold"):
+                begun = "it cannot be told whether the journal was begun after the backup\n"
+            done(out=f"recovery journal: {found}\n{begun}")
+        no_trail = state.get("damaged") == "audit_events"
+        if "recovery erasures --check" in asked and (state.get("unrelated") or no_trail):
+            done(status=2, err="erasures_unknown")
+        if "recovery erasures --check" in asked and state.get("put_back"):
+            done(out="the database given with --from was itself restored since the backup\n")
+        if "recovery erasures --check" in asked:
+            said = {
+                "quiet": "the database given with --from ends where the backup does\n",
+                "damaged": "it is damaged: some of its rows cannot be read\n",
+                "uncounted": "retention erased texts of round r-1, and which cannot be told\n",
+                "lost_since": "1 item(s) kept here are not in it, and no event there names them\n",
+            }
+            done(out="".join(line for name, line in said.items() if state.get(name)))
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":
@@ -2537,7 +2651,8 @@ def test_a_restore_of_a_daily_backup_says_when_that_backup_expires(tmp_path: Pat
     site = Site(tmp_path, image=NEW, writers=ACROSS, copies={daily: "3.0"})
     (site.backups / daily).write_bytes(b"a daily backup")
     declined = site.run("restore", f"backups/{daily}", stdin="no\n")
-    assert "erased since that backup is in the database again" in " ".join(declined.stdout.split())
+    asked = " ".join(declined.stdout.split())
+    assert "What was erased since that backup is erased again before anything is served" in asked
     done = site.run("restore", f"backups/{daily}", "--yes")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     told = " ".join(done.stdout.split())

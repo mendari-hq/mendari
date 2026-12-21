@@ -190,6 +190,12 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
         ["--db", "{missing_db}", "--decision", "d-1", "--reason", "request", "--by", "x"],
         {},
     ),
+    "recovery enrol": (["--db", "{missing_db}"], {}),
+    "recovery custodian": (
+        ["--folder", "{missing}", "--cert", "{missing}", "--key", "{missing}"],
+        {"MENDARI_RECOVERY_TOKEN": "synthetic-token-of-40-characters-xxxxxxxx"},
+    ),
+    "recovery erasures": (["--db", "{missing_db}", "--from", "{missing}", "--check"], {}),
     "notes erase": (
         ["--db", "{missing_db}", "--id", "n-1", "--reason", "request", "--by", "x"],
         {},

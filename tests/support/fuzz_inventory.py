@@ -22,6 +22,7 @@ CORE = "test_fuzz_core_parsers.py"
 STANDARDS = "test_fuzz_standards_parsers.py"
 SERVER_HUB = "test_fuzz_server_hub_parsers.py"
 LOG = "test_fuzz_log_parsers.py"
+JOURNAL = "test_fuzz_recovery_journal_parsers.py"
 
 # A parser of untrusted input, fuzzed directly: a target of the file named calls it.
 FUZZED: dict[str, str] = {
@@ -56,6 +57,8 @@ FUZZED: dict[str, str] = {
     "hub/pull_log.py": LOG,
     "core/log/s3.py": LOG,
     "core/log/archive_store.py": LOG,
+    # The recovery journal as a custodian gives it back (ADR-0042).
+    "core/recovery/journal.py": JOURNAL,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -120,6 +123,9 @@ THROUGH: dict[str, str] = {
     # A decision's input, read by `Decision.decide`: the agent's input schema, its rules'
     # keywords on the input's texts, and the canonical JSON it is hashed and sealed as.
     "core/canonical.py": "core/decision.py",
+    # What a recovery journal's custodian is sent, and its client is answered: the journal's own
+    # verifier reads both.
+    "core/recovery/custodian.py": "core/recovery/journal.py",
     "core/input_schema.py": "core/decision.py",
     "providers/base.py": "core/decision.py",
     "providers/rules.py": "core/decision.py",
@@ -157,6 +163,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/app.py",
     "server/archive_job.py",  # scheduler authentication before a request-scoped identity
     "server/connection_routes.py",
+    "server/custodian.py",  # a service of its own, whose bodies the journal's verifier reads
     "server/decide_routes.py",
     "server/errors.py",
     "server/feedback_routes.py",
@@ -241,6 +248,10 @@ OWN: tuple[str, ...] = (
     "core/db.py",
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
+    "core/recovery/__init__.py",
+    "core/recovery/lane.py",  # the store's own rows; the journal it reads is the verifier's
+    "core/recovery/erasures.py",  # two databases' rows, the deployment's own
+    "core/recovery/records.py",
     "core/log/__init__.py",
     "core/log/archive_stage.py",  # checked database rows under an exact signed head
     "core/log/archive_checks.py",  # its own sealed row, read only after authentication
@@ -367,19 +378,13 @@ NO_INPUT: tuple[str, ...] = (
     "server/presets.py",
     "server/readiness.py",
     "server/snippets.py",
+    "server/erasures.py",  # a request's path, compared with a fixed list, and the store's state
     "server/wal_retry.py",  # a timer that asks the store to retry its own truncation
     "standards/__init__.py",
     "standards/audit_fhir.py",
     "standards/capability.py",
     "standards/task_fhir.py",
 )
-
-# A trial's parser, outside `src/` (its path is from the repository's root) and fuzzed all the
-# same: the recovery journal's draft format (ADR-0040, proposed). It moves to `FUZZED` with the
-# module, if the decision is accepted.
-TRIALS: dict[str, str] = {
-    "tests/support/recovery_journal_format.py": "test_fuzz_recovery_journal_parsers.py",
-}
 
 
 def every_module() -> list[str]:

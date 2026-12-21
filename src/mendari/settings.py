@@ -938,6 +938,49 @@ def log_settings() -> LogSettings:
     return LogSettings(key, following, batch_ms, lag_alert_s, origin, archive)
 
 
+@dataclass(frozen=True)
+class RecoverySettings:
+    """Where this deployment's recovery journal is kept (ADR-0042), and the keys that sign it and
+    make its tags. They are kept outside the database and its backups."""
+
+    custodian: str
+    token: str = field(repr=False)
+    key: bytes = field(repr=False)
+    tag_key: bytes = field(repr=False)
+    authority: str | None = field(repr=False)  # PEM, where a public one did not sign
+    horizon_days: int
+
+
+def recovery_settings() -> RecoverySettings | None:
+    """The recovery journal's settings: none of them set (None, and nothing about the store
+    changes), or the custodian's address, its token and the two keys together."""
+    from mendari.core.recovery.custodian import custodian_url
+
+    address = os.environ.get("MENDARI_RECOVERY_CUSTODIAN", "").strip()
+    token = os.environ.get("MENDARI_RECOVERY_TOKEN", "").strip()
+    key, tag_key = _log_seed("MENDARI_RECOVERY_KEY"), _log_seed("MENDARI_RECOVERY_TAG_KEY")
+    if not (address or token or key or tag_key):
+        return None
+    if key is None or tag_key is None or not address or not token:
+        raise MendariError(
+            "the recovery journal's settings are set together: MENDARI_RECOVERY_CUSTODIAN, "
+            "MENDARI_RECOVERY_TOKEN, MENDARI_RECOVERY_KEY and MENDARI_RECOVERY_TAG_KEY"
+        )
+    if key == tag_key or {_log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)} & {key, tag_key}:
+        raise MendariError(
+            "MENDARI_RECOVERY_KEY and MENDARI_RECOVERY_TAG_KEY are two different keys, used for "
+            "nothing else"
+        )
+    authority = os.environ.get("MENDARI_RECOVERY_CA", "").strip() or None
+    if authority is not None:
+        try:
+            authority = base64.b64decode(authority, validate=True).decode("ascii")
+        except ValueError:
+            raise MendariError("MENDARI_RECOVERY_CA is a PEM certificate, in base64") from None
+    horizon = _count("MENDARI_RECOVERY_HORIZON_DAYS", 0, least=0, most=MAX_RETENTION_DAYS)
+    return RecoverySettings(custodian_url(address), token, key, tag_key, authority, horizon)
+
+
 def _log_seed(name: str) -> bytes | None:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -947,10 +990,7 @@ def _log_seed(name: str) -> bytes | None:
     except (binascii.Error, ValueError):
         seed = b""
     if len(seed) != 32:
-        raise MendariError(
-            f"{name} must be 32 random bytes in base64 (openssl rand -base64 32), an Ed25519 key "
-            "that signs the log"
-        )
+        raise MendariError(f"{name} must be 32 random bytes in base64 (openssl rand -base64 32)")
     return seed
 
 

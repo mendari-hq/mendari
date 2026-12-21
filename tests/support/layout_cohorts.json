@@ -247,6 +247,8 @@
   "reason": "Opens a database that holds another application's tables.",
   "nodes": [
    "tests/test_access_cli.py::test_the_read_commands_leave_the_database_as_it_was",
+   "tests/test_erasure_restore.py::test_a_mistyped_kept_database_is_refused_before_anything_is_done[postgres]",
+   "tests/test_erasure_restore.py::test_a_mistyped_kept_database_is_refused_before_anything_is_done[sqlite]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit export]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify --notes]",
    "tests/test_read_only_commands.py::test_another_applications_database_is_refused_untouched[audit verify]",
@@ -686,8 +688,8 @@
   "cohort": "exact-schema",
   "reason": "Inspects SQLite's pages and a backup through the data-lifetime inventory, which refuses a layout it was not reviewed for.",
   "nodes": [
-   "tests/test_data_lifetime_media.py::test_retained_restore[postgres]",
-   "tests/test_data_lifetime_media.py::test_retained_restore[sqlite]",
+   "tests/test_data_lifetime_media.py::test_covered_restore[postgres]",
+   "tests/test_data_lifetime_media.py::test_covered_restore[sqlite]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-secure_delete]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[encrypt-stock]",
    "tests/test_data_lifetime_media.py::test_retained_sqlite_pages[off-secure_delete]",
@@ -1286,6 +1288,8 @@
   "reason": "A script of the repository runs as a command, and opens no store.",
   "nodes": [
    "tests/test_cds_feedback.py::test_the_override_reasons_are_published_with_displays",
+   "tests/test_coverage_floors.py::test_a_worker_killed_as_it_ends_loses_no_measurement[as coverage.py alone]",
+   "tests/test_coverage_floors.py::test_a_worker_killed_as_it_ends_loses_no_measurement[saved]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing0]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing1]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing2]",
@@ -1615,6 +1619,21 @@
    "tests/test_previous_suite_children.py::test_an_open_of_a_file_already_there_creates_nothing",
    "tests/test_previous_suite_children.py::test_the_observers_own_pytest_processes_declare_themselves_the_collectors",
    "tests/test_previous_suite_children.py::test_the_line_loads_the_recorder_with_no_environment_and_adds_nothing_else"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "Two processes write to the store the test opened first, while its recovery journal changes generation.",
+  "nodes": [
+   "tests/test_recovery_lane.py::test_a_generation_is_changed_beside_processes_that_write_all_the_while[postgres]"
+  ]
+ },
+ {
+  "cohort": "subprocess",
+  "reason": "The recovery journal's custodian serves a folder over TLS from a process of its own, and opens no store.",
+  "nodes": [
+   "tests/test_recovery_lane.py::test_the_command_serves_the_journals_over_tls[postgres]",
+   "tests/test_recovery_lane.py::test_the_command_serves_the_journals_over_tls[sqlite]"
   ]
  },
  {

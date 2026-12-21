@@ -8,6 +8,70 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **What was erased after a backup is erased again after its restore
+  ([ADR-0042](docs/decisions/ADR-0042-erasures-survive-a-restore.md)).** A restored backup
+  holds again what was erased since it was made, and its audit trail verifies. `mendari
+  recovery erasures --apply --db <restored> --from <the database it replaced>` finds the last
+  event both hold and erases again every input, note and graded text the restored one still
+  keeps and the other erased, with the same reason, chained as `mendari:restore`. `--check`
+  only counts. A second run changes nothing. An event that names an item is enough, also where the
+  replaced database has since lost the row, or is damaged; where its audit trail cannot be read,
+  the site's restore ends and says that what was erased is back. It says when the database given with `--from` was itself
+  put back, and so does the site's restore, `recover` after a lost database included: what was
+  erased after the backup can then be in neither. An item the replaced database lost with no event
+  that says it was erased comes back, and is listed, as is a grading round of whose texts it only
+  says how many retention erased. No one may use `mendari:restore` as a name.
+  The one-machine install's `restore` and `recover` do it themselves before they start anything,
+  under the hold and before the restore's checkpoint, and can be resumed in the middle of it.
+  `rollback --restore` still prints what to erase again by hand: the older image has no such
+  command, and any restore on such a release says that nothing was erased again. A restore staged by an earlier copy of the scripts resumes with the steps it had.
+
+- **A recovery journal, off unless configured, records each erasure on a second machine before
+  it is made.** `mendari recovery custodian` keeps it there, over TLS and behind a token; the
+  engine signs it and writes tags, never an id, a name or a text. Once a store is enrolled
+  (`mendari recovery enrol`, with the engine stopped) an erasure the custodian did not take is
+  refused and nothing is erased, as is one not made within 120 s of its record. A grading round's
+  close is recorded once its report is made, however long that takes.
+  `mendari recovery erasures --check` and `--apply` then need no `--from`: a restored
+  database is known by an event the journal names and it lacks, and what was erased is
+  erased again from the journal alone. A journal that is missing, altered, of an older
+  generation than the store's or unreachable is an error, never "nothing was erased"; a person can
+  end one that is lost for good (`--acknowledge CODE --by WHO`), which the new journal records. A
+  backup from before that is known for one, with the same keys too: it is erased again from what the
+  new journal has, and said to be from before it. An
+  older copy of the custodian's folder put back within one generation is not noticed
+  ([what that loses](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
+  A store that is not enrolled is refused too where the settings name a journal and its custodian has
+  none, since it may be a backup from before the enrolment: enrol it before you start its engine.
+  Once the journal is lost, acknowledge that first and erase by hand after it: until then every
+  erasure is refused ([the order](docs/operations/incident-runbook.md#backup-and-restore)). What was
+  erased between a backup and the enrolment is in no journal, and `--check`, `--apply` and the
+  site's restore say when a backup is that old. One older than
+  `MENDARI_RECOVERY_HORIZON_DAYS` is recovered whole too, from the journal's earlier generations. `./mendari-site` says so too when the engine is up and
+  answers nothing because of the journal, and when a rollback goes to a release that keeps none.
+  While a restored
+  database still holds what was erased, or while nobody can tell, its engine answers `503` to
+  everything but health, readiness, sign-in and the System view's checks, and readiness says
+  `erasures_pending` or `erasures_unknown`; it serves again by itself once the erasures are
+  made. That holds for a database put back under a running engine too: at most every 5 s each
+  engine looks whether the last event it read, and the last one it knows the journal to name, are
+  still there, and asks the journal. With the custodian away, an erasure another process made
+  since the engine last asked is the one case it cannot see until the custodian answers. On the
+  one-machine install `restore` and `recover` ask the journal themselves, `./mendari-site status`
+  and the System view say when its custodian does not answer (readiness: `checks.journal`), `status`
+  says when the release running keeps no journal, and the jobs name the custodian where it is why
+  nothing is erased. An enrolment is for good: the database refuses an erasure to a process
+  that has no journal's settings, and the one way to leave a custodian is another custodian. One
+  database has the journal at a time: recovering a copy takes it, and the same command on the
+  original takes it back. Only the custodian's own answer counts, not a proxy's page
+  ([how to set one up](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
+  A note that retention erases because its decision's input went is recorded as any other. What
+  retention empties with no event (an improvement dataset holding an erased input, an ended
+  invitation's address) is in no journal: the next retention run on the restored database
+  empties it again, and `--apply` says so.
+  There is no custodian for the hosted deployment yet. Six settings (`MENDARI_RECOVERY_*`,
+  [every setting](docs/deploying-with-phi.md)). With none of them set, and no store enrolled,
+  an erasure and every request do what they did.
 - **An action whose text was erased before its review can no longer be released.** A held
   action's name and arguments can be erased while it waits: on request, by retention, or with
   its decision's input. A reviewer could then still release it, by its name or, where its

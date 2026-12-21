@@ -1,8 +1,11 @@
 # E7: an erasure that survives a restore
 
-2026-12-17 · Read at `23cf6552` (origin/main). A design. It changes no source, test, setting or
-deployment. The proposal it rests on is
-[ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md) (Proposed), a profile of
+2026-12-19 · **Accepted**, with every default proposed in *Decisions that are the owner's*, and
+being built. What is built, and where the code's facts differ from this page, is in
+*The build* next; the rest of the page is the design as it was accepted.
+
+2026-12-17 · Read at `23cf6552` (origin/main). A design. The record it rests on is
+[ADR-0042](../../docs/decisions/ADR-0042-erasures-survive-a-restore.md), a profile of
 [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md) section 3, which is
 Proposed too. Where this page departs from ADR-0040 it says so in *Departures from ADR-0040*.
 Paths under `core/` and `server/` are in `src/mendari/`.
@@ -14,6 +17,347 @@ that work merges, and read both files again first.
 Revised the same day after a review of the first draft (`577f1418`). Every must-fix and
 should-fix of that review is answered in place; *Answers to the review* at the end maps each one
 to its section.
+
+## The build
+
+| Step | State |
+|---|---|
+| 1. Re-application from a kept database, and the command | Built: `core/recovery/erasures.py`, `mendari recovery erasures`, `tests/test_erasure_restore.py` on SQLite and Postgres, each restore a real one |
+| 2. The site's step | Built: `deploy/site/restore.py` (`site-restore/4`), `mendari-site`; `tests/test_site_recovery.py` offline, `tests/test_erasure_restore.py` on real rows |
+| 3. Detection and refusal | Built: `server/erasures.py`, in front of sign-in and every route; readiness, the System view's check and `mendari mcp`; `tests/test_erasure_guard.py` on SQLite and Postgres, a database put back under a running server included |
+| 4. The journal's erasure lane | Built before step 3, which needs the journal to say what is missing: the format and its verifier (`core/recovery/journal.py`), the custodian's interface, its folder and its service for a second machine (`core/recovery/custodian.py`, `server/custodian.py`), the lane (`core/recovery/lane.py`), `mendari recovery enrol`, `custodian` and `erasures`; `tests/test_recovery_lane.py` on SQLite and Postgres |
+| 4, at a site. The custodian on a second machine, and the journal read by `restore` and `recover` | Built: `deploy/site/mendari-site` asks the journal before the restore's checkpoint, `deploy/site/restore.py` accepts what it knew, [the guide](../../docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine); `tests/test_site_recovery.py` offline, `tests/test_recovery_lane.py` on real rows and over real TLS. The guide's commands for the custodian, an enrolment and a check were run by hand with Docker on 2026-12-19; no site's restore with a journal was |
+| 1 to 4, together | Searched, not proved: `tests/sim/erasure_model.py` draws histories from seeds over the real store, lane, custodian and guard, and states five invariants and what it leaves out; `tests/test_erasure_model.py` runs some in the suite, and as many as `MENDARI_ERASURE_HISTORIES` says. What it found and missed: *The model's proof* |
+| 5. The hosted bucket | Described here only: no account exists and nothing may be bought (decision 4) |
+
+Where the code differs from this page, the code's facts were followed:
+
+- **The mark is `/6`**, released after this page was written against `/5`. The build changes no
+  table, kind, key or mark.
+- **An item's `erased_at` is not its event's time.** The row takes the process's clock and the event
+  the database's, so `written.erased` is matched to its items by the events' counts in their
+  order, never by time.
+- **`--anchor` is `SEQ:HASH`**, the form the site's restore already records, not a bare hash.
+- **A round whose close is refused again** is put in the state `closing` that exists, which hands no
+  text to a grader, and a settings row marks it. No route had to change.
+
+- **The site gives the backup's last event wherever it compares** (`next_step`, the step's command and
+  the last check). Where the replaced database has it, no other event before it is read: the search
+  for the last event both hold read pages nothing else needs, and one of them damaged brought back
+  what was erased, though the events that erased it could be read. It may not be in the replaced
+  database: a backup taken before an earlier restore belongs to a history that restore left. The last
+  event both hold is then searched for, and that database counts as put back, because only one that
+  has the backup's last event, went on from it and was not put back
+  since can be said to hold all that was erased. Otherwise (`kept_is_whole` false in the JSON)
+  the restore ends by saying that the rest is to be erased by hand. A database `recover` made again
+  from the archive never counts as whole: the archive can lack the last moments.
+- **A backup that shares no event with the replaced database still restores**, as today (a new
+  machine's first restore). Nothing can be erased again from that database, and the last message says so.
+- **`next_step` reads the replaced database itself**, through the same module the command uses, and not
+  through the command's JSON: one read-only snapshot decides, with no shell between.
+- **What the replaced database lacks with no event is kept and listed**, not a refusal
+  (nothing says `erasures_incomplete`; the journal's format keeps the word). A restore that undoes an accidental loss of rows is made for
+  those very rows: refused, it could end only once a person had erased them again. A restored
+  database accepts no erasure of a person's until the restore ends.
+
+- **An intent names each item, never a cutoff.** Retention reads what is past its age before the
+  intent, names those rows, and the transaction erases only what was named. A note made after the
+  request was recorded is left, and the next run takes it.
+- **Aborted on every refusal.** An error of Mendari's own proves that nothing was committed
+  (`core/db.py` raises an unknown COMMIT as the driver's), so a busy store ends the intent as
+  `aborted`. Only the driver's error, or a stopped process, leaves it open.
+- **An intent left open past 120 s is completed, not cancelled**: what it names that is still kept
+  is erased as `mendari:restore`, because a person asked for it. The next generation is begun for
+  it, with the steps of a renewal, and says that the history it begins at has the erasure. No
+  later `committed` could say so: a database put back meanwhile would confirm it with an event of
+  its own, and one with nothing to erase would speak for a backup that has. A server does this
+  before its first
+  answer. It cannot for an intent younger than that, which another process may still be making: a
+  store restored in those 120 s serves the item until the thread's next turn, a few seconds
+  after they pass. The site's restore stops every writer, and waits for nothing.
+- **Those 120 s bind the erasure too.** The transaction looks at the time under the lock and, past
+  them, erases nothing and says so. Others rely on it: they make the erasure themselves from then
+  on, and a renewal takes one as old as its request. A process held up longer between its request
+  and its write could otherwise erase what a backup from before then is thought not to hold.
+- **One end for each operation is the custodian's rule** (`410`): two processes ending one intent
+  would otherwise leave a journal no one can read. An adapter for a bucket must keep it.
+- **So is nothing between a generation's two seals but the second.** An entry taken there has the
+  fence the second seal is to have, and no reader takes that seal.
+- **What such an intent erases is as old as the generation begun for it**, not as its request. A
+  backup taken between the two holds the item.
+- **A refusal the journal could not be told of is kept in the store** (a settings row,
+  `recovery.refused:<operation>`, gone once the journal has the `aborted` entry, or after 120 s
+  where it never had the intent), so that nothing finishes it later: a round whose close was refused
+  stays open. An intent whose taking the custodian did not answer is one of them, since its
+  transaction never opened. A change of generation reads these rows, and the next generation says
+  `aborted`. Where the process stops between the refusal and that row, or a database from before
+  it is put back, the intent is read as one that may have been made, and the round is withheld.
+- **Every event the journal names is looked for, not the one with the greatest place.** *Detecting a
+  restore* takes the greatest, which holds for one history. A restored database of the same
+  generation can record an erasure of its own (a scheduled `mendari phi purge` beside an engine that
+  refuses), and that event is then the greatest. Such an erasure is made and recorded, and the
+  store stays refused until it is recovered. What was found is looked for again only where the
+  store lacks the last event it had then.
+- **A store whose row is of an older generation is judged by what it keeps**, never by the event the
+  generation began at alone: two backups can both hold that event, and an empty database's
+  generation begins at none. Every item it keeps is compared with every erasure the generation
+  holds, and what is live is erased again, before its row is written.
+- **A renewal writes the store's row last**, once every carried erasure is in the new generation, so
+  that no erasure is recorded between them. One asked for meanwhile is refused. A server whose store
+  lacks no erasure goes on with a renewal that was cut, and refuses no request for it. An erasure
+  asked for before the seal, with no end, is not one it lacks: the renewal waits until it is made
+  or refused, 120 s at most, and then makes it. What had its 120 s already does not wait with it.
+- **Who loses the race to change a generation does not trust the winner with what is overdue.** The
+  winner may have stopped before it erased. The loser answers that the store lacks nothing only
+  while every erasure left there still has its time, and looks again otherwise.
+- **A generation is ended only once it holds all it carries.** A renewal that found the store well
+  before another's was cut would else seal what that one had begun, and lose the rest. And what the
+  store says was refused is trusted only while the generation is the last: the next one says it, and
+  the store's rows then go.
+- **A store's row is written only in the store that was judged.** It must have the event it was judged
+  at, and what it has after it must have been chained since, on the chain's own clock: another backup
+  put in its place meanwhile can have that event too, with an erased item after it, and every backup
+  has the place before the first event.
+- **A server's own erasure does not hide an earlier one.** The event it looks for is replaced by the
+  new one only in a store that still has it.
+- **The time a store is judged by is read under the chain's lock, before the snapshot.** An event is
+  stamped while its session holds that lock and seen only once it commits. Read in the snapshot,
+  the time was later than the stamp of an event still being written, so on Postgres a store that is
+  always written to passed for one put back: no generation was ever changed, and every erasure and
+  every new engine was refused. The judged head's own time is no bound: the later events of
+  another backup meet it too.
+- **Why the journal could not be asked is said.** `token` (the custodian refuses it), `contended`
+  (others were always first to change the generation) and the code of a journal the custodian itself
+  refuses are no longer `unreachable`.
+- **An erasure by hand waits for the acknowledgement** of a lost journal, not the reverse: it is
+  recorded before it is made. During a site's restore it waits for the restore's end too, since
+  `next_step` accepts no event of a person it cannot explain.
+- **A restore cut between the journal's erasures and the checkpoint is resumed by asking the journal
+  again**: the step is seen a second time, with a longer chain.
+- **The site passes the backup's last event to the last `--check`.** A backup from before the
+  enrolment lacks what was erased between the two, which no journal has. With it the command says
+  `journal begun after the backup`, and the restore does not end with "erased again". Without it,
+  that is said only until the store is recovered: its row then says from which event on the journal
+  is its own (`since`). The events the generations began at do not say it: one begun in a copy that
+  had nothing to erase began at an event later backups of the lost history have too. It decides a warning alone, so an older generation that
+  cannot be read stops no command: `it cannot be told` is then said.
+- **The store refuses an erasure no journal would hear of.** An engine started before the enrolment, or
+  a process with no settings, cannot know of it beforehand. The read is one of those the session
+  opens with, under the chain's lock, and costs no round trip. `enrol` refuses where something was
+  erased since the journal's start, which a cut enrolment or an engine left running can leave. One
+  erased between that check and the row is not seen: the guide stops every engine first.
+- **Only an answer with the custodian's own header is one** (`X-Mendari-Custodian`). A proxy's `404`
+  was read as "holds no journal", and its page as a malformed one; every healthy server then refused
+  every request.
+- **A backup from before the key was changed has an end**: acknowledged as `another_deployment`, its row
+  is written for the journal there is now, of generation 0, as for a copy from before an enrolment.
+  Without it neither `--apply` nor an acknowledgement was accepted.
+- **A journal has an id of its own** (`journal` in each generation's start and in the store's row, drawn
+  when it is begun). The guide replaces a lost custodian with the same keys, and the new journal's
+  generations then count from 1 under the same deployment. By the number alone a backup of the lost
+  journal's generation 3 was "older" for good, with no way out, and one of its generation 2 could pass
+  for the new one's and was served. Such a row now counts as none: the store is recovered by every
+  generation of the journal there is, and said to be from before it.
+- **No server takes a store into the journal by itself** (`finish`), but one whose own enrolment was
+  cut. A copy from before the journal can hold what was erased before it was begun, and only the
+  command says so. It used to be served without a word where the journal had nothing against it.
+- **The restore's end always says what to do where the two export commands fail.** A damaged page of
+  the kept trail can be one no comparison had to read, so nothing before knows of it.
+- **The custodian's absence is said while the store is served** (`ErasureGuard.away`): the System view's
+  database check asks for attention, and readiness stays `ready` with `checks.journal` `unavailable`.
+  The site's `status` and the jobs read that key. A release that keeps no journal has no such key, and
+  `status` then says that erasures are made and recorded nowhere.
+- **A round's close is recorded after its report**, just before its texts go: the report can take longer
+  than an intent has. The journal is asked before it, so that an unreachable one costs no report. A
+  refusal after it leaves the round `closing`, as a cut close does, and closing it again ends it.
+- **A lane is read in parts** (`?from=`, 1 MiB each): one answer had 30 s for the whole of it, which a
+  long journal over a slow link never met, and every restarted server then refused every request.
+- **A full journal is `unavailable` too** (`ErasureGuard.away`, `FULL`): it refuses every erasure as an
+  absent custodian does.
+- **The kept database is read by its events first** (`compare`). An event that names an item erases it
+  again though the row has been lost since; a round's close takes the whole round, and a count
+  that is less than the round's texts names the round only (`uncounted`). A table that cannot be read
+  leaves the events (`damaged`); a trail that cannot be read ends the site's restore with a warning
+  (`KeptSaysNothing`), as 0.6.0 ended it. On Postgres the first damaged read ends the
+  transaction, so no row is read after it. A busy or lost database still stops the restore,
+  which can be run again.
+- **The site says what a restore left before it starts the engine**: a start that failed used to hide it.
+- **The jobs read readiness's body with `nc`**, since busybox's `wget` shows none of a refusal, in the
+  wait they make anyway. It was run by hand in the install's own Postgres image on 2026-12-19.
+- **A release with no journal is named by what it lacks**: `rollback` asks the image for the module
+  and says that its erasures are recorded nowhere. It cannot refuse them, and a later release
+  cannot tell that there were any.
+- **Two questions asked at once are asked again.** The thread and a request each ask the journal, and
+  the one told last can have the older answer.
+- **A lane is renewed only where that frees an eighth of it.** With no horizon nothing is left out, so
+  a journal holds about 32,000 erasures and then refuses the next, keeping room for its seal.
+- **A carried erasure has a `state:` witness**: the next generation says the history that begins there
+  has it, with no event of its own.
+- **The horizon is a setting** (`MENDARI_RECOVERY_HORIZON_DAYS`), 0 unless given: no backup job reports
+  how old its oldest copy is, so nothing is left out until a person says so. Only a renewal leaves
+  any out, and only one that erases nothing: what is erased again was in that very database until
+  then. One a generation was begun with is left out
+  once the generation is older than the horizon, since only that bounds when it was made.
+- **What a renewal left out is still found** (`ErasureLane._since`). The custodian deletes no generation, so
+  a store is judged and recovered by all of them from the one its row names, not by the current one
+  alone. The row is the measure and not the anchors: a recovery that had nothing to erase begins
+  its generation at an event other histories have too. An unreadable one stops no recovery and is
+  said (`it cannot be told`); a server does not serve by itself a store that needs it.
+- **Writers that start together wait before they try again** (`_put`): each time up to twice as long,
+  by what a try took, 5 s at most. No lock: other processes add to the same lane.
+- **No cut is published as a document of its own.** The custodian's marks are read, then the lanes
+  up to them. What other writers add in between is left for the next reading. Each process verifies
+  a batch once, and the lane again from its start only where the bytes it read have changed.
+- **A store from before the enrolment is marked before anything is erased in it** (its row, of
+  generation 0), so that a site's restore cut after the erasures knows them for the journal's.
+- **The folder custodian is not write-once.** Whoever administers that machine can delete the
+  journal. A deleted one, or one of an older generation, is refused, never read as "nothing was
+  erased": the store's row names the generation it expects. An older copy of the same generation
+  is not noticed: what was erased since is in no journal, and the guide says what to do then. A
+  mark in the store would take a second write for each erasure, and a restored database would
+  not have it. A store with no row, where the settings name a journal and the
+  custodian has none, is refused too (`not_enrolled`): it is not enrolled yet, or it is a copy from
+  before the enrolment and the journal is lost, and nothing in either tells which.
+- **The log's export is not read for what is missing** (layer 2, rules 3 and 4 of *Detecting a
+  restore*): the journal names the last event. So nothing says `erasures_incomplete`, the state this page
+  proposed for it.
+- **The server's thread asks the journal, not its requests**: the custodian is asked every 5 s, and
+  a request waits for it only before the first answer and while the store is refused. A custodian
+  that stops answering under a running server stops erasures; the server goes on while its
+  events are the ones it saw, the last one it knows the journal to name included. One that starts
+  without it is refused. Where no thread runs (`mendari mcp`), the caller's question asks.
+- **The refusal is the server's and `mendari mcp`'s.** A command run in a shell on a restored database
+  (`mendari audit export`, say) is not refused: whoever runs it holds the database's credentials.
+- **The site has no step of its own for the journal**: it is asked inside the step `checkpoint`, which
+  every restore has, because a cut plan's steps are read from the databases alone and these do not
+  say what the custodian holds.
+- **What was answered in the 5 s before a database is put back is found** is not undone. One case
+  takes longer: another process erased since the server last asked the journal, a backup made after
+  the server's last look at the store is put back over that, and the custodian stops answering in
+  those same seconds. The server sees it once the custodian answers. So it is of a backup put where
+  the server had a database with no event in it: there was none to look for.
+- **Nothing is said of a store with no journal**: the System view does not warn of it, so that such a
+  store behaves as it did.
+
+### What retention erases since #555
+
+Main gave retention three sweeps after this page was written, and #563 a rule for an action whose
+text is erased before its review. The design's rule is applied to each: what an event names is
+recorded before it is erased, and erased again exactly; what no event names is never guessed at from
+a journal, and must follow from the restored rows themselves. A sweep of everything due, run by
+`--apply`, was not taken: on a deployment that runs no retention it would erase what nobody had.
+
+| What is emptied | Treatment | After a restore |
+|---|---|---|
+| A note about a decision whose input is gone (`erase_later_notes`), whatever its age | **Recorded before it is made**, as every other note: one operation a page, the notes the page found. Chained `note.erased` with the run's `retention_days`, so both sources name it | Erased again by `restore`, `recover` and `--apply`, and refused until then where there is a journal. The next run would take it too, but a day later, and the text would be served meanwhile |
+| An improvement dataset that holds an erased input (`erase_datasets`) | **Not recorded: the retention run erases it again.** No event says it, and the journal's end of an erasure is an event | The input is erased again first, so its event is in the chain and every reader refuses the whole dataset from then on (`checked_dataset`). Its sealed body stays in the database until the next run |
+| The address of an invitation that ended 30 days ago (`erase_invitation_addresses`) | **Not recorded: the retention run empties it again**, by the invitation's own times. No event says it, and it is no patient's text | Administrators of the organization see the address again until the next run. Where the restore also undid the revocation or acceptance that ended the invitation, that is 30 days after it expires instead. `--apply`, the site's last message and the runbook say so |
+| An upload and its parts, a job's ledger lines (30 days), expired sign-in rows and tokens | As before: each by its own age, in the same run | No reader is given an upload or a ledger line. A site's restore ends every session |
+
+- **The sweep names what it erases, all of it.** With no journal it passes over a note another
+  transaction holds (a key rotation, say). With one that would leave a note live under a `committed`
+  entry, and a server that then met a renewal cut half way would refuse every request. So there a held
+  note refuses its page (`StoreBusy`), the operation is `aborted`, and the next run takes the page.
+- **Decision 12 leaves less behind.** A note made between an input erasure's request and its lock is
+  not the request's; the next retention run takes it, whatever its age.
+- **An action's arguments erased again before a second review.** They go once the decision was
+  reviewed. A backup from before the review has the decision waiting again, and the arguments are
+  erased again there: #563's rule then denies the action (`text_erased`), and no review can release
+  what nobody can read. The agent is asked for a new decision.
+
+Tests, on SQLite and Postgres: `tests/test_recovery_lane.py` (the note recorded first and made again
+once, refused with the custodian away or no settings, a held note, the reviewed action, the dataset
+and the address), `tests/test_erasure_restore.py` (the note, from the database kept). The model's
+retention runs now write such notes and sweep them, drawn aside.
+
+### The model's proof
+
+On 2026-12-19, with the model and the code as committed in `c6abc1b3`. A seed names another
+history since: the model was given the point below, and a theme (`written`) that uses it. Twenty-one earlier faults, as read
+from the two reviews' commits (`49077cc2`, `a707c1d1`), were put back one at a time in a private copy
+and the histories of seeds 0 to 1,499 run on SQLite until one broke an invariant:
+
+| Fault put back | Found by | Seed |
+|---|---|---|
+| A store of an older generation is judged by the events alone | R | 24 |
+| A renewal writes the store's row before all is carried | S | 130 |
+| A cut renewal refuses the server | L | 0 |
+| The guard looks only for the last event it read | S | 58 |
+| A server with no thread never asks the journal again | S | 0 |
+| A refusal the journal missed is not kept | N | 23 |
+| A recovery leaves out what is older than the horizon | R | 12 |
+| The store's row is written whatever store is there | S | 70 |
+| A copy is enrolled in a journal that went on | S | 216 |
+| An erasure made late is as old as its request | R | 106 |
+| Only the last event the journal names is looked for | R | 25 |
+| An open intent is ended by a later event | R | 91 |
+| A change that waits for an erasure refuses requests | L | 80 |
+| What the store says was refused is made | N | 486 |
+| An intent whose answer was lost is not kept as refused | N | 23 |
+| The custodian takes an entry between the two seals | J | 80 |
+| A lane others write to is refused | L | 14 |
+| An erasure still under way is made by a renewal | N | 1106 |
+| The store is not asked again after `settle` | not found | |
+| The next generation does not say what was refused | L | 273 |
+| An enrolment cut before the first entry is read as a journal | R | 167 |
+
+The suite runs seeds 0 to 79, which find ten of them. The one not found makes a store put back during `settle` served until the guard's next question, 5 s
+later, which is a window this page documents and the model allows. What the reviews
+found in the site's scripts, in the readiness page and in a lane with no room left is outside the
+model.
+
+A third review found one the model could not: the time a store is judged by (above), since one
+worker's write was never open while another looked. A write may now wait before its commit, with the
+store's lock held, for one to eight hand-overs. With that fault put back, seeds 48 and 96 of the first
+120 break L on SQLite, and the suite runs 48. `tests/test_recovery_lane.py` has it with processes
+that write to Postgres for real. The faults above were not put back again in the changed model, but
+for the two the suite plants.
+
+A fourth review found twelve more. Two of them the model could have found, and now draws, aside, so
+that a history without them is the one its seed gave: an erasure by a process with no journal's
+settings over an enrolled store (with the store's refusal taken away, N breaks; the suite plants
+it), and a database that was left being used again after another copy was recovered, which found
+nothing wrong in the code: it was the pages that did not say it. The others are in what the model
+leaves out: the site's scripts, the wire, an old generation's file altered, clocks apart.
+With both, seeds 0 to 3,999 broke nothing on SQLite (2026-12-19). A first run of 3,000 stopped at five:
+four were the model's own accounts of what it had added, and one was a page that did not say that a
+database left for longer than the horizon is as old a copy as a backup of that age. Both are recovered whole since the fifth review.
+
+With main's retention rules the model also draws, aside, notes about a decision whose input went and
+the retention of them. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20); 62 of the 162 sweeps in
+them erased a note, few enough that `tests/test_recovery_lane.py` is what holds that erasure.
+
+The model's rounds now take up to 200 s to make their report, and its custodian answers a lane in
+parts, of 2,000 bytes in some histories. With the close recorded before its report again, L breaks: the
+erasure's time passes meanwhile. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20).
+
+A later review's two worst faults were outside the model, which had left out the restore from the
+database kept. `KeptWorld` (the same file) now draws it: a store with no journal, rows lost with no
+event before and after their erasure, retention cut between two batches, each backup restored, and one
+table of the kept database, or its audit trail, unreadable in about half of the restores. It holds three
+invariants (K, A, E). With events whose note's row is gone passed over, K breaks within the first 60
+seeds, which the suite plants. Seeds 0 to 3,999 broke nothing on SQLite and 0 to 39 on Postgres
+(2026-12-21). The damage is an error raised by the statement, not a damaged page.
+
+A fifth review found six more. Three of them were outside what was run: the first page of the kept
+trail damaged on the disk, which the site's step never read and its command did; a backup older than the
+horizon, which the model never restored; and a round with some of its emptied rows lost, whose texts
+the model let pass once the round was named. The model now restores every backup whatever its age, and lets
+pass only the texts whose rows are gone. The first seeds broke S at once, by the anchors
+(above). The suite plants the first of the two in place of the generation that is not whole, which no
+invariant sees any more, since the generation before is read too: `tests/test_recovery_lane.py` holds
+that one. The damaged page is a test on both databases (`tests/test_erasure_restore.py`), with the page
+overwritten in the file. Seeds 0 to 3,999 broke nothing on SQLite (2026-12-21).
+
+What needs the mark after `/6`, and is not built:
+
+- a key `restores` on `input.erased`, `input.purged`, `note.erased`, `written.erased` and
+  `written.round_closed`, the hash of the event applied again, or a kind of its own;
+- a kind `recovery.acknowledged`, by a person, for a refusal that cannot lift by itself;
+- ADR-0040's table `recovery_ops`, a row for each prepared operation in the same write as what it
+  did, and the journal's generation recorded under the writer's fence, so that the database refuses
+  an older release that ignores the journal;
+- a reason on `written.erased` for a round's texts erased after a restore without closing it.
 
 ## Objective
 
@@ -54,7 +398,7 @@ Every one is chained in the same write as the rows it changes (ADR-0038). Four f
   marked in their rows (`written_items.erased_at`, `body IS NULL`), as erased notes are
   (`sealed IS NULL`, `erased_at`, `erased_by`).
 - **`audit verify` cannot see a restore.** A restored database is a prefix of the chain, and a
-  prefix verifies (`tests/test_data_lifetime_media.py`, `test_retained_restore`).
+  prefix verifies (`tests/test_data_lifetime_media.py`, `test_covered_restore`).
 - **The erasure's own evidence is in the part of the chain the restore removed.**
 - **Every path chooses its rows under the chain's lock** (`_retention.py` 142-167, 100-110,
   375-385; `written.py` 841-843). A record written before the lock knows only what a read before
@@ -537,19 +881,20 @@ finds the anchor missing).
 | Enrolled, custodian unreachable at start | `erasures_unknown`: refused | Serve with automation held and an alert |
 | Enrolled, journal refused by the verifier (signature, `fork`, `stale`, `unsealed`, another deployment) | `erasures_unknown` | none: a tampered record is never read |
 | Journal accepted, log export shows erasure leaves the journal does not account for | `erasures_incomplete` | Re-apply what the journal has and serve with an alert |
-| Restored database from before enrolment | Found behind (it lacks the generation's start anchor); re-applied; the gap between the backup and enrolment is reported and covered only by layers 1 and 2 | Refuse such a backup |
+| Restored database from before enrolment | Found behind (it lacks the generation's start anchor); re-applied; the gap between the backup and enrolment is reported (`journal begun after the backup`) and covered only by layers 1 and 2 | Refuse such a backup |
 | Tag key lost | `erasures_unknown`: targets cannot be matched | Erase every candidate of the subjects the export names (over-erasure) |
 | The restored store is no prefix (a raw copy of a running SQLite store, torn) | `erasures_unknown`: the check verifies the restored tail (the last events' hashes link and the head is in the journal's history or the kept chain) before it trusts any witness lookup | none |
 
 **Every permanent refusal has an exit, and it is a person's.** Each refusal names what it lacks.
-The exits, none needing a mark:
+The exits, none needing a mark. Where the journal itself is what is refused, the second comes
+first: no erasure is made that the journal cannot record.
 
 - **erase by hand with the existing commands**, person-attributed (`phi erase`, `notes erase`,
   `written round close`): for a note leaf only the export shows, every live note of that decision
   older than the leaf; for a lost tag key, every live candidate of the subjects the export names;
   for an `erasures_incomplete` leaf, its subject. Each is chained under the person's name as
   today;
-- **then acknowledge**: `mendari recovery erasures --acknowledge <state> --by <person>` appends
+- **acknowledge**: `mendari recovery erasures --acknowledge <state> --by <person>` appends
   an `acknowledged` entry to the journal's new generation (the person's id as a tag, the state
   and the digest of what was listed), which lifts that refusal for that generation. The
   acknowledgement is outside the chain: a chained, person-attributed acknowledgement needs a kind
@@ -793,7 +1138,7 @@ The review of `577f1418` (base `23cf6552`), finding by finding:
 | Should 9, concurrency | One controller by the conditional seal; liveness read in the exclusive session; "already closed" is done; hosted re-application in the jobs function, paged | *Re-applying* |
 | Should 10, carry-forward grows | Pruned by the restore horizon | *Writing the journal's erasure lane* |
 | Should 11, missing restore methods | A snapshot of the host (test 27, decision 3); a torn SQLite copy (test 28) | *Tests*, *When the record is missing* |
-| Nit 1 | `test_retained_restore` cited in `tests/test_data_lifetime_media.py` | *What exists* |
+| Nit 1 | `test_covered_restore` cited in `tests/test_data_lifetime_media.py` | *What exists* |
 | Nit 2 | `server/readiness.py` in build step 3 | *Build steps* |
 | Nit 3 | The ADR's decisions phrased as proposed defaults where the owner decides | ADR-0042 |
 | Nit 4 | An older release accepts `mendari:restore`; the `writer` mark tells them apart | *Re-applying* |

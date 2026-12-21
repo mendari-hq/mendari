@@ -106,6 +106,12 @@ MADE: dict[tuple[str, str], str] = {
     ("core/ids.py", "token_bytes"): "the engine's own draw, for the places below that take it",
     # ADR-0037: no secret, and never seeded, so a simulation's records keep their draws.
     ("core/idempotency.py", "ids_claim"): "an idempotency key's claim: a reservation's own id",
+    # a journal's, an erasure's or a generation's name in it (ADR-0042), kept there in clear
+    ("core/recovery/lane.py", "_acknowledged"): "an id",
+    ("core/recovery/lane.py", "enrol"): "an id",
+    ("core/recovery/lane.py", "_intent"): "an id",
+    ("core/recovery/lane.py", "_seal"): "an id",
+    ("core/recovery/lane.py", "_start"): "an id",
     ("core/migration.py", "checked_targets"): (
         "a transaction-scoped advisory lock coordinate used to match two database connections"
     ),

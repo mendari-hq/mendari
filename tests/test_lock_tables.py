@@ -35,6 +35,7 @@ from mendari.core.audit._schema import (
     ROTATION_TARGET,
 )
 from mendari.core.log import ENGINE, REGISTRY
+from mendari.core.recovery.records import ENROLMENT, REFUSED, WITHHELD
 from tests.conftest import ROOT
 from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
 
@@ -374,6 +375,8 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
     FIRST_ADMIN: ("mendari.core.audit._accounts:_Accounts.first_administrator",),
     # A new log's name, fixed by `mendari log reopen` (ADR-0039, point 12).
     LOG_ORIGIN: (_REOPEN,),
+    # A round whose close a restore undid and its rules refuse again (ADR-0042).
+    WITHHELD: ("mendari.core.written:WrittenStore.close_again",),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_PIN: ("mendari.core.agent_store:OrgPins._compare",),
@@ -389,6 +392,13 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
     # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
     LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
+    # The recovery journal's generation, with every writer stopped or at its renewal (ADR-0042).
+    ENROLMENT: ("mendari.core.recovery.lane:ErasureLane._mark",),
+    # An erasure refused while the journal's custodian did not answer, until it is told.
+    REFUSED: (
+        "mendari.core.recovery.lane:ErasureLane._keep_refused",
+        "mendari.core.recovery.lane:ErasureLane._tell_refused",
+    ),
     # An organization's binding, and what the exporter checked of the archive: both sealed, the
     # second replaced only where it is still the row the run read.
     "log.archive.": (

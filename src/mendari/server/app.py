@@ -72,6 +72,7 @@ from mendari.server.agent_routes import (
     evaluation_answer,
     jobs_on_a_model,
 )
+from mendari.server.asgi import Handled
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
 from mendari.server.auth import Auth, add_auth_routes, auth_settings
 from mendari.server.backend_services import add_backend_routes, backend_settings
@@ -80,6 +81,7 @@ from mendari.server.cds_clients import CdsOpenMode, cds_clients, cds_sandbox
 from mendari.server.connection_routes import add_connection_routes
 from mendari.server.cors import Cors
 from mendari.server.decide_routes import add_cds_routes, add_decide_routes
+from mendari.server.erasures import guard_for
 from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
 from mendari.server.fhir_replay import FhirDecisions
@@ -590,6 +592,11 @@ def create_app(
     # snapshot held it), tried again on a thread of the server's, never waiting for anyone
     # (`server/wal_retry.py`); Postgres keeps its own log.
     wal_retry = WalRetry(store) if store._db.kind == "sqlite" else None
+    # Where the store is in a recovery journal (ADR-0042): whether a restore brought back what
+    # was erased, asked before anything is served. None without one.
+    erasures = guard_for(store)
+    if erasures is not None:
+        serving.readiness.watch_erasures(erasures)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -597,6 +604,8 @@ def create_app(
             log_runner.start()
         if wal_retry is not None:
             wal_retry.start()
+        if erasures is not None:
+            erasures.start()
         try:
             # A mounted FastAPI app has no lifespan of its own.
             if registry_app is not None:
@@ -610,6 +619,8 @@ def create_app(
             log_runner.stop()
             if wal_retry is not None:
                 wal_retry.stop()
+            if erasures is not None:
+                erasures.stop()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -645,6 +656,7 @@ def create_app(
     app.state.log_signal = log_signal
     app.state.log_runner = log_runner
     app.state.wal_retry = wal_retry  # None on Postgres
+    app.state.erasures = erasures  # None without a recovery journal
     # A wait ends in a full receipt only where this process's runner signs heads and is not
     # stopping: elsewhere the pending receipt is answered at once, as RFC 7240 allows.
     log_answers = LogAnswers(
@@ -1069,6 +1081,11 @@ def create_app(
         turns=turns,
         keyed=partial(look_up_first, keys, key_secret, auth=auth),
     )
+
+    # Outside the guard, whose sign-in reads the store: while a restore's erasures wait, nothing
+    # but `server/erasures.py` `OPEN` is answered.
+    if erasures is not None:
+        app.add_middleware(Handled, handle=erasures.handle)
 
     # Outside the guard, so a registered origin's preflight is answered before it and its
     # refusals carry CORS too; inside the security headers and the request log (LP-23c).

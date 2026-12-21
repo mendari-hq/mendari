@@ -64,12 +64,14 @@ class _Replays(_Notes):
             (*lookup.params, *read.params),
         )
 
-    def key_written(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> list[Write]:
+    def key_written(
+        self, db: Any, claim: Claim | None, answered: Sequence[str], *, read: int = -1
+    ) -> list[Write]:
         """The reservation a keyed converted site's list starts with (its guard), stamped with
-        the time its opening read last; none without a key."""
+        the time its opening read, last unless `read` says which; none without a key."""
         if claim is None:
             return []
-        return [self.idempotency.reservation(claim, answered, int(db.found[-1][0]["now"]))]
+        return [self.idempotency.reservation(claim, answered, int(db.found[read][0]["now"]))]
 
     def key_settled(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> None:
         """Once a keyed converted site committed: `KeyRaced` where its reservation was short

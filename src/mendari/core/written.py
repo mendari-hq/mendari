@@ -49,7 +49,8 @@ import math
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import accounts, ids
 from mendari.core.audit import (
@@ -63,7 +64,14 @@ from mendari.core.audit import (
 )
 from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.idempotency import KeyRow, Replay
-from mendari.errors import LabelError, MendariError, NoAssignment
+from mendari.core.recovery.records import (
+    CLOSING_A_ROUND,
+    RESTORE_ID,
+    WITHHELD,
+    Asked,
+    Recorded,
+)
+from mendari.errors import LabelError, MendariError, NoAssignment, Unavailable
 from mendari.evals import stats, written
 
 if TYPE_CHECKING:
@@ -701,6 +709,8 @@ class WrittenStore:
         by: str,
         org: str | None = None,
         resamples: int = stats.RESAMPLES,
+        restoring: bool = False,
+        recorded: bool = False,
     ) -> dict[str, Any]:
         """Close an open round: end its open assignments, compute the report
         (`evals/written.py` `report`) from the round's ledger and the grades given (each
@@ -724,12 +734,17 @@ class WrittenStore:
         to the agent's rubric (`create_round` did that, and closing has no manifest): a ledger
         and the id its making chained both rewritten pass on floors between the two, and break
         `audit verify`. The bootstrap's seed is the round's own, chained when it was made:
-        closing takes none."""
+        closing takes none. `restoring` is `close_again`'s alone: the name it closes under is
+        refused a person. With a recovery journal the close is recorded there once the report is
+        computed, however long that took, and before the last step, the one that erases; a journal
+        that would not take it is found before the first (`recorded`: it has it already)."""
         problem = written.resamples_problem(resamples)
         if problem is not None:
             raise MendariError(problem)
         if not isinstance(by, str) or not by.strip():
             raise MendariError("closing a round names who closes it")
+        if (by.strip() == RESTORE_ID) is not restoring:
+            raise MendariError(f"{RESTORE_ID} is Mendari's own name for a round closed again")
         if not _is_uuid(round_id):
             raise NoRound(NO_ROUND)
         decision = f"written:{round_id}"
@@ -757,8 +772,10 @@ class WrittenStore:
         # The round, what its making and its grades chained, its assignments and its items, in
         # the opening; its open assignments ended and the round `closing` in one write sent
         # with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=reads) as db:
-            rounds, made, graded_events, assignment_rows, item_rows, graded = db.found
+        ahead = Recorded() if recorded else self.store.recordable()
+        with self.store._db.session(exclusive=True, reads=[*reads, *ahead.reads]) as db:
+            ahead.opened(db.found)
+            rounds, made, graded_events, assignment_rows, item_rows, graded = db.found[:6]
             found = _round_of(rounds, org)
             if found["state"] == CLOSED:
                 raise MendariError(f"round {round_id} is already closed")
@@ -843,8 +860,14 @@ class WrittenStore:
         )
         # The round and the items it still keeps, in the opening; its texts erased, the round
         # closed with its report and its event in one write sent with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[_round_read(round_id), kept]) as db:
-            rounds, erasing = db.found
+        asked: list[Asked] = [(CLOSING_A_ROUND, [("round", round_id)])]
+        closing = [_round_read(round_id), kept]
+        with (
+            nullcontext(Recorded()) if recorded else self.store.recording(lambda _: asked) as taken,
+            self.store._db.session(exclusive=True, reads=[*closing, *taken.reads]) as db,
+        ):
+            taken.opened(db.found)
+            rounds, erasing = db.found[:2]
             again = _round_of(rounds, org)
             if again["state"] != CLOSING:
                 raise MendariError(f"round {round_id} is {again['state']}: it was closed meanwhile")
@@ -858,7 +881,9 @@ class WrittenStore:
                 "by": by,
             }
             chained = self.store._bound(payload, owner)
-            self.store._append(db, decision, "written.round_closed", chained)
+            taken.chained(
+                self.store._append_many(db, "written.round_closed", [(decision, chained)])
+            )
             writes = []
             if erased:
                 writes.append(
@@ -887,6 +912,36 @@ class WrittenStore:
             "erased": len(erased),
             "report": report,
         }
+
+    def close_again(
+        self, round_id: str, *, recorded: bool = False
+    ) -> Literal["closed", "done", "withheld"]:
+        """Close a round whose close a restore undid (ADR-0042, the owner's decision 10), under
+        `RESTORE_ID`: its report is over the grades this store holds, so it can differ from the
+        one lost. `done`: it was closed already. A close refused by the round's own rules leaves
+        this round alone `withheld`: in the state `closing`, in which no grader is shown a text,
+        until a person closes it or retention erases what it keeps. `recorded`: as
+        `AuditStore.erase_again`'s."""
+        try:
+            self.close(round_id, by=RESTORE_ID, restoring=True, recorded=recorded)
+        except Unavailable:
+            raise
+        except MendariError:
+            marked = Read("SELECT name FROM settings WHERE name = ?", (WITHHELD + round_id,))
+            reads = [_round_read(round_id), marked]
+            with self.store._db.session(exclusive=True, reads=reads) as db:
+                found = _round_of(db.found[0], None)
+                if found["state"] == CLOSED:
+                    return "done"
+                writes: list[Write] = [
+                    Update("written_rounds", ("id",), ("state",), ((round_id, CLOSING),))
+                ]
+                if not db.found[1]:
+                    mark = ((WITHHELD + round_id, _now()),)
+                    writes.append(Insert("settings", ("name", "value"), mark))
+                db.commit_with(writes, "")
+            return "withheld"
+        return "closed"
 
     # -- reads: ids and counts ---------------------------------------------------------------------
 

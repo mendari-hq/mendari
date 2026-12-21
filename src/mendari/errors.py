@@ -1412,3 +1412,57 @@ class WriterFenced(WritesRefused):
             "the database refuses what it writes: nothing more is written from here. Run the "
             "release that migrated it (docs/operations/upgrades.md)."
         )
+
+
+class ErasuresUnproven(MendariError):
+    """Which erasures a restored store lacks cannot be established from the database given
+    (ADR-0042): the two are not one store's history, or its journal cannot say. Never read as
+    "nothing was erased"."""
+
+    code = "erasures_unknown"
+
+
+class JournalUnreachable(Unavailable):
+    """The recovery journal did not take an erasure's intent (ADR-0042), so nothing was erased:
+    its custodian did not answer, or what it holds is not this deployment's. `detail` is for the
+    log and the command line; it names no address and no credential. `why`: `unreachable`, or
+    `token` (it answers, and refuses ours), or `contended` (others were always first)."""
+
+    code = "erasure_not_recorded"
+
+    def __init__(self, detail: str, why: str = "unreachable"):
+        self.detail, self.why = detail, why
+        super().__init__(
+            "The erasure was not made: the recovery journal, which keeps it past a restore, "
+            f"could not record it first ({detail}). Nothing was erased. Try again once it can."
+        )
+
+
+class ErasureUnconfirmed(Unavailable):
+    """An erasure was made and chained, and the recovery journal did not take its confirmation.
+    Its intent is there, so a restore makes it again; the confirmation is finished later
+    (`core/recovery/lane.py` `settle`). Not to be sent again: it is done."""
+
+    code = "committed_unconfirmed"
+
+    def __init__(self, operation: str):
+        self.operation = operation
+        super().__init__(
+            "The erasure was made, and the recovery journal has not confirmed it yet (operation "
+            f"{operation}). It is confirmed on its own once the journal answers: do not send it "
+            "again."
+        )
+
+
+class ErasuresWaiting(Unavailable):
+    """The store answers nothing (ADR-0042): a restore may have brought back what was erased
+    since its backup (`erasures_pending`), or whether it did cannot be established
+    (`erasures_unknown`). Lifts once the erasures are made again, or a person acknowledges."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(
+            "This deployment is refusing requests: its database may hold what was erased after "
+            f"the backup it was restored from ({code}). An operator runs mendari recovery "
+            "erasures."
+        )
