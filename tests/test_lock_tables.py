@@ -282,6 +282,9 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ("mendari.core.audit._decisions:_events_of", "a statement: read.sql"): (
         "nothing: decisions' events, `_events_read`'s SELECT, run in its caller's session"
     ),
+    ("mendari.core.audit._retention:_Retention._outside", "a statement: read.sql"): (
+        "nothing: a purge's look for what is due, a SELECT, on SQLite in a reader's session"
+    ),
     ("mendari.core.audit._decisions:_page", "a statement: sql"): (
         "nothing: a page of the trail, a SELECT its caller composes"
     ),

@@ -27,9 +27,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **A large retention run no longer slows down as it goes.** On Postgres, erasing the notes that
   follow an erased input read every erasure in the audit trail for each page of notes, mostly while
   holding the chain's lock, whenever the database's own figures were behind, as they are right
-  after a large purge. It now looks up each note's own decision: at 100,000 events, 0.32 million
-  pages read for 3.4 million. A purge that ran beside a long export or a dump passed over everything
-  it had already deleted in every batch, under the same lock, and on both databases the sweep of
+  after a large purge. It now looks once for each decision a page names, outside that lock: at
+  100,000 events, 0.5 million pages read for 3.6 million. A purge that ran beside a long export or
+  a dump passed over everything it had already deleted in every batch, under the same lock. On
+  both databases the purge of written texts kept to grade did so always, and the sweep of
   abandoned uploads passed over every live one in every batch. Each batch now goes on from the
   last. The same things are erased, with the same events. No table, index or writer mark changes.
 - **The log's second verifier checks an export in memory that does not follow its size.**

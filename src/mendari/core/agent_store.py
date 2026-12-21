@@ -1530,21 +1530,27 @@ class AgentStore:
         an idle one in a step of its own (`end_idle_jobs`), which fails apart from this one.
 
         Each batch goes on from the last one's ids, so that it does not pass over every live
-        upload again. After the last, it looks once more from the start, for what came or was
-        let go meanwhile.
+        upload again, and a read that came back short is not made again while the other goes on.
+        Once both have, it looks once more from the start, for what came or was let go
+        meanwhile.
         """
-        removed, last_upload, last_job = 0, "", ""
+        removed = 0
+        upload_after: str | None = ""
+        job_after: str | None = ""
         while True:
-            failed = Read(
-                "SELECT id FROM store_jobs WHERE state = 'failed' AND lines <> '[]' AND id > ? "
-                "ORDER BY id LIMIT ?",
-                (last_job, STALE_BATCH),
-                lock=True,
-                skip=True,
-            )
-            stale = upload_lease.sweep(self.store, STALE_BATCH, last_upload)
-            with self.store._db.unchained([stale, failed], after=1) as db:
-                uploads, jobs = db.found
+            whole = upload_after == job_after == ""
+            reads = []
+            if upload_after is not None:
+                reads.append(upload_lease.sweep(self.store, STALE_BATCH, upload_after))
+            if job_after is not None:
+                failed = (
+                    "SELECT id FROM store_jobs WHERE state = 'failed' AND lines <> '[]' "
+                    "AND id > ? ORDER BY id LIMIT ?"
+                )
+                reads.append(Read(failed, (job_after, STALE_BATCH), lock=True, skip=True))
+            with self.store._db.unchained(reads, after=1) as db:
+                uploads = db.found[0] if upload_after is not None else []
+                jobs = db.found[-1] if job_after is not None else []
                 writes: list[Write] = []
                 if uploads:
                     writes.extend(_dropped(uploads, _parts_of(db, uploads)))
@@ -1554,13 +1560,12 @@ class AgentStore:
                 if writes:
                     db.commit_with(writes, "")
             removed += len(uploads)
-            if max(len(uploads), len(jobs)) == STALE_BATCH:
-                last_upload = uploads[-1]["id"] if uploads else last_upload
-                last_job = jobs[-1]["id"] if jobs else last_job
-            elif not (last_upload or last_job):
-                return removed
-            else:
-                last_upload = last_job = ""
+            upload_after = uploads[-1]["id"] if len(uploads) == STALE_BATCH else None
+            job_after = jobs[-1]["id"] if len(jobs) == STALE_BATCH else None
+            if upload_after is None and job_after is None:
+                if whole:
+                    return removed
+                upload_after = job_after = ""
 
     def end_idle_jobs(self) -> int:
         """Fail each evaluation job still running `IDLE_JOB_DAYS` after it was made, with the

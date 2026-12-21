@@ -180,42 +180,76 @@ changed, and neither change is recommended now:
 
 Counts at 10,000, 30,000, 100,000 and 300,000 events, both databases, seed 41, on the same shared Mac:
 SQLite's instructions and page misses, Postgres's rows and pages read. Nothing larger was built, so every
-figure below for a million or more is reckoned. The table above holds for the engine on SQLite. Three
+figure below for a million or more is reckoned. The table above holds for the engine on SQLite. Four
 things in the product did grow faster than the data, all in retention, and are mended:
 
 | What grew | Why | Now |
 |---|---|---|
-| **The notes that follow an erased input** (`erase_later_notes`), on Postgres | Its `EXISTS` became a join. With figures behind, as they are right after a large sweep, every page of notes read every erasure on the chain, mostly under the chain's lock. | One look by decision for each note |
+| **The notes that follow an erased input** (`erase_later_notes`), on Postgres | Its `EXISTS` became a join. With figures behind, as they are right after a large sweep, every page of notes read every erasure on the chain, mostly under the chain's lock. | One look for each decision a page names, outside the lock. Under it, only the notes found, by id |
 | **A sweep's batches** (`purge_inputs`, `purge_notes`), on Postgres while a long export or a dump runs | Each batch began again at the first row, and passed over all those already deleted, under the lock. | Each batch goes on from the last. The look from the start again is made once, outside the lock |
-| **The sweep of abandoned uploads**, on both | Each batch passed over every live upload again. | Each batch goes on from the last |
+| **The sweep of written texts** (`purge_written`), on both | An erased text keeps its row and no index leaves it out, so each batch, and each later purge, passed over every one ever erased, under the lock. | Looked for outside the lock, each batch on from the last. The lock is taken only for what was found |
+| **The sweep of abandoned uploads**, on both | Each batch passed over every live upload again. | Each batch goes on from the last, and a read that came back short is not made again while the other goes on |
 
-Pages read before and after. The chain ends at the same hash either way, at each size on both databases:
+Pages Postgres read for the whole step, before (main at `f6801e69`) and after, less the 7,500 that
+opening the store takes. Its automatic upkeep was off, so that its figures are those of before the sweep.
+The chain ends at the same hash either way, at each size on both databases:
 
 | Step | | 10,000 | 30,000 | 100,000 | 300,000 |
 |---|---|---:|---:|---:|---:|
-| Later notes, Postgres | before | 37,081 | 274,004 | 3,418,142 | 5,152,716 |
-| | after | 29,085 | 90,381 | 319,821 | 952,802 |
-| Inputs, Postgres, an old snapshot held | before | 20,455 | 76,490 | 321,770 | 1,337,251 |
-| | after | 20,115 | 71,471 | 257,908 | 741,100 |
-| Inputs, Postgres, none held | before | 19,918 | 71,532 | 258,976 | 750,898 |
-| | after | 19,615 | 71,252 | 257,898 | 741,108 |
-| Notes, Postgres, none held | before | 13,026 | 38,899 | 155,706 | 455,325 |
-| | after | 13,039 | 38,849 | 155,330 | 470,618 |
+| Later notes | before | 48,864 | 306,996 | 3,615,188 | 6,518,581 |
+| | after | 38,751 | 136,762 | 497,587 | 1,467,980 |
+| Inputs, an old snapshot held | before | 21,419 | 77,191 | 329,303 | 1,338,771 |
+| | after | 21,370 | 71,677 | 257,032 | 742,983 |
+| Inputs, none held | before | 21,021 | 71,401 | 257,726 | 752,418 |
+| | after | 21,388 | 71,680 | 257,032 | 742,992 |
+| Notes, none held | before | 3,186 | 6,092 | 21,476 | 58,847 |
+| | after | 3,757 | 6,380 | 21,518 | 58,790 |
 
-| Uploads, half of them live | | 2,000 | 6,000 | 20,000 |
+The 300,000 is a copy of SQLite's rows. The steps ran in the order inputs, later notes, notes, so the
+last had only what the others left. On SQLite the inputs and notes take 5% and 4% more instructions than
+before, and the later notes 41% more (12.4 million for 8.8 at 300,000), in proportion to the data.
+
+The harness's fixture has four written texts, no stale upload and few notes on one decision, so these are
+of rows planted for them, with Postgres's figures fresh. Pages on Postgres, instructions on SQLite:
+
+| Written texts, all due | | 3,000 | 10,000 | 30,000 |
 |---|---|---:|---:|---:|
-| SQLite | before | 38,603 | 220,784 | 1,817,492 |
-| | after | 25,046 | 90,553 | 332,386 |
-| Postgres | before | 34,934 | 133,639 | 907,147 |
-| | after | 30,824 | 93,656 | 413,933 |
+| Postgres, under the lock | before | 14,190 | 123,638 | 1,014,801 |
+| | after | 545 | 6,851 | 84,628 |
+| Postgres, outside it | after | 6,017 | 19,969 | 59,899 |
+| SQLite, under the lock | before | 96,128 | 740,366 | 5,821,046 |
+| | after | 66,099 | 220,309 | 660,909 |
+| SQLite, outside it | after | 75,461 | 251,413 | 754,133 |
 
-The 300,000 on Postgres is a copy of SQLite's rows. The later notes' old figure there is smaller than its
-growth foretold: how bad that plan was depended on what Postgres knew at the time. The notes' 3% more is a
-parallel plan it chose for eight of the 31 batches, whose workers read ahead by some 370 rows, whatever the backlog. On SQLite inputs, notes and later notes write the
-same pages as before and take 5%, 4% and 21% more instructions.
+The largest batch under the lock at 30,000 went from 32,813 pages to 1,514. After stays under what
+reading 500 items by id costs; at 3,000 Postgres read the small table whole instead, for less.
 
-`tests/test_retention_growth.py` holds all three by those counts. The `retention` figure times `purge`
-alone, so it never held the first and the third: `mendari phi purge` and the scheduled job run them after it.
+| Uploads | | 2,000 | 6,000 | 20,000 |
+|---|---|---:|---:|---:|
+| Postgres, half of them stale | before | 15,713 | 110,536 | 1,108,167 |
+| | after | 6,222 | 18,639 | 62,101 |
+| Postgres, none stale, half the jobs failed | before | 55,249 | 466,122 | 5,058,539 |
+| | after | 10,114 | 30,297 | 101,084 |
+| SQLite, half of them stale | before | 286,145 | 2,118,345 | 21,761,045 |
+| | after | 97,350 | 291,830 | 972,510 |
+| SQLite, none stale, half the jobs failed | before | 640,365 | 5,341,005 | 57,703,245 |
+| | after | 127,320 | 381,740 | 1,272,210 |
+
+| Later notes, all on one decision, Postgres | | 1,000 | 3,000 | 10,000 |
+|---|---|---:|---:|---:|
+| Under the lock | before | 3,034 | 9,096 | 30,314 |
+| | after | 3,024 | 9,066 | 30,214 |
+| Outside it | before | 47 | 131 | 429 |
+| | after | 103 | 683 | 6,789 |
+
+**What this costs.** Outside the lock, a page of notes now reads the events of each decision it names once,
+up to its erasure. For decisions with hundreds of events each that is more than before, while Postgres's figures
+are fresh: 10,000 notes on 20 decisions of 500 events read 129,669 pages there, for 449. The
+harness's decisions have two events each on average, and with figures behind, the old plan read every
+erasure on the chain.
+
+`tests/test_retention_growth.py` holds all four by such counts. The `retention` figure times `purge`
+alone, so it never held the later notes or the uploads: `mendari phi purge` and the scheduled job run them after it.
 
 **What was found and not mended:**
 

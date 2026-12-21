@@ -24,7 +24,7 @@ from mendari.core.audit._schema import (
 from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
-from mendari.errors import NoteError
+from mendari.errors import NoteError, StoreBusy
 
 
 def _before(days: int, at: datetime | None) -> str:
@@ -56,23 +56,29 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
 # What erasing a note sets on its row (`notes`), in order after its id.
 _ERASED = ("sealed", "erased_at", "erased_by")
 
-# That a note's decision had its input erased or purged: its source is gone. One value for each
-# note, not `EXISTS`: Postgres turns that into a join, and reads every erasure the chain holds
-# for each page of notes while its figures are behind, as they are right after a large sweep.
-# And `|| ''` on purpose: with figures behind it would read the same erasures again for each note,
-# through the index on `event`; so it has only the one on `decision_id`
-# (tests/test_retention_growth.py).
-_SOURCE_GONE = (
-    "(SELECT 1 FROM audit_events e WHERE e.decision_id = n.decision_id "
-    "AND e.event || '' IN ('input.erased', 'input.purged') LIMIT 1) IS NOT NULL"
-)
-
-# The notes that go with their source: all but an action's arguments while the decision still
+# The notes that stay when their source goes: an action's arguments while the decision still
 # awaits its review. That review may release the action by name (ADR-0027), so whoever makes it
 # can still read what the action does.
-_FOLLOWS = (
-    f"({_SOURCE_GONE} AND NOT (n.event = 'action.proposed' AND COALESCE((SELECT "
-    "p.review_status FROM decisions p WHERE p.id = n.decision_id), '') = 'pending'))"
+_AWAITED = (
+    "(n.event = 'action.proposed' AND COALESCE((SELECT p.review_status FROM decisions p "
+    "WHERE p.id = n.decision_id), '') = 'pending')"
+)
+
+# A page of the kept notes by id, each with whether it goes with its source: its decision had its
+# input erased or purged. That is asked once for each decision of the page, however many of its
+# notes the page holds, since a decision without an erasure is read to its last event. One value
+# for each, not `EXISTS`: Postgres turns that into a join, and reads every erasure the chain holds
+# for each page while its figures are behind, as they are right after a large sweep. And `|| ''`
+# on purpose: with figures behind it would read the same erasures again for each decision, through
+# the index on `event`; so it has only the one on `decision_id` (tests/test_retention_growth.py).
+_LATER_NOTES = (
+    "SELECT id, gone FROM (WITH page AS (SELECT id, decision_id, event FROM notes "
+    "WHERE sealed IS NOT NULL AND id > ? ORDER BY id LIMIT ?) "
+    "SELECT n.id, CASE WHEN n.decision_id IN (SELECT s.decision_id FROM "
+    "(SELECT DISTINCT decision_id FROM page) s WHERE (SELECT 1 FROM audit_events e "
+    "WHERE e.decision_id = s.decision_id AND e.event || '' IN ('input.erased', 'input.purged') "
+    f"LIMIT 1) IS NOT NULL) AND NOT {_AWAITED} THEN 1 ELSE 0 END AS gone "
+    "FROM page n) AS asked ORDER BY id"
 )
 
 # Where a purge begins: before every `(created_at, id)`.
@@ -80,13 +86,28 @@ _START = ("", "")
 
 
 class _Retention(_Replays):
+    def _outside(self, read: Read) -> list[dict[str, Any]] | None:
+        """What a purge reads outside the chain's lock, because it may pass over many rows to
+        find few; None where the database was too busy for it, and the purge then reads the same
+        under the lock, as it must be able to finish what it began. Not on Postgres's readers,
+        which long exports and checks can hold for as long as they last. On SQLite a plain
+        reader, which waits for nobody and keeps no writer waiting."""
+        try:
+            if self._db.kind == "sqlite":
+                with self._db.session(exclusive=False) as db:
+                    return db.all(read.sql, read.params)
+            with self._db.unchained([read]) as db:
+                return list(db.found[0])
+        except StoreBusy:
+            return None
+
     def _still_due(self, table: str, where: str, cutoff: str) -> bool:
-        """Whether a purge that found nothing more past the last row it took has one behind it,
-        committed while it ran. Read from the start, so outside the chain's lock: Postgres may
-        have to pass over every row the purge deleted (an export's old snapshot keeps them)."""
-        with self._db.session(exclusive=False) as db:
-            sql = f"SELECT 1 AS due FROM {table} WHERE {where} ORDER BY created_at LIMIT 1"
-            return db.one(sql, (cutoff,)) is not None
+        """Whether a purge that found nothing more past the last row it took may have one behind
+        it, committed while it ran. Read from the start, so outside the chain's lock: Postgres
+        may have to pass over every row the purge deleted (an export's old snapshot keeps them).
+        True as well where that could not be read (`_outside`)."""
+        sql = f"SELECT 1 AS due FROM {table} WHERE {where} ORDER BY created_at LIMIT 1"
+        return self._outside(Read(sql, (cutoff,))) != []
 
     def erase_note(
         self, note_id: str, *, erased_by: str, reason: str, truncate: bool = True
@@ -318,29 +339,26 @@ class _Retention(_Replays):
         source, not at that age (it needs the mark after `/6`). A note about an input
         the record itself holds (PHI mode `off`), or that was never kept (`hash`), has no erased
         source, and keeps its own deadline. An action's arguments
-        keep theirs too while the decision awaits its review (`_FOLLOWS`); the run after the
+        keep theirs too while the decision awaits its review (`_AWAITED`); the run after the
         review erases them.
 
         A step of its own, after `purge`. The kept notes are read a page at a time by id on a
         reader, each page once, outside the chain's lock; a page's own are read again and
         erased with their events in one transaction, passing over a row another holds (the next
-        run finds it)."""
+        run finds it). Under the lock nothing asks again whether the source is gone: an erasure
+        on the chain stays there."""
         retention = {"reason": "retention", "retention_days": retention_days}
         total, after = 0, ""
         while True:
             with self._db.session(exclusive=False) as db:
-                page = db.all(
-                    f"SELECT n.id, CASE WHEN {_FOLLOWS} THEN 1 ELSE 0 END AS gone "
-                    "FROM notes n WHERE n.sealed IS NOT NULL AND n.id > ? ORDER BY n.id LIMIT ?",
-                    (after, PURGE_BATCH),
-                )
+                page = db.all(_LATER_NOTES, (after, PURGE_BATCH))
             found = tuple(row["id"] for row in page if row["gone"])
             if found:
                 read = Read(
                     "SELECT n.id, n.decision_id, (SELECT d.org FROM decisions d "
                     "WHERE d.id = n.decision_id) AS org FROM notes n "
                     f"WHERE n.id IN ({', '.join('?' for _ in found)}) "
-                    f"AND n.sealed IS NOT NULL AND {_FOLLOWS} ORDER BY n.id",
+                    f"AND n.sealed IS NOT NULL AND NOT {_AWAITED} ORDER BY n.id",
                     found,
                     lock=True,
                     skip=True,
@@ -469,46 +487,68 @@ class _Retention(_Replays):
         (0: all of them), a round at a time, each round's erasure chained (`written.erased`: the
         round, how many, never an item's text). Closing a round erases its texts at once
         (`core/written.py`); this is the backstop for a round left open. An item whose text is
-        gone is no longer shown to its grader."""
+        gone is no longer shown to its grader.
+
+        An erased item keeps its row, and no index leaves it out. So what is due is looked for
+        outside the chain's lock (`_outside`), each batch on from the last, and the lock is taken
+        only for the items found, read again by id; then once more from the start, for what came
+        behind."""
         cutoff = _before(older_than_days, _at)
-        total = 0
+        total, after, free = 0, _START, True
         while True:
-            read = Read(
+            due = Read(
                 "SELECT id, round_id, org FROM written_items WHERE created_at < ? "
-                "AND body IS NOT NULL ORDER BY round_id, id LIMIT ?",
-                (cutoff, PURGE_BATCH),
+                "AND body IS NOT NULL AND (round_id, id) > (?, ?) ORDER BY round_id, id LIMIT ?",
+                (cutoff, *after, PURGE_BATCH),
             )
-            # A batch in the opening; its erasure and its events in one write sent with its
-            # COMMIT (ADR-0038).
-            with self._db.session(exclusive=True, reads=[read]) as db:
-                doomed = db.found[0]
-                if not doomed:
-                    return total
-                at = _now()
-                rows = tuple((row["id"], None, at) for row in doomed)
-                gone = Update("written_items", ("id",), ("body", "erased_at"), rows)
-                by_round: dict[str, tuple[str, int]] = {}
-                for row in doomed:
-                    org, count = by_round.get(str(row["round_id"]), (str(row["org"]), 0))
-                    by_round[str(row["round_id"])] = (org, count + 1)
-                erased = [
-                    (
-                        f"written:{round_id}",
-                        self._bound(
-                            {
-                                "round": round_id,
-                                "erased": count,
-                                "reason": "retention",
-                                "retention_days": older_than_days,
-                            },
-                            org,
-                        ),
-                    )
-                    for round_id, (org, count) in sorted(by_round.items())
-                ]
-                self._append_many(db, "written.erased", erased)
-                db.commit_with([gone], "")
-            total += len(doomed)
+            page = self._outside(due) if free else None
+            free = page is not None  # refused once, the rest of the run waits for it no more
+            if page:
+                found = tuple(row["id"] for row in page)
+                due = Read(
+                    "SELECT id, round_id, org FROM written_items "
+                    f"WHERE id IN ({', '.join('?' for _ in found)}) AND body IS NOT NULL "
+                    "ORDER BY round_id, id",
+                    found,
+                )
+            if page != []:
+                # A batch in the opening; its erasure and its events in one write sent with its
+                # COMMIT (ADR-0038).
+                with self._db.session(exclusive=True, reads=[due]) as db:
+                    doomed = db.found[0]
+                    if doomed:
+                        at = _now()
+                        rows = tuple((row["id"], None, at) for row in doomed)
+                        gone = Update("written_items", ("id",), ("body", "erased_at"), rows)
+                        by_round: dict[str, tuple[str, int]] = {}
+                        for row in doomed:
+                            org, count = by_round.get(str(row["round_id"]), (str(row["org"]), 0))
+                            by_round[str(row["round_id"])] = (org, count + 1)
+                        erased = [
+                            (
+                                f"written:{round_id}",
+                                self._bound(
+                                    {
+                                        "round": round_id,
+                                        "erased": count,
+                                        "reason": "retention",
+                                        "retention_days": older_than_days,
+                                    },
+                                    org,
+                                ),
+                            )
+                            for round_id, (org, count) in sorted(by_round.items())
+                        ]
+                        self._append_many(db, "written.erased", erased)
+                        db.commit_with([gone], "")
+                total += len(doomed)
+                page = page or doomed
+            if page:
+                after = (str(page[-1]["round_id"]), str(page[-1]["id"]))
+            elif after == _START:
+                return total
+            else:
+                after = _START
 
     def purge_inputs(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
