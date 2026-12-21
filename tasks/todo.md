@@ -22,6 +22,13 @@ The loop, and where the platform stands:
 
 ## Plan: the engine to the state of the art in engineering (2026-11-28, owner request), the current work
 
+**What finishes it for now (owner, 2026-12-19).** Five things: (1) no release of text nobody can
+read; (2) the erasure journal; (3) refusals on time under overload; (4) production converted to
+`/6`, then its old deployments removed; (5) one full restore test and a final review. Everything
+else waits for the first customer, and is listed with its statement, its price and whether it
+must come before patient data in
+[before-the-first-customer.md](../notes/plans/before-the-first-customer.md).
+
 **State on 2026-12-12.** Release 0.5.0 is on `main` at `99732607` (#475).
 The release and documentation workflows succeeded. The hosted engine and registry
 report 0.5.0. The authenticated engine head still needs independent confirmation.

@@ -590,6 +590,9 @@ guarantees. The plan specifies the workload, controls, sampling and soak.
 A miss blocks acceptance. Publish the result before proposing any revised
 profile. Keep all existing tighter gates.
 
+The owner approved these ceilings on 19 December 2026, before any qualifying run, as
+`tests/baselines/scale-profiles/qualifying.json` states them.
+
 | Operation on the plan's profile | 1,000,000 events | 10,000,000 events | Peak memory per measured process tree |
 |---|---:|---:|---:|
 | Full engine verification including notes, order, rows and log | 300 s | 3,000 s | 1 GiB |
