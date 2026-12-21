@@ -227,12 +227,12 @@ A hook decides on its `prefetch`. A key the request leaves out (or sends empty) 
 `fhirServer` with the `fhirAuthorization` token, only when that server is on
 `MENDARI_FHIR_ALLOWED_SERVERS`; with no `fhirServer` the request is a `412`. A key whose value is
 null has no data and is not read. A search sent with a `next` link is only its first page: Mendari
-does not use it and does not follow the link, and the decision abstains
-(`could not read <key>: not_fetched`). Send every entry, or leave the key out so that Mendari reads
-the whole list. When part of the record cannot be read, the hook still answers
-`200`: the decision is ABSTAIN, its reasons say `could not read <key or field>: <reason>`, it is
-recorded with its `data_coverage` record, and its card is an `info` card that names what was not
-read.
+does not use it and does not follow the link, and the decision abstains (`could not read <key>:
+not_fetched`), or refuses the input when the agent requires what that key holds. Send every entry,
+or leave the key out so that Mendari reads the whole list. When part of the record cannot be read,
+the hook still answers `200`: the decision is ABSTAIN, its reasons say `could not read <key or
+field>: <reason>`, it is recorded with its `data_coverage` record, and its card is an `info` card
+that names what was not read.
 
 ### Linked data
 
