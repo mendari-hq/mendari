@@ -156,10 +156,14 @@ record), on the review this one builds.
 
    *What is said.* The queue and the record gain a status, `unreadable`, to whoever asks, beside
    `sealed` (it opens, and not for you), `erased` and `missing` (its note is gone with no erasure
-   chained). One note that does not open no longer fails the answer that lists it. A decision's
-   *input* that does not open still does: while the key of an encrypted store is absent a reader
-   gets no queue, and the error names the key. The console offers no release for any of these and
-   says what to do, and confirming waits until each action that does not open is denied.
+   chained). One note that does not open no longer fails the answer that lists it, nor does a
+   decision's *input*: it is withheld and marked (`input_status: unreadable`), its evidence with
+   it. An agent that keeps held texts keeps its input too, so with the key gone the queue would
+   otherwise fail for exactly the people who may review, and the way on would be on no screen. A
+   list made to be exported (feedback, reviewed cases) still fails on such an input: a case left
+   out unsaid is worse there than an error. The console offers no release for any of these and
+   says what to do, and confirming waits until each action that does not open is denied. A card
+   drawn before the key went denies by name each action the server says nobody can read.
 
 6. **The record says where each text stands, and no more.** A decision whose agent wrote
    texts gains `written` in its record and its answer: each output's `state`, `held` (it

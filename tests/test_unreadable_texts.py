@@ -12,6 +12,7 @@ Postgres."""
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,10 +23,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import AuditStore
-from mendari.core.phi import PhiPolicy, key_id
-from mendari.errors import MendariError, ReviewError
+from mendari.core.phi import PhiPolicy
+from mendari.errors import MendariError, ReviewError, StoreBusy
 from mendari.server.app import create_app
-from tests.conftest import HASH_KEY_B64, message
+from tests.conftest import HASH_KEY_B64, message, signed_in
 from tests.test_erased_actions import CONFIRM, WITHHOLD, erase, note_of
 from tests.test_held_text_routes import AGENT, decide, served
 from tests.test_held_texts import (
@@ -314,15 +315,10 @@ def test_what_was_never_kept_is_reviewed_as_before(
 def test_the_queue_and_the_record_say_what_the_review_will_hold_to(
     db_target: str, writer: Path, way: str
 ) -> None:
-    """To whoever asks, a reader of inputs or not, and nothing of the texts. A store that cannot
-    open the decision's input either refuses a reader the queue, naming the key, as before."""
+    """To whoever asks, a reader of inputs or not, and nothing of the texts. Where the
+    decision's input does not open either, they say that too, and chain no reading of it."""
     with closed(db_target, writer, way) as (store, decision_id):
         for reader in (None, "rn-1"):
-            if way == "another key" and reader:
-                named = key_id(MODES["encrypt"].key)
-                with pytest.raises(MendariError, match=f"key {named}, which this deployment"):
-                    store.pending_reviews(reader=reader)
-                continue
             (queued,) = store.pending_reviews(reader=reader)
             for item in (queued, shown(store, decision_id, reader=reader)):
                 waiting = [a for a in item["actions"] if a["disposition"] == "held"]
@@ -331,6 +327,62 @@ def test_the_queue_and_the_record_say_what_the_review_will_hold_to(
                 assert {t["text_status"] for t in item["outputs"]} == {status(way)}
                 said = json.dumps({"o": item["outputs"], "a": item["actions"]})
                 assert ARGUMENT not in said and REPLY not in said
+                assert item.get("input_status") == ("unreadable" if way in SERVED else None)
+                if way in SERVED:
+                    assert item["input_restricted"] is True
+                    assert item["record"]["input"] is None and "input_read" not in item
+        assert len(of(store, decision_id, "input.read")) == (2 if way in DAMAGE else 0)
+
+
+@pytest.mark.parametrize("column", ["ciphertext", "details"])
+@pytest.mark.parametrize("reader", [None, "rn-1"])
+def test_an_input_that_does_not_open_hides_no_other_decision(
+    db_target: str, writer: Path, reader: str | None, column: str
+) -> None:
+    """Its evidence, sealed beside it, opens with it or neither is shown. A list made to be
+    exported still fails, naming why: it would leave a case out unsaid."""
+    with AuditStore(db_target, phi=MODES["encrypt"]) as store:
+        decision = held(store, writer)
+        lost, stays = decision(message(LETTER)), decision(message(LETTER))
+        for result in (lost, stays):
+            store.record_feedback(result.id, rating="up", reporter="r")
+        with store._db.session(exclusive=True) as db:
+            db.all(
+                f"UPDATE decision_inputs SET {column} = ? WHERE decision_id = ?",
+                (store.phi.seal_note("n", lost.id, {}), lost.id),
+            )
+        items = {item["id"]: item for item in store.pending_reviews(reader=reader)}
+        assert items[lost.id]["input_status"] == "unreadable"
+        assert items[lost.id]["record"]["input"] is None
+        assert "input_status" not in items[stays.id]
+        assert (items[stays.id]["record"]["input"] is not None) is bool(reader)
+        if reader:
+            with pytest.raises(MendariError, match="does not decrypt"):
+                store.feedback(reader=reader)
+        else:
+            assert len(store.feedback()) == 2
+
+
+def test_a_note_too_deep_to_read_is_unreadable_and_a_store_that_cannot_answer_is_not(
+    db_target: str, writer: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever is wrong with a note is said of the note. A store that cannot answer now says
+    nothing of it: that is not to be read as damage."""
+    with AuditStore(db_target, phi=MODES["off"]) as store:
+        result = held(store, writer)(message(LETTER))
+        note = notes_of(store, result.id, "output.held")[0]
+        with store._db.session(exclusive=True) as db:
+            deep = '{"text":' + "[" * 200_000
+            db.all("UPDATE notes SET sealed = ? WHERE id = ?", (deep, note))
+        stands = [t["text_status"] for t in shown(store, result.id)["outputs"]]
+        assert stands == ["unreadable", "open"]
+
+        def busy(row: Any) -> Any:
+            raise StoreBusy("lock")
+
+        monkeypatch.setattr(store, "_note_body", busy)
+        with pytest.raises(StoreBusy):
+            shown(store, result.id)
 
 
 def test_a_note_moved_to_another_decision_is_missing_from_its_own(
@@ -417,6 +469,9 @@ def test_the_api_refuses_it_and_says_so_in_the_queue_and_in_its_description(
     fields = described["components"]["schemas"]["ReviewRequest"]["properties"]
     for name in ("texts", "release_actions", "deny_actions"):
         assert "unreadable" in fields[name]["description"], name
+    review = described["paths"]["/api/review/{decision_id}"]["post"]["description"]
+    for words in (fields["release_actions"]["description"], review):
+        assert "PHI key or the PHI mode" in " ".join(words.split())
     for path, method in (
         ("/api/review", "get"),
         ("/api/review/{decision_id}", "post"),
@@ -425,6 +480,41 @@ def test_the_api_refuses_it_and_says_so_in_the_queue_and_in_its_description(
         assert "unreadable" in described["paths"][path][method]["description"], path
     erasing = described["paths"]["/api/audit/{decision_id}/erase"]["post"]["description"]
     assert "the drafts it holds can then never be released" in erasing
+
+
+def test_with_the_key_gone_a_signed_in_reviewer_reaches_every_way_on(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue and the record say what does not open, and hold the ids the review names; a
+    decision kept under the present key is read beside it."""
+    paths = served(tmp_path)
+    for policy in (MODES["encrypt"], OTHER_KEY):
+        with AuditStore(db_target, phi=policy) as store:
+            result = held(store, paths[0] / "writes-and-acts-full")(message(LETTER))
+            if policy is not OTHER_KEY:
+                lost = result.id
+    monkeypatch.setenv("MENDARI_PHI_MODE", "encrypt")
+    monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", base64.b64encode(OTHER_KEY.hash_key).decode())
+    monkeypatch.setenv("MENDARI_PHI_KEY", base64.b64encode(OTHER_KEY.key).decode())
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari")
+    with AuditStore(db_target, phi=OTHER_KEY) as store:
+        reviewer = signed_in(store, role="reviewer")
+    app = create_app(db_path=db_target, agents_paths=paths)
+    with TestClient(app, base_url="https://mendari.test", headers=reviewer) as http:
+        queue = http.get("/api/review")
+        assert queue.status_code == 200, queue.text
+        items = {item["id"]: item for item in queue.json()}
+        assert items[result.id]["record"]["input"] == message(LETTER)
+        assert {t["text_status"] for t in items[result.id]["outputs"]} == {"open"}
+        one = http.get(f"/api/audit/{lost}")
+        assert one.status_code == 200, one.text
+        for item in (items[lost], one.json()):
+            assert item["input_status"] == "unreadable" and item["record"]["input"] is None
+            assert {t["text_status"] for t in item["outputs"]} == {"unreadable"}
+        ids = [a["id"] for a in items[lost]["actions"] if a["disposition"] == "held"]
+        answer = http.post(f"/api/review/{lost}", json={**WITHHOLD, "deny_actions": ids})
+        assert answer.status_code == 200, answer.text
 
 
 def test_an_erased_draft_is_refused_over_http(db_target: str, tmp_path: Path) -> None:

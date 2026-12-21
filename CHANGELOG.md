@@ -35,9 +35,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   is recorded by a refusal, and its words say what to do. Text that is never kept (PHI mode
   `hash`, an agent that keeps only hashes) is reviewed as before. The queue and the record say
   `unreadable` for what was kept and cannot be opened, to whoever asks, where they said `sealed`,
-  failed on a note (an input that does not open still fails them), or showed a note changed in
-  the database; a held text whose note is empty with no erasure in the trail is `missing`, not
-  `erased`. The console offers no release for any of these. **If you confirm reviews over the
+  failed, or showed a note changed in the database. The same goes for a decision's input: it is
+  withheld with `input_status: "unreadable"`, where one input under a lost key answered a signed-in
+  reviewer `400` for the whole queue. Feedback lists and dataset exports still fail on one, so that
+  no case is left out unsaid. A held text whose note is empty with no erasure in the trail is `missing`, not
+  `erased`. The console offers no release for any of these, says why and what to do, and tells a screen
+  reader what confirming still waits for. **If you confirm reviews over the
   API**, send `withhold` for a text that is `erased`, `unreadable` or `missing`. Nothing new is
   written to the audit trail and no writer mark changes; 0.6.0 beside this version still follows
   its own rule.

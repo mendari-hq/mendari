@@ -238,9 +238,9 @@ class ReviewRequest(BaseModel):
         "(`arguments_status: erased` in the review queue) is never released, since nobody can "
         "read them: leave it out, and confirming the label denies it (`text_erased`). Nor is "
         "one whose arguments cannot be opened here (`unreadable` or `missing`): name it in "
-        "`deny_actions`, or put the PHI key back and review then. An id of such an action, one "
-        "that is no held action of this decision, or one also in `deny_actions`, refuses the "
-        "review (409)",
+        "`deny_actions`, or put back the PHI key or the PHI mode they were kept under and review "
+        "then. An id of such an action, one that is no held action of this decision, or one also "
+        "in `deny_actions`, refuses the review (409)",
     )
 
     @field_validator("texts", mode="before")
@@ -834,13 +834,15 @@ def create_app(
         that holds text the agent wrote has `outputs`: each text's `name`, its `state` (`held`)
         and, for whoever may read inputs, its `text` (`text_status` says why there is none:
         `sealed`, `erased`, or `not_kept` where the input is not kept; `unreadable` where it was
-        kept and this deployment cannot open it, its PHI key gone or its note damaged; `missing`
-        where its note is gone with no erasure). One with proposed
+        kept and this deployment cannot open it, its PHI key or mode gone or its note damaged;
+        `missing` where its note is gone with no erasure). One with proposed
         actions has `actions`, each as it stands, with `free_text` when its arguments can hold
         free text and `source`: `answer` when it came with the agent's answer, `request` when
         a caller asked for it afterwards. A review releases those two kinds only by name, and
         never one whose `arguments_status` is `erased`, `unreadable` or `missing`: nobody can
-        read what it would do. Nor does one release a text that stands so."""
+        read what it would do. Nor does one release a text that stands so. A decision whose kept
+        input this deployment cannot open is listed all the same, its input withheld and
+        `input_status` `unreadable`."""
         limit = min(max(limit, 0), 500)  # never negative: SQLite reads LIMIT -1 as no limit
         queue = store.pending_reviews(
             agent_id, limit=limit, reader=input_reader(request), followers=True
@@ -873,9 +875,9 @@ def create_app(
         **What was erased is never released**: a held action whose arguments were erased while
         it waited is denied when you confirm the label (`text_erased`), and a review that names
         it in `release_actions` is refused. **What cannot be opened here is neither released
-        nor denied unsaid** (`unreadable` or `missing` in the queue): put the PHI key back and
-        review then, or name the action in `deny_actions`; a review that confirms the label and
-        does neither is refused.
+        nor denied unsaid** (`unreadable` or `missing` in the queue): put back the PHI key or
+        the PHI mode it was kept under and review then, or name the action in `deny_actions`; a
+        review that confirms the label and does neither is refused.
         The answer lists each under `actions`, when there were any. A release is final."""
         return store.resolve_review(
             decision_id,

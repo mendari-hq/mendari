@@ -719,9 +719,10 @@ refused (`422`).
   input hash key is needed in `hash` mode, which has no PHI key, and rotating the PHI key leaves
   hashes alone.
 - Losing the PHI key makes stored inputs, evidence and notes unreadable. The decisions and the
-  chain are unaffected. A decision that waits for its review then releases nothing it kept
-  (`unreadable` in the queue): put the key back, in `MENDARI_PHI_READ_KEYS` if need be, or have
-  the reviewer deny the actions and withhold the texts.
+  chain are unaffected. A decision that waits for its review stays in the queue, marked
+  `unreadable`, and releases nothing it kept: put the key back, in `MENDARI_PHI_READ_KEYS` if need
+  be, or have the reviewer deny the actions and withhold the texts. Feedback lists and dataset
+  exports that hold such an input fail, naming the key, until it is back.
 - To change either key, see **Rotating the keys** below.
 - The input hash key's id (16 hex digits of an HMAC under it, which reveal nothing about it) is
   in every keyed hash and in `/api/health` (`input_hash`).

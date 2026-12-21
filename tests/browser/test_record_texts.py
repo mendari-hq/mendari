@@ -48,7 +48,10 @@ UNREAD = (
     "No person was to read this decision, so what its agent wrote was returned to nobody "
     "and is kept nowhere."
 )
-UNREADABLE = "Kept, but this deployment cannot open it: its key is not here, or it is damaged."
+UNREADABLE = (
+    "Kept, but this deployment cannot open it: the PHI key or the PHI mode it was kept under is "
+    "not here, or it is damaged."
+)
 POINTER = "Its text is shown above, under “What the agent wrote”."
 
 

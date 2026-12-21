@@ -406,7 +406,8 @@ def add_audit_routes(
 
         The record keeps no value of the input outside PHI mode `off`: under `hash` (or for a
         agent that keeps only the hash) its answers' `evidence` is empty; under `encrypt` the
-        evidence is sealed with the input and comes back with it. An input issue names its
+        evidence is sealed with the input and comes back with it, or, where this deployment
+        cannot open them, `input_status` is `unreadable` and neither does. An input issue names its
         resource by type and position (`Patient (entry 2)`), never by its id. A decision that
         started a workflow run others joined carries `followed_by`, the count of decisions that
         joined it."""

@@ -334,7 +334,7 @@ async function openRecord(id) {
       ${workflowRunContext(found)}
       ${sameAgent ? "" : recordAgentNote(recordAgent)}
       ${guardrailTrace(r)}
-      ${inputView(r.input, { restricted: found.input_restricted })}
+      ${inputView(r.input, { restricted: found.input_restricted, status: found.input_status })}
       ${r.fallback ? `<p class="mt-3"><b>Fallback:</b> ${esc(r.fallback)}</p>` : ""}
       ${r.reasons?.length ? `<ul class="reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${r.data_coverage ? coveragePanel(id, r.data_coverage, r.ehr_declaration) : ""}

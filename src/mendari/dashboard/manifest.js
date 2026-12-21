@@ -142,7 +142,9 @@ export const defaultAgent = (agents) => (agents.find((p) => p.origin === "mainta
 export const isMessageAgent = () => Boolean(state.detail.input_schema?.properties?.message);
 
 // `restricted`: PHI mode `encrypt` kept the input, but this role may not read it (the server says).
-export function inputView(input, { restricted = false } = {}) {
+// `status`: "unreadable" where this deployment cannot open it, whatever the role.
+export function inputView(input, { restricted = false, status = "" } = {}) {
+  if (status === "unreadable") return `<div class="message muted">Input kept, but ${CANNOT_OPEN}</div>`;
   if (restricted) return `<div class="message muted">Input kept encrypted (PHI mode): reviewers and administrators can read it, and each read is logged.</div>`;
   if (!input) {
     const why = state.phiMode === "off" ? "the agent keeps only its hash (audit.store_input)" : "PHI mode keeps only its hash";
@@ -295,7 +297,8 @@ const ERASED_UNREAD = "Cannot be released: its text was erased before this revie
 // may open it again once its key or its note is put back. No review releases either.
 const UNOPENED = ["unreadable", "missing"];
 export const unread = (status) => status === "erased" || UNOPENED.includes(status);
-const PUT_BACK = "Ask an administrator to put back the PHI key, or the note, and review it then";
+const CANNOT_OPEN = "this deployment cannot open it: the PHI key or the PHI mode it was kept under is not here, or it is damaged.";
+const PUT_BACK = "Ask an administrator to put back the PHI key or the PHI mode it was kept under, or its note where that is gone or damaged, and review it then";
 const UNOPENED_ACTION = `Cannot be released: its text was kept and cannot be opened here, so nobody can read what it would do. ${PUT_BACK}, or deny it.`;
 const FREE_TEXT = "Its arguments can hold free text: read them before releasing.";
 
@@ -343,7 +346,7 @@ function textUnshown(status) {
   if (status === "sealed") {
     return "Kept sealed: reviewers and administrators can read it, and each read is logged.";
   }
-  if (status === "unreadable") return "Kept, but this deployment cannot open it: its key is not here, or it is damaged.";
+  if (status === "unreadable") return `Kept, but ${CANNOT_OPEN}`;
   if (status === "erased") return "Erased, with what this decision kept of its input.";
   if (status === "missing") return "Missing: verify the chain with --notes.";
   if (status !== "not_kept") return "Not shown here.";

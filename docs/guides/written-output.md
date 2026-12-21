@@ -179,7 +179,7 @@ verdict is still asked for: withhold it.
 that the deployment kept and cannot open now (its PHI key is gone, the server runs in another PHI
 mode, its note is damaged or gone), takes `withhold` only: a review that releases it is refused
 (`409`) and nothing is recorded. The queue says which in `text_status`: `erased`, `unreadable` or
-`missing`. Put the key back and review it then, or withhold it and ask the agent for a new
+`missing`. Put the key or the mode back and review it then, or withhold it and ask the agent for a new
 decision.
 
 **How a text reaches a patient.** Through an action a person releases, never by itself. The

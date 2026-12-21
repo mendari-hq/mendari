@@ -58,7 +58,7 @@ BASELINES = {
             ),
             (
                 "erased-actions.json",
-                "0e3186df049f725d97a969b9e2bde6f0202639fa7aa0f49224be95827b3675bd",
+                "f7dc41618529c207c957be5b58b3128d1342bbcfb80a3b651bdc83c2f310cd04",
             ),
         ),
         compatibility=(
