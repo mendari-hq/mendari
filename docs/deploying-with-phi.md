@@ -1781,7 +1781,8 @@ reads of PHI, then operations. Keep the answers with your go-live record.
       alone runs the agent's offline defaults, and `--provider reader=rules` runs the demo
       agent's rules), or run it from the dashboard's Evaluations view, which uses the deployed
       providers. With a remote model, the dataset goes to it.
-      Bulk FHIR: `mendari bulk export` then `bulk dataset`. Compare with the benchmark.
+      Bulk FHIR: `mendari bulk export` into a new folder, then `bulk dataset`; keep what both
+      write outside the agent's folder. Compare with the benchmark.
 - [ ] The engine image is deployed by digest (`<image>:<tag>@sha256:…`), not by tag alone.
 - [ ] `MENDARI_PHI_KEY` and `MENDARI_INPUT_HASH_KEY` come from your secret manager, and they
       differ.

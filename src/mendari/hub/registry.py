@@ -8,7 +8,7 @@
   archive only if:
   - its signature verifies with one of the namespace's keys;
   - its manifest names this agent and version;
-  - none of its files holds a case `mendari feedback export` wrote
+  - none of its files holds a case `mendari feedback export` or `mendari bulk dataset` wrote
     (`archive.refuse_site_cases`: a site's cases, which a client refuses to archive, and which
     a client that did not look still cannot publish);
   - it extracts to an agent that loads with the signed digest, on the engine its pullers run

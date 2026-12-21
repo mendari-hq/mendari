@@ -121,12 +121,14 @@ The engine learns, and what it learned is a proposal.
   records copied into the agent's datasets, keeps that agent out of an archive. So a confirmed
   miss becomes a behaviour test a person writes, with no patient's words in it, and the record
   stays at the site.
+- What `mendari bulk dataset` writes is marked too (the owner's decision, 2026-12-21), each
+  record by `attributes.built_by`: a site's patients, one or more cases each, which the same
+  mistake would publish.
 - Those marks are all that is looked for. The file a run is given need carry none (an export's
   records do, cases a site labelled in a file of its own do not), and a third of its cases are
   only held out, never added, so `mendari improve` reads no cases from the agent's own folder,
   where every file goes into the archive. A site's cases that no mark is on are not
-  recognised: the datasets `mendari omop dataset` and `mendari bulk dataset` build from a
-  site's records (marking them would change their format: the owner's question), a file of
+  recognised: a file of
   cases a site labelled itself, a case retyped into an agent or copied without its `attributes`,
   a copy compressed or in another encoding. And a file that only quotes a mark is refused like
   one that holds a case.

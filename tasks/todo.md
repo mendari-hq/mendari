@@ -40,12 +40,12 @@ must come before patient data in
   Readiness says `ok` for the database, the agents and the registry, and the chain has the head
   it had before. No request was outstanding, for it held no decision.
   A preview's database is its own: one still said `not_migrated` after production was converted.
-- [ ] (4) The deployments before the conversion deleted, and `MENDARI_MIGRATE` taken out of the
+- [x] (4) The deployments before the conversion deleted, and `MENDARI_MIGRATE` taken out of the
   project's settings: Vercel asks the owner's word for each.
 - [x] (5) The full restore: a backup of the converted database restored to an empty server, the
   engine started on it `ready` with the kept keys, the audit and registry chains verified, 21 s
   from the start of the backup.
-- [ ] (5) This page and the test race the last run found merged: the final review's own change.
+- [x] (5) This page and the test race the last run found merged: the final review's own change (#569).
 
 **State on 2026-12-12.** Release 0.5.0 is on `main` at `99732607` (#475).
 The release and documentation workflows succeeded. The hosted engine and registry
@@ -4551,7 +4551,9 @@ promotes: nothing changes a pack, or holds or lifts automation, by itself (ADR-0
   turns that off. A private registry inside one site may be a fair place for such a pack; a
   way to allow it (a flag, or a setting of the registry) is a decision about a site's data,
   and was not built.
-- **Whether what `mendari omop dataset` and `mendari bulk dataset` write carries a mark too.**
+- *Decided (owner, 2026-12-21): what `mendari bulk dataset` writes is marked, as
+  `attributes.built_by`; `mendari omop dataset` is gone since #366.*
+  **Whether what `mendari omop dataset` and `mendari bulk dataset` write carries a mark too.**
   Each is a site's records, one per patient, and a file of them saved in a pack's folder, or
   declared as one of the pack's datasets, goes into the pack's archive unrecognised. A mark of
   their own, read as step 7 reads an export's, would keep such a pack out of an archive. It

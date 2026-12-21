@@ -12,11 +12,10 @@ mtime 0), so the same agent always gives the same bytes and the same archive dig
   the rendered card included, so they are signed too, though the agent digest leaves them out).
 
 `build` makes no archive of an agent that holds a site's cases that say what they are: cases
-`mendari feedback export` wrote. They may be patient text. Each is marked
-(`core/site_cases.py`), and that mark is looked for in every file the archive would hold,
-before anything is signed (`refuse_site_cases`). So
-`mendari archive build` and `mendari push` stop there, and a registry looks again at what it is
-sent (`hub/registry.py`), since a client need not have.
+`mendari feedback export` or `mendari bulk dataset` wrote. They may be patient text. Each is marked
+(`core/site_cases.py`), and those marks are looked for in every file the archive would hold, before
+anything is signed (`refuse_site_cases`). So `mendari archive build` and `mendari push` stop there,
+and a registry looks again at what it is sent (`hub/registry.py`), since a client need not have.
 
 `verify` checks the whole archive before anything is written to disk: only regular files under
 `agent/` (no link, device, FIFO or sparse file), every name a plain relative path (no empty, `.`,
@@ -52,7 +51,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from mendari.core.agent import Agent, load_agent
 from mendari.core.origin import Origin
-from mendari.core.site_cases import marked_files
+from mendari.core.site_cases import WRITERS, marked_files
 from mendari.errors import HubError
 
 FORMAT = "mendari-agent/1"
@@ -146,12 +145,12 @@ def archive_name(agent: Agent) -> str:
 
 
 def refuse_site_cases(files: Mapping[str, bytes]) -> None:
-    """A `HubError` when an agent's files (path -> content, as an archive holds them) hold a
-    site's cases: cases `mendari feedback export` wrote, found by their marks, in any file and
-    however it is laid out (`core/site_cases.py`). One line that names the first
-    `MAX_FILES_NAMED` files with how many times each is marked, and counts the rest; never a
-    case's id or text. A site's cases stay where the site keeps them: whether such an agent may
-    ever be published is not this function's to decide, so nothing turns it off."""
+    """A `HubError` when an agent's files (path -> content, as an archive holds them) hold a site's
+    cases, as the commands that write them mark them, in any file and however it is laid out
+    (`core/site_cases.py`). One line that names the first `MAX_FILES_NAMED` files with how many
+    times each is marked, and counts the rest; never a case's id or text. A site's cases stay where
+    the site keeps them: whether such an agent may ever be published is not this function's to
+    decide, so nothing turns it off."""
     found = sorted(marked_files(files).items())
     if not found:
         return
@@ -161,7 +160,7 @@ def refuse_site_cases(files: Mapping[str, bytes]) -> None:
         others = "1 other file" if len(rest) == 1 else f"{len(rest)} other files"
         where += f", and {sum(count for _, count in rest)} more in {others}"
     raise HubError(
-        f"the agent holds cases `mendari feedback export` wrote ({where}): a site's cases, "
+        f"the agent holds cases {WRITERS} wrote ({where}): a site's cases, "
         "which are never published. Keep the agent where those cases may be, or take them out "
         "before it is built or pushed."
     )
