@@ -1051,9 +1051,10 @@ def _machine() -> dict[str, Any]:
 def server_settings(log_batch_ms: int | None = None) -> dict[str, str]:
     """What every server measured is given, beside its agent service: sign-in, PHI mode
     `encrypt` with keys of its own, and rate limits nobody reaches. Nothing of the work it runs
-    at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`): those
-    stay the install's defaults, which `INSTALL_CALLERS` follows. With `log_batch_ms`, the log's
-    key, its name and its batch: every server runs the integrator (ADR-0039)."""
+    at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`,
+    `MENDARI_DECISIONS_AT_WORK`): those stay the install's defaults, which `INSTALL_CALLERS`
+    follows. With `log_batch_ms`, the log's key, its name and its batch: every server runs the
+    integrator (ADR-0039)."""
     settings = {
         "MENDARI_OIDC_ISSUER": "https://idp.example.org",
         "MENDARI_OIDC_CLIENT_ID": "mendari",

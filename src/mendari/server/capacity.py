@@ -90,8 +90,8 @@ def model_work(method: str, path: str) -> Kind | None:
 
 def takes_turn(kind: Kind, path: str) -> bool:
     """Whether work that calls a model is a request for a decision, which takes a turn where
-    `MENDARI_TURNS` or `MENDARI_DECISIONS_AT_WORK` is set (`core/turns.py`). An evaluation, a
-    job's slice, a draft's tests and a connection's check do not."""
+    `MENDARI_DECISIONS_AT_WORK` (8 by default) or `MENDARI_TURNS` is on (`core/turns.py`). An
+    evaluation, a job's slice, a draft's tests and a connection's check do not."""
     return kind == "cds" or _DECIDES.match(path) is not None
 
 

@@ -56,7 +56,7 @@ from tests.test_capacity import (
     stalled_service,
 )
 
-AT_WORK = 8  # `MENDARI_DECISIONS_AT_WORK` on trial
+AT_WORK = settings.DEFAULT_DECISIONS_AT_WORK
 IDLE = {"heavy": 0, "light": 0, "waiting": 0, "pieces": 0}
 
 
@@ -155,9 +155,10 @@ def patient(monkeypatch: pytest.MonkeyPatch) -> None:
 # -- the setting -------------------------------------------------------------------------------
 
 
-def test_turns_are_off_unless_set_and_then_there_are_none(
+def test_with_both_settings_off_there_are_no_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "0")
     for value in (None, "", "0"):
         monkeypatch.delenv("MENDARI_TURNS", raising=False)
         if value is not None:
@@ -195,23 +196,81 @@ def test_a_setting_out_of_range_is_refused_naming_itself(
     assert settings.turns(total, threads) == most
 
 
-def test_the_decisions_at_work_are_off_unless_set_and_tied_to_the_pools(
+def test_eight_decisions_are_at_work_unless_set_and_tied_to_the_pools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("MENDARI_DECISIONS_AT_WORK", raising=False)
-    assert settings.decisions_at_work(32, 40) == 0
-    # The number on trial: one piece for each connection the store's three pools of decisions
-    # hold. More could only queue for one.
+    # One piece for each connection the store's three pools of decisions hold: more could only
+    # queue for one. The number its trial held (notes/plans/e3-trials/late-cure.md).
     bounds = Bounds()
-    assert bounds.readers + bounds.writers + bounds.counters == AT_WORK
-    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", str(AT_WORK))
-    assert settings.decisions_at_work(32, 40) == AT_WORK
+    assert bounds.readers + bounds.writers + bounds.counters == AT_WORK == 8
+    for unset in (None, "", " "):
+        monkeypatch.delenv("MENDARI_DECISIONS_AT_WORK", raising=False)
+        if unset is not None:
+            monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", unset)
+        assert settings.decisions_at_work(32, 40) == AT_WORK
+        # Never more than the work at once, so that a small limit still starts a server.
+        for total, threads, at_work in ((12, 20, 8), (8, 40, 8), (4, 40, 4), (1, 9, 1),
+                                        (0, 40, 8), (0, 12, 4), (0, 9, 1)):  # fmt: skip
+            assert settings.decisions_at_work(total, threads) == at_work
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "0")
+    assert settings.decisions_at_work(32, 40) == 0
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "3")
+    assert settings.decisions_at_work(32, 40) == 3
     for value, total, most in (("33", 32, 32), ("-1", 32, 32), ("1.5", 32, 32), ("5", 4, 4)):
         monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", value)
         with pytest.raises(
             MendariError, match=rf"^MENDARI_DECISIONS_AT_WORK .* 0 \(off\) to {most}"
         ):
             settings.decisions_at_work(total, 40)
+
+
+@pytest.mark.parametrize(
+    ("given", "alone", "pair"),
+    [
+        ({}, 8, 0),
+        ({"MAX_DECISIONS": "4"}, 4, 0),
+        ({"MAX_DECISIONS": "1", "THREADS": "9"}, 1, 0),
+        ({"MAX_DECISIONS": "0"}, 8, 0),
+        ({"TURNS": "8"}, 8, 8),
+        ({"DECISIONS_AT_WORK": "0", "TURNS": "12"}, 0, 12),
+        ({"DECISIONS_AT_WORK": "0"}, None, None),
+    ],
+)
+def test_a_server_starts_with_the_limit_its_settings_give(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    given: dict[str, str],
+    alone: int | None,
+    pair: int | None,
+) -> None:
+    for name in ("THREADS", "MAX_DECISIONS", "MAX_DECISIONS_PER_ORG", "TURNS", "DECISIONS_AT_WORK"):
+        monkeypatch.delenv(f"MENDARI_{name}", raising=False)
+    for name, value in given.items():
+        monkeypatch.setenv(f"MENDARI_{name}", value)
+    app = create_app(db_path=tmp_path / "starts.db", agents_paths=[TRIAGE_DIR])
+    turns = app.state.turns
+    assert (turns and turns.alone, turns and turns.pair) == (alone, pair)
+    with TestClient(app) as client:
+        assert client.post(DECIDE, json=message("a refill please")).status_code == 200
+    assert turns is None or (turns.counts() == IDLE and not turns._said)
+
+
+def test_turns_past_the_default_at_work_are_refused_by_the_setting_to_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MENDARI_DECISIONS_AT_WORK", raising=False)
+    monkeypatch.setenv("MENDARI_TURNS", "12")
+    with pytest.raises(MendariError, match=r"^MENDARI_TURNS .* to 8: .*MENDARI_DECISIONS_AT_WORK"):
+        create_app(db_path=tmp_path / "never.db", agents_paths=[TRIAGE_DIR])
+
+
+def test_slots_within_the_limit_wait_for_nothing(patient: None) -> None:
+    """With as few slots as may be at work, hooks' kept ones included, no piece ever waits."""
+    with desk(pair=0, alone=4) as d:
+        pieces = [d.start("a", kept=True), *(d.start("a") for _ in range(3))]
+        assert d.turns.counts()["waiting"] == 0
+        for turn in pieces:
+            turn.end()
 
 
 def test_the_pieces_are_the_requests_for_a_decision() -> None:

@@ -133,7 +133,7 @@ def test_each_server_says_what_its_arm_gives(monkeypatch: pytest.MonkeyPatch, ar
              "MENDARI_TURNS", "MENDARI_DECISIONS_AT_WORK")  # fmt: skip
     for name in names:
         monkeypatch.delenv(name, raising=False)
-    for name, value in trial.SETTINGS[arm].items():
+    for name, value in {**job.TRIAL_SETTINGS, **trial.SETTINGS[arm]}.items():
         monkeypatch.setenv(name, value)
     assert load_server._limits() == trial.LIMITS[arm]
     kept: list[str] = []
@@ -883,7 +883,8 @@ def test_a_run_gives_its_arm_and_block_and_judges_nothing(
             BLOCKS[block].shape,
             BLOCKS[block].agent_delay_ms,
         )
-        assert job.paired(args) and trial.SETTINGS[arm] == job.EXTRA_SETTINGS
+        assert job.paired(args)
+        assert {**job.TRIAL_SETTINGS, **trial.SETTINGS[arm]} == job.EXTRA_SETTINGS
         return {**overload_part(arm, block), "target": "direct", "failures": ["a late refusal"]}
 
     monkeypatch.setattr(job, "overload", part)

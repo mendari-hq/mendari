@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Turns at a process's own work, so that one organization's decisions do not slow another's
 (statement 5 of docs/engineering-standard.md; notes/plans/e3-trials/org-isolation.md), and so that
-all of them together leave the event loop its time. Two trials, each off unless its setting is
-set: `pair` (`MENDARI_TURNS`) and `alone` (`MENDARI_DECISIONS_AT_WORK`). With neither, there is no
-`Turns`, and every function here returns at once.
+all of them together leave the event loop its time. Two limits: `alone`
+(`MENDARI_DECISIONS_AT_WORK`, 8 unless set) and `pair` (`MENDARI_TURNS`, a trial, off unless set).
+With both 0 there is no `Turns`, and every function here returns at once.
 
 **`alone`: the most at work at once, whoever asks.** Every slot's decision runs in threads that
 share the interpreter's lock with the event loop, which refuses what the slots do not admit. With
-32 running the loop waits behind them. With `alone`, that many stretches run and the other admitted
-decisions wait, in the order below: nobody is light and nobody steps aside. It is a limit on starts,
-not a strict bound: a hook's kept slot, a light piece (with `pair`) and a wait that ran out run past
-it. A piece asks once it is admitted: sign-in and the checks after it are not counted, and a replay
-or a refusal there waits for nothing. A remote call is no stretch, so slow agents still overlap up
-to the slots. Work that is no piece
-(below) is not counted at all. It adds at most `PIECE_WAIT_S` to a decision, `WAIT_S` at a time.
+32 running the loop waits behind them, and on slow machines the refusals were late (the trial and
+its cost: notes/plans/e3-trials/late-cure.md). With `alone`, that many stretches run and the other
+admitted decisions wait, in the order below: nobody is light and nobody steps aside. It is a limit
+on starts, not a strict bound: a hook's kept slot, a light piece (with `pair`) and a wait that ran
+out run past it. A piece asks once it is admitted: sign-in and the checks after it are not counted,
+and a replay or a refusal there waits for nothing. A remote call is no stretch, so slow agents still
+overlap up to the slots. Work that is no piece (below) is not counted at all. It adds at most
+`PIECE_WAIT_S` to a decision, `WAIT_S` at a time.
 
 **`pair`: the rest of this page**, and the limit in force instead of `alone` while two organizations
 are at work.

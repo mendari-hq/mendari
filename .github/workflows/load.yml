@@ -15,8 +15,9 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 # stopped outside the lock: B never refused, its p99 not moved by the stopped writer, and the
 # chain's lock never waiting for that row. Each server's connections, counted in the process by
 # opener (and PgBouncer's `SHOW CLIENTS`), held to the formula (tests/support/
-# connection_budget.py). B's p99 beside A against B alone is reported, not held
-# (`NOT_YET_HELD`). A lock held longer on every write is not this job's to catch: the bench's
+# connection_budget.py). The server is given no limit of its own: it runs what ships, 8 decisions
+# at work included, and the report's `turns` says so. B's p99 beside A against B alone is reported,
+# not held (`NOT_YET_HELD`). A lock held longer on every write is not this job's to catch: the bench's
 # --check in ci.yml's `round-trips` is.
 #
 # Called by ci.yml (its job `load`: the install's shape, straight to Postgres, about 3 minutes
@@ -45,8 +46,10 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 #   support/org_isolation.py). Not a lost repeat again. Beside either of the two above it runs
 #   nothing, for the same reason.
 # - `late_cure`: which setting keeps late refusals out of this job (tests/support/late_cure.py; the
-#   rule, written before any run: notes/plans/e3-trials/late-cure.md). `pilot`: one job, to check
-#   the harness, read for no result. `batch`: 42 jobs of fifteen runs, whose last job says only how
+#   rule, written before any run: notes/plans/e3-trials/late-cure.md). Over since 2026-12-21, its
+#   verdict there: do not run it again. Its `shipped` is the server before MENDARI_DECISIONS_AT_WORK
+#   was 8 by default, as is what the two above call shipped (`load_job.TRIAL_SETTINGS`).
+#   `pilot`: one job, to check the harness, read for no result. `batch`: 42 jobs of fifteen runs, whose last job says only how
 #   many were on slow machines, and on ones it cannot place: a second batch at the same commit if
 #   fewer than 11 were slow, never a third. Not a lost job again. Beside any of the three above it
 #   runs nothing, for the same reason.

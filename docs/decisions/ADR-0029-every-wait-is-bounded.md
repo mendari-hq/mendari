@@ -469,11 +469,18 @@ Read from the code and measured on 2026-11-28:
      `MENDARI_TURNS` is set (`core/turns.py`), makes a busy organization's decisions wait their
      turn while another's run. It refuses nothing itself (the slots may fill sooner), each wait
      is bounded (1 s, and 5 s over one decision), and the decision's deadline moves by it.
-     A second trial, `MENDARI_DECISIONS_AT_WORK`, off as well, bounds how many admitted decisions
-     run at once whoever asks, with the same waits. A remote call, a hook in a slot kept for it and
-     work that is no request for a decision do not count towards it, nor do sign-in and the checks
-     after it, so that a replay or a refusal there does not wait. With `MENDARI_TURNS` set, one
-     whose key the process has seen does, before sign-in, 1 s at most.
+   - The slots admit more than a process should run at once: the 32 share one interpreter with the
+     event loop, which refuses the next, and on slow machines it refused late behind them. So 8 of
+     the admitted decisions run at once whoever asks (`MENDARI_DECISIONS_AT_WORK`; never more than
+     the work at once; 0: no limit), and the rest wait in their slots, with the same waits. Decided
+     on 2026-12-21 from a trial whose rule was written first (`mendari-late-cure/1`, 42 jobs): the
+     refusals' limit failed in 26 of 126 runs without it and in none with it, for 98.1% of the
+     throughput, or 95.4% over two processes with the database 5 ms away. Fewer slots (12) cured
+     it as well, and accepted 38% of the work when the agent answered 300 ms later.
+     A remote call, a hook in a slot kept for it and work that is no request for a decision do not
+     count towards the 8, nor do sign-in and the checks after it, so that a replay or a refusal
+     there does not wait. With `MENDARI_TURNS` set, one whose key the process has seen does, before
+     sign-in, 1 s at most.
    - A slot is given back when its work ends, however the request ends: answered, as its
      answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
      cut. A client that goes away does not end it: a thread cannot be stopped, so the slot

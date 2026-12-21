@@ -310,7 +310,8 @@ def add_guard(
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
     it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
     slots for work that calls a model, and `threads` is the thread pool's size. `turns` is None
-    unless the deployment set `MENDARI_TURNS` or `MENDARI_DECISIONS_AT_WORK` (`core/turns.py`).
+    where the deployment set `MENDARI_DECISIONS_AT_WORK` to 0 and no `MENDARI_TURNS`
+    (`core/turns.py`).
     `keyed` looks a request's idempotency key up (`server/idempotency.py` `look_up_first`): a
     replay, or a request whose key another holds, is let through without a slot, a rate unit or a
     cap unit (ADR-0037, section 2, point 6)."""
@@ -443,8 +444,9 @@ def add_guard(
     ) -> None:
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
         # Between organizations (`MENDARI_TURNS`) a known key's piece waits before sign-in, holding
-        # no thread. With `MENDARI_DECISIONS_AT_WORK` alone it waits once it is admitted (below), so
-        # that a replay, or a refusal in `admit`, never waits behind the decisions at work.
+        # no thread. With `MENDARI_DECISIONS_AT_WORK` alone, as by default, it waits once it is
+        # admitted (below), so that a replay, or a refusal in `admit`, never waits behind the
+        # decisions at work.
         early = turns is not None and turns.pair > 0
         if early and reserved is not None and reserved.likely is not None:
             await take_turn(request, reserved.likely, reserved.kept)

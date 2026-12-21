@@ -1597,7 +1597,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         "mendari.provider.attempts",
         "mendari.provider.breaker",
         "mendari.decide.shed",
-        "mendari.turns.waited",  # only where MENDARI_TURNS is set (tests/test_turns.py)
+        "mendari.turns.waited",  # only when a decision waits (tests/test_turns.py)
         "mendari.turns.forced",
         "mendari.turns.wait_ms",
         "mendari.decision.rebuilt",  # only when a stop moves while a decision is made

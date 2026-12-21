@@ -187,10 +187,12 @@ def database_bounds() -> Bounds:
 
 
 # The thread pool's size, the threads kept for work that calls no model, and the most work that
-# calls a model at once (ADR-0029, `server/capacity.py`).
+# calls a model at once (ADR-0029, `server/capacity.py`), and how many admitted decisions run in
+# the process's own code at once (`core/turns.py`; notes/plans/e3-trials/late-cure.md).
 DEFAULT_THREADS = 40
 THREADS_KEPT = 8
 DEFAULT_MAX_DECISIONS = 32
+DEFAULT_DECISIONS_AT_WORK = 8
 DEFAULT_DRAIN_S = 30.0
 
 
@@ -255,28 +257,30 @@ def max_decisions_per_org(total: int, threads: int) -> int | None:
 
 def turns(total: int, threads: int) -> int:
     """How many pieces of busy organizations' work start at once while two organizations ask for
-    decisions ($MENDARI_TURNS; 0, off: `core/turns.py`): a trial's. Never more than the work at
-    once (`total`), or than it could be where that has no bound."""
+    decisions ($MENDARI_TURNS; 0, off: `core/turns.py`): a trial's. Never more than `total`: the
+    decisions at work at once (`decisions_at_work`), or with no such limit the work at once, or
+    what that could be where it has no bound."""
     most = total or threads - THREADS_KEPT
     raw = os.environ.get("MENDARI_TURNS", "").strip()
     if not raw:
         return 0
     if not _is_whole(raw) or int(raw) > most:
         raise MendariError(
-            f"MENDARI_TURNS is a whole number, 0 (off) to {most}: the work that calls a model at "
-            "once"
+            f"MENDARI_TURNS is a whole number, 0 (off) to {most}: the decisions at work at once "
+            "(MENDARI_DECISIONS_AT_WORK) or, where that is 0, the work that calls a model at once"
         )
     return int(raw)
 
 
 def decisions_at_work(total: int, threads: int) -> int:
     """How many of the decisions the slots admit run in this process's own code at once
-    ($MENDARI_DECISIONS_AT_WORK; 0, off: `core/turns.py`, `alone`): a trial's. The rest wait, and
-    one waiting for its agent is not counted. Never more than the work at once (`total`)."""
+    ($MENDARI_DECISIONS_AT_WORK; 8, 0: no limit; `core/turns.py`, `alone`). The rest wait, and
+    one waiting for its agent is not counted. Never more than the work at once (`total`): unset,
+    whichever is less."""
     most = total or threads - THREADS_KEPT
     raw = os.environ.get("MENDARI_DECISIONS_AT_WORK", "").strip()
     if not raw:
-        return 0
+        return min(DEFAULT_DECISIONS_AT_WORK, most)
     if not _is_whole(raw) or int(raw) > most:
         raise MendariError(
             f"MENDARI_DECISIONS_AT_WORK is a whole number, 0 (off) to {most}: the work that calls "

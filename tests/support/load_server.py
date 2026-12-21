@@ -216,9 +216,9 @@ def _limits() -> dict[str, int | None] | None:
 
 
 class Turns:
-    """The turns between organizations this server has (`MENDARI_TURNS`), and the waits for one it
-    counted since it started: by where each waited, and those that ran out. Its own numbers, not
-    the metrics a deployment listens for. An older `--tree` has none."""
+    """The turns this server has (`MENDARI_DECISIONS_AT_WORK`, `MENDARI_TURNS`), and the waits
+    for one it counted since it started: by where each waited, and those that ran out. Its own
+    numbers, not the metrics a deployment listens for. An older `--tree` has none."""
 
     def __init__(self, patch: Callable[[Any, str, Any], None] = setattr) -> None:
         from mendari import settings
@@ -233,7 +233,7 @@ class Turns:
         if hasattr(settings, "decisions_at_work"):
             self.alone = settings.decisions_at_work(settings.max_decisions(threads), threads)
         if not (self.each or self.alone):
-            return  # nothing is wrapped in the server as it ships
+            return  # nothing is wrapped in a server without turns
         from mendari.core import turns
 
         told = turns.turn_waited

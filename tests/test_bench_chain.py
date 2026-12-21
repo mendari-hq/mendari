@@ -507,9 +507,15 @@ def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() ->
     assert all(isinstance(slot, capacity.Slot) for slot in taken)
     assert work.take("default", kind="work") == "slots"  # one more is refused at once
     given = bench.server_settings()
-    assert not {"MENDARI_MAX_DECISIONS", "MENDARI_THREADS", "MENDARI_MAX_DECISIONS_PER_ORG"} & (
-        set(given)
-    )
+    assert not set(given) & {
+        "MENDARI_MAX_DECISIONS",
+        "MENDARI_THREADS",
+        "MENDARI_MAX_DECISIONS_PER_ORG",
+        "MENDARI_DECISIONS_AT_WORK",
+    }
+    # Every figure `--check` holds (the database 1 or 5 ms away) is of as many callers as may be at
+    # work or fewer, so that limit makes none of them wait.
+    assert max(bench.callers_of(1, 1.0)) <= settings.DEFAULT_DECISIONS_AT_WORK
     assert bench.callers_of(1, 0.0) == (1, 8, 28)
     assert bench.callers_of(1, 1.0) == bench.callers_of(1, 5.0) == (1, 8)
     assert bench.callers_of(2, 0.0) == bench.callers_of(2, 1.0) == (8,)

@@ -54,6 +54,9 @@ late_cure.py`): the overload part alone, with the server as it ships (`shipped`)
 `MENDARI_MAX_DECISIONS=12` (`cap12`) or `MENDARI_DECISIONS_AT_WORK=8` (`atwork8`), at the block's
 shape and with its agent. It judges nothing, and its record is the report's `late_cure`.
 
+These three trials are over. In each, "as it ships" is the server they were written against, with no
+limit on the decisions at work (`TRIAL_SETTINGS`). The ordinary job runs what ships now, 8.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -206,6 +209,10 @@ NOT_YET_HELD = {
 ROW_WAIT_S = 1.0
 # Settings given to the servers beside the bench's (`--setting NAME=VALUE`: a trial's).
 EXTRA_SETTINGS: dict[str, str] = {}
+# And to every arm of the three trials below, before its own: each was written against a server
+# with no limit on the decisions at work, whose default is 8 since the last (late-cure.md). The
+# ordinary job is given neither: it runs what ships.
+TRIAL_SETTINGS = {"MENDARI_DECISIONS_AT_WORK": "0"}
 # The arms of the matched cap trial (`--matched-cap`, `tests/support/matched_cap.py`, `ARMS`).
 MATCHED_CAP_ARMS = ("default", "cap12")
 # And of the organization isolation trial (`--org-isolation`, `tests/support/org_isolation.py`).
@@ -1703,10 +1710,11 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
+        # The decisions at work each server let run at once, and the waits for a place among them.
+        found["turns"] = [server.get("turns") for server in taken]
         if paired(args) or EXTRA_SETTINGS:
             # What each server said it runs at once: the arm's setting, as it took effect.
             found["limits"] = [server.get("limits") for server in taken]
-            found["turns"] = [server.get("turns") for server in taken]
         if getattr(args, "late_cure", None):
             found["outcomes"] = outcomes(run)
             found["agent_delay_ms"] = agent_delay_ms
@@ -1952,10 +1960,10 @@ def orgs(
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
+        found["turns"] = [server.get("turns") for server in during_stop]
         if paired(args) or EXTRA_SETTINGS:
             # What each server said it runs at once, and what B's stream sent in each phase.
             found["limits"] = [server.get("limits") for server in during_stop]
-            found["turns"] = [server.get("turns") for server in during_stop]
             found["b_offered"] = {
                 phase: offered_found(b_in[phase], b_rate, span[1] - span[0])
                 for phase, span in phases.items()
@@ -2308,7 +2316,7 @@ def main(argv: list[str] | None = None) -> int:
     trial_of_pairs = pairs_rule(args)
     if trial_of_pairs:
         rule, arm = trial_of_pairs
-        EXTRA_SETTINGS.update(rule.SETTINGS[arm])
+        EXTRA_SETTINGS.update({**TRIAL_SETTINGS, **rule.SETTINGS[arm]})
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
         raise SystemExit("MENDARI_TEST_DATABASE_URL names the Postgres to run on")
