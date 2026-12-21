@@ -1983,7 +1983,7 @@ say_restored() {
     fi
     if [ -n "$unexplained$uncounted" ]; then
         say "    This lists it by id (unexplained, rounds_uncounted), and changes nothing:"
-        say "      docker compose exec -T engine sh -c 'mendari recovery erasures --check --json --db \"\$DATABASE_URL\" --from \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
+        say "      docker compose exec -T engine sh -c 'mendari recovery erasures --check --json --db \"\$DATABASE_URL\" --anchor $backup_end --from \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
     fi
     if [ -n "$damaged" ]; then
         say "  - THE DATABASE THAT WAS KEPT IS DAMAGED, and some of its rows cannot be read. What its audit"

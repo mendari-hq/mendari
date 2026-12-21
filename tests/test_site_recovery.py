@@ -360,6 +360,8 @@ def test_a_restore_that_brings_back_what_was_lost_ends_and_lists_it(
 ) -> None:
     """Rows gone with no event, which can be why somebody restores: never a reason to stop, nor
     to erase them before a person has said which it was."""
+    import json
+
     from tests.test_site_upgrade import configured
 
     site = ordinary_restore(tmp_path)
@@ -371,7 +373,10 @@ def test_a_restore_that_brings_back_what_was_lost_ends_and_lists_it(
     assert done.returncode == 0, done.stdout + done.stderr
     assert site.running() == sorted(LONG_RUNNING)
     assert "NOT IN THE DATABASE THAT WAS KEPT" in done.stdout
-    assert "--check --json" in done.stdout and "postgres:5432/mendari_before_" in done.stdout
+    (path,) = site.backups.glob(".restore-*.json")
+    listing = next(line for line in done.stdout.splitlines() if "--check --json" in line)
+    assert f"--anchor {json.loads(path.read_text())['plan']['audit']} " in listing
+    assert "postgres:5432/mendari_before_" in done.stdout
     assert "by hand" not in done.stderr
 
 

@@ -137,7 +137,7 @@ class _Kept:
                 raise
             raise KeptSaysNothing(
                 f"the database that was kept cannot be read ({code}): it does not say what was "
-                "erased"
+                "erased. With --anchor, the backup's last event, less of it has to be read"
             ) from None
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
