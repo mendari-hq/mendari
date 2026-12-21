@@ -130,13 +130,36 @@ record), on the review this one builds.
    6); a key that 0.6.0 ignores does not, and it still reads the action as denied. A key's row
    holds `not_named` for the same reason, and this tree's replay reads the rest from the chain.
 
-   *What this does not cover.* Only an erasure the chain records counts. An action whose kept
-   text is there and cannot be opened (its PHI key is gone, or an encrypted store is now served
-   under PHI mode `hash` or `off`), or whose note was emptied or removed in the database with no
-   event, is still reviewed as any other: by name, or by the label where its arguments are a
-   menu. The queue says `sealed` or `missing` (`arguments_status`), and cannot be read at all
-   while the key of an encrypted store is absent. Whether a review may release those is the
-   maintainer's to decide.
+   **Nor is what this deployment cannot open, nor a draft erased unread** (added on 2026-12-19,
+   decided by the maintainer: nobody can confirm what they cannot read). A kept text can be there
+   and not open: its PHI key is gone, an encrypted store is served under PHI mode `hash` or
+   `off`, or its note was removed, emptied with no event, or changed in the database.
+   - *A held action that does not open* is not released, and not denied unsaid. An erasure is
+     final, so confirming the label settles an erased action. A lost key is not: the text opens
+     again once the key is back, and a review cannot be taken back. So a review that names such
+     an action to release, or that confirms the label and says nothing of it, is refused whole,
+     and says the two ways on: put the key or the mode back and review then, or name the action
+     in `deny_actions`. Denying it by name and overriding the label work as they did.
+   - *A held draft that was erased before its review, or that does not open,* takes `withhold`
+     only. `release` refuses the whole review. A verdict is `release` or `withhold` and nothing
+     else: no review takes a replacement text, so there are no words of the reviewer's own that
+     this stops.
+   - *What was never kept* is reviewed as before, as above.
+
+   *How it is judged.* The notes are read and opened just before the review takes the chain's
+   lock, in one read of their own, and each one's text is held against the commitment its event
+   chained. No note is opened under the lock every chained write waits for. What the chain
+   records is read under it as before, so an erasure in between is seen, and an action asked for
+   in between, whose note was not read, is denied unless named (`not_named`), as any the reviewer
+   was not shown. Opening a note to see whether it opens shows it to nobody and chains no reading.
+   Nothing new is chained either: a refusal writes nothing, and 0.6.0 reads every review taken.
+
+   *What is said.* The queue and the record gain a status, `unreadable`, to whoever asks, beside
+   `sealed` (it opens, and not for you), `erased` and `missing` (its note is gone with no erasure
+   chained). One note that does not open no longer fails the answer that lists it. A decision's
+   *input* that does not open still does: while the key of an encrypted store is absent a reader
+   gets no queue, and the error names the key. The console offers no release for any of these and
+   says what to do, and confirming waits until each action that does not open is denied.
 
 6. **The record says where each text stands, and no more.** A decision whose agent wrote
    texts gains `written` in its record and its answer: each output's `state`, `held` (it

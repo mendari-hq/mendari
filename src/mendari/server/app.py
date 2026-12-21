@@ -206,8 +206,10 @@ class ReviewRequest(BaseModel):
         max_length=actions.MAX_PROPOSED * 4,
         description="ids of this decision's held actions to refuse while confirming its "
         "recommendation: each is denied (`reviewer_denied`), and `human_override` stays what "
-        "the label makes it. An id that is no held action of this decision refuses the review "
-        "(409)",
+        "the label makes it. A held action whose kept arguments cannot be opened here "
+        "(`arguments_status: unreadable` or `missing` in the review queue) has to be named here "
+        "to confirm the label: nothing denies it unsaid, since its arguments may be opened again. "
+        "An id that is no held action of this decision refuses the review (409)",
     )
     texts: dict[str, Literal["release", "withhold"]] = Field(
         default={},
@@ -217,7 +219,9 @@ class ReviewRequest(BaseModel):
         "be sent or filed as written) or `withhold` (it may not). Every held text needs one, "
         "also where the text is not kept here and you read the draft where your own system "
         "shows it; one left out, or a name the decision does not hold, refuses the review "
-        "(409). Leave it out for a decision that holds no text",
+        "(409). So does `release` for a text that was kept and that nobody can read: erased "
+        "before this review, or not opened here (its `text_status` is `erased`, `unreadable` or "
+        "`missing`). Withhold it. Leave it out for a decision that holds no text",
         examples=[{"acknowledgement": "release"}],
     )
     release_actions: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
@@ -232,9 +236,11 @@ class ReviewRequest(BaseModel):
         "once a text is withheld, is released only when named here, and is denied otherwise "
         "(`not_named`). A held action whose arguments were erased while it waited "
         "(`arguments_status: erased` in the review queue) is never released, since nobody can "
-        "read them: leave it out, and confirming the label denies it (`text_erased`). An id of "
-        "such an action, one that is no held action of this decision, or one also in "
-        "`deny_actions`, refuses the review (409)",
+        "read them: leave it out, and confirming the label denies it (`text_erased`). Nor is "
+        "one whose arguments cannot be opened here (`unreadable` or `missing`): name it in "
+        "`deny_actions`, or put the PHI key back and review then. An id of such an action, one "
+        "that is no held action of this decision, or one also in `deny_actions`, refuses the "
+        "review (409)",
     )
 
     @field_validator("texts", mode="before")
@@ -827,11 +833,14 @@ def create_app(
         """Decisions waiting for a human (`HUMAN_REVIEW`, `ABSTAIN`), most urgent first. One
         that holds text the agent wrote has `outputs`: each text's `name`, its `state` (`held`)
         and, for whoever may read inputs, its `text` (`text_status` says why there is none:
-        `sealed`, `erased`, or `not_kept` where the input is not kept). One with proposed
+        `sealed`, `erased`, or `not_kept` where the input is not kept; `unreadable` where it was
+        kept and this deployment cannot open it, its PHI key gone or its note damaged; `missing`
+        where its note is gone with no erasure). One with proposed
         actions has `actions`, each as it stands, with `free_text` when its arguments can hold
         free text and `source`: `answer` when it came with the agent's answer, `request` when
         a caller asked for it afterwards. A review releases those two kinds only by name, and
-        never one whose `arguments_status` is `erased`: nobody can read what it would do."""
+        never one whose `arguments_status` is `erased`, `unreadable` or `missing`: nobody can
+        read what it would do. Nor does one release a text that stands so."""
         limit = min(max(limit, 0), 500)  # never negative: SQLite reads LIMIT -1 as no limit
         queue = store.pending_reviews(
             agent_id, limit=limit, reader=input_reader(request), followers=True
@@ -850,7 +859,9 @@ def create_app(
 
         A decision that holds text the agent wrote (its `outputs` in the queue) needs your
         verdict on each, in `texts`: **`release` or `withhold`**. A review that leaves one out
-        is refused. The answer lists each under `outputs`, when there were any.
+        is refused, and so is one that releases a text that was kept and that nobody can read:
+        erased before the review, or not opened here (`unreadable` or `missing` in the queue).
+        Withhold it. The answer lists each under `outputs`, when there were any.
 
         The decision's held actions are resolved with it: **confirming the recommendation
         releases them, overriding it denies them**, and `deny_actions` refuses some of them
@@ -861,7 +872,10 @@ def create_app(
         released only when `release_actions` names it, and is denied otherwise (`not_named`).
         **What was erased is never released**: a held action whose arguments were erased while
         it waited is denied when you confirm the label (`text_erased`), and a review that names
-        it in `release_actions` is refused.
+        it in `release_actions` is refused. **What cannot be opened here is neither released
+        nor denied unsaid** (`unreadable` or `missing` in the queue): put the PHI key back and
+        review then, or name the action in `deny_actions`; a review that confirms the label and
+        does neither is refused.
         The answer lists each under `actions`, when there were any. A release is final."""
         return store.resolve_review(
             decision_id,

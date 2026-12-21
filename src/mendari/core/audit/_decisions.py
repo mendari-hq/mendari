@@ -563,7 +563,8 @@ class _Decisions(_Replays):
 
         Notes follow inputs (see "notes"): those of the item's `events` (`get`) and, with
         `own_notes`, the item's own (a rating's note has the rating's id). Each such event or
-        item gets `note` (the text, or None) and `note_status` ("open", "sealed" or "erased").
+        item gets `note` (the text, or None) and `note_status` ("open", "sealed", "erased",
+        "missing", or "unreadable" for one this deployment cannot open, whoever asks).
         A decision whose input or notes a `reader` opened gets one `input.read` (naming the
         notes), all chained with one append and added to the item's `events`; each item of such
         a decision gets `input_read: true`. Outside mode `off`, what a record holds itself
@@ -575,12 +576,13 @@ class _Decisions(_Replays):
         ids = list(dict.fromkeys(str(item[id_key]) for item in items))
         if not ids:
             return items
-        refs = [
-            ref["id"]
+        # Each note the events name, with the decision and the commitment its event gives it.
+        refs = {
+            ref["id"]: (str(item[id_key]), ref.get("sha256"))
             for item in items
             for event in item.get("events") or ()
             if isinstance(ref := event["payload"].get("note_ref"), Mapping)
-        ]
+        }
         own = [str(item["id"]) for item in items] if own_notes else []
         note_ids = list(dict.fromkeys([*refs, *own]))
         marks = ", ".join("?" for _ in ids)
@@ -623,7 +625,10 @@ class _Decisions(_Replays):
         views: dict[str, tuple[str, str | None]] = {}
         kept = {row["id"]: row for row in notes}
         for row in (kept[note_id] for note_id in note_ids if note_id in kept):  # chain order
-            views[row["id"]] = view = self._note_view(row, reader)
+            decision_id, said = refs.get(row["id"], (row["decision_id"], None))
+            if row["decision_id"] != decision_id:
+                continue  # moved to another decision: this one's is missing
+            views[row["id"]] = view = self._note_view(row, reader, said)
             if gated and view[0] == "open":
                 reads.setdefault(row["decision_id"], []).append(row["id"])
         # A record that holds its input itself (kept under mode `off`, with its answers'
@@ -1128,18 +1133,26 @@ def _texts(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A decision's held texts as they stand (ADR-0027), read from its events in chain order:
     one item for each `output.held`, by the output's name. `state` is `held` until the review's
     `output.resolved` says `released` or `withheld`. `text_status` is the event's note as
-    `reveal_inputs` showed it (`open`, `sealed`, `erased` or `missing`; `not_kept` where nothing
-    was kept); `text` only when it is open."""
+    `reveal_inputs` showed it (`open`, `sealed`, `unreadable`, `erased` or `missing`; `not_kept`
+    where nothing was kept), and the chain alone says `erased`, as it does of an action
+    (`actions.state`); `text` only when it is open."""
     found: dict[str, dict[str, Any]] = {}
+    noted: dict[Any, str] = {}  # the output each kept note is of
     for event in events:
         payload = event.get("payload")
-        if not isinstance(payload, Mapping) or not isinstance(payload.get("output"), str):
+        if not isinstance(payload, Mapping):
+            continue
+        if event.get("event") == actions.NOTE_ERASED and payload.get("note_id") in noted:
+            found[noted[payload["note_id"]]]["text_status"] = "erased"
+        if not isinstance(payload.get("output"), str):
             continue
         name = payload["output"]
         if event.get("event") == TEXT_HELD:
             item: dict[str, Any] = {"name": name, "state": "held", "text_status": "not_kept"}
-            if isinstance(payload.get("note_ref"), Mapping):
-                item["text_status"] = event.get("note_status") or "sealed"
+            if isinstance(ref := payload.get("note_ref"), Mapping):
+                noted[ref.get("id")] = name
+                status = event.get("note_status") or "sealed"
+                item["text_status"] = "missing" if status == "erased" else status
                 if item["text_status"] == "open" and isinstance(event.get("note"), str):
                     item["text"] = event["note"]
             found[name] = item

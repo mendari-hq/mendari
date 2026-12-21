@@ -561,7 +561,7 @@ erases three things that have no age of their own:
   `note.erased`. An action's arguments stay while its decision awaits a review, so that whoever
   releases the action can read what it does, and go at the first run after the review, or at
   their own age. An action whose arguments went before its review can no longer be released
-  (`text_erased`): review within the retention period;
+  (`text_erased`), nor can a held text that went: review within the retention period;
 - **improvement datasets**: each sealed copy that holds an input erased since, whole. Its row
   stays, marked `erased`, and nothing can use it, as nothing could since the erasure;
 - **invitation addresses**: the address of an invitation that ended more than 30 days ago, by
@@ -708,7 +708,8 @@ deletes the decision's sealed input and evidence and erases its notes (a reviewe
 texts it holds for review, its actions' arguments), and chains, with the
 reason and who, `input.erased` when it held a sealed input and one `note.erased` per note. The
 record and the chain stay, and `mendari audit verify --notes` still passes. An action that still
-waited for its review can then no longer be released (`text_erased`). What the chain itself holds (see
+waited for its review can then no longer be released (`text_erased`), nor can a text the decision
+held: it is withheld. What the chain itself holds (see
 above) stays: the answer's `still_in_chain` says so, and a decision that keeps nothing else is
 refused (`422`).
 
@@ -718,7 +719,9 @@ refused (`422`).
   input hash key is needed in `hash` mode, which has no PHI key, and rotating the PHI key leaves
   hashes alone.
 - Losing the PHI key makes stored inputs, evidence and notes unreadable. The decisions and the
-  chain are unaffected.
+  chain are unaffected. A decision that waits for its review then releases nothing it kept
+  (`unreadable` in the queue): put the key back, in `MENDARI_PHI_READ_KEYS` if need be, or have
+  the reviewer deny the actions and withhold the texts.
 - To change either key, see **Rotating the keys** below.
 - The input hash key's id (16 hex digits of an HMAC under it, which reveal nothing about it) is
   in every keyed hash and in `/api/health` (`input_hash`).

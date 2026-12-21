@@ -60,7 +60,10 @@ class _Review(_Decisions):
         transaction, one `output.resolved` each: `texts` names exactly the held texts, each
         `release` or `withhold`, whether or not the text was kept. One left out, a name the
         decision does not hold or another value refuses the whole review (`_verdicts`); a
-        decision that holds none takes no `texts`.
+        decision that holds none takes no `texts`. A kept text nobody can read is not released:
+        one erased before this review, or one this deployment cannot open (`actions.unopened`).
+        `release` for it refuses the whole review (`_unread_refused`); `withhold` is taken. A
+        text that was never kept takes either: its reviewer reads it where the caller shows it.
 
         The decision's held actions (spec §13.8) are resolved with it too, one `action.resolved`
         each. A label that is not the recommendation denies them all. `deny_actions` names held
@@ -74,9 +77,16 @@ class _Review(_Decisions):
         `release_actions` names it, and denied otherwise (`not_named`). A held action whose
         kept name and arguments were erased while it waited (its `note.erased` is among the
         events read under the lock) is never released: confirming the label denies it
-        (`text_erased`, chained beside a reason 0.6.0 knows: `actions.stored_reason`). An id in
+        (`text_erased`, chained beside a reason 0.6.0 knows: `actions.stored_reason`). One
+        whose kept text this deployment cannot open is not released either, and a review is
+        final while the text may be opened again: confirming the label without naming it in
+        `deny_actions` refuses the whole review, so nothing is denied unsaid. An id in
         `deny_actions` or `release_actions` that is no held action of this decision, one in
-        both, or one in `release_actions` whose text was erased, refuses the whole review.
+        both, or one in `release_actions` whose text was erased or cannot be opened, refuses
+        the whole review.
+
+        Whether each note opens is found before the chain's lock (`_notes_opened`), and the
+        erasures are read under it: one that committed first is never missed.
 
         Every refusal comes before anything is written. The answer has `outputs` only when
         texts were held, and `actions` only when actions were."""
@@ -85,6 +95,7 @@ class _Review(_Decisions):
         note = self._may_keep(note)
         denied, named = set(deny_actions), set(release_actions)
         claim = self.keyed("review")
+        seen, opened = self._notes_opened(decision_id)
         reads = [
             _decision_read(self._db.kind, decision_id),
             _events_read([decision_id]),
@@ -107,7 +118,10 @@ class _Review(_Decisions):
             recommendation = row["recommendation"]
             override = None if recommendation is None else recommendation != final_label
             events = _events_found(events_found, [decision_id])[decision_id]
-            verdicts = _verdicts(decision_id, [text["name"] for text in _texts(events)], texts)
+            late = _noted(events, seen, opened)
+            written = _texts(events)
+            verdicts = _verdicts(decision_id, [text["name"] for text in written], texts)
+            _unread_refused(written, verdicts)
             held = actions.held(actions.state(events))
             holds = {action["id"] for action in held}
             if denied - holds:
@@ -123,6 +137,17 @@ class _Review(_Decisions):
                     f"({', '.join(sorted(named & erased))}), so nobody can read what it would "
                     "release. Leave it out of release_actions: confirming the label then denies "
                     "it (text_erased). If it is still needed, ask the agent for a new decision"
+                )
+            # One asked for since the notes were read is denied unless named, as one the
+            # reviewer was not shown: nothing is said of its text.
+            closed = {a["id"] for a in held if actions.unopened(a["arguments_status"])}
+            silent = closed - denied - late if override is False else set()
+            if unread := (closed & named) | silent:
+                raise ReviewError(
+                    "this decision holds an action whose text was kept and cannot be opened here "
+                    f"({', '.join(sorted(unread))}), so nobody can read what it would release. "
+                    f"{_PUT_BACK}, or name it in deny_actions and leave it out of "
+                    "release_actions. Nothing was recorded"
                 )
             resolved_at = _now()
             resolution = (
@@ -209,6 +234,27 @@ class _Review(_Decisions):
                 for item in resolved
             ]
         return answer
+
+    def _notes_opened(self, decision_id: str) -> tuple[int, dict[str, str | None]]:
+        """Which notes of a decision this deployment opens, read and opened in no lock before
+        its review takes the chain's (ADR-0033): the last event the decision had then, and for
+        each note the commitment its text makes, or None for one that does not open or is
+        empty. Nothing of a text leaves here, and no reading is chained: nobody is shown it."""
+        scope, scoped = _scope()
+        rows = self._db.select(
+            Read(
+                "SELECT (SELECT MAX(e.seq) FROM audit_events e WHERE e.decision_id = d.id) "
+                "AS seen, n.id, n.decision_id, n.sealed FROM decisions d "
+                f"LEFT JOIN notes n ON n.decision_id = d.id WHERE d.id = ? AND {scope}",
+                (decision_id, *scoped),
+            )
+        )
+        opened: dict[str, str | None] = {}
+        for row in rows:
+            if row["id"] is not None:
+                found = None if row["sealed"] is None else self._note_opened(row)
+                opened[row["id"]] = None if found is None else found[1]
+        return max((int(row["seen"] or 0) for row in rows), default=0), opened
 
     def propose_action(
         self,
@@ -670,6 +716,58 @@ def _guarded(write: Write, when: When) -> Write:
     return write if when is None else replace(write, when=when)
 
 
+# What a review is told of a kept text this deployment cannot open.
+_PUT_BACK = (
+    "Put back the PHI key or the PHI mode it was kept under, or its note where that is gone or "
+    "damaged (mendari audit verify --notes reports it), and review then"
+)
+
+
+def _noted(
+    events: Sequence[dict[str, Any]], seen: int, opened: Mapping[str, str | None]
+) -> set[str]:
+    """Give each event its note's status as a review judges it, from the notes opened before the
+    lock (`_notes_opened`): `open` where the note's text is the one the event committed to,
+    `unreadable` where it is not or did not open, `missing` where there was no note. The actions
+    proposed since (`seen`), whose notes were not read then."""
+    late = set()
+    for event in events:
+        if not isinstance(ref := event["payload"].get("note_ref"), Mapping):
+            continue
+        if ref.get("id") not in opened:
+            event["note_status"] = "missing"
+        else:
+            same = opened[ref["id"]] == ref.get("sha256")
+            event["note_status"] = "open" if same else "unreadable"
+        if event["event"] == actions.PROPOSED and int(event["seq"]) > seen:
+            late.add(str(event["payload"].get("action_id")))
+    return late
+
+
+def _unread_refused(written: Sequence[Mapping[str, Any]], verdicts: Mapping[str, str]) -> None:
+    """Refuse a review that releases a kept text nobody can read (ADR-0027): one erased before
+    this review, or one that cannot be opened here. The refusal names the outputs, which the
+    agent's manifest declares."""
+    released = [text for text in written if verdicts[text["name"]] == "released"]
+    if gone := [text["name"] for text in released if text["text_status"] == "erased"]:
+        raise ReviewError(
+            f"texts releases written output {_named(gone)}, whose text was erased before this "
+            "review, so nobody can read what it would release. Withhold it. If the text is "
+            "still needed, ask the agent for a new decision"
+        )
+    if closed := [text["name"] for text in released if actions.unopened(text["text_status"])]:
+        raise ReviewError(
+            f"texts releases written output {_named(closed)}, whose text was kept and cannot be "
+            f"opened here, so nobody can read what it would release. {_PUT_BACK}, or withhold "
+            "it, and ask the agent for a new decision if the text is still needed. Nothing was "
+            "recorded"
+        )
+
+
+def _named(names: Sequence[str]) -> str:
+    return ", ".join(f"'{name}'" for name in names)
+
+
 def _verdicts(decision_id: str, held: Sequence[str], texts: Any) -> dict[str, str]:
     """The verdict a review gives each held text (`released` or `withheld`), by the output's
     name, in the order held. `ReviewError` unless `texts` names exactly the held texts, each
@@ -682,9 +780,8 @@ def _verdicts(decision_id: str, held: Sequence[str], texts: Any) -> dict[str, st
             raise ReviewError(f"decision {decision_id} holds no written output: send no texts")
         return {}
     if set(given) != set(held) or any(given[name] not in tuple(VERDICTS) for name in held):
-        names = ", ".join(f"'{name}'" for name in held)
         raise ReviewError(
-            f"decision {decision_id} holds written output {names}: texts gives each a "
+            f"decision {decision_id} holds written output {_named(held)}: texts gives each a "
             "verdict, release or withhold, and names no other"
         )
     return {name: VERDICTS[given[name]] for name in held}

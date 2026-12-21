@@ -175,6 +175,13 @@ The text of an automated or a blocked decision is kept nowhere. Where a text is 
 nor returned (a FHIR route, under a mode that keeps none), nobody is shown the draft, and the
 verdict is still asked for: withhold it.
 
+**A kept text nobody can read is never released.** A text that was erased before its review, or
+that the deployment kept and cannot open now (its PHI key is gone, the server runs in another PHI
+mode, its note is damaged or gone), takes `withhold` only: a review that releases it is refused
+(`409`) and nothing is recorded. The queue says which in `text_status`: `erased`, `unreadable` or
+`missing`. Put the key back and review it then, or withhold it and ask the agent for a new
+decision.
+
 **How a text reaches a patient.** Through an action a person releases, never by itself. The
 demo agent shows the shape: it writes `acknowledgement`, and proposes `send_acknowledgement`,
 a `contact` with `allow_auto: false` whose one argument is an enumerated template name. The

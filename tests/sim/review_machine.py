@@ -100,7 +100,9 @@ SCOPES += ("everyone", "organization", "agent", "this version")
 TEXTS = ("release", "withhold", "mixed")
 NAMING = ("all", "none", "some", "deny")
 FAULTS = ("no verdicts", "a verdict short", "another text", "not held", "twice")
-ERASED = "to release, its text erased"  # a fault of its own: the decision's text goes first
+# Faults of their own: what the decision keeps is erased first, its actions' texts and its drafts.
+ERASED = "to release, its text erased"
+ERASED_DRAFT = "a draft to release, erased"
 # The states a decision can be in when something is asked of it, by name.
 STATES = ("automated", "pending", "resolved", "blocked")
 # A later step's parent: in one of those states, or settled itself while something it follows
@@ -128,6 +130,7 @@ REQUIRED: set[tuple[str, ...]] = {
     # One whose text was erased while it waited is released by neither.
     ("resolved", "its text erased", "text_erased"),
     ("refused review", ERASED),
+    ("refused review", ERASED_DRAFT),
     *(("refused review", state) for state in ("resolved", "automated", "blocked")),
     *(("refused review", fault) for fault in FAULTS),
     *(("refused link", why) for why in ("two runs", "live and shadow")),
@@ -378,7 +381,8 @@ class Steps:
         """A review of a decision that awaits one: confirming its recommendation or overriding
         it (an abstention has none: any label), each text released or withheld (`mixed`: one of
         each), and its held actions all named, none named, some named and the others denied, or
-        all denied. One whose text was erased is never named to release: that is a fault."""
+        all denied. One whose text was erased is never named to release, and a held text that
+        was erased is always withheld: the rest are faults."""
         want = self.model.decisions[ident]
         label = LABELS[salt % len(LABELS)]
         if want.recommendation is not None:
@@ -389,6 +393,8 @@ class Steps:
             name: ("release", "withhold")[n % 2] if texts == "mixed" else texts
             for n, name in enumerate(names, start=salt)
         }
+        if want.texts_erased:
+            texts, verdicts = "withhold", dict.fromkeys(names, "withhold")
         held = want.held()
         release = {"all": held, "some": held[::2]}.get(naming, [])
         release = [position for position in release if not want.actions[position].erased]
@@ -455,9 +461,14 @@ class Steps:
             verdicts["a_text_it_does_not_hold"] = "release"
         elif fault == ERASED:
             self.erase(ident)
+            verdicts = dict.fromkeys(want.texts, "withhold")
             release = want.held()[:1]
             if not release:
                 return  # nothing is held to name
+        elif fault == ERASED_DRAFT:
+            self.erase(ident)
+            if not verdicts:
+                return  # it holds no text
         elif fault == "not held":
             free = [n for n in range(len(ids)) if n not in want.held()]
             release = [free[salt % len(free)]]
@@ -600,13 +611,14 @@ def walk(steps: Steps) -> None:
         asked(ident, QUEUE, "awaiting_review")
         reviewed(ident, confirm=True, texts="release", naming=naming)
 
-    # A decision whose text was erased while it waited: the review that names an action to
-    # release is refused, the one that confirms the label denies both, and an action asked for
-    # since the erasure is released by its name.
+    # A decision whose text was erased while it waited: the review that releases a draft or
+    # names an action to release is refused, the one that withholds the drafts and confirms the
+    # label denies both, and an action asked for since the erasure is released by its name.
     gone = made("letter")
     steps.review_wrongly(gone, ERASED)
+    steps.review_wrongly(gone, ERASED_DRAFT)
     asked(gone, REPLY, "awaiting_review")
-    reviewed(gone, confirm=True, texts="release", naming="all")
+    reviewed(gone, confirm=True, texts="withhold", naming="all")
     assert [steps.model.decisions[gone].actions[n].reason for n in (-3, -2, -1)] == [
         "text_erased",
         "text_erased",
@@ -794,7 +806,7 @@ def run_review_machine(tmp_path: Path, target: str | None = None) -> None:
             self.steps.review_what_awaits_none(ident, label)
 
         @precondition(lambda self: self.any_is(lambda d: d.status == "pending" and bool(d.texts)))
-        @rule(pick=st.integers(0, 999), fault=st.sampled_from((*FAULTS, ERASED)))
+        @rule(pick=st.integers(0, 999), fault=st.sampled_from((*FAULTS, ERASED, ERASED_DRAFT)))
         def review_wrongly(self, pick: int, fault: str) -> None:
             ident, _ = self.some(pick, lambda d: d.status == "pending" and bool(d.texts))
             self.steps.review_wrongly(ident, fault, salt=pick)

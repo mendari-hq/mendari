@@ -8,7 +8,7 @@
 // for after the card was read is not on it, and no review from here releases it. What the
 // review did is listed under the queue afterwards, as the server answered it.
 
-import { actionsList, inputView, labelName, NOT_RELEASED, readable, statusNotice, textsList } from "./manifest.js";
+import { actionsList, inputView, labelName, NOT_RELEASED, readable, statusNotice, textsList, unread } from "./manifest.js";
 import { refreshReviewCount, views } from "./router.js";
 import { $, announce, api, emptyState, esc, focusHeading, icon, may, outcomeBadge, pct, PRIORITY_TEXT, priorityBadge, reducedMotion, signedIn, state, storageGet, storageSet, time, toast, toastError, workflowRunContext } from "./ui.js";
 
@@ -88,7 +88,7 @@ views.review = async (main) => {
     const card = event.target.closest(".review-card");
     if (!card) return;
     if (event.target.matches("input[data-verdict]")) verdictChanged(card, event.target);
-    else if (event.target.matches("input[data-release]")) syncCard(card);
+    else if (event.target.matches("input[data-release], input[data-deny]")) syncCard(card);
   });
 
   // Keyboard triage: J/K step through visible cards, C confirms the focused card's recommendation,
@@ -172,10 +172,15 @@ function verdicts(card) {
 // The texts still without a verdict, in the order shown; the ticks of the held actions.
 const waiting = (card) => Object.entries(verdicts(card)).filter(([, verdict]) => verdict === null).map(([name]) => name);
 const ticks = (card) => [...card.querySelectorAll("input[data-release]")];
+// The held actions that cannot be opened here and are not denied yet: confirming never denies
+// one unsaid, so it waits for each (any other label denies them all).
+const unsaid = (card) => [...card.querySelectorAll("input[data-deny]:not(:checked)")];
+const deniesFirst = (n) => `${n === 1 ? "1 action" : `${n} actions`} cannot be opened here: deny ${n === 1 ? "it" : "each"} before you can confirm.`;
 
 // A card in step with its verdicts and ticks. Until every held text has a verdict the labels
 // are unavailable: `aria-disabled`, so the keyboard still reaches them, each described by the
-// reason, which is on the card in words. While a text is withheld the card says that no held
+// reason, which is on the card in words; so is the one that confirms until each action that
+// cannot be opened here is denied. While a text is withheld the card says that no held
 // action is released without its tick. Each tick is described by what applies to it, and an
 // unticked action says it will not be released.
 function syncCard(card) {
@@ -187,16 +192,23 @@ function syncCard(card) {
   if (gate) {
     gate.hidden = !missing;
     gate.textContent = missing ? waitsFor(missing) : "";
-    card.querySelectorAll(".labels button").forEach((button) => {
-      if (missing) {
-        button.setAttribute("aria-disabled", "true");
-        button.setAttribute("aria-describedby", gate.id);
-      } else {
-        button.removeAttribute("aria-disabled");
-        button.removeAttribute("aria-describedby");
-      }
-    });
   }
+  const closed = unsaid(card).length;
+  const denyGate = card.querySelector(".deny-gate");
+  if (denyGate) {
+    denyGate.hidden = !closed;
+    denyGate.textContent = closed ? deniesFirst(closed) : "";
+  }
+  card.querySelectorAll(".labels button").forEach((button) => {
+    const waitsOn = [missing && gate.id, closed && button.dataset.label === card.dataset.recommendation && denyGate.id].filter(Boolean);
+    if (waitsOn.length) {
+      button.setAttribute("aria-disabled", "true");
+      button.setAttribute("aria-describedby", waitsOn.join(" "));
+    } else {
+      button.removeAttribute("aria-disabled");
+      button.removeAttribute("aria-describedby");
+    }
+  });
   const note = card.querySelector(".withheld-note");
   if (note) {
     note.hidden = !withheld || !ticks(card).length;
@@ -235,17 +247,22 @@ function verdictChanged(card, radio) {
 // withheld; a missing tick refuses by name what confirming alone would release, and leaves the
 // rest unnamed, which is not released. So no action is ever both named and refused, and one
 // that is not on this card, asked for since it was read, is never named: it is not released.
+// An action that cannot be opened here is refused by its own tick.
 function choices(card, label) {
   const texts = verdicts(card);
   const byName = Object.values(texts).includes("withhold");
-  const held = label === card.dataset.recommendation ? ticks(card) : [];
+  const confirming = label === card.dataset.recommendation;
+  const held = confirming ? ticks(card) : [];
   const needsName = (box) => byName || "freeText" in box.dataset || "asked" in box.dataset;
   const ids = (boxes) => boxes.map((box) => box.dataset.release);
   return {
     texts,
     released: held.filter((box) => box.checked).length,
     named: ids(held.filter((box) => box.checked && needsName(box))),
-    denied: ids(held.filter((box) => !box.checked && !needsName(box))),
+    denied: [
+      ...ids(held.filter((box) => !box.checked && !needsName(box))),
+      ...(confirming ? [...card.querySelectorAll("input[data-deny]:checked")].map((box) => box.dataset.deny) : []),
+    ],
   };
 }
 
@@ -274,6 +291,11 @@ function resolveCard(button, onResolved) {
     card.querySelector(`input[data-verdict="${CSS.escape(first)}"]`).focus();
     return toastError(waitsFor(waiting(card).length));
   }
+  const [closed] = unsaid(card);
+  if (closed && button.dataset.label === card.dataset.recommendation) {
+    closed.focus();
+    return toastError(deniesFirst(unsaid(card).length));
+  }
   const reviewer = $("#reviewer").value.trim();
   if (!reviewer) {
     $("#reviewer").focus();
@@ -291,7 +313,7 @@ function resolveCard(button, onResolved) {
 // While a review waits for Undo or for the server's answer, its card's verdicts and ticks cannot
 // change: what the bar says is what is sent. Undo, or a refusal, gives them back as they were.
 function freeze(card, frozen) {
-  card.querySelectorAll("input[data-verdict], input[data-release]").forEach((input) => (input.disabled = frozen));
+  card.querySelectorAll("input[data-verdict], input[data-release], input[data-deny]").forEach((input) => (input.disabled = frozen));
 }
 
 function holdResolution(card, button, label, reviewer, chosen, { final, onResolved }) {
@@ -394,25 +416,32 @@ function listResolved(id, said, result) {
   $("#resolved").hidden = false;
 }
 
-// A review that named an action was refused. If the text of an action here was erased since the
-// card was drawn, its row is drawn again from the record as it stands now: no tick, no old
-// arguments, and why. Returns what to tell the reviewer, in the card's own words; null when no
-// text went, or the record could not be read: the server's own words stand then.
-async function erasedSince(card) {
+// A review was refused. If nobody can read a text or an action here any more (erased, or its key
+// gone, since the card was drawn), its row is drawn again from the record as it stands now: no
+// release, nothing of the old text, why, and what to do. Returns what to tell the reviewer, in
+// the card's own words; null when none went, or the record could not be read: the server's own
+// words stand then.
+async function unreadSince(card) {
   const record = await api(`/api/audit/${encodeURIComponent(card.dataset.id)}`).catch(() => null);
-  const gone = (record?.actions ?? []).filter((action) => action.disposition === "held" && action.arguments_status === "erased"
+  const acts = (record?.actions ?? []).filter((action) => action.disposition === "held" && unread(action.arguments_status)
     && card.querySelector(`input[data-release="${CSS.escape(action.id)}"]`));
-  if (!gone.length) return null;
-  gone.forEach((action) => {
+  const drafts = (record?.outputs ?? []).filter((text) => text.state === "held" && unread(text.text_status)
+    && card.querySelector(`input[data-verdict="${CSS.escape(text.name)}"][value="release"]`));
+  if (!acts.length && !drafts.length) return null;
+  const redraw = (row, html) => {
     const drawn = document.createElement("template");
-    drawn.innerHTML = actionsList([action], { choose: true });
-    card.querySelector(`.actions-list > li[data-action="${CSS.escape(action.id)}"]`).replaceWith(drawn.content.querySelector("li"));
-  });
-  card.querySelector(".release-rule").hidden = !ticks(card).length; // nothing left to tick: nothing speaks of one
+    drawn.innerHTML = html;
+    card.querySelector(row).replaceWith(drawn.content.querySelector("li"));
+  };
+  acts.forEach((action) => redraw(`.actions-list > li[data-action="${CSS.escape(action.id)}"]`, actionsList([action], { choose: true })));
+  drafts.forEach((text) => redraw(`.texts-list > li[data-output="${CSS.escape(text.name)}"]`, textsList([text], { choose: true, id: card.dataset.id })));
+  const rule = card.querySelector(".release-rule");
+  if (rule) rule.hidden = !ticks(card).length; // nothing left to tick: nothing speaks of one
   syncCard(card);
-  const names = gone.map((action) => `"${readable(action.name)}"`).join(", ");
-  const [it, its] = gone.length === 1 ? ["it", "its text was"] : ["them", "their texts were"];
-  return `${names} can no longer be released: ${its} erased while this card was open, so nobody can read what releasing ${it} would do. Your other choices are kept: confirm again to record them and deny ${it}. If still needed, ask the agent for a new decision.`;
+  const gone = [...acts, ...drafts];
+  const names = gone.map(({ name }) => `"${readable(name)}"`).join(", ");
+  const [it, row] = gone.length === 1 ? ["it", "Its row says"] : ["them", "Their rows say"];
+  return `${names} can no longer be released: since this card was opened, nobody can read ${it}. ${row} why, and what to do. Your other choices are kept.`;
 }
 
 async function sendResolution(card, label, reviewer, chosen, { keepalive = false, onResolved } = {}) {
@@ -470,9 +499,9 @@ async function sendResolution(card, label, reviewer, chosen, { keepalive = false
   } catch (error) {
     // Refused, or it never arrived: nothing was recorded, and nothing is shown as done. The
     // card says why, in place, and gives back every verdict and tick as the reviewer left it, but
-    // for an action whose text was erased since: it has no tick any more.
-    const erased = error.status === 409 && chosen.named.length && card.isConnected ? await erasedSince(card) : null;
-    const why = `Not recorded: ${error instanceof TypeError ? "the server could not be reached. Your choices are kept: try again." : erased ?? error.message}`;
+    // for a text or an action nobody can read since: it cannot be released any more.
+    const gone = error.status === 409 && card.isConnected ? await unreadSince(card) : null;
+    const why = `Not recorded: ${error instanceof TypeError ? "the server could not be reached. Your choices are kept: try again." : gone ?? error.message}`;
     if (!card.isConnected || !failed) return toastError(why);
     card.querySelectorAll("button").forEach((b) => {
       b.disabled = false;
@@ -523,12 +552,13 @@ function reviewCard(item) {
       <p class="muted">${reviewing ? "Read each text and choose what becomes of it. " : ""}A released text may be sent or filed as written; a withheld one may not.</p>
       ${textsList(item.outputs, { choose: reviewing, id: item.id })}` : ""}
     ${item.actions?.length ? `<h4>Proposed actions</h4>
-      ${item.actions.some((a) => a.disposition === "held" && a.arguments_status !== "erased") ? `<p class="muted release-rule">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
+      ${item.actions.some((a) => a.disposition === "held" && !unread(a.arguments_status)) ? `<p class="muted release-rule">Confirming the recommendation releases the held actions that are ticked; another label denies them all.</p>
         <p class="callout warning withheld-note" id="withheld-${esc(item.id)}" hidden></p>` : ""}
       ${actionsList(item.actions, { choose: reviewing && Boolean(recommendation) })}` : ""}
     ${noteField}
     ${reviewing ? `<p class="field-error review-error" role="alert" hidden></p>
     ${waits ? `<p class="review-gate" id="gate-${esc(item.id)}" hidden></p>` : ""}
+    <p class="deny-gate" id="deny-gate-${esc(item.id)}" hidden></p>
     <div class="labels">
       ${recommendation ? `<button type="button" class="primary" data-label="${esc(recommendation)}">${icon("check")} Confirm ${esc(name(recommendation))}</button>
         <span class="muted">or choose another label:</span>` : `<span class="muted">Choose the right label:</span>`}

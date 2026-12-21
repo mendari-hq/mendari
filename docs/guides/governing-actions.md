@@ -300,6 +300,14 @@ decision, its held actions are resolved with it:
   Where the text is never kept (PHI mode `hash`, an agent that keeps only hashes), nothing was
   erased: your reviewer reads the action where your own system shows it, and the rules above
   apply;
+- **an action whose text cannot be opened here is neither released nor denied unsaid.** Its text
+  was kept, and the deployment cannot open it: the PHI key it was sealed under is gone, the
+  server runs in PHI mode `hash` or `off` over what it sealed before, or its note is damaged or
+  gone from the database. The queue marks it `unreadable` or `missing` (`arguments_status`). A
+  review that names it in `release_actions`, or that confirms the label and says nothing of it,
+  is refused (`409`). Put the key or the mode back and review then, or name the action in
+  `deny_actions`. A text the agent wrote follows the same rule, and so does one that was erased
+  before its review: it cannot be released, only withheld;
 - a reviewer who agrees with the label and not with an action **refuses that action**: it is
   denied (`reviewer_denied`), and the review is still recorded as a confirmation, never as a
   false override. Leaving an action unnamed is no override either.
@@ -348,13 +356,17 @@ relied on the release has to say more now:
 - A held action whose `arguments_status` is `erased` in the queue can no longer be released:
   leave it out of `release_actions`, or the whole review is refused (`409`) and the decision
   still waits. Confirming the label then denies it.
-- A decision with no text, whose actions all came with the agent's answer, take no free text
-  and were not erased, is reviewed as before.
+- A held action whose `arguments_status` is `unreadable` or `missing` goes in `deny_actions`, or
+  waits until the key is back. Without it there, confirming the label is refused (`409`).
+- A held text whose `text_status` is `erased`, `unreadable` or `missing` takes `withhold`.
+  Releasing it is refused (`409`).
+- A decision with no text is reviewed as before when its actions all came with the agent's
+  answer, take no free text, were not erased and can be opened where they were kept.
 
 An id in `deny_actions` or `release_actions` that is no held action of the decision, one in both,
-or one in `release_actions` whose text was erased, refuses the whole review (`409`), and nothing
-is recorded. Whatever sends the review, the console's review screen included, the server holds it
-to these rules: nothing releases a text or a free-text action that its reviewer did not choose to
+or one in `release_actions` whose text was erased or cannot be opened, refuses the whole review
+(`409`), and nothing is recorded. Whatever sends the review, the console's review screen
+included, the server holds it to these rules: nothing releases a text or a free-text action that its reviewer did not choose to
 release.
 
 **In the console.** A decision's card in the review queue shows each held text under its
@@ -364,9 +376,11 @@ can hold free text starts unticked, and withholding a text unticks every action,
 reviewer's own ticks too: what is released after that is what they ticked after that. An
 action asked for after the decision says so, and its tick names it; one asked for after the
 card was read is not on the card, and no review from that card releases it. An action whose
-text was erased has no tick: its row says that it cannot be released, and why. A character that
-is not seen in an argument (a right-to-left override, a zero-width space) is shown by its code
-point, so the reviewer reads what would be sent. Because a verdict and a release cannot be
+text was erased has no tick: its row says that it cannot be released, and why. One whose text
+cannot be opened here has a tick that denies it instead, and the label waits for it; a text
+nobody can read offers *Withhold* alone. A character that is not seen in an argument (a
+right-to-left override, a zero-width space) is shown by its code point, so the reviewer reads
+what would be sent. Because a verdict and a release cannot be
 taken back, the console waits five seconds, with Undo, before it sends a review that gives
 either, and only those five seconds passing send it, with the page in front of the reviewer:
 leaving the queue, closing the page or hiding it (another tab, a locked screen) before then

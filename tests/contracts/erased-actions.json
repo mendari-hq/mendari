@@ -76,7 +76,7 @@
   {
     "fields": [
       {
-        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "after": "1cdd7a9f9ccde1a7f3fff5bb102773f923c865c72d81b0c64c35a5f7215f4b7d",
         "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
         "path": [
           "http",
@@ -86,7 +86,7 @@
         ]
       },
       {
-        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "after": "1cdd7a9f9ccde1a7f3fff5bb102773f923c865c72d81b0c64c35a5f7215f4b7d",
         "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
         "path": [
           "http",
@@ -96,7 +96,7 @@
         ]
       },
       {
-        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "after": "1cdd7a9f9ccde1a7f3fff5bb102773f923c865c72d81b0c64c35a5f7215f4b7d",
         "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
         "path": [
           "http",
@@ -106,7 +106,7 @@
         ]
       },
       {
-        "after": "5e11807bb0bcad2ea235de57e1a611e4a93d143923a4319678bd79df6a08c838",
+        "after": "9237a31eff1e2765b465a77c5c77eda19a02616d31ef366c2c2dc569925c1927",
         "before": "7f949fa4a464f8ec6394b929d90fe163f8ff29aa2125c272048517261af53ef2",
         "path": [
           "http",
@@ -116,7 +116,7 @@
         ]
       },
       {
-        "after": "2c8625235caee5c53e95d5fed1cdee6c7c03dbb05a0f800f89eea60842a534d2",
+        "after": "1cdd7a9f9ccde1a7f3fff5bb102773f923c865c72d81b0c64c35a5f7215f4b7d",
         "before": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
         "path": [
           "http",
@@ -126,7 +126,7 @@
         ]
       },
       {
-        "after": "659ec05c216c8fd9fedce699f6c9ad1bcfa5aeaf0610bc1b99e52001c691e2fa",
+        "after": "f64d4ae4191ce89a3ebc1082b6b83f3662685335b6cdd4d1107edd77d49df1c4",
         "before": "26c79c4e1a47d3ae07e3ec87ac2532502a437265eefd41ca9ebb64a122ad4af5",
         "path": [
           "http",
@@ -136,7 +136,7 @@
         ]
       },
       {
-        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "after": "2bfa4d5c8aeed34584797d7488c42b82ab565da86b377dee0546d28942cccca2",
         "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
         "path": [
           "http",
@@ -146,7 +146,7 @@
         ]
       },
       {
-        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "after": "2bfa4d5c8aeed34584797d7488c42b82ab565da86b377dee0546d28942cccca2",
         "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
         "path": [
           "http",
@@ -156,7 +156,7 @@
         ]
       },
       {
-        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "after": "2bfa4d5c8aeed34584797d7488c42b82ab565da86b377dee0546d28942cccca2",
         "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
         "path": [
           "http",
@@ -166,7 +166,7 @@
         ]
       },
       {
-        "after": "5c5024db7f90d72f052f6b22ba48f3eb315b35066832e01c27f62267f17bdf11",
+        "after": "ba93ffe85df8e1d660b04e67f430c96a8805860e264df2c960043734e39aee1d",
         "before": "45a35a47eb504b33a9b0e84ea4c91dbafde15e0f3be0f7367995e6e132b7b95f",
         "path": [
           "http",
@@ -176,7 +176,7 @@
         ]
       },
       {
-        "after": "d20b2102a83df92221c07b35ddc5659b623662de0d7f9320adcbcdf61ae43611",
+        "after": "2bfa4d5c8aeed34584797d7488c42b82ab565da86b377dee0546d28942cccca2",
         "before": "3021e48b24ef83a730bd2e6347214c8ba6bd4cc5d9d8a77ffb76339951f82019",
         "path": [
           "http",
@@ -186,7 +186,7 @@
         ]
       },
       {
-        "after": "b98c069aae6441b266d20f0792e9d0b7eb14f6c5fa1b85695c8bbf3691757209",
+        "after": "6c3fd2af536ec2bbc5a57d87aab03463c5af37ac9ddfa279fe4fcca91d304dfa",
         "before": "ee7a7ba93f312a9231124318ffd0acdb9e253707a28e2e38641cbd95ab404a8a",
         "path": [
           "http",
@@ -196,7 +196,7 @@
         ]
       },
       {
-        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "after": "a0a18e8f5bfe53b8234533791674780d0d4f0cfb1381d02eb15fe081a8ea0d82",
         "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
         "path": [
           "http",
@@ -206,7 +206,7 @@
         ]
       },
       {
-        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "after": "a0a18e8f5bfe53b8234533791674780d0d4f0cfb1381d02eb15fe081a8ea0d82",
         "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
         "path": [
           "http",
@@ -216,7 +216,7 @@
         ]
       },
       {
-        "after": "fa25237cca77bd3eaef10a121654d34effd3798463957e748f3722c1ced0f0c0",
+        "after": "a0a18e8f5bfe53b8234533791674780d0d4f0cfb1381d02eb15fe081a8ea0d82",
         "before": "4b9ca8d9cc8b89a2d8a4595cafc03d9ffb9e08574d41c78b79b5da1f7082f1dc",
         "path": [
           "http",
@@ -226,7 +226,7 @@
         ]
       },
       {
-        "after": "df21c7346c14824e7cd4dc63e139b5393902ebadd9f59fe79a434980d1780431",
+        "after": "cb0154b741789d7dfbe48d8d3692cb1b1b89190371fed064c72d38805843863e",
         "before": "446bee8fbd96fdaf51def70fdcb1397d49e051c94b052b0c90cf4baf434cc3f1",
         "path": [
           "http",
@@ -236,7 +236,7 @@
         ]
       },
       {
-        "after": "21c558da4b16ab821fe8cef7442d8331e25b1af76534f451f42261babe1b6b4d",
+        "after": "6952a5cf010c33acc6e74896a0e6eb275d4387bfbf840acccfcaa190ba79581d",
         "before": "89664cc5a857d2887d9e93bdab7ca8960d96133bbacfe5d2223525617778f439",
         "path": [
           "http",
@@ -246,7 +246,7 @@
         ]
       },
       {
-        "after": "067ba07e865c10eb00a6bac9d1dfa24aa1980167d7a89be04b2d731d54184583",
+        "after": "3368d9017992a88b80e895af578b8b61ecb54307b13cf939ea7469aef0a57f25",
         "before": "6bc2310daa5bdea17e5bc631b2372179e02740842d4d9c3c2c99e0fc4de8ea31",
         "path": [
           "http",
@@ -256,6 +256,71 @@
         ]
       }
     ],
-    "reason": "The descriptions alone: the review queue and the review say that an action whose text was erased is never released, and that a review that names one is refused with the 409 the route already gives; the erasure says that the waiting actions can then never be released. No request or response schema changes."
+    "reason": "The descriptions alone: the review queue and the review say that an action or a draft whose text was kept and cannot be read, erased or not opened by this deployment, is never released, what a person can do instead, and that a review that releases one is refused with the 409 the route already gives; the erasure says that the actions and the drafts still waiting can then never be released. No request or response schema changes."
+  },
+  {
+    "fields": [
+      {
+        "after": "036769c8f70b06cdd36022fe399a40b4f9e9b9b82ba60e284d0641a96de3bdf5",
+        "before": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "claims"
+        ]
+      },
+      {
+        "after": "036769c8f70b06cdd36022fe399a40b4f9e9b9b82ba60e284d0641a96de3bdf5",
+        "before": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "hub"
+        ]
+      },
+      {
+        "after": "036769c8f70b06cdd36022fe399a40b4f9e9b9b82ba60e284d0641a96de3bdf5",
+        "before": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "memberships"
+        ]
+      },
+      {
+        "after": "9a62596944c693d9d11ebf7d9b9eeabdd5f2bbb35466e157bb795e1e8ffd7a2a",
+        "before": "e76d3cff12d4c36b494d00199526f4c1c212fcbc52d8d5deccef0c4ffb9c169f",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "open"
+        ]
+      },
+      {
+        "after": "036769c8f70b06cdd36022fe399a40b4f9e9b9b82ba60e284d0641a96de3bdf5",
+        "before": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "registry"
+        ]
+      },
+      {
+        "after": "c43ca4f7560c9452acd7ce61074c1a2f4f95fcdd4b8e873754fb20a751d416c4",
+        "before": "d5f02ca35d501d05e21c6171254e8e0dee9879ef432ca62d0c9d9c7f9f5561b8",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/audit/{decision_id}",
+          "smart"
+        ]
+      }
+    ],
+    "reason": "The description alone: the record says `unreadable` for a kept text this deployment cannot open. The statuses were never a closed list in a schema, and no request or response schema changes."
   }
 ]

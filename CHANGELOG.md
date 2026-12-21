@@ -24,6 +24,23 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
   beside this version on one database, a review sent to it still follows the old rule**: finish
   the rollout first.
+- **A review releases nothing it kept that nobody can read.** The rule above was for an action
+  whose text was erased. It now covers two more cases. (1) A held action whose text was kept and
+  that this deployment cannot open: its PHI key is gone, an encrypted database is served under PHI
+  mode `hash` or `off`, or its note was removed or changed in the database. A review that names it
+  in `release_actions` is refused (`409`), and so is one that confirms the label without naming it
+  in `deny_actions`: the text may open again once the key is back, and a review is final, so it is
+  neither released nor denied unsaid. (2) A draft the agent wrote that was erased before its
+  review, or that cannot be opened: `release` is refused (`409`) and `withhold` is taken. Nothing
+  is recorded by a refusal, and its words say what to do. Text that is never kept (PHI mode
+  `hash`, an agent that keeps only hashes) is reviewed as before. The queue and the record say
+  `unreadable` for what was kept and cannot be opened, to whoever asks, where they said `sealed`,
+  failed on a note (an input that does not open still fails them), or showed a note changed in
+  the database; a held text whose note is empty with no erasure in the trail is `missing`, not
+  `erased`. The console offers no release for any of these. **If you confirm reviews over the
+  API**, send `withhold` for a text that is `erased`, `unreadable` or `missing`. Nothing new is
+  written to the audit trail and no writer mark changes; 0.6.0 beside this version still follows
+  its own rule.
 - **The log's second verifier checks an export in memory that does not follow its size.**
   `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
   leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It

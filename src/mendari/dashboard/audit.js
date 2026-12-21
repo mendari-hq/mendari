@@ -32,6 +32,7 @@ const EVENT_TEXT = {
 // A note is kept apart from the chain and shown only to those who may read inputs.
 const NOTE_STATUS = {
   sealed: "Note (only reviewers and admins can read it)",
+  unreadable: "Note (kept, but this deployment cannot open it)",
   erased: "Note (erased)",
   missing: "Note (missing: verify the chain with --notes)",
 };
