@@ -1236,7 +1236,7 @@ class World:
         return kept if kept in self.servers else self.draw.choice(self.servers)
 
     def asked(self, server: Server) -> str | None:
-        code = server.guard.check()
+        code = server.guard.refusal()
         self.judge(server, code)
         return code
 

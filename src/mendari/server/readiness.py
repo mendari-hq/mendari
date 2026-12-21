@@ -88,7 +88,7 @@ class Erasures(Protocol):
     @property
     def journal(self) -> str: ...
 
-    def check(self) -> str | None: ...
+    def refusal(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -222,7 +222,7 @@ class Readiness:
                     self._registry(left)
                 if self._erasures is not None:
                     erasures_asked.set()
-                    code = self._erasures.check()
+                    code = self._erasures.refusal()
                     if code is not None:
                         waiting.append(code)
             except BaseException as error:  # a lost worker cannot affirm readiness

@@ -132,7 +132,7 @@ class ErasureGuard:
     def fresh(self) -> bool:
         return self._status is not None and clock.monotonic() - self._at < EVERY_S
 
-    def check(self) -> str | None:
+    def refusal(self) -> str | None:
         """The code to refuse with, asked again when the last answer is old. Reads the store, so
         never on the event loop."""
         if self.fresh:
@@ -149,7 +149,7 @@ class ErasureGuard:
 
     def require(self) -> None:
         """Refuse a caller that is not a request while the store is refused."""
-        code = self.check()
+        code = self.refusal()
         if code is not None:
             raise ErasuresWaiting(code)
 
@@ -289,7 +289,7 @@ class ErasureGuard:
         """One request (`server/asgi.py` `Handled`), refused before sign-in reads the store."""
         path = str(scope["path"])
         if path not in OPEN and not path.startswith(OPEN_UNDER):
-            code = self.code if self.fresh else await on_a_thread(self.check)
+            code = self.code if self.fresh else await on_a_thread(self.refusal)
             if code is not None:
                 await unavailable_response(path, ErasuresWaiting(code))(scope, receive, send)
                 return

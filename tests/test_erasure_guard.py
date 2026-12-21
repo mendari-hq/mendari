@@ -326,14 +326,14 @@ def test_a_database_put_where_an_empty_one_was_is_asked_about(
             fresh.recovery.recover(fresh)
             asking = erasures.ErasureGuard(fresh, fresh.recovery)
             asking._thread = threading.current_thread()
-            assert asking.check() is None
+            assert asking.refusal() is None
             with encrypted_store(copies[0]) as restored:
                 if beside:
                     monkeypatch.setattr(asking, "_question", then_put_back(asking, restored))
                     asking.tend()
                 asking._store = restored
                 time.later()
-                assert asking.check() == PENDING
+                assert asking.refusal() == PENDING
 
 
 def test_the_thread_asks_the_journal_as_often_as_a_request_looks() -> None:
@@ -475,12 +475,12 @@ def test_a_turns_old_answer_takes_the_place_of_no_newer_one(
     def then_a_request() -> lane.Status:
         monkeypatch.setattr(asking, "_question", question)
         time.later()
-        assert asking.check() is None
+        assert asking.refusal() is None
         return lane.Status("erasures_unknown", "not_enrolled")
 
     monkeypatch.setattr(asking, "_question", then_a_request)
     asking.tend()
-    assert asking.check() is None
+    assert asking.refusal() is None
 
 
 def test_of_a_turn_and_a_request_that_ask_at_once_neither_is_believed_over_the_other(
@@ -508,7 +508,7 @@ def test_of_a_turn_and_a_request_that_ask_at_once_neither_is_believed_over_the_o
 
     monkeypatch.setattr(asking, "_question", the_requests)
     asking._status = None
-    assert asking.check() is None
+    assert asking.refusal() is None
     turns[0].join(30)
     assert asking.code is None
 
@@ -760,8 +760,8 @@ def test_a_first_question_still_unanswered_refuses_who_waits_for_it(
     asking = guard(server(db_target))
     monkeypatch.setattr(erasures, "FIRST_WAIT_S", 0.01)
     with asking._lock:
-        assert asking.check() == UNKNOWN
-    assert asking.check() is None
+        assert asking.refusal() == UNKNOWN
+    assert asking.refusal() is None
 
 
 def test_without_a_journal_nothing_is_in_front_of_a_request(

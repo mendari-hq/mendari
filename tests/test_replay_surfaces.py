@@ -402,7 +402,6 @@ READERS = {
     "core/audit/_write.py::<module>": "writes",
     "core/log/receipts.py::<module>": "columns",
     "core/outstanding.py::_action_events": "columns",
-    "core/recovery/erasures.py::_told_gone": "columns",
     "core/recovery/erasures.py::compare": "columns",
 }
 # In the store's own modules, the column's name alone. Anywhere, SQL that names the column as a

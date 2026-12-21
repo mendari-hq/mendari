@@ -1754,14 +1754,14 @@ def test_a_backup_of_a_lost_journals_later_generation_is_recovered(
         copy = str(copies[0])
         with restored_from(copy, another.lane()) as restored:
             guard = ErasureGuard(restored, ours(restored))
-            assert guard.check() == "erasures_pending"
+            assert guard.refusal() == "erasures_pending"
             command = ["recovery", "erasures", "--db", copy]
             assert main([*command, "--apply"]) == 0
             assert "journal begun after the backup" in capsys.readouterr().out
             assert (enrolled.case in live(restored)["input"]) is (how == "served")
             assert main([*command, "--check", "--anchor", f"{end['seq']}:{end['hash']}"]) == 0
             assert "journal begun after the backup" in capsys.readouterr().out
-            assert ErasureGuard(restored, another.lane()).check() is None
+            assert ErasureGuard(restored, another.lane()).refusal() is None
 
 
 def test_a_backup_of_a_lost_journals_same_generation_is_not_taken_for_the_new_ones(
@@ -1791,12 +1791,12 @@ def test_a_backup_of_a_lost_journals_same_generation_is_not_taken_for_the_new_on
                 assert main([*command, "--check"]) == 1
                 assert "journal begun after the backup" in capsys.readouterr().out
                 with restored_from(copy, another.lane()) as restored:
-                    assert ErasureGuard(restored, ours(restored)).check() == "erasures_pending"
+                    assert ErasureGuard(restored, ours(restored)).refusal() == "erasures_pending"
                 assert main([*command, "--apply"]) == 0
                 capsys.readouterr()
             with restored_from(copy, another.lane()) as restored:
                 assert case not in live(restored)["input"]
-                assert ErasureGuard(restored, ours(restored)).check() is None
+                assert ErasureGuard(restored, ours(restored)).refusal() is None
             # As a site's restore asks last, whatever event a generation began at.
             assert main([*command, "--check", "--anchor", f"{end['seq']}:{end['hash']}"]) == 0
             assert "journal begun after the backup" in capsys.readouterr().out
