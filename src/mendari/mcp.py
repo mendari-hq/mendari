@@ -287,7 +287,8 @@ class McpServer:
             raise ToolError("agent: an agent's id")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_QUEUE:
             raise ToolError(f"limit: a whole number from 1 to {MAX_QUEUE}")
-        items = self.store.pending_reviews(agent_id=agent, limit=limit)
+        # The queue's rows alone: `pending_reviews` also opens what was kept, never shown here.
+        items = self.store.query(agent_id=agent, review_status="pending", limit=limit)
         return {"pending": [{key: item.get(key) for key in QUEUE_FIELDS} for item in items]}
 
     def _verify_audit(self, arguments: Mapping[str, Any]) -> dict[str, Any]:

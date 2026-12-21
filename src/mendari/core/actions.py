@@ -376,11 +376,12 @@ def _rule(keyword: Any, expected: Any) -> str:
 def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A decision's actions as they stand, read from its events in chain order: one item for
     each `action.proposed`, updated by its `action.resolved`. `arguments_status` is the
-    proposal's note as `AuditStore.reveal_inputs` showed it (`open`, `sealed`, `erased` or
-    `missing`; `not_kept` when nothing was kept), except that the chain alone says `erased`,
-    as it does for a review: wherever the events hold its `note.erased`, shown or not, and
-    nowhere else (a note emptied with no such event is `missing`, which `verify --notes`
-    reports). `arguments`, and for an undeclared action `proposed_name`, only when it is open.
+    proposal's note as `AuditStore.reveal_inputs` showed it (`open`, `sealed`, `unreadable`,
+    `erased` or `missing`; `not_kept` when nothing was kept), except that the chain alone says
+    `erased`, as it does for a review: wherever the events hold its `note.erased`, shown or
+    not, and nowhere else (a note emptied with no such event is `missing`, which
+    `verify --notes` reports). `arguments`, and for an undeclared action `proposed_name`, only
+    when it is open.
     `free_text` (True, or no key) marks an action whose arguments can hold free text, which a
     review releases by name (ADR-0027): one whose proposal says so, and a declared action that
     still waits and whose proposal says nothing.
@@ -491,6 +492,15 @@ def erased(action: Mapping[str, Any]) -> bool:
     says so): nobody can read it any more, so no review releases it (ADR-0027). One whose text
     was never kept (`not_kept`) was not erased."""
     return action.get("arguments_status") == "erased"
+
+
+def unopened(status: Any) -> bool:
+    """Whether a kept text that stands so (`arguments_status`, `text_status`) cannot be opened
+    here, though no erasure is chained: this deployment lacks its key, serves a mode that opens
+    none, or its note is damaged (`unreadable`) or gone (`missing`). Nobody can read it, and it
+    may be read again once what it needs is put back, so no review releases it, nor denies an
+    action for it unless it says so (ADR-0027)."""
+    return status in ("unreadable", "missing")
 
 
 def by_name(action: Mapping[str, Any]) -> bool:

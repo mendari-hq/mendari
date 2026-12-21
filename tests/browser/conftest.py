@@ -195,12 +195,18 @@ def agent_ids(live_server: str) -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def held_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def held_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where `held_server` keeps its database, for a test that damages what is in it."""
+    return Path(tmp_path_factory.mktemp("held"))
+
+
+@pytest.fixture(scope="session")
+def held_server(held_root: Path) -> Iterator[str]:
     """A second server, whose decisions hold texts for a person to read (ADR-0027): the address
     of `tests/browser/held_site.py`'s, for the tests of their review."""
     from tests.browser import held_site  # here: it imports this module
 
-    with held_site.running(Path(tmp_path_factory.mktemp("held"))) as base:
+    with held_site.running(held_root) as base:
         yield base
 
 

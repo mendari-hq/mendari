@@ -1029,3 +1029,29 @@ bring it within 20%. So requirement 5's isolation is not a matter of this settin
 work itself shared fairly between organizations. `MENDARI_MAX_DECISIONS` stays 32 until the owner
 says otherwise. The reports, the listing and the reader's table are kept outside the repository
 (`var/qualification/matched-cap/`).
+
+## The late cure trial (`mendari-late-cure/1`)
+
+The next question on late refusals: the shipped server against 12 slots and against 8 decisions at
+work, read by how late the refusals are and not only by pass or fail. Its rule, its power and how it
+is run are in [late-cure.md](late-cure.md), written on 2026-12-20 before any run.
+
+### The verdict: `atwork8` recommended (2026-12-21)
+
+Run 50730233081 at `c8f35a1c`: 42 jobs, 12 on slow machines, none lost or spoiled. Every job's row is
+in [late-cure.md](late-cure.md#the-verdict-atwork8-recommended-2026-12-21).
+
+| | Shipped (32 slots) | 12 slots | 32 slots, 8 at work |
+|---|---|---|---|
+| Failed the late limit, slow machines | 23 of 36 | 0 of 36 | 0 of 36 |
+| Failed it, every other machine | 3 of 90 | 0 of 90 | 0 of 90 |
+| Better than shipped, slow jobs | | 12 of 12 | 12 of 12 |
+| Accepted, of shipped's: `install` | | 102.1% | 98.1% |
+| Accepted: the agent 300 ms later | | **38.1%** | 99.3% |
+| Accepted: two processes, the database 5 ms away | | 99.3% | 95.4% |
+| Waits that ran out | | 0 | 0 |
+
+Both cure the late refusals. 12 slots refuse most of the work an agent of 300 ms could have had, as
+the rule predicted, so 8 at work was taken: `MENDARI_DECISIONS_AT_WORK` is 8 unless set. It costs 2 to
+5% of the work at full load. The trial ran the `overload` part alone and says nothing of isolation
+between organizations, which stays open.

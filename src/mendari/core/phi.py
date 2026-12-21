@@ -130,6 +130,10 @@ class PhiPolicy:
         it."""
         return self._open(_aad(kind, ids), token, _WHAT[kind])
 
+    def check(self, kind: Sealed, token: str, *ids: str) -> None:
+        """Refuse a value that does not open, as `open` does, without parsing what it holds."""
+        plain_with(self._ring(), _aad(kind, ids), token, _WHAT[kind])
+
     @property
     def ring_ids(self) -> frozenset[str]:
         """The ids of every key this policy opens with."""
@@ -157,8 +161,17 @@ def seal_with(key: bytes, aad: bytes, value: Any) -> str:
 
 def open_with(ring: Sequence[bytes], aad: bytes, token: str, what: str) -> tuple[Any, str]:
     """A token `seal_with` made, opened with the key of `ring` it names: the value, and the id
-    of the key that opened it. A token that names no key opens with none. A `MendariError`
-    names `what`, never the token or a key."""
+    of the key that opened it. A `MendariError` names `what`, never the token or a key."""
+    plain, named = plain_with(ring, aad, token, what)
+    try:
+        return json.loads(plain), named
+    except ValueError:
+        raise MendariError(f"{what} is not a stored value") from None
+
+
+def plain_with(ring: Sequence[bytes], aad: bytes, token: str, what: str) -> tuple[bytes, str]:
+    """`open_with` before the value is parsed: its bytes, authenticated, and the id of the key
+    that opened it. A token that names no key opens with none."""
     named, raw = parse_token(token, what)
     if named is None:
         raise MendariError(f"{what} does not name its key")
@@ -166,13 +179,9 @@ def open_with(ring: Sequence[bytes], aad: bytes, token: str, what: str) -> tuple
     if key is None:
         raise MendariError(f"{what} is sealed under key {named}, which this deployment lacks")
     try:
-        plain = AESGCM(key).decrypt(raw[:12], raw[12:], aad)
+        return AESGCM(key).decrypt(raw[:12], raw[12:], aad), named
     except InvalidTag:
         raise MendariError(f"{what} does not decrypt with this deployment's keys") from None
-    try:
-        return json.loads(plain), named
-    except ValueError:
-        raise MendariError(f"{what} is not a stored value") from None
 
 
 # A note's associated data: its kind, then its id and its decision's, NUL-separated (ids never

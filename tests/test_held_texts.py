@@ -895,8 +895,9 @@ def test_erasing_a_decisions_input_erases_its_held_texts(
             assert holding(store, mark) == [], mark
         counts = store.verify(notes=True)
         assert counts["ok"] and counts["notes"]["erased"] == 5
-        # The verdict is still owed: the reviewer read the draft before it was erased.
-        store.resolve_review(result.id, final_label="refill", reviewer="rn-1", texts=dict(RELEASE))
+        # The verdict is still owed, and nobody can read the draft any more: it is withheld.
+        withheld = dict.fromkeys(RELEASE, "withhold")
+        store.resolve_review(result.id, final_label="refill", reviewer="rn-1", texts=withheld)
         assert store.verify()["ok"]
 
 

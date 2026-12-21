@@ -110,21 +110,22 @@ def test_the_arms_differ_in_one_setting_and_each_server_says_what_it_gives(
 ) -> None:
     assert trial.SETTINGS == {"default": {}, "turns1": {"MENDARI_TURNS": "1"}}
     names = ("MENDARI_THREADS", "MENDARI_MAX_DECISIONS", "MENDARI_MAX_DECISIONS_PER_ORG")
-    for name in (*names, "MENDARI_TURNS"):
+    for name in (*names, "MENDARI_TURNS", "MENDARI_DECISIONS_AT_WORK"):
         monkeypatch.delenv(name, raising=False)
     for arm, given in trial.SETTINGS.items():
         with monkeypatch.context() as each:
-            for name, value in given.items():
+            for name, value in {**job.TRIAL_SETTINGS, **given}.items():
                 each.setenv(name, value)
             patched: list[str] = []
             said = load_server.Turns(lambda _, name, __: patched.append(name)).found()  # noqa: B023
             assert said == {"each": trial.TURNS[arm], "waited": {}, "forced": 0}
-            assert patched == (["turn_waited"] if said["each"] else [])  # as shipped, untouched
+            assert patched == (["turn_waited"] if said["each"] else [])  # with neither, untouched
             assert load_server._limits() == trial.LIMITS
 
 
 def test_a_server_counts_its_waits_for_a_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MENDARI_TURNS", "1")
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "0")
     told: list[tuple[str, bool]] = []
     monkeypatch.setattr(turns, "turn_waited", lambda at, _, *, forced: told.append((at, forced)))
     counted = load_server.Turns(monkeypatch.setattr)
@@ -644,7 +645,7 @@ def test_an_arm_gives_its_setting_and_judges_nothing(
     saved, summary = tmp_path / "arm.json", tmp_path / "summary.md"
     argv = [*BOTH, "--org-isolation", arm, "--json", str(saved), "--summary", str(summary)]
     assert job.main(argv) == 0
-    assert seen == [trial.SETTINGS[arm]] * 2
+    assert seen == [{**job.TRIAL_SETTINGS, **trial.SETTINGS[arm]}] * 2
     report = json.loads(saved.read_text())
     assert report["failures"] == [] and cap.PART not in report
     for found in report["parts"].values():
@@ -657,11 +658,11 @@ def test_an_arm_gives_its_setting_and_judges_nothing(
     assert "org isolation arm (not judged)" in told
 
 
-def test_the_ordinary_job_reports_no_turns_and_a_pairs_arm_does(
+def test_the_ordinary_job_reports_its_turns_and_a_pairs_arm_its_slots_too(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     plain, offered = _orgs(monkeypatch, tmp_path, None)
-    assert not {"limits", "turns", "b_offered"} & set(plain)
+    assert not {"limits", "b_offered"} & set(plain) and plain["turns"] == [None]
     found, schedules = _orgs(monkeypatch, tmp_path, "default")
     assert schedules == offered and found["turns"] == [None]  # that stand-in says none
     assert not job.paired(argparse.Namespace())

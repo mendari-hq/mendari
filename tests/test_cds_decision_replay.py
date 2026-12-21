@@ -734,11 +734,12 @@ def test_hook_replay_never_carries_text_evidence_salts_or_tokens(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from tests.test_no_text_in_fhir_answers import MARK, MESSAGES, SERVICE, marked_agents
-    from tests.test_replay_matrix import phi_env
+    from tests.test_replay_matrix import MODES, phi_env
 
     phi_env(monkeypatch, mode)
     app = create_app(db_path=db_target, agents_paths=[marked_agents(tmp_path / "agents")])
-    with TestClient(app) as client, AuditStore(db_target) as store:
+    # The review is given on a store that opens what the server kept.
+    with TestClient(app) as client, AuditStore(db_target, phi=MODES[mode]) as store:
         body = message_hook(1, MESSAGES["HUMAN_REVIEW"])
         body["fhirAuthorization"] = {"access_token": "synthetic-token-canary"}
         first = client.post(SERVICE, headers=KEY, json=body)

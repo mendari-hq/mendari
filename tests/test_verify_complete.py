@@ -326,7 +326,8 @@ def test_moving_the_boundary_between_a_notes_salt_and_text_breaks_verification(
     store: AuditStore, decide: Decide
 ) -> None:
     """The commitment hashes salt and text joined: moving the note's first words into its salt
-    keeps the commitment and changes the note shown. Only a 32-byte salt is a note's."""
+    keeps the commitment and would change the note shown. Only a 32-byte salt is a note's, so
+    the forgery is shown to nobody and the check reports it."""
     reviewed = decide(message(EMERGENCY))
     note = "Do not escalate further; patient seen."
     store.resolve_review(reviewed.id, final_label="nurse", reviewer="rn-1", note=note)
@@ -339,8 +340,8 @@ def test_moving_the_boundary_between_a_notes_salt_and_text_breaks_verification(
     tamper(store, "UPDATE notes SET sealed = ? WHERE id = ?", (_canonical(forged), kept["id"]))
     item = store.get(reviewed.id)
     assert item is not None
-    shown = [e.get("note") for e in item["events"] if e.get("note")]
-    assert shown == ["escalate further; patient seen."]  # what the forgery shows
+    shown = [(e["note_status"], e["note"]) for e in item["events"] if "note_status" in e]
+    assert shown == [("unreadable", None)]
     at = seq_of(store, reviewed.id, "review.resolved")
     assert store.verify(notes=True) == {
         "ok": False,

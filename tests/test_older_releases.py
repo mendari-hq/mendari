@@ -526,7 +526,7 @@ def test_a_release_at_this_trees_mark_reads_an_action_denied_for_its_erased_text
             review = {
                 "final_label": made["recommendation"],
                 "reviewer": CURRENT_REVIEWER,
-                "texts": {name: "release" for name in texts},
+                "texts": {name: "withhold" for name in texts},  # erased unread too
             }
             url, reviewed = f"/api/review/{made['id']}", {"Idempotency-Key": "the-review"}
             answer = current.post(url, json=review, headers=reviewed)

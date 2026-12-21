@@ -669,7 +669,7 @@ def test_an_arm_gives_its_setting_and_judges_nothing(
     saved, summary = tmp_path / "arm.json", tmp_path / "summary.md"
     argv = ["--part", "overload", "--part", "orgs", "--matched-cap", arm]
     assert job.main([*argv, "--json", str(saved), "--summary", str(summary)]) == 0
-    assert seen == [cap.SETTINGS[arm]] * 2
+    assert seen == [{**job.TRIAL_SETTINGS, **cap.SETTINGS[arm]}] * 2
     report = json.loads(saved.read_text())
     assert report["failures"] == []
     for found in report["parts"].values():
@@ -749,7 +749,8 @@ def test_the_offers_are_the_jobs_in_both_arms_and_each_phase_of_b_is_counted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     plain, offered = _orgs(monkeypatch, tmp_path, None)
-    assert "limits" not in plain and "b_offered" not in plain  # the ordinary job's report as it was
+    assert "limits" not in plain and "b_offered" not in plain
+    assert "turns" in plain  # the ordinary job says the decisions at work its server ran
     for arm in cap.ARMS:
         found, schedules = _orgs(monkeypatch, tmp_path, arm)
         assert schedules == offered  # A, B and the strangers offered alike, whatever the slots

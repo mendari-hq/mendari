@@ -889,3 +889,27 @@ def test_a_hold_set_and_its_lift_are_two_answers(set_as: int) -> None:
         assert len(lifts) == len(sets) and unset == [] and min(lifts) >= 0.05
     else:
         assert asked == ["hold"] * len(sets) and lifts == [] and len(unset) == len(sets)
+
+
+def test_the_ordinary_job_runs_what_ships(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its servers are given no limit of their own, whatever the shell has: each runs, and says it
+    runs, the install's defaults. Only a trial's arm is given another (`TRIAL_SETTINGS`)."""
+    limits = {f"MENDARI_{name}" for name in (
+        "THREADS", "MAX_DECISIONS", "MAX_DECISIONS_PER_ORG", "TURNS", "DECISIONS_AT_WORK"
+    )}  # fmt: skip
+    for name in limits:
+        monkeypatch.setenv(name, "1")
+    given = load_job.child_env({**load_job.bench.server_settings(), **load_job.EXTRA_SETTINGS})
+    assert not limits & set(given)
+    workflow = yaml.safe_load((load_job.ROOT / ".github/workflows/load.yml").read_text())
+    ordinary = json.dumps(workflow["jobs"]["load"])
+    assert "--setting" not in ordinary and not any(name in ordinary for name in limits)
+    for name in limits:
+        monkeypatch.delenv(name)
+    assert load_server.Turns(lambda *_: None).found() == {
+        "each": 0,
+        "waited": {},
+        "forced": 0,
+        "alone": 8,
+    }
+    assert load_job.TRIAL_SETTINGS == {"MENDARI_DECISIONS_AT_WORK": "0"}

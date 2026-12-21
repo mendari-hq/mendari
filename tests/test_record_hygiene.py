@@ -179,7 +179,10 @@ def test_sealed_details_open_only_for_their_own_decision(
             (stolen["details"], second.id),
         )
     with pytest.raises(MendariError, match="does not decrypt"):
-        store.get(second.id, reader="Nurse Kim")
+        store.reveal_inputs([{"id": second.id, "record": {}}], "Nurse Kim")
+    shown = store.get(second.id, reader="Nurse Kim")  # neither the input nor its evidence
+    assert shown is not None and shown["input_status"] == "unreadable"
+    assert shown["record"]["input"] is None and NAMED not in evidence(shown["record"])
     with pytest.raises(MendariError, match="does not decrypt"):  # nor as an input
         PhiPolicy(mode="encrypt", key=PHI_KEY).decrypt(first.id, stolen["details"])
 

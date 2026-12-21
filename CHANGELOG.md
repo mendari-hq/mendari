@@ -88,6 +88,28 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
   beside this version on one database, a review sent to it still follows the old rule**: finish
   the rollout first.
+- **A review releases nothing it kept that nobody can read.** The rule above was for an action
+  whose text was erased. It now covers two more cases. (1) A held action whose text was kept and
+  that this deployment cannot open: its PHI key is gone, an encrypted database is served under PHI
+  mode `hash` or `off`, or its note was removed or changed in the database. A review that names it
+  in `release_actions` is refused (`409`), and so is one that confirms the label without naming it
+  in `deny_actions`: the text may open again once the key is back, and a review is final, so it is
+  neither released nor denied unsaid. (2) A draft the agent wrote that was erased before its
+  review, or that cannot be opened: `release` is refused (`409`) and `withhold` is taken. Nothing
+  is recorded by a refusal, and its words say what to do. Text that is never kept (PHI mode
+  `hash`, an agent that keeps only hashes) is reviewed as before. The queue and the record say
+  `unreadable` for what was kept and cannot be opened, to whoever asks, where they said `sealed`,
+  failed, or showed a note changed in the database. The same goes for a decision's input: it is
+  withheld with `input_status: "unreadable"`, where one input under a lost key answered a signed-in
+  reviewer `400` for the whole queue. Feedback lists and dataset exports still fail on one, so that
+  no case is left out unsaid. A rating's note that does not open no longer fails them: each rating
+  in an export now has `note_status`, which tells `unreadable` or `erased` from no note at all. A held text whose note is empty with no erasure in the trail is `missing`, not
+  `erased`. The console offers no release for any of these, says why and what to do, and tells a screen
+  reader what confirming still waits for. On an encrypted server without sign-in, where a kept text is
+  `sealed` for everyone, a review can still release it: turn sign-in on. **If you confirm reviews over the
+  API**, send `withhold` for a text that is `erased`, `unreadable` or `missing`. Nothing new is
+  written to the audit trail and no writer mark changes; 0.6.0 beside this version still follows
+  its own rule.
 - **The log's second verifier checks an export in memory that does not follow its size.**
   `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
   leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It
@@ -131,10 +153,33 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   process, so that the first does not slow the second. No decision is refused for want of a turn,
   each wait is bounded, and it never automates a decision. On a machine short of processor time it
   lowers what the process can do, and both organizations are then refused sooner.
-  Unset, nothing waits and nothing is different. Its trial
+  Unset, no organization is put before another: all share the next entry's limit. Its trial
   (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
   slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
   See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **A process works on 8 decisions at once, by default.** It still admits 32
+  (`MENDARI_MAX_DECISIONS`), and the ones past 8 wait in their slots, 1 s at a time and 5 s a
+  decision at most. A decision waiting for its agent does not count.
+  - **What you see:** under overload, a refused request gets its `503` soon, on slow machines too.
+    In the trial, refusals were too late in 26 of 126 runs without the limit and in none with it.
+    `mendari.turns.waited`, `mendari.turns.wait_ms` and `mendari.turns.forced` count the waits.
+    The wait as a decision starts is in the request's latency, not in the decision's recorded one.
+    No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2` (1 by
+    default): a wait beside a parallel call is taken from the time left for the next, which may
+    then be cut sooner, and the decision goes to review. It is taken from the time left to
+    record the decision too.
+    Every organization the process serves shares the 8, so one's decisions can wait behind
+    another's.
+  - **What it costs:** at full load, 2 to 5% of the decisions a second (2% on one process beside its
+    database, 5% on two processes with the database 5 ms away).
+  - **To turn it off:** `MENDARI_DECISIONS_AT_WORK=0`, and restart. It is off already where
+    `MENDARI_MAX_DECISIONS` is 0.
+  - **To choose another number:** raise it where the database is far away and the processor idle, or
+    where `mendari.turns.forced` counts more than a few. It is never more than
+    `MENDARI_MAX_DECISIONS`, and a lower one there lowers this default with it.
+    See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **`mendari serve` names asyncio as its event loop.** It took uvloop wherever that was installed,
+  which Mendari's own lockfile never does.
 - **A failed evaluation job no longer repeats an error written for another reader.** The
   reason a job of the agent store failed is kept on its row and shown to everyone in the
   organization who may read the job, and it was the text of any error of Mendari's own, a

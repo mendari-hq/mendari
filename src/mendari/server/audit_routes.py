@@ -397,15 +397,17 @@ def add_audit_routes(
     )
     def audit_record(request: Request, decision_id: str) -> dict[str, Any]:
         """One decision with every event recorded on it. An event with a note has `note_status`
-        (`open`, `sealed` or `erased`) and `note`, its text when open: notes are read as inputs
-        are, so under PHI mode `encrypt` only by reviewers and admins, and each read is chained
-        (`input.read`). A decision that held text the agent wrote for a person has `outputs`:
-        each text's `name`, its `state` (`held`, then `released` or `withheld` once reviewed)
-        and its `text`, read as a note is.
+        (`open`, `sealed`, `erased`, `unreadable` for one this deployment cannot open, or
+        `missing`) and `note`, its text when open: notes are read as inputs are, so under PHI
+        mode `encrypt` only by reviewers and admins, and each read is chained (`input.read`). A
+        decision that held text the agent wrote for a person has `outputs`: each text's `name`,
+        its `state` (`held`, then `released` or `withheld` once reviewed) and its `text`, read
+        as a note is.
 
         The record keeps no value of the input outside PHI mode `off`: under `hash` (or for a
         agent that keeps only the hash) its answers' `evidence` is empty; under `encrypt` the
-        evidence is sealed with the input and comes back with it. An input issue names its
+        evidence is sealed with the input and comes back with it, or, where this deployment
+        cannot open them, `input_status` is `unreadable` and neither does. An input issue names its
         resource by type and position (`Patient (entry 2)`), never by its id. A decision that
         started a workflow run others joined carries `followed_by`, the count of decisions that
         joined it."""
@@ -455,11 +457,12 @@ def add_audit_routes(
         a decision keeps apart from the chain: its encrypted input and evidence, and its notes.
         The record and the chain stay, so `/api/audit/verify` still passes; each erasure is
         chained (`input.erased`, `note.erased`). **If the decision still waits for its review,
-        the actions it holds can then never be released**: nobody can read what they would do,
-        and confirming the label denies them (`text_erased`). Backups, the database's history and
-        earlier exports still hold it. A decision recorded under PHI mode `off` holds its input in
-        its chained record, and an older record its evidence: nothing erases those without breaking
-        the chain, so `still_in_chain` says they remain (and a `422` when nothing else is kept)."""
+        the actions and the drafts it holds can then never be released**: nobody can read them,
+        confirming the label denies the actions (`text_erased`), and each draft is withheld.
+        Backups, the database's history and earlier exports still hold it. A decision recorded
+        under PHI mode `off` holds its input in its chained record, and an older record its
+        evidence: nothing erases those without breaking the chain, so `still_in_chain` says they
+        remain (and a `422` when nothing else is kept)."""
         if store.item(decision_id) is None:
             raise HTTPException(404, f"unknown decision {decision_id}")
         principal = principal_of(request)

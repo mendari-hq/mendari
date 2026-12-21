@@ -11,13 +11,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from mendari.core import ids, tenancy
-from mendari.core.audit._base import SALT_BYTES, _canonical, _now
+from mendari.core.audit._base import SALT_BYTES, _canonical, _commitment_salt, _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import PROTECTED, RETIRED
 from mendari.core.db import Insert, Read, Write
 from mendari.core.db import Session as _Session
 from mendari.core.phi import NOTE_AAD, key_id
-from mendari.errors import NoteError
+from mendari.errors import MendariError, NoteError, Unavailable
 
 # A note's row (`notes`), its columns in the order `_made_note` gives them.
 NOTE_COLUMNS = ("id", "decision_id", "event", "org", "created_at", "sealed")
@@ -136,15 +136,37 @@ class _Notes(_Chain):
         opened: dict[str, Any] = self.phi.open_note(row["id"], row["decision_id"], sealed)
         return opened
 
-    def _note_view(self, row: Mapping[str, Any], reader: str | None) -> tuple[str, str | None]:
-        """What one may see of a kept note: ("open", text), ("sealed", None) or ("erased",
-        None)."""
+    def _note_opened(self, row: Mapping[str, Any]) -> tuple[str, str] | None:
+        """A kept note's text and the commitment it makes; None where this deployment cannot
+        open it: sealed under a key it lacks, or served under a mode that opens none, or
+        damaged. A check for whoever asks whether it opens, too: what is opened is shown to
+        nobody but a reader (`_note_view`)."""
+        try:
+            body = self._note_body(row)
+            salt = _commitment_salt(body.get("salt")) if isinstance(body, Mapping) else None
+            text = body.get("text") if isinstance(body, Mapping) else None
+            if salt is None or not isinstance(text, str):
+                return None
+            return text, _commitment(salt, text)
+        except Unavailable:
+            raise
+        except (MendariError, ValueError, RecursionError):  # a lone surrogate is a ValueError
+            return None
+
+    def _note_view(
+        self, row: Mapping[str, Any], reader: str | None, said: Any = None
+    ) -> tuple[str, str | None]:
+        """What one may see of a kept note: ("open", text), ("sealed", None), ("erased", None),
+        or ("unreadable", None), whoever asks, for one this deployment cannot open, or whose
+        text is not the one its event committed to (`said`; None: not checked)."""
         if row["sealed"] is None:
             return "erased", None
+        opened = self._note_opened(row)
+        if opened is None or (said is not None and opened[1] != said):
+            return "unreadable", None
         if self.phi.mode != "off" and not reader:
             return "sealed", None
-        body = self._note_body(row)
-        return ("sealed", None) if body is None else ("open", str(body["text"]))
+        return "open", opened[0]
 
 
 def _commitment(salt: bytes, text: str) -> str:

@@ -377,6 +377,7 @@ READERS = {
     "core/audit/_retention.py::_Retention.erase_note": "columns",
     "core/audit/_retention.py::_Retention.purge_inputs": "columns",
     "core/audit/_retention.py::_Retention.purge_notes": "columns",
+    "core/audit/_review.py::_Review._notes_opened": "columns",  # the notes, by the decision's id
     "core/audit/_review.py::_Review.decision_agent": "columns",
     "core/audit/_review.py::_Review.labelled": "shown",
     "core/audit/_review.py::_Review.record_outcome": "shown",

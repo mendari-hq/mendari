@@ -64,6 +64,16 @@ server:
 - `_Retention.erase_later_notes`, 387 to 772 bytes, 11 to 22 parameters in a statement and 7 to 9
   rows: each note it takes sends its own row and event, in the same one statement.
 
+**Two rows of `round_trips.json` raised with `tests/test_unreadable_texts.py`** (ADR-0027, point
+5): a review reads the decision's notes and opens them just before it takes the chain's lock, so
+that it releases no kept text nobody can read. That is one session and two round trips more (the
+pool's check of the connection and the one read). The statements under the lock are the same, 1,
+and no note is opened there. Each was measured with `tests/test_round_trips.py` on main
+(`f6801e69`) and here, direct and through PgBouncer, on Mendari's Postgres 16 test server:
+
+- `review/open/off`, 3 to 5 round trips and 1 to 2 sessions.
+- `review/signed-in/encrypt`, 7 to 9 round trips and 2 to 3 sessions.
+
 **Three opening rows raised with `mendari-engine/6`** (batch 5, notes/plans/e6-engine-6.md).
 Each is the catalog an open reads under the lock, one row for each object of both stores in the
 schema, and each was measured on main (`1bdee3fe`) and on this branch, test by test, on

@@ -323,10 +323,13 @@ class Linker:
         deadline of its own. An answer of another type or id than the one asked for is
         `unsupported_type`: never read as the resource the link names."""
         kind, wanted = named
-        started = _now()
+        started, turns_before = _now(), deadline.turns_waited_s()
+
+        def took() -> float:  # a wait for a turn after it (`core/turns.py`) is no part of a read
+            return _now() - started - (deadline.turns_waited_s() - turns_before)
 
         def stop() -> bool:
-            return deadline.past() or self._spent + (_now() - started) >= LINK_SECONDS
+            return deadline.past() or self._spent + took() >= LINK_SECONDS
 
         self._sent += 1
         try:
@@ -338,10 +341,10 @@ class Linker:
             reason: ReadReason = error.reason or "network"
             if error.status is not None:
                 self._statuses[url] = error.status
-            clocked = reason == "timeout" and (wait < TIMEOUT or self._out_of_time(started))
+            clocked = reason == "timeout" and (wait < TIMEOUT or stop())
             return reason, not clocked
         finally:
-            self._spent += _now() - started
+            self._spent += took()
         if found.get("resourceType") == "OperationOutcome":
             return "operation_outcome", True
         if found.get("resourceType") != kind or found.get("id") != wanted:
@@ -361,9 +364,6 @@ class Linker:
             left.append(remaining)
         wait = min(left)
         return wait if wait > 0 else None
-
-    def _out_of_time(self, started: float) -> bool:
-        return deadline.past() or self._spent + (_now() - started) >= LINK_SECONDS
 
     def _client_or_none(self) -> FhirClient | None:
         if self._client is None and self._refused is None:
