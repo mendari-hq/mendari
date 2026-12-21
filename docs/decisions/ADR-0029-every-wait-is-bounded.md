@@ -469,6 +469,9 @@ Read from the code and measured on 2026-11-28:
      `MENDARI_TURNS` is set (`core/turns.py`), makes a busy organization's decisions wait their
      turn while another's run. It refuses nothing itself (the slots may fill sooner), each wait
      is bounded (1 s, and 5 s over one decision), and the decision's deadline moves by it.
+     A second trial, `MENDARI_DECISIONS_AT_WORK`, off as well, bounds how many admitted decisions
+     run at once whoever asks, with the same waits. A remote call, a hook in a slot kept for it and
+     work that is no request for a decision do not count towards it.
    - A slot is given back when its work ends, however the request ends: answered, as its
      answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
      cut. A client that goes away does not end it: a thread cannot be stopped, so the slot

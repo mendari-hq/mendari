@@ -62,6 +62,7 @@ data:
   # MENDARI_MAX_DECISIONS: "32"          # work that calls a model at once (threads less 8 at most)
   # MENDARI_MAX_DECISIONS_PER_ORG: "16"  # one organization's share of it (half, unless set)
   # MENDARI_TURNS: "0"                   # a trial, off: another organization's work goes first
+  # MENDARI_DECISIONS_AT_WORK: "0"       # a trial, off: decisions worked on at once, the rest wait
   # MENDARI_DRAIN_S: "30"                # a stop; terminationGracePeriodSeconds (below) is the
   #                                      # preStop wait, this and ten more: change them together
 ---

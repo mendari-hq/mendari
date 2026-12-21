@@ -43,7 +43,8 @@ exclusive, outcome); `mendari.store.busy`, each wait on the database that ran ou
 the kind); `mendari.decide.shed`, work that calls a model refused for want of a slot (why);
 `mendari.turns.waited`, `mendari.turns.forced` and `mendari.turns.wait_ms`, a decision's waits
 for its turn, those that ran out, and how long each took (where it waited: `start`, `return` or
-`session`), only where `MENDARI_TURNS` is set (`core/turns.py`);
+`session`), only where `MENDARI_TURNS` or
+`MENDARI_DECISIONS_AT_WORK` is set (`core/turns.py`);
 `mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
 (the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
 lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
@@ -357,7 +358,8 @@ METRICS: Final = (
         TURNS_WAITED,
         "counter",
         "{wait}",
-        "Waits of a decision for its turn at the process's work (`MENDARI_TURNS`), by where.",
+        "Waits of a decision for its turn at the process's work (`MENDARI_TURNS`, "
+        "`MENDARI_DECISIONS_AT_WORK`), by where.",
         frozenset({TURN_AT}),
     ),
     Metric(

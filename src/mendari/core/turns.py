@@ -10,7 +10,8 @@ share the interpreter's lock with the event loop, which refuses what the slots d
 32 running the loop waits behind them. With `alone`, that many stretches run and the other admitted
 decisions wait, in the order below: nobody is light and nobody steps aside. It is a limit on starts,
 not a strict bound: a hook's kept slot, a light piece (with `pair`) and a wait that ran out run past
-it. A remote call is no stretch, so slow agents still overlap up to the slots.
+it. A remote call is no stretch, so slow agents still overlap up to the slots. Work that is no piece
+(below) is not counted at all. It adds at most `PIECE_WAIT_S` to a decision, `WAIT_S` at a time.
 
 **`pair`: the rest of this page**, and the limit in force instead of `alone` while two organizations
 are at work.

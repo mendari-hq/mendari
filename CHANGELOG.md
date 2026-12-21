@@ -71,6 +71,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
   slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
   See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **How many decisions run at once (a trial, off by default).** With `MENDARI_DECISIONS_AT_WORK`
+  set, a process works on that many of its admitted decisions at once and the rest wait, 1 s at
+  a time and 5 s a decision at most, so that refusing the next one does not wait behind them.
+  Unset, nothing waits and nothing is different. Its trial, against a lower
+  `MENDARI_MAX_DECISIONS`, is not run yet (`tests/support/late_cure.py`).
+  See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **`mendari serve` names asyncio as its event loop.** It took uvloop wherever that was installed,
+  which Mendari's own lockfile never does.
 - **A failed evaluation job no longer repeats an error written for another reader.** The
   reason a job of the agent store failed is kept on its row and shown to everyone in the
   organization who may read the job, and it was the text of any error of Mendari's own, a

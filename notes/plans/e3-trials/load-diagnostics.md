@@ -1029,3 +1029,10 @@ bring it within 20%. So requirement 5's isolation is not a matter of this settin
 work itself shared fairly between organizations. `MENDARI_MAX_DECISIONS` stays 32 until the owner
 says otherwise. The reports, the listing and the reader's table are kept outside the repository
 (`var/qualification/matched-cap/`).
+
+## The late cure trial (`mendari-late-cure/1`)
+
+The next question on late refusals: the shipped server against 12 slots and against 8 decisions at
+work, read by how late the refusals are and not only by pass or fail. Its rule, its power and how it
+is run are in [late-cure.md](late-cure.md), written on 2026-12-20 before any run. No run has been
+made. Its verdict goes here.

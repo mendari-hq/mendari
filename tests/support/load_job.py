@@ -49,6 +49,11 @@ both parts as the ordinary job runs them, with the shipped slots (`default`) or
 with `MENDARI_TURNS=1` (`turns1`), each server saying its slots, its turns and the waits for one.
 It judges nothing either, and its record is the report's `org_isolation`.
 
+`--late-cure ARM --block BLOCK --round N` is one run of the late cure trial (`tests/support/
+late_cure.py`): the overload part alone, with the server as it ships (`shipped`),
+`MENDARI_MAX_DECISIONS=12` (`cap12`) or `MENDARI_DECISIONS_AT_WORK=8` (`atwork8`), at the block's
+shape and with its agent. It judges nothing, and its record is the report's `late_cure`.
+
 `--diagnostics` also measures the request's waits and scores each stream in each interval
 independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
@@ -205,6 +210,8 @@ EXTRA_SETTINGS: dict[str, str] = {}
 MATCHED_CAP_ARMS = ("default", "cap12")
 # And of the organization isolation trial (`--org-isolation`, `tests/support/org_isolation.py`).
 ORG_ISOLATION_ARMS = ("default", "turns1")
+# And of the late cure trial (`--late-cure`, `tests/support/late_cure.py`).
+LATE_CURE_ARMS = ("shipped", "cap12", "atwork8")
 # How long the stopped writer may take to start and stop (its imports, its store's open).
 STOPPING_S = 10.0
 # How often each probe asks, in seconds.
@@ -1207,11 +1214,17 @@ class Probes:
 
 @contextmanager
 def world(
-    tree: Path, admin_url: str, upstream: str, delay_ms: float, logs: Path, name: str
+    tree: Path,
+    admin_url: str,
+    upstream: str,
+    delay_ms: float,
+    logs: Path,
+    name: str,
+    agent_delay_ms: float = 0.0,
 ) -> Iterator[Run]:
     """A database of its own on the server, reached through `upstream` (straight, or the
     pooler), `delay_ms` away through the bench's proxy; the servers' settings, beside the live,
-    metered agent service."""
+    metered agent service, each of its answers `agent_delay_ms` late."""
     with ExitStack() as stack:
         database_name = stack.enter_context(bench._database(admin_url))
         database = bench._with_database(upstream, database_name)
@@ -1224,7 +1237,7 @@ def world(
             database = bench._with_database(
                 upstream, database_name, host="127.0.0.1", port=wire.port
             )
-        agent = stack.enter_context(bench._agent_service(logs))
+        agent = stack.enter_context(bench._agent_service(logs, agent_delay_ms))
         settings = {**bench.server_settings(), **agent, **EXTRA_SETTINGS}
         yield Run(
             tree=tree,
@@ -1240,6 +1253,13 @@ def recorded_ids(run: Run) -> set[str]:
     """The ids of the decisions the database holds (the table every release has kept)."""
     with psycopg.connect(run.admin, autocommit=True) as connection:
         return {row[0] for row in connection.execute("SELECT id FROM decisions").fetchall()}
+
+
+def outcomes(run: Run) -> dict[str, int]:
+    """The decisions the database holds by outcome: the load asks for none but `AUTO`."""
+    with psycopg.connect(run.admin, autocommit=True) as connection:
+        rows = connection.execute("SELECT outcome, count(*) FROM decisions GROUP BY 1 ORDER BY 1")
+        return {str(outcome): int(count) for outcome, count in rows.fetchall()}
 
 
 def unrecorded(run: Run, answers: Sequence[Answer], held: set[str] | None = None) -> int:
@@ -1263,6 +1283,8 @@ def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[
         "neither": len(neither),
         # No answer came (a transport error: the server's or the runner's, which none can tell).
         "unanswered": len([each for each in answers if not each.status]),
+        # What each said, which `examples` can leave out behind five late refusals.
+        "errors": dict(Counter(each.error or "unknown" for each in answers if not each.status)),
         "latest_ms": round(max((each.took for each in late), default=0.0) * 1000, 1),
         "count": len(wrong),
         "examples": [
@@ -1489,6 +1511,7 @@ def _aggregate_errors(found: dict[str, Any]) -> None:
     for group in ("misanswered", "strangers_misanswered"):
         if group in found:
             found[group]["examples"] = []
+            found[group]["errors"] = {}
     for probe in found.get("probes", {}).values():
         probe["why"] = []
     pooler = found["connections"]["pooler"]
@@ -1591,7 +1614,11 @@ def overload(
     rate = capacity(baseline, shape, target)
     offered = 2 * rate * args.factor
     moving = getattr(args, "move_callers", False)
-    with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
+    agent_delay_ms = getattr(args, "agent_delay_ms", 0.0)
+    slow_agent = {"agent_delay_ms": agent_delay_ms} if agent_delay_ms else {}
+    with world(
+        args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload", **slow_agent
+    ) as run:
         run.diagnostics = getattr(args, "diagnostics", None)
         run.lightweight = time_sessions_only(getattr(args, "compared", False), run.diagnostics)
         made = run_in_tree(
@@ -1680,6 +1707,9 @@ def overload(
             # What each server said it runs at once: the arm's setting, as it took effect.
             found["limits"] = [server.get("limits") for server in taken]
             found["turns"] = [server.get("turns") for server in taken]
+        if getattr(args, "late_cure", None):
+            found["outcomes"] = outcomes(run)
+            found["agent_delay_ms"] = agent_delay_ms
     if run.diagnostics:
         _aggregate_errors(found)
     found["failures"] = judge_overload(found)
@@ -2099,7 +2129,7 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         if calibrated:
             lines.append(f"isolation calibration: {json.dumps(calibrated)}")
         lines.append("```")
-    for trial in ("matched_cap", "org_isolation"):
+    for trial in ("matched_cap", "org_isolation", "late_cure"):
         if arm := report.get(trial):
             named = f"{trial.replace('_', ' ')} arm (not judged)"
             lines += ["```", f"{named}: {json.dumps(arm)}", "```"]
@@ -2107,8 +2137,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
 
 
 def paired(args: argparse.Namespace) -> bool:
-    """Whether this run is one arm of a trial of pairs."""
-    return bool(getattr(args, "matched_cap", None) or getattr(args, "org_isolation", None))
+    """Whether this run is one arm of a trial of runs compared on one machine."""
+    return any(getattr(args, of, None) for of in ("matched_cap", "org_isolation", "late_cure"))
 
 
 def pairs_rule(args: argparse.Namespace) -> Any:
@@ -2121,6 +2151,10 @@ def pairs_rule(args: argparse.Namespace) -> Any:
         from tests.support import org_isolation
 
         return org_isolation, args.org_isolation
+    if args.late_cure:
+        from tests.support import late_cure
+
+        return late_cure, args.late_cure
     return None
 
 
@@ -2186,6 +2220,15 @@ def main(argv: list[str] | None = None) -> int:
         help="one arm of the organization isolation trial, reported and not judged: the ordinary "
         "job's two parts with the server as it ships (default) or MENDARI_TURNS=1 (turns1)",
     )
+    parser.add_argument(
+        "--late-cure",
+        choices=LATE_CURE_ARMS,
+        help="one run of the late cure trial, reported and not judged: the overload part alone "
+        "with the server as it ships (shipped), MENDARI_MAX_DECISIONS=12 (cap12) or "
+        "MENDARI_DECISIONS_AT_WORK=8 (atwork8). Needs --block, --round and --json",
+    )
+    parser.add_argument("--block", help="with --late-cure: install, agent300 or two-5ms")
+    parser.add_argument("--round", type=int, help="with --late-cure: which of the block's rounds")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
@@ -2240,7 +2283,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.matched_cap and args.org_isolation:
         parser.error("--matched-cap and --org-isolation are two trials: one at a time")
-    if paired(args) and (
+    if args.late_cure or args.block or args.round is not None:
+        from tests.support import late_cure
+
+        if wrong := late_cure.fix(args):
+            parser.error(wrong)
+    if (args.matched_cap or args.org_isolation) and (
         (args.part, args.shape, args.seconds, args.factor)
         != (["overload", "orgs"], "install", 60.0, 1.0)
         or args.pooler
@@ -2318,7 +2366,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({part: report["parts"][part]}, indent=1, default=str), flush=True)
     if trial_of_pairs:
         rule, arm = trial_of_pairs
-        report[rule.PART] = rule.run_found(report["parts"], arm, began_at)
+        which = {"block": args.block, "round_": args.round} if args.late_cure else {}
+        report[rule.PART] = rule.run_found(report["parts"], arm, began_at, **which)
         for found in report["parts"].values():
             found["unjudged"], found["failures"] = found["failures"], []
     report["minutes"] = round((time.monotonic() - started) / 60, 2)
