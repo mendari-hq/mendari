@@ -61,7 +61,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused, PartlyDone, StoreBusy, Unavailable
+from mendari.errors import InputRefused, MendariError, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -500,6 +500,7 @@ class _Decisions(_Replays):
         event). A decision with proposed actions (spec §13.7) has `actions`: each as it stands
         (`actions.state`), its arguments as its event's note is shown. One with held texts
         (ADR-0027) has `outputs`: each as it stands (`_texts`), its text shown the same way.
+        An input this deployment cannot open is said so (`input_status`), not an error.
         With `followers`, a workflow run's first decision carries `followed_by` when others
         joined it (ADR-0030), only where the store holds the column."""
         with self._db.session(exclusive=False) as db:
@@ -512,7 +513,7 @@ class _Decisions(_Replays):
                         item["followed_by"] = count
         if item is None:
             return None
-        self.reveal_inputs([item], reader)
+        self.reveal_inputs([item], reader, unopened=True)
         _with_actions(item)
         _with_outputs(item)
         return item
@@ -555,15 +556,23 @@ class _Decisions(_Replays):
         *,
         id_key: str = "id",
         own_notes: bool = False,
+        unopened: bool = False,
     ) -> list[dict[str, Any]]:
         """PHI mode `encrypt` keeps inputs apart from the records. Each item (a record under
         `record`) whose input was kept gets it back for a `reader`, someone who may see inputs,
         with its answers' evidence (sealed beside it), and every such read is written to the hash
         chain. Anyone else gets `input_restricted`.
 
+        A kept input this deployment cannot open (its key is gone, another mode is served, or
+        it is damaged) is an error for a `reader`, naming the key: a list made to be exported
+        never leaves one out unsaid. With `unopened` (the review queue, one decision), the item
+        is given all the same, its input withheld and `input_status` "unreadable", whoever
+        asks, as a note's status is.
+
         Notes follow inputs (see "notes"): those of the item's `events` (`get`) and, with
         `own_notes`, the item's own (a rating's note has the rating's id). Each such event or
-        item gets `note` (the text, or None) and `note_status` ("open", "sealed" or "erased").
+        item gets `note` (the text, or None) and `note_status` ("open", "sealed", "erased",
+        "missing", or "unreadable" for one this deployment cannot open, whoever asks).
         A decision whose input or notes a `reader` opened gets one `input.read` (naming the
         notes), all chained with one append and added to the item's `events`; each item of such
         a decision gets `input_read: true`. Outside mode `off`, what a record holds itself
@@ -575,12 +584,13 @@ class _Decisions(_Replays):
         ids = list(dict.fromkeys(str(item[id_key]) for item in items))
         if not ids:
             return items
-        refs = [
-            ref["id"]
+        # Each note the events name, with the decision and the commitment its event gives it.
+        refs = {
+            ref["id"]: (str(item[id_key]), ref.get("sha256"))
             for item in items
             for event in item.get("events") or ()
             if isinstance(ref := event["payload"].get("note_ref"), Mapping)
-        ]
+        }
         own = [str(item["id"]) for item in items] if own_notes else []
         note_ids = list(dict.fromkeys([*refs, *own]))
         marks = ", ".join("?" for _ in ids)
@@ -611,19 +621,30 @@ class _Decisions(_Replays):
                     ]
         sealed = {row["decision_id"]: row["ciphertext"] for row in rows}
         readable = bool(reader) and self.phi.mode == "encrypt"
-        opened = {k: self._opened(k, v) for k, v in sealed.items()} if readable else {}
-        details = {
-            row["decision_id"]: self.phi.open_details(row["decision_id"], row["details"])
-            for row in rows
-            if row["decision_id"] in opened and row["details"]
-        }
+        opened: dict[str, tuple[Any, Mapping[str, Any]]] = {}
+        closed: set[str] = set()
+        for row in rows if readable or unopened else ():
+            try:
+                if readable:
+                    opened[row["decision_id"]] = self._opened(row)
+                else:  # shown to nobody: whether it opens is all that is asked
+                    self._opens(row)
+            except Unavailable:
+                raise
+            except (MendariError, RecursionError):
+                if not unopened:
+                    raise
+                closed.add(row["decision_id"])
         # Who read what: inputs, then notes; outside mode off a note opens for a reader only.
         reads: dict[str, list[str]] = {decision_id: [] for decision_id in opened}
         gated = self.phi.mode != "off"
         views: dict[str, tuple[str, str | None]] = {}
         kept = {row["id"]: row for row in notes}
         for row in (kept[note_id] for note_id in note_ids if note_id in kept):  # chain order
-            views[row["id"]] = view = self._note_view(row, reader)
+            decision_id, said = refs.get(row["id"], (row["decision_id"], None))
+            if row["decision_id"] != decision_id:
+                continue  # moved to another decision: this one's is missing
+            views[row["id"]] = view = self._note_view(row, reader, said)
             if gated and view[0] == "open":
                 reads.setdefault(row["decision_id"], []).append(row["id"])
         # A record that holds its input itself (kept under mode `off`, with its answers'
@@ -666,13 +687,15 @@ class _Decisions(_Replays):
             if decision_id in reads:  # shown to a reader, and chained (`input.read`)
                 item["input_read"] = True
             if decision_id in opened:
-                item["record"]["input"] = opened[decision_id]
+                item["record"]["input"], details = opened[decision_id]
                 item["input_restricted"] = False
-                _give_evidence(item["record"], details.get(decision_id, {}).get("evidence", {}))
+                _give_evidence(item["record"], details.get("evidence", {}))
             elif decision_id in sealed or decision_id in held:
                 # A sealed input not opened stays sealed; what the record holds itself is shown
                 # to a reader (the read chained above) and to no one else.
                 item["input_restricted"] = decision_id in sealed or not reader
+                if decision_id in closed:
+                    item["input_status"] = "unreadable"
                 if decision_id in held and not reader:
                     _withhold(item["record"])
             for event in item.get("events") or ():
@@ -687,14 +710,26 @@ class _Decisions(_Replays):
                 ]
         return items
 
-    def _opened(self, decision_id: str, token: str) -> Any:
-        """A sealed input, opened for a reader and shown as a record's own input is (`_record`):
-        one kept before inputs were bounded in depth, down to the bound; one nested deeper than
-        this interpreter's parser reads (kept by another), as the words alone."""
+    def _opened(self, row: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
+        """A sealed input and what was sealed beside it (its answers' evidence), opened
+        together or not at all. The input is shown as a record's own is (`_record`): one kept
+        before inputs were bounded in depth, down to the bound; one nested deeper than this
+        interpreter's parser reads (kept by another), as the words alone."""
+        decision_id = row["decision_id"]
         try:
-            return shown(self.phi.decrypt(decision_id, token))
+            value = shown(self.phi.decrypt(decision_id, row["ciphertext"]))
         except RecursionError:
-            return NOT_SHOWN
+            value = NOT_SHOWN
+        details = row["details"]
+        return value, self.phi.open_details(decision_id, details) if details else {}
+
+    def _opens(self, row: Mapping[str, Any]) -> None:
+        """Refuse what `_opened` cannot decrypt, reading none of it: an input can be long, and
+        parsing it is most of what opening it costs. (Evidence that decrypts and is nested
+        deeper than this interpreter reads, kept by another, is told to a reader alone.)"""
+        self.phi.check("input", row["ciphertext"], row["decision_id"])
+        if row["details"]:
+            self.phi.check("details", row["details"], row["decision_id"])
 
     def withhold_inputs(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Lists show no input. Outside mode `off`, a record that holds input values itself (its
@@ -1128,18 +1163,26 @@ def _texts(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A decision's held texts as they stand (ADR-0027), read from its events in chain order:
     one item for each `output.held`, by the output's name. `state` is `held` until the review's
     `output.resolved` says `released` or `withheld`. `text_status` is the event's note as
-    `reveal_inputs` showed it (`open`, `sealed`, `erased` or `missing`; `not_kept` where nothing
-    was kept); `text` only when it is open."""
+    `reveal_inputs` showed it (`open`, `sealed`, `unreadable`, `erased` or `missing`; `not_kept`
+    where nothing was kept), and the chain alone says `erased`, as it does of an action
+    (`actions.state`); `text` only when it is open."""
     found: dict[str, dict[str, Any]] = {}
+    noted: dict[Any, str] = {}  # the output each kept note is of
     for event in events:
         payload = event.get("payload")
-        if not isinstance(payload, Mapping) or not isinstance(payload.get("output"), str):
+        if not isinstance(payload, Mapping):
+            continue
+        if event.get("event") == actions.NOTE_ERASED and payload.get("note_id") in noted:
+            found[noted[payload["note_id"]]]["text_status"] = "erased"
+        if not isinstance(payload.get("output"), str):
             continue
         name = payload["output"]
         if event.get("event") == TEXT_HELD:
             item: dict[str, Any] = {"name": name, "state": "held", "text_status": "not_kept"}
-            if isinstance(payload.get("note_ref"), Mapping):
-                item["text_status"] = event.get("note_status") or "sealed"
+            if isinstance(ref := payload.get("note_ref"), Mapping):
+                noted[ref.get("id")] = name
+                status = event.get("note_status") or "sealed"
+                item["text_status"] = "missing" if status == "erased" else status
                 if item["text_status"] == "open" and isinstance(event.get("note"), str):
                     item["text"] = event["note"]
             found[name] = item

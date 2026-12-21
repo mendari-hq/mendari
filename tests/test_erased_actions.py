@@ -6,7 +6,8 @@ Its text (the name and the arguments, the note of its `action.proposed`) goes on
 its own age, or with its decision's input, while the decision still waits. Confirming the label
 then denies the action (`text_erased`); a review that names it to release is refused whole. The
 fact is read from the chain, under the lock the review writes in. An action whose text was never
-kept was not erased, and is reviewed as before. Every message is synthetic. SQLite and Postgres."""
+kept was not erased, and is reviewed as before. The drafts erased with it are withheld
+(tests/test_unreadable_texts.py). Every message is synthetic. SQLite and Postgres."""
 
 from __future__ import annotations
 
@@ -22,7 +23,6 @@ from mendari import AuditStore, Decision
 from mendari.cli import main
 from mendari.core import tenancy
 from mendari.core.audit import _review
-from mendari.core.phi import PhiPolicy
 from mendari.errors import ReviewError
 from mendari.server.app import create_app
 from mendari.standards import audit_fhir
@@ -44,6 +44,8 @@ from tests.test_held_texts import (
 
 WAYS = ("by its note", "with its input", "by age")
 CONFIRM: dict[str, Any] = {"final_label": "refill", "reviewer": "rn-1", "texts": dict(RELEASE)}
+# Where the decision's drafts were erased with its actions' texts: nobody may release them.
+WITHHOLD: dict[str, Any] = {**CONFIRM, "texts": dict.fromkeys(RELEASE, "withhold")}
 
 
 @pytest.fixture
@@ -90,7 +92,7 @@ def test_confirming_the_label_denies_an_action_whose_text_was_erased(
     erase(store, result.id, queue["id"], way)
     if way == "by its note":  # one note at a time
         erase(store, result.id, reply["id"])
-    answer = store.resolve_review(result.id, **CONFIRM)
+    answer = store.resolve_review(result.id, **(CONFIRM if way == "by its note" else WITHHOLD))
     assert answer["human_override"] is False
     assert resolved(answer) == [
         ("assign_queue", "denied", "text_erased"),
@@ -122,7 +124,7 @@ def test_a_review_that_names_it_to_release_is_refused_whole(
     queue, reply = held_actions(store, result.id)
     erase(store, result.id, reply["id"], way)
     before = chained(store)
-    review = {**CONFIRM, "final_label": label}
+    review = {**(CONFIRM if way == "by its note" else WITHHOLD), "final_label": label}
     with pytest.raises(ReviewError) as refused:
         store.resolve_review(result.id, **review, release_actions=[reply["id"]])
     said = str(refused.value)
@@ -160,11 +162,11 @@ def test_an_override_and_a_reviewer_s_refusal_keep_their_own_reasons(
     first, second = decision(message(LETTER)), decision(message(LETTER))
     for result in (first, second):
         erase(store, result.id, "", "with its input")
-    other = store.resolve_review(first.id, **{**CONFIRM, "final_label": "appointment"})
+    other = store.resolve_review(first.id, **{**WITHHOLD, "final_label": "appointment"})
     assert other["human_override"] is True
     assert {reason for _, _, reason in resolved(other)} == {"overridden"}
     queue, _ = held_actions(store, second.id)
-    answer = store.resolve_review(second.id, **CONFIRM, deny_actions=[queue["id"]])
+    answer = store.resolve_review(second.id, **WITHHOLD, deny_actions=[queue["id"]])
     assert resolved(answer) == [
         ("assign_queue", "denied", "reviewer_denied"),
         ("send_reply", "denied", "text_erased"),
@@ -201,50 +203,6 @@ def test_a_text_that_was_never_kept_was_not_erased(
             ("assign_queue", "released", "confirmed"),
             ("send_reply", "released", "confirmed"),
         ]
-
-
-@pytest.mark.parametrize("opened_as", ["another key", "hash", "off"])
-def test_a_kept_text_that_cannot_be_opened_here_is_reviewed_as_before(
-    db_target: str, writer: Path, opened_as: str
-) -> None:
-    """The residual the threat model names (E23): nothing was erased, the text is there, and
-    this deployment has no key to it. The review still releases both, each by its own rule.
-    Whoever closes the gap changes this test, the threat model and ADR-0027 with it."""
-    with AuditStore(db_target, phi=MODES["encrypt"]) as first:
-        result = held(first, writer)(message(LETTER))
-        _, reply = held_actions(first, result.id)
-    other = PhiPolicy(mode="encrypt", key=b"k" * 32, hash_key=MODES["encrypt"].hash_key)
-    with AuditStore(db_target, phi=other if opened_as == "another key" else MODES[opened_as]) as s:
-        if opened_as != "another key":  # the queue says it is sealed; it never says erased
-            (item,) = s.pending_reviews(reader="rn-1")
-            waiting = [a for a in item["actions"] if a["disposition"] == "held"]
-            assert [a["arguments_status"] for a in waiting] == ["sealed", "sealed"]
-        answer = s.resolve_review(result.id, **CONFIRM, release_actions=[reply["id"]])
-        assert {outcome for _, outcome, _ in resolved(answer)} == {"released"}
-
-
-@pytest.mark.parametrize("damage", ["emptied", "removed"])
-def test_a_note_emptied_with_no_event_is_missing_and_not_erased(
-    store: AuditStore, writer: Path, damage: str
-) -> None:
-    """The chain alone says erased, in the queue and the record as in the review, so neither
-    calls unreleasable what the review releases. A note changed in the database is damage:
-    `missing`, and `verify --notes` reports it."""
-    result = held(store, writer)(message(LETTER))
-    note = note_of(store, result.id, held_actions(store, result.id)[0]["id"])
-    change = "UPDATE notes SET sealed = NULL" if damage == "emptied" else "DELETE FROM notes"
-    with store._db.session(exclusive=True) as db:
-        db.all(f"{change} WHERE id = ?", (note,))
-    (item,) = store.pending_reviews(reader="rn-1")
-    for seen in (item["actions"], shown(store, result.id)["actions"]):
-        (queue,) = (a for a in seen if a["name"] == "assign_queue")
-        assert queue["arguments_status"] == "missing"
-    assert store.verify(notes=True)["ok"] is False
-    assert resolved(store.resolve_review(result.id, **CONFIRM))[0] == (
-        "assign_queue",
-        "released",
-        "confirmed",
-    )
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -297,11 +255,11 @@ def test_another_note_s_erasure_stops_no_action(store: AuditStore, writer: Path)
     for note in (rating["id"], *texts):
         store.erase_note(note, erased_by="dpo@example.org", reason="request")
     store.erase_input(other.id, erased_by="dpo@example.org", reason="request")
-    _, reply = held_actions(store, result.id)
-    # The held texts were erased unread, and take the verdict they are given, as before.
-    answer = store.resolve_review(result.id, **CONFIRM, release_actions=[reply["id"]])
+    # The held texts were erased unread, so they are withheld, and each action is named.
+    queue, reply = held_actions(store, result.id)
+    named = [queue["id"], reply["id"]]
+    answer = store.resolve_review(result.id, **WITHHOLD, release_actions=named)
     assert {outcome for _, outcome, _ in resolved(answer)} == {"released"}
-    assert [text["verdict"] for text in answer["outputs"]] == ["released", "released"]
 
 
 def test_an_action_asked_for_after_the_input_went_keeps_a_text_of_its_own(
@@ -333,16 +291,17 @@ def test_an_action_asked_for_after_the_input_went_keeps_a_text_of_its_own(
 def test_an_erasure_just_before_the_review_s_lock_is_seen(
     store: AuditStore, db_target: str, writer: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The text goes after the review began and before its transaction did: the last moment the
-    review does not hold the chain's lock."""
+    """The text goes after the review began, and opened the notes, and before its transaction
+    did: the last moment the review does not hold the chain's lock."""
     result = held(store, writer)(message(LETTER))
     queue, _ = held_actions(store, result.id)
     session = store._db.session
 
     def late(*args: Any, **options: Any) -> Any:
-        monkeypatch.undo()
-        with AuditStore(db_target, phi=store.phi) as other:
-            erase(other, result.id, queue["id"])
+        if options.get("exclusive"):
+            monkeypatch.undo()
+            with AuditStore(db_target, phi=store.phi) as other:
+                erase(other, result.id, queue["id"])
         return session(*args, **options)
 
     monkeypatch.setattr(store._db, "session", late)
@@ -402,8 +361,11 @@ def test_a_release_chained_before_this_rule_reads_and_verifies_as_it_did(
     result = held(store, writer)(message(LETTER))
     erase(store, result.id, "", "with its input")
     monkeypatch.setattr(_review.actions, "erased", lambda action: False)
-    assert resolved(store.resolve_review(result.id, **CONFIRM))[0][1:] == ("released", "confirmed")
+    monkeypatch.setattr(_review, "_unread_refused", lambda written, verdicts: None)
+    answer = store.resolve_review(result.id, **CONFIRM)
+    assert resolved(answer)[0][1:] == ("released", "confirmed")
     monkeypatch.undo()
+    assert {text["state"] for text in shown(store, result.id)["outputs"]} == {"released"}
     queue = shown(store, result.id)["actions"][1]
     assert (queue["disposition"], queue["reason"]) == ("released", "confirmed")
     assert queue["arguments_status"] == "erased"
@@ -433,9 +395,9 @@ def test_the_queue_says_the_text_was_erased_and_the_review_is_held_to_it(
     waiting = [a for a in queued["actions"] if a["disposition"] == "held"]
     assert [a["arguments_status"] for a in waiting] == ["erased", "erased"]
     url = f"/api/review/{decided['id']}"
-    refused = http.post(url, json={**CONFIRM, "release_actions": [waiting[0]["id"]]})
+    refused = http.post(url, json={**WITHHOLD, "release_actions": [waiting[0]["id"]]})
     assert refused.status_code == 409 and "erased before this review" in refused.json()["detail"]
-    answer = http.post(url, json=CONFIRM)
+    answer = http.post(url, json=WITHHOLD)
     assert answer.status_code == 200, answer.text
     assert {a["reason"] for a in answer.json()["actions"]} == {"text_erased"}
     assert http.get("/api/audit/verify").json()["ok"]
@@ -453,7 +415,7 @@ def test_a_review_repeated_by_its_key_answers_as_it_first_did(
         lambda: store.erase_input(decided["id"], erased_by="dpo@example.org", reason="request"),
         lambda: http.post(
             f"/api/review/{decided['id']}",
-            json=CONFIRM,
+            json=WITHHOLD if first == "the erasure" else CONFIRM,
             headers={"Idempotency-Key": "a-synthetic-review"},
         ),
     ]
@@ -553,7 +515,7 @@ def test_the_api_description_says_what_becomes_of_an_erased_action(
     assert "text_erased" in described["paths"]["/api/review/{decision_id}"]["post"]["description"]
     assert "arguments_status" in described["paths"]["/api/review"]["get"]["description"]
     erasing = described["paths"]["/api/audit/{decision_id}/erase"]["post"]["description"]
-    assert "can then never be released" in erasing and "text_erased" in erasing
+    assert "can then never be released" in " ".join(erasing.split()) and "text_erased" in erasing
 
 
 def test_the_decision_s_own_agent_is_asked_again_as_a_new_decision(
@@ -563,7 +525,7 @@ def test_the_decision_s_own_agent_is_asked_again_as_a_new_decision(
     decision: Decision = held(store, writer)
     first = decision(message(LETTER))
     erase(store, first.id, "", "with its input")
-    store.resolve_review(first.id, **CONFIRM)
+    store.resolve_review(first.id, **WITHHOLD)
     second = decision(message(LETTER))
     _, reply = held_actions(store, second.id)
     answer = store.resolve_review(second.id, **CONFIRM, release_actions=[reply["id"]])

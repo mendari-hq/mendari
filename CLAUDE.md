@@ -205,10 +205,11 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   held text is the note of `output.held`, kept only where the input is; a review gives each a
   verdict and releases only by name free text and an action asked for after the decision
   (`AuditStore.resolve_review`: `texts`, `release_actions`, `not_named`; `actions.by_name`),
-  and never an action whose kept text was erased while it waited (`text_erased`;
-  `actions.erased`).
+  and never a text or an action that was kept and that nobody can read: erased (`text_erased`;
+  `actions.erased`), or not opened here (`unreadable`, `missing`; `actions.unopened`: the review
+  is refused unless it withholds the one and denies the other by name).
   `tests/test_agent_outputs.py`, `tests/test_held_texts.py`,
-  `tests/test_held_text_routes.py`.
+  `tests/test_held_text_routes.py`, `tests/test_unreadable_texts.py`.
 - **A calibration is tied to the service version it was fitted for** (ADR-0024): when the
   agent's service reports another version, or none, nothing is rescaled and the decision is
   capped. The version cap and the second signal's are `apply_policy`'s step 7, the actions'

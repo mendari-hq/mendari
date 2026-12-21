@@ -48,6 +48,10 @@ UNREAD = (
     "No person was to read this decision, so what its agent wrote was returned to nobody "
     "and is kept nowhere."
 )
+UNREADABLE = (
+    "Kept, but this deployment cannot open it: the PHI key or the PHI mode it was kept under is "
+    "not here, or it is damaged."
+)
 POINTER = "Its text is shown above, under “What the agent wrote”."
 
 
@@ -211,11 +215,12 @@ def test_the_record_says_why_a_text_was_not_kept(held_console: Page, held_server
 @pytest.mark.parametrize(
     ("status", "phi_mode", "why"),
     [
-        ("sealed", "off", "Kept sealed under a key this deployment does not hold."),
+        ("unreadable", "off", UNREADABLE),
         (
             "sealed",
             "encrypt",
-            "Kept sealed: reviewers and administrators can read it, and each read is logged.",
+            "Kept sealed: only signed-in reviewers and administrators can read it, and each read "
+            "is logged.",
         ),
         ("erased", "off", "Erased, with what this decision kept of its input."),
         ("missing", "off", "Missing: verify the chain with --notes."),
@@ -225,10 +230,10 @@ def test_the_record_says_why_a_text_was_not_kept(held_console: Page, held_server
 def test_the_record_says_why_a_text_cannot_be_shown(
     held_console: Page, held_server: str, status: str, phi_mode: str, why: str
 ) -> None:
-    """A text sealed for this reader, sealed under a key the deployment no longer holds, erased
-    or missing, and one PHI mode `hash` never kept. The server here makes none of these: the
-    record's answer and the deployment's PHI mode are changed on their way to the page
-    (Playwright routing). The words say which, and the text's event says the same of it."""
+    """A text sealed for this reader, one this deployment cannot open, one erased or missing,
+    and one PHI mode `hash` never kept. The server here makes none of these: the record's
+    answer and the deployment's PHI mode are changed on their way to the page (Playwright
+    routing). The words say which, and the text's event says the same of it."""
     decided = decide(held_server, WRITER, LETTER)
 
     def unshown(route: Route) -> None:
@@ -236,6 +241,9 @@ def test_the_record_says_why_a_text_cannot_be_shown(
         for text in found["outputs"]:
             text.pop("text", None)
             text["text_status"] = status
+        if status == "unreadable":  # its input too, as with the key gone
+            found["record"]["input"] = None
+            found.update(input_restricted=True, input_status=status)
         for event in found["events"]:
             if event["event"] == "output.held":
                 event["note"] = None
@@ -254,10 +262,13 @@ def test_the_record_says_why_a_text_cannot_be_shown(
         expect(text.locator(".text-missing")).to_have_text(why)
         expect(text.locator(".text-body")).to_have_count(0)
     expect(shown.locator(".texts-list")).not_to_contain_text(REPLY)
+    if status == "unreadable":
+        expect(shown.get_by_text(f"Input k{UNREADABLE[1:]}", exact=True)).to_be_visible()
     kept = shown.locator(".timeline > li", has_text="Text held for review")
     expect(kept).to_have_count(2)
     said = {
         "sealed": "Text (only reviewers and admins can read it)",
+        "unreadable": "Text (kept, but this deployment cannot open it)",
         "erased": "Text (erased)",
         "missing": "Text (missing: verify the chain with --notes)",
     }

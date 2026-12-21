@@ -1434,6 +1434,11 @@ once:
   do. Confirming the label denies it (`denied`, `text_erased`), and the review is still no
   override. One whose text was never kept was not erased. The reference server's audit trail
   holds this denial as `not_named` with `text_erased: true` beside it.
+- A held action whose name and arguments the runtime kept and cannot open now (it lacks their
+  key, or what it kept is damaged) MUST NOT be released, and MUST NOT be denied by a review that
+  does not say so: they may be opened again, and a review is final. A review that names it to
+  release, or that confirms the label and does not refuse it by name, is refused whole and
+  nothing is recorded.
 - Confirming the label releases the others (`released`, `confirmed`), **but free text only by
   name, and what a reviewer may not have been shown.** A runtime MUST release a held action
   only when the review names that action, where:
@@ -1446,12 +1451,12 @@ once:
   A held action the review had to name and did not is `denied` (`not_named`), and the review
   is still no override.
 
-So a held action whose arguments are a menu and were not erased, that came with the agent's
-answer, on a decision none of whose texts is withheld, is released when the reviewer confirms the
-label, unless the review refuses it. The reference server takes the ids to refuse as
+So a held action that came with the agent's answer, whose arguments are a menu, were not erased and
+can be opened where they were kept, on a decision none of whose texts is withheld, is released when
+the reviewer confirms the label, unless the review refuses it. The reference server takes the ids to refuse as
 `deny_actions` and the ids to release by name as `release_actions`; an id that is no held action
-of the decision, one in both lists, or one to release whose text was erased, refuses the whole
-review (`409`) and nothing is recorded. Its review queue and a decision's record mark each action
+of the decision, one in both lists, or one to release whose text was erased or cannot be opened,
+refuses the whole review (`409`) and nothing is recorded. Its review queue and a decision's record mark each action
 whose arguments can hold free text (`free_text: true`) and say how each was proposed (`source`:
 `answer` or `request`), so whatever shows a review knows which actions to name. A resolved action
 does not change again: a release is final.
@@ -2102,7 +2107,9 @@ by retention.
 `release` (it may be sent or filed as written) or `withhold` (it may not). A review MUST give
 one for every held text and name no other; one that does not is refused whole, and nothing is
 recorded. That holds where the text was not kept, too: the reviewer read the draft where the
-caller showed it. A decision that holds no text takes no verdict. Each verdict is one event,
+caller showed it. A text that was kept, and that was erased before the review or that the
+runtime cannot open now, MUST NOT be released: nobody can read it. A review that releases it is
+refused whole, and `withhold` is taken. A decision that holds no text takes no verdict. Each verdict is one event,
 `output.resolved`, chained after `review.resolved` and before the actions' resolutions:
 
 ```json
@@ -2126,14 +2133,15 @@ under `outputs`:
  "outputs": [{"name": "reply_draft", "verdict": "released"}]}
 ```
 
-A review that leaves a held text out, or names an output the decision does not hold, is a
-`409`; a value that is neither verdict is a `422`. Its review queue and a decision's record
+A review that leaves a held text out, names an output the decision does not hold, or releases
+a kept text nobody can read, is a `409`; a value that is neither verdict is a `422`. Its review queue and a decision's record
 list the held texts as `outputs`: each one's `name`, its `state` (`held`, then `released` or
 `withheld`, read from the chain) and its `text_status`: `open`, with the `text`, for whoever
 may read inputs (under PHI mode `off`, whoever may read the decision); `sealed` for anyone
-else; `erased`; `not_kept` where none was kept; and `missing` where its note is gone with no
-erasure chained, which `mendari audit verify --notes` reports. The record's own `written` is
-what the decision said when it was made, and does not change.
+else; `unreadable`, to whoever asks, where it was kept and the server cannot open it; `erased`;
+`not_kept` where none was kept; and `missing` where its note is gone with no erasure chained,
+which `mendari audit verify --notes` reports. The record's own `written` is what the decision said
+when it was made, and does not change.
 
 **What this does not cover.** An answer's evidence (a rationale of at most 500 characters, and
 the names of the tools the agent called, §5.2) goes back with every decision. It is evidence
