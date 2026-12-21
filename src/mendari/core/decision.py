@@ -1088,6 +1088,7 @@ class Decision:
         # with an idempotency key takes the one its key's row holds, so a takeover makes the same
         # decision, and asks the agent's service with the same upstream keys.
         claim = idempotency.claimed("decision") if self.store is not None else None
+        turns_before = deadline.turns_waited_s()
         if claim is not None and claim.decision_deadline is not None:
             due_at = (
                 claim.decision_deadline if due_at is None else min(due_at, claim.decision_deadline)
@@ -1215,6 +1216,9 @@ class Decision:
                         # fail with `timeout`, and local providers still answer.
                         if due_at is None:
                             due_at = record_until = due(self.deadline_s)
+                        else:  # what it waited for turns since is not its calls' (`core/turns.py`)
+                            due_at += deadline.turns_waited_s() - turns_before
+                            record_until = due_at
                         if claim is not None:
                             claim.upstream = True  # its row is given back, never forgotten
                         # Only the deployment supplies these controls. Settle all upstreams
@@ -1697,7 +1701,7 @@ class Decision:
                 self.store.check_writable()
             # The decision's deadline starts before its linked reads, which its providers share
             # (`providers/deadline.py`); the audit write is outside it.
-            due_at = due(self.deadline_s)
+            due_at, turns_before = due(self.deadline_s), deadline.turns_waited_s()
             limits = text_limits(adapter.mapping, self.agent.input_schema)
             with deadline_until(due_at):
                 read = links.read(adapter.mapping, indexed, limits=limits)
@@ -1760,6 +1764,8 @@ class Decision:
                 },
                 adapter.task_references(indexed),
             )
+        if due_at is not None:  # its waits for turns are not its calls' (`core/turns.py`)
+            due_at += deadline.turns_waited_s() - turns_before
         result = self.decide(
             mapped.value,
             input_issues=[issue.to_dict() for issue in issues],

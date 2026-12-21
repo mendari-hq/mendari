@@ -1096,13 +1096,14 @@ How to choose them:
   could. The slots then fill and refuse, a lightly loaded organization's decisions too, where
   without turns they were slow and served. Do not set it there. A busy organization's throughput
   falls while another is at work, and for 2 s after, so another that sends one decision every 2 s
-  keeps it down all the time. One organization alone is never limited. From its own speed a busy organization can tell that another sent this process a
+  keeps it down all the time. One organization alone meets `MENDARI_DECISIONS_AT_WORK` only. From
+  its own speed a busy organization can tell that another sent this process a
   decision in the last 2 s, though never which one or what it sent. A lightly loaded
   organization that asks less often than that finds a busy one's decisions already running: its
   own starts at once, and they give way as each next opens the database. A wait moves the time a
-  decision's calls share and is in its recorded latency. Two waits are not moved, beside a call
-  made at draw width 2 and in reading linked FHIR records: a later call may then be cut sooner,
-  and the decision goes to review.
+  decision's calls share. One does not: beside a call made at draw width 2
+  (`MENDARI_PROVIDER_DRAW_WIDTH`, 1 by default). A later call may then be cut sooner, and the
+  decision goes to review. The next point says which waits the recorded latency holds.
 - **Decisions at work at once.** The slots admit 32 decisions, whose work runs in threads that
   share one interpreter with the part of the server that refuses the next. With all 32 at work,
   that part waits behind them. `MENDARI_DECISIONS_AT_WORK` lets 8 run at once and has the rest wait
@@ -1130,8 +1131,11 @@ How to choose them:
   ran out; and work that is no request for a decision (evaluations, a job's slices, a draft's
   tests, connection checks). **The longest it can add** to one decision is 5 s in all: each wait
   ends after 1 s, there can be one as the decision starts and one each time it comes back from its
-  agent, and past 5 s it waits no more. That is in the decision's recorded latency, and the time
-  its remote calls share moves by it, but for the two waits named above. With `MENDARI_TURNS` set
+  agent (or an EHR's linked record), and past 5 s it waits no more. The time its remote calls share
+  moves by it, but for the one wait named above. A wait as it comes back from its agent is in the
+  decision's recorded latency. One before the decision's own clock starts (as the request starts,
+  with its body, or in reading an EHR's records) is in the request's latency and in
+  `mendari.turns.wait_ms` only: watch those to see all the limit adds. With `MENDARI_TURNS` set
   too, that limit is the one in force while two organizations are at work, and must not be the
   larger: above 8 it stops the server at startup until this one is raised, or 0. And a request
   whose API key the process has seen then waits its turn before sign-in, 1 s at most, a replay and

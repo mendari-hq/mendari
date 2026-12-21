@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Turns at a process's work (`core/turns.py`, `MENDARI_TURNS`, off by default): a busy
-organization's decisions wait for a lightly loaded one's, and for each other's, and nothing waits
-without end, loses a decision, or leaves a count behind.
+"""Turns at a process's work (`core/turns.py`): at most 8 decisions at work at once unless set
+(`MENDARI_DECISIONS_AT_WORK`), and between organizations (`MENDARI_TURNS`, off by default) a busy
+one's wait for a lightly loaded one's, and for each other's. Nothing waits without end, loses a
+decision, or leaves a count behind.
 
 The rule is held on a clock moved by hand and an event loop of the test's own, so that each wait
 is one the test made. What is served is held on a real server."""
@@ -29,7 +30,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from mendari import settings
+from mendari import Decision, load_agent, settings
 from mendari.core import clock, telemetry
 from mendari.core import turns as module
 from mendari.core.audit import AuditStore
@@ -39,9 +40,10 @@ from mendari.errors import MendariError, ProviderError
 from mendari.providers import deadline, http
 from mendari.server.app import create_app
 from mendari.server.capacity import model_work, takes_turn
+from mendari.server.guard import BodyCap
 from mendari.server.idempotency import Idempotency
 from mendari.server.readiness import Stop
-from mendari.standards import fhir_client
+from mendari.standards import fhir_client, linked
 from tests.conftest import POSTGRES_URL, TRIAGE_DIR, message, postgres_target
 from tests.support.otel_capture import Capture
 from tests.test_capacity import (
@@ -752,6 +754,45 @@ def test_a_caller_slow_to_send_its_body_holds_no_turn(
             slow.end()
 
 
+def test_a_wait_for_a_turn_is_no_part_of_the_time_a_body_has_to_arrive(patient: None) -> None:
+    """A body in two parts, each here in time, and a wait for a turn after each that is longer
+    than all the time the body has: it is read whole, not refused as late."""
+    with desk(pair=0, alone=1) as d:
+        turn = d.start("a")
+        others: list[Turn] = []
+        read: list[bytes] = []
+
+        async def receive() -> Any:
+            d.now += 0.1
+            others.append(await d.turns.start("b"))  # the piece is out: another has its place
+            return {"type": "http.request", "body": b"x", "more_body": len(others) < 2}
+
+        async def route(_: Any, receive: Any, __: Any) -> None:
+            for _part in range(2):
+                read.append((await receive())["body"])
+
+        async def request() -> None:
+            TURN.set(turn)
+            scope = {"type": "http", "path": "/x", "headers": []}
+            await BodyCap(route, limit=64, within_s=0.3)(scope, receive, _unsent)
+
+        served = d.run(request())
+        for part in range(2):
+            until(lambda part=part: len(others) > part or served.done())  # type: ignore[misc]
+            assert not served.done(), served.exception()
+            d.waiting(1)
+            d.now += 5.0
+            time.sleep(0.5)  # `asyncio.timeout` reads the loop's own clock
+            others[part].end()
+        served.result(10)
+        assert read == [b"x", b"x"] and turn.state == "running"
+        turn.end()
+
+
+async def _unsent(_: Any) -> None:
+    raise AssertionError("nothing is answered here")
+
+
 async def _event() -> asyncio.Event:
     return asyncio.Event()
 
@@ -912,6 +953,62 @@ def test_a_wait_takes_nothing_from_the_decisions_deadline(patient: None) -> None
         assert (done, left) == ([None], [10.0])
         assert turn.waited_s == 4.0
         turn.end()
+
+
+@pytest.mark.parametrize("bound", ["the decision's deadline", "the reads' seconds"])
+def test_a_wait_after_a_linked_read_takes_nothing_from_what_follows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock_override: Callable[..., None],
+    bound: str,
+) -> None:
+    """Three linked reads of 2 s, and 3 s waited for a turn after each: the providers, and the
+    next reads, have what the reads left, as with no limit."""
+    from tests.test_fhir_linked import Ehr, bundle, linked_agent, medication, request_for
+
+    now = [1000.0]
+    clock_override(monotonic=lambda: now[0])
+    monkeypatch.setattr(linked, "LINK_SECONDS", 60.0 if bound.startswith("the d") else 7.0)
+    turns = Turns(alone=1)
+    others: list[Turn] = []
+
+    def ran_out(_: Turn) -> float:
+        now[0] += 3.0
+        return 0.0
+
+    monkeypatch.setattr(turns, "_patience", ran_out)
+
+    class Slow(Ehr):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            now[0] += 2.0
+            if not others:  # the piece is out, and another takes the one place
+                others.append(asyncio.run(_held(turns)))
+            return super().__call__(request)
+
+    decision = Decision(load_agent(linked_agent(tmp_path / "agents")), deadline_s=10)
+    provider = decision.providers["reader"]
+    answer, left = provider.answer, []
+
+    def timed(inputs: Any) -> Any:
+        left.append(deadline.remaining())
+        return answer(inputs)
+
+    monkeypatch.setattr(provider, "answer", timed)
+    drugs = [medication(f"m{n}", f"RX-{n}") for n in range(3)]
+    asks = [request_for(f"r{n}", f"Medication/m{n}") for n in range(3)]
+    ehr = Slow(*drugs)
+
+    def work() -> Any:
+        TURN.set(turn)
+        return decision.decide_fhir(bundle(*asks), links=linked.Linker.of(ehr.client()))[0]
+
+    turn = asyncio.run(_held(turns))
+    result = contextvars.copy_context().run(work)
+    assert turn.waited_s == 9.0 and len(ehr.reads()) == 3
+    assert result.unreadable == () and left == [pytest.approx(4.0)]
+    for each in (turn, *others):
+        each.end()
+    assert turns.counts() == IDLE and not turns._said
 
 
 def test_a_piece_cancelled_while_it_waits_is_out_of_its_queue(patient: None) -> None:
@@ -1533,3 +1630,51 @@ def test_only_a_decision_waits_for_a_turn_at_work_not_a_replay_or_a_refusal(
 
 async def _held(turns: Turns) -> Turn:
     return await turns.start("org-a")
+
+
+def test_the_wait_as_a_decision_starts_is_in_the_requests_time_and_not_in_the_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the guide says of the two (`test_the_pages_say_what_the_limit_does`)."""
+    monkeypatch.setattr(module, "WAIT_S", 0.5)
+    told: list[tuple[str, float]] = []
+    monkeypatch.setattr(module, "turn_waited", lambda at, s, *, forced: told.append((at, s)))
+    stalled_service(monkeypatch).set()
+    app, headers = two_organizations(
+        tmp_path, monkeypatch, MENDARI_TURNS="0", MENDARI_DECISIONS_AT_WORK="2"
+    )
+    turns = app.state.turns
+    with serving(app) as base, httpx.Client(base_url=base, timeout=60) as http:
+        held = [asyncio.run(_held(turns)) for _ in range(2)]
+        began = time.monotonic()
+        answer = http.post(DECIDE, json=message("a refill"), headers=headers["org-a"])
+        took = time.monotonic() - began
+        for turn in held:
+            turn.end()
+    assert answer.status_code == 200
+    waits = {at: sum(s for where, s in told if where == at) for at in ("start", "return")}
+    assert waits["start"] >= 0.5 and waits["return"] >= 0.5
+    with AuditStore(str(tmp_path / "two.db")) as store:
+        row = store.get(answer.json()["id"])
+    assert row is not None
+    recorded = row["latency_ms"] / 1000
+    assert waits["return"] <= recorded <= took - waits["start"]
+
+
+def test_the_pages_say_what_the_limit_does() -> None:
+    root = Path(__file__).parents[1]
+
+    def page(name: str) -> str:
+        return " ".join((root / name).read_text(encoding="utf-8").split())
+
+    guide = page("docs/deploying-with-phi.md")
+    assert "One organization alone is never limited" not in guide
+    assert "One organization alone meets `MENDARI_DECISIONS_AT_WORK` only." in guide
+    assert "is in the request's latency and in `mendari.turns.wait_ms` only" in guide
+    changes = page("CHANGELOG.md")
+    assert "No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2`" in (
+        changes
+    )
+    standard = page("docs/engineering-standard.md")
+    assert "in 29 of the 42 jobs with every admitted decision at work" in standard
+    assert "by one process in 3 of 126 runs" in standard

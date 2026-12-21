@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from contextlib import closing
@@ -16,7 +17,9 @@ import pytest
 from mendari import AuditStore
 from mendari.core import idempotency
 from mendari.core.idempotency import IdempotencyKeys
-from mendari.providers import RulesProvider
+from mendari.core.turns import Turn
+from mendari.providers import RulesProvider, deadline
+from mendari.providers.agent import AgentProvider
 from mendari.retrying import READ_WITHIN
 from mendari.standards import smart
 from tests.conftest import CHART_DIR, encrypted_store
@@ -229,6 +232,51 @@ def test_the_focus_and_prefetch_share_one_remote_deadline(
         replay = app.post(PATH, json=DECIDE_BODY, headers=KEY)
         assert replay.headers[REPLAYED] == "true" and reads == [10, 4]
         assert replay.json()["task"] == first.json()["task"]
+
+
+def test_a_wait_for_a_turn_after_an_ehr_read_is_not_taken_from_a_keyed_decision(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
+) -> None:
+    """The deadline of a keyed decision is fixed as its key is reserved, before the EHR's reads:
+    the 3 s waited for a turn after each read are not its providers' (`core/turns.py`)."""
+    monkeypatch.setenv("MENDARI_DECISION_DEADLINE_S", "10")
+    monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "1")
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app:
+        opened(app, ehr)
+        now = 100.0
+        clock_override(monotonic=lambda: now)
+        turns = app.app.state.turns  # type: ignore[attr-defined]
+        others: list[Turn] = []
+        reads: list[str] = []
+        left: list[float | None] = []
+        original, answer = ehr.fhir, AgentProvider.answer
+
+        def slow(request: httpx.Request) -> httpx.Response:
+            nonlocal now
+            now += 1
+            reads.append(request.url.path)
+            if not others:  # the decision is out, and another piece takes the one place
+                others.append(asyncio.run(turns.start("another")))
+            return original(request)
+
+        def ran_out(_: Turn) -> float:
+            nonlocal now
+            now += 3
+            return 0.0
+
+        def timed(self: AgentProvider, inputs: Any) -> Any:
+            left.append(deadline.remaining())
+            return answer(self, inputs)
+
+        monkeypatch.setattr(ehr, "fhir", slow)
+        monkeypatch.setattr(turns, "_patience", ran_out)
+        monkeypatch.setattr(AgentProvider, "answer", timed)
+        first = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        assert first.status_code == 200, first.text
+        assert len(reads) > 1 and now == 100 + 4 * len(reads)
+        assert left and set(left) == {10 - len(reads)}
+        others[0].end()
 
 
 @pytest.mark.parametrize("mismatch", ["patient", "resourceType", "id"])

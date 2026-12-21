@@ -77,7 +77,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   - **What you see:** under overload, a refused request gets its `503` soon, on slow machines too.
     In the trial, refusals were too late in 26 of 126 runs without the limit and in none with it.
     `mendari.turns.waited`, `mendari.turns.wait_ms` and `mendari.turns.forced` count the waits.
-    No decision's outcome changes.
+    The wait as a decision starts is in the request's latency, not in the decision's recorded one.
+    No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2` (1 by
+    default): a wait beside a parallel call is taken from the time left for the next, which may
+    then be cut sooner, and the decision goes to review.
   - **What it costs:** at full load, 2 to 5% of the decisions a second (2% on one process beside its
     database, 5% on two processes with the database 5 ms away).
   - **To turn it off:** `MENDARI_DECISIONS_AT_WORK=0`, and restart.

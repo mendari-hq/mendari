@@ -206,8 +206,9 @@ class Turns:
         self, turn: Turn, receive: Callable[[], Awaitable[Message]]
     ) -> Callable[[], Awaitable[Message]]:
         """`receive`, the wait for each part of the request's body no part of its stretch past
-        `KEEP_S`: a caller slow to send holds no turn. Once the body is whole, or the caller gone,
-        `receive` as it is."""
+        `KEEP_S`: a caller slow to send holds no turn. `receive` bounds its own time
+        (`server/guard.py` `BodyCap`): a wait for the turn, after it, is none of the caller's.
+        Once the body is whole, or the caller gone, `receive` as it is."""
         whole = False
 
         async def received() -> Message:
@@ -306,7 +307,8 @@ class Turns:
             self._wait_on_thread(turn, granted, at)
 
     def _wait_on_thread(self, turn: Turn, granted: threading.Event, at: At) -> None:
-        from mendari.providers import deadline  # which reads what reads this module
+        from mendari.core import idempotency  # each reads what reads this module
+        from mendari.providers import deadline
 
         began, forced = clock.monotonic(), False
         if not granted.wait(self._patience(turn)):
@@ -314,6 +316,9 @@ class Turns:
         waited = clock.monotonic() - began
         self._waited(turn, at, waited, forced)
         deadline.waited_its_turn(waited)
+        claim = idempotency.claimed("decision")
+        if claim is not None and claim.decision_deadline is not None:
+            claim.decision_deadline += waited  # a keyed decision's, fixed as its key was reserved
 
     def _patience(self, turn: Turn) -> float:
         """How long this wait may last."""
