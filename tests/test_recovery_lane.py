@@ -45,6 +45,7 @@ from mendari.errors import (
     ReviewError,
     StoreBusy,
 )
+from mendari.server.erasures import ErasureGuard
 from tests.conftest import encrypt_mode, encrypted_store, message
 from tests.support.child_env import measured
 from tests.support.recovery_custodian import ADDRESS, KEY, TAG_KEY, TOKEN, Line
@@ -860,11 +861,14 @@ def test_a_newer_backup_put_in_an_older_ones_place_as_it_is_judged_is_judged_aga
                     ours(first).recover(first)
                     with lane._Judged.reading(first) as (_, judged):
                         pass
-                    ours(first)._mark(first, 1, judged)
+                    with first._db.snapshot() as db:
+                        held = lane.enrolment(db)
+                    assert held is not None
+                    ours(first)._mark(first, held, judged)
                 mark = mine._mark
 
-                def then_put_back(_: AuditStore, generation: int, judged: lane._Judged) -> None:
-                    mark(second, generation, judged)
+                def then_put_back(_: AuditStore, row: dict[str, Any], judged: lane._Judged) -> None:
+                    mark(second, row, judged)
 
                 with pytest.MonkeyPatch.context() as patch:
                     patch.setattr(mine, "_mark", then_put_back)
@@ -988,8 +992,8 @@ def test_a_database_put_in_an_empty_ones_place_as_it_is_recovered_is_judged_agai
             mine = ours(fresh)
             mark = mine._mark
 
-            def then_put_back(_: AuditStore, generation: int, judged: lane._Judged) -> None:
-                mark(restored if generation else fresh, generation, judged)
+            def then_put_back(_: AuditStore, row: dict[str, Any], judged: lane._Judged) -> None:
+                mark(restored if row["generation"] else fresh, row, judged)
 
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(mine, "_mark", then_put_back)
@@ -1567,8 +1571,8 @@ def test_a_store_put_back_as_it_is_enrolled_is_told_so(
     mine = line.lane()
     mark = mine._mark
 
-    def put_back(store: AuditStore, generation: int, judged: lane._Judged) -> None:
-        mark(store, generation, replace(judged, head=f"1:{'0' * 64}"))  # another history's event
+    def put_back(store: AuditStore, row: dict[str, Any], judged: lane._Judged) -> None:
+        mark(store, row, replace(judged, head=f"1:{'0' * 64}"))  # another history's event
 
     with monkeypatch.context() as patch:
         patch.setattr(mine, "_mark", put_back)
@@ -1723,6 +1727,79 @@ def test_a_backup_from_before_another_custodian_is_recovered(
             assert again.recover(restored).status.state == "ok"
             assert enrolled.case not in live(restored)["input"]
             assert again.begun_after(restored, f"{end['seq']}:{end['hash']}") is True
+
+
+@pytest.mark.parametrize("how", ["applied", "served"])
+def test_a_backup_of_a_lost_journals_later_generation_is_recovered(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path, how: str,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """The journal of the same keys begins at 1 again, and the backup's row says 3: that is the
+    lost one's number. No journal has what was erased between the two, so no server serves the
+    backup, whatever the new one has against it, until a person was told."""
+    encrypt_mode(monkeypatch)
+    store, another = enrolled.store, Line(tmp_path / "another")
+    monkeypatch.setattr(lane, "configured", another.lane)
+    for _ in range(2):
+        found = ours(store).follow()
+        assert found is not None and ours(store)._next(store, found)
+    end = chain(store)[-1]
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("note")(enrolled)  # only the journal that is lost has this one
+        store.recovery = another.lane()
+        lost = ("no_journal", "dr.synthetic")
+        assert ours(store).enrol(store, acknowledged=lost).state == "ok"
+        if how == "applied":
+            by_hand("input")(enrolled)
+        copy = str(copies[0])
+        with restored_from(copy, another.lane()) as restored:
+            guard = ErasureGuard(restored, ours(restored))
+            assert guard.check() == "erasures_pending"
+            command = ["recovery", "erasures", "--db", copy]
+            assert main([*command, "--apply"]) == 0
+            assert "journal begun after the backup" in capsys.readouterr().out
+            assert (enrolled.case in live(restored)["input"]) is (how == "served")
+            assert main([*command, "--check", "--anchor", f"{end['seq']}:{end['hash']}"]) == 0
+            assert "journal begun after the backup" in capsys.readouterr().out
+            assert ErasureGuard(restored, another.lane()).check() is None
+
+
+def test_a_backup_of_a_lost_journals_same_generation_is_not_taken_for_the_new_ones(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path, triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """The same keys, the same number and an event both have: the older backup, recovered with
+    nothing to erase, began the new journal's generation 2 at an event the later one has too. That
+    one's row says 2 of the lost journal, and it holds what the new one says was erased."""
+    encrypt_mode(monkeypatch)
+    store, another = enrolled.store, Line(tmp_path / "another")
+    monkeypatch.setattr(lane, "configured", another.lane)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    with _backups(db_target, tmp_path / "one") as older:
+        case = Decision(triage_agent, store=store)(message("synthetic")).id
+        found = ours(store).follow()
+        assert found is not None and ours(store)._next(store, found)
+        end = chain(store)[-1]
+        with _backups(db_target, tmp_path / "two") as later:
+            store.recovery = another.lane()
+            lost = ("no_journal", "dr.synthetic")
+            assert ours(store).enrol(store, acknowledged=lost).state == "ok"
+            store.erase_input(case, erased_by="operator", reason="request")
+            for copy in (str(older[0]), str(later[0])):
+                command = ["recovery", "erasures", "--db", copy]
+                assert main([*command, "--check"]) == 1
+                assert "journal begun after the backup" in capsys.readouterr().out
+                with restored_from(copy, another.lane()) as restored:
+                    assert ErasureGuard(restored, ours(restored)).check() == "erasures_pending"
+                assert main([*command, "--apply"]) == 0
+                capsys.readouterr()
+            with restored_from(copy, another.lane()) as restored:
+                assert case not in live(restored)["input"]
+                assert ErasureGuard(restored, ours(restored)).check() is None
+            # As a site's restore asks last, whatever event a generation began at.
+            assert main([*command, "--check", "--anchor", f"{end['seq']}:{end['hash']}"]) == 0
+            assert "journal begun after the backup" in capsys.readouterr().out
 
 
 def test_the_commands_enrol_check_recover_and_acknowledge(

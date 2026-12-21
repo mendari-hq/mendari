@@ -6591,8 +6591,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     again.add_argument(
         "--anchor",
-        help="the last event both hold, SEQ:HASH (default: searched for in both); without --from, "
-        "the backup's last event, to say whether the journal was begun after it",
+        help="the backup's last event, SEQ:HASH: where the two are compared from (default: the "
+        "last event both hold is searched for), and what says whether the journal was begun "
+        "after it",
     )
     how = again.add_mutually_exclusive_group(required=True)
     how.add_argument(

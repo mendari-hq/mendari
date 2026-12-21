@@ -422,7 +422,8 @@ After a restore, **before serving from it**:
      **A backup from before the journal was begun** lacks more than the journal knows: what was
      erased between the two is in no journal. `--check` and `--apply` say `journal begun after the
      backup` then, before the database is recovered or with the backup's last event (`--anchor`), and
-     so does the end of the site's restore. `it cannot be told` means that a part of the journal
+     so does the end of the site's restore. So is a backup from before a journal that took a lost one's place,
+     with the same keys or not. `it cannot be told` means that a part of the journal
      since the backup cannot be read: act as if it was begun after the backup. Erase that again by hand, from the
      incident's database if you have it (`--from`);
    - with no incident's database left, or a release without that command (0.6.0 and earlier):

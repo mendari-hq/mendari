@@ -470,11 +470,12 @@ def _entry(value: Any, stores: Mapping[str, str]) -> Object:
     elif kind == SEAL:
         _text(_object(entry["payload"], "recovery")["recovery"], _ID)
     elif kind == START:
-        names = ("anchor", "carried", "horizon", "previous", "tags")
+        names = ("anchor", "carried", "horizon", "journal", "previous", "tags")
         payload = _object(entry["payload"], *names)
         _text(payload["anchor"], _ANCHOR)
         _number(payload["carried"])
         _number(payload["horizon"])
+        _text(payload["journal"], _ID)
         _text(payload["previous"], _DIGEST)
         _text(payload["tags"], _TAG)
     elif kind == ACKNOWLEDGED:

@@ -147,11 +147,23 @@ def enrolment(db: Session) -> dict[str, Any] | None:
         return None
     try:
         held = json.loads(row["value"])
-        if type(held["generation"]) is int and isinstance(held["deployment"], str):
+        if type(held["generation"]) is type(held["since"]) is int and all(
+            isinstance(held[name], str) for name in ("deployment", "journal")
+        ):
             return dict(held)
     except (ValueError, KeyError, TypeError):
         pass
-    return {"deployment": "", "generation": 0}  # a row nobody here wrote: no journal fits it
+    # A row nobody here wrote: no journal fits it.
+    return {"deployment": "", "journal": "", "generation": 0, "since": 0}
+
+
+def _own(row: Mapping[str, Any] | None, found: Followed) -> int:
+    """The generation of this journal a store's row names, 0 for none: a copy from before its
+    enrolment, or a backup from before the journal it was in was lost and this one begun. The keys
+    can be the same two, and the generations' numbers say nothing across two journals."""
+    if row is None or row["journal"] != found.start["journal"]:
+        return 0
+    return int(row["generation"])
 
 
 def unrecorded(store: AuditStore) -> None:
@@ -236,7 +248,7 @@ class _Kept:
     items: list[tuple[Operation, Erasure]]
     refused: frozenset[str]  # the operations it says were refused: none of their items is there
     judged: _Judged
-    enrolled: bool
+    row: dict[str, Any] | None
 
 
 @dataclass
@@ -455,7 +467,10 @@ class ErasureLane:
             raise JournalUnreachable(UNKNOWN["not_enrolled"])
         if held is None:
             raise JournalUnreachable(UNKNOWN["no_journal"])
-        if row != {"deployment": self.deployment, "generation": held.generation}:
+        if row is None or (row["deployment"], row["generation"]) != (
+            self.deployment,
+            held.generation,
+        ):
             raise JournalUnreachable("the store and the journal are not of one generation")
         if _full(held):
             raise JournalUnreachable(UNKNOWN["full"])
@@ -562,11 +577,12 @@ class ErasureLane:
             return said("erasures_unknown", "tag_key")
         if row is not None and row["deployment"] != self.deployment:
             return said("erasures_unknown", "another_deployment")
-        if row is not None and row["generation"] > found.generation:
+        own = _own(row, found)
+        if own > found.generation:
             return said("erasures_unknown", "journal_older")
         if not chain.whole:
             return said("erasures_unknown", "chain")
-        if row is None or row["generation"] < found.generation:
+        if own < found.generation:
             return said("erasures_pending", "generation")
         if found.sealed:
             return said("erasures_pending", "sealed")
@@ -580,29 +596,31 @@ class ErasureLane:
         """Whether this journal was begun after the backup `store` was restored from was made: it
         then has nothing of what was erased between the two, and says `ok` of what it has. `end`,
         where it is known, is the backup's last event. Without it this is told only before the store
-        is recovered, whose own generation then begins in it. A backup that has the event any
-        generation began at was made under the journal, or after a recovery that said this of the
-        one before. None: a generation since, or one that could say, cannot be read."""
+        is recovered: its row then says from which event on the journal is its own. The events the
+        generations began at do not say it: one begun in a copy that had nothing to erase began at
+        an event that backups from before the journal have too. None: a generation since cannot be
+        read."""
         with store._db.snapshot() as db:
             row = enrolment(db)
-        if row is None or not row["generation"]:
-            return True
         try:
-            since, reached = self._since(store, end)
+            found = self.follow()
+            if row is None or found is None or not _own(row, found):
+                return True
+            since = self._since(store, end)
         except (JournalRefused, JournalUnreachable):
             return None
-        return None if None in since else not reached
+        if None in since:
+            return None
+        return end is not None and erasures.placed(end)[0] < int(row["since"])
 
-    def _since(
-        self, store: AuditStore, end: str | None = None
-    ) -> tuple[list[Followed | None], bool]:
+    def _since(self, store: AuditStore, end: str | None = None) -> list[Followed | None]:
         """The generations from this one back to the one `store`'s row is of and to the one its
-        backup was made under, the newest first, None for one that cannot be read; and whether
-        there is that last one. A store lacked nothing when its row was written, so what a
-        backup of it lacks is in these, what the renewals since left out too."""
+        backup was made under, the newest first, None for one that cannot be read. A store lacked
+        nothing when its row was written, so what a backup of it lacks is in these, what the
+        renewals since left out too."""
         with store._db.snapshot() as db:
             row = enrolment(db)
-        own = 0 if row is None else row["generation"]
+        own = 0
         last = None if end is None else erasures.placed(end)[0]
         since: list[Followed | None] = []
         reached, held = False, self._held()
@@ -612,13 +630,15 @@ class ErasureLane:
             except JournalRefused:
                 found = None
             since.append(found)
+            if found is not None:
+                own = _own(row, found)  # as each says: they are of one journal
             began = None if found is None else str(found.start["anchor"])
             if began is not None and (last is None or erasures.placed(began)[0] <= last):
                 with store._db.snapshot() as db:
                     reached = reached or _has(db, began)
             if reached and generation <= own:
                 break
-        return since, reached
+        return since
 
     @staticmethod
     def _named(since: Sequence[Followed | None]) -> list[Operation]:
@@ -681,8 +701,7 @@ class ErasureLane:
                 if operation is not None:
                     erasure = _erasure(kind, key, subject, *facts.of(operation))
                     items.append((operation, erasure))
-            enrolled = enrolment(db) is not None
-            return _Kept(items, refused, judged, enrolled)
+            return _Kept(items, refused, judged, enrolment(db))
 
     def settle(self, store: AuditStore, found: Followed | None = None) -> int:
         """End the intents whose process stopped: how many. One the store says was refused is
@@ -726,9 +745,11 @@ class ErasureLane:
     def finish(self, store: AuditStore) -> bool:
         """Go on with a generation's change that was cut, beside servers that serve, where the
         store lacks no erasure: whether it lacks none. One that lacks any is `recover`'s, with
-        every writer stopped. In the generation the store is of, an erasure with no end is not one
-        it lacks: it has its time to end, sealed or not, and is then made. Another process doing
-        the same is let do it."""
+        every writer stopped. So is one of no generation of this journal, whatever it keeps, but
+        one whose own enrolment was cut: it may hold what was erased before this one was begun,
+        which no journal has, and a person is to be told so. In the generation the store is of, an
+        erasure with no end is not one it lacks: it has its time to end, sealed or not, and is then
+        made. Another process doing the same is let do it."""
         judged, kept = 0, None  # the generation the store was found to lack nothing of, and how
         for _ in range(TRIES):
             status, found = self._look(store)
@@ -742,11 +763,11 @@ class ErasureLane:
                 if self._tell_refused(store, found):
                     continue
                 if kept is None or judged != found.generation:
-                    since, _ = self._since(store)
+                    since = self._since(store)
                     if None in since:
                         return False
                     kept = self._live(store, self._named(since))
-                    if any(
+                    if not (_own(kept.row, found) or _enrolling(kept.row, found)) or any(
                         status.detail != "sealed" or one.state != "open" for one, _ in kept.items
                     ):
                         return False
@@ -754,7 +775,7 @@ class ErasureLane:
                 if self._short(found):
                     self._carry(store, found)
                 elif not found.sealed:
-                    self._mark(store, found.generation, kept.judged)
+                    self._mark(store, self._row(found, kept), kept.judged)
                 elif self._roll(store, found) is None:
                     return True
             except Moved:
@@ -798,9 +819,10 @@ class ErasureLane:
                 # what the store keeps is what says whether it lacks an erasure.
                 kept = None
                 if not (unended or found.sealed or self._behind(store, found)):
-                    kept = self._live(store, self._named(self._since(store)[0]))
+                    kept = self._live(store, self._named(self._since(store)))
                 if kept is not None and not kept.items:
-                    self._mark(store, found.generation, kept.judged)  # only its row is missing
+                    # Only its row is missing.
+                    self._mark(store, self._row(found, kept), kept.judged)
                     continue
                 made = self._roll(store, found, stopped=True)
                 assert made is not None  # nothing is waited for
@@ -840,16 +862,16 @@ class ErasureLane:
         # A backup older than the horizon lacks what the renewals since left out, and the
         # generations that had it are still kept. None of it is carried: another such backup is
         # read with them again.
-        operations = self._named(self._since(store)[0]) if stopped else sealed.operations
+        operations = self._named(self._since(store)) if stopped else sealed.operations
         kept = self._live(store, operations)
         now = self._held()
         if now is None or now.generation != found.generation:
             raise Moved  # the next one says what was refused, and the store no longer does
         items = [erasure for one, erasure in kept.items if stopped or not _waits(one)]
-        if not kept.enrolled:
+        if kept.row is None:
             # A copy from before the enrolment says from here on whose it is, of no generation
             # yet: what is erased next, if this is cut, is then known for the journal's.
-            self._mark(store, 0, kept.judged)
+            self._mark(store, self._row(found), kept.judged)
         if kept.items:
             horizon = 0
         made = erasures.apply(store, items, recorded=True)
@@ -858,7 +880,9 @@ class ErasureLane:
         with store._db.snapshot() as db:
             anchor = _Chain.read(db).head
         carried = self._carried(sealed, horizon)
-        start = self._start(anchor, len(carried), horizon, self._ended(found.generation))
+        start = self._start(
+            anchor, len(carried), horizon, self._ended(found.generation), found.start["journal"]
+        )
         held = self._held(found.generation)
         if held is None:
             raise Moved
@@ -894,11 +918,14 @@ class ErasureLane:
             raise Moved
         return journal.digest("mendari.recovery-generation/1", trusted_text(held))
 
-    def _start(self, anchor: str, carried: int, horizon: int, previous: str) -> Entry:
+    def _start(
+        self, anchor: str, carried: int, horizon: int, previous: str, journal_id: str
+    ) -> Entry:
         payload = {
             "anchor": anchor,
             "carried": carried,
             "horizon": horizon,
+            "journal": journal_id,
             "previous": previous,
             "tags": self._tags,
         }
@@ -972,10 +999,26 @@ class ErasureLane:
             told = journal.check_batch(batch, held)
             mark = journal.Mark(told.end, told.head)
 
-    def _mark(self, store: AuditStore, generation: int, judged: _Judged) -> None:
-        """The store's own record of the journal's generation, in the store that was judged and
-        what it chained since: one put back meanwhile is judged again."""
-        said = json.dumps({"deployment": self.deployment, "generation": generation}, sort_keys=True)
+    def _row(self, found: Followed, kept: _Kept | None = None) -> dict[str, Any]:
+        """What a store's row says once it lacks nothing of this generation: which journal it is
+        of, and the place in its chain from which on that is so. One the journal did not know has it
+        after all it had when it was judged. No `kept`: it is not recovered yet, of generation 0."""
+        since = 0
+        if kept is not None:
+            since = kept.judged.seq + 1
+            if kept.row is not None and _own(kept.row, found):
+                since = kept.row["since"]
+        return {
+            "deployment": self.deployment,
+            "journal": found.start["journal"],
+            "generation": 0 if kept is None else found.generation,
+            "since": since,
+        }
+
+    def _mark(self, store: AuditStore, row: dict[str, Any], judged: _Judged) -> None:
+        """The store's own record of the journal's generation (`_row`), in the store that was
+        judged and what it chained since: one put back meanwhile is judged again."""
+        said = json.dumps(row, sort_keys=True)
         upsert = "ON CONFLICT (name) DO UPDATE SET value = excluded.value"
         there = Read(_Judged.AFTER, (judged.seq,))
         with store._db.unchained([there]) as db:
@@ -1039,7 +1082,7 @@ class ErasureLane:
         if held is None:
             raise JournalUnreachable("the custodian did not keep the enrolment")
         if not _begun(held):
-            entries = [self._start(chain.head, 0, 0, "0" * 64)]
+            entries = [self._start(chain.head, 0, 0, "0" * 64, ids.token_hex(16))]
             if acknowledged is not None:
                 entries.append(self._acknowledged(*acknowledged))
             try:
@@ -1054,7 +1097,7 @@ class ErasureLane:
             if found is not None and row is not None and acknowledged is not None:
                 if not found.sealed:  # else a recovery that was cut is gone on with first
                     self._put(found.generation, [self._acknowledged(*acknowledged)])
-                self._mark(store, 0, judged)
+                self._mark(store, self._row(found), judged)
                 return self.status(store)
             raise ErasuresUnproven(
                 "this journal began on another history: recover the store instead"
@@ -1075,10 +1118,19 @@ class ErasureLane:
                     "enrol again"
                 )
         try:
-            self._mark(store, found.generation, judged)
+            # Its journal from its last event on: a backup that ends there has the same as it.
+            row = self._row(found) | {"generation": found.generation, "since": judged.seq}
+            self._mark(store, row, judged)
         except Moved:
             raise MendariError("the store was put back as it was enrolled: try again") from None
         return self.status(store)
+
+
+def _enrolling(row: Mapping[str, Any] | None, found: Followed) -> bool:
+    """Whether a store that has the event the journal began at, and no row, is the one whose
+    enrolment was cut between the two. A journal that took a lost one's place, or that was
+    recovered to another store since, says nothing of it."""
+    return row is None and found.generation == 1 and not found.acknowledged
 
 
 def _begun(held: Trusted) -> bool:

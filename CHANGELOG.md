@@ -36,7 +36,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   database is known by an event the journal names and it lacks, and what was erased is
   erased again from the journal alone. A journal that is missing, altered, of an older
   generation than the store's or unreachable is an error, never "nothing was erased"; a person can
-  end one that is lost for good (`--acknowledge CODE --by WHO`), which the new journal records. An
+  end one that is lost for good (`--acknowledge CODE --by WHO`), which the new journal records. A
+  backup from before that is known for one, with the same keys too: it is erased again from what the
+  new journal has, and said to be from before it. An
   older copy of the custodian's folder put back within one generation is not noticed
   ([what that loses](docs/guides/install-at-your-site.md#a-recovery-journal-on-another-machine)).
   A store that is not enrolled is refused too where the settings name a journal and its custodian has

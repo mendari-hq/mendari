@@ -148,6 +148,7 @@ def start_entry(name: str = "start", **changes: Any) -> Entry:
         "anchor": "7:" + h(b"anchor").hex(),
         "carried": 1,
         "horizon": 1_790_000_000,
+        "journal": made_id("journal"),
         "previous": h(b"previous").hex(),
         "tags": tag(TAG_KEY, 1, "mendari.recovery-tag-key/1", made_id("deployment").encode()),
         **changes,
@@ -596,6 +597,7 @@ def lane_cases(cases: Cases) -> None:
 
     began_with("a start in the other lane", "start", EMERGENCY, start_entry())
     began_with("a start with no anchor's hash", "malformed", ORDINARY, start_entry(anchor="7:-"))
+    began_with("a start of no journal", "malformed", ORDINARY, start_entry(journal=""))
     began_with(
         "a start that says why in free text", "malformed", ORDINARY, start_entry(why="synthetic")
     )

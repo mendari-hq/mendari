@@ -104,6 +104,11 @@ is the design.
 - An enrolment is for good, and the store itself holds to it: under the chain's lock, an erasure by a
   process with no journal's settings is refused where the store's row is there. The way to leave a
   custodian is another one and a person's acknowledgement.
+- The store's row names the journal, by an id its first generation drew, and not its keys and
+  generation alone: a lost journal's place can be taken by another with the same keys, whose
+  generations count from 1 again. A store whose row is of the lost one is as a copy from before the
+  enrolment. No server takes such a store into the journal by itself, whatever it holds: a person
+  runs the recovery, which says that what was erased before the journal was begun is in none.
 - One store has a deployment's journal at a time. Recovering a copy takes it, and the original is
   refused until it is recovered in turn.
 - Engines on one store are to have clocks that agree within the 120 s an erasure has. Further apart,

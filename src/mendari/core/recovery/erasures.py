@@ -182,17 +182,18 @@ def placed(anchor: str) -> tuple[int, str]:
 
 
 def shared(kept: Session | _Kept, restored: Session, anchor: str | None = None) -> tuple[int, str]:
-    """The last event both chains hold. Given (`anchor`, the restore's own record of it), it is
-    looked up in both. Otherwise it is searched for: an event's hash covers every one before it,
-    so each probe says on which side the two part. An `ErasuresUnproven` where they share none
-    (another store's database) or where either lacks the anchor."""
+    """The last event both chains hold. Given (`anchor`, the backup's own last event), it is that
+    one where the kept chain has it, and no other event of it is read: the page of any other can be
+    damaged. Otherwise, and where that chain was put back to before it, it is searched for: an
+    event's hash covers every one before it, so each probe says on which side the two part. An
+    `ErasuresUnproven` where they share none (another store's database) or where the restored one
+    lacks the anchor."""
     if anchor is not None:
         seq, digest = placed(anchor)
-        if seq and not (_hash_at(kept, seq) == digest == _hash_at(restored, seq)):
-            raise ErasuresUnproven(
-                "the restore's anchor is not in both databases: they are not one store's"
-            )
-        return seq, digest
+        if seq and _hash_at(restored, seq) != digest:
+            raise ErasuresUnproven("the anchor is not an event of the restored database")
+        if not seq or _hash_at(kept, seq) == digest:
+            return seq, digest
     last, digest = _head(restored)
     if last == 0:
         return 0, "-"
@@ -326,6 +327,8 @@ def compare(replaced: Session, restored: Session, anchor: str | None = None) -> 
         else:
             rounds[subject].append((at, kind, payload))
     history = _history(kept, seq)
+    if anchor is not None and placed(anchor)[0] != seq:
+        history = "put_back"  # it never had the backup's last event, or no longer
 
     def add(what: What, key: str, subject: str, kind: str, payload: dict[str, Any] | None) -> None:
         facts = None if payload is None else _facts(kind, payload)
@@ -476,12 +479,15 @@ def _count(payload: dict[str, Any]) -> int:
 # -- what a restore may add ---------------------------------------------------------------------
 
 
-def only_these(replaced: Session | None, restored: Session, since: int) -> tuple[int, str]:
+def only_these(
+    replaced: Session | None, restored: Session, since: int, anchor: str | None = None
+) -> tuple[int, str]:
     """That every event the restored chain holds after `since` is an erasure the kept one chained
     too, made again as `mendari:restore`. A store in a recovery journal also holds what the journal
     alone knew of, made again under that name, which no person can give: what a person erases by
     hand waits for the restore's end. `replaced`: None where no kept database is of this store's
-    history. Returns the restored chain's last event. An `ErasuresUnproven` for anything else."""
+    history; `anchor`: as `shared`'s. Returns the restored chain's last event. An
+    `ErasuresUnproven` for anything else."""
     enrolled = restored.one("SELECT value FROM settings WHERE name = ?", (ENROLMENT,)) is not None
 
     def name(kind: str, subject: str, payload: dict[str, Any]) -> tuple[str, str, str]:
@@ -490,7 +496,7 @@ def only_these(replaced: Session | None, restored: Session, since: int) -> tuple
     told = set()
     if replaced is not None:
         kept = _Kept(replaced)
-        seq, _ = shared(kept, restored)
+        seq, _ = shared(kept, restored, anchor)
         told = {name(kind, subject, payload) for _, kind, subject, payload in _erasing(kept, seq)}
     while True:
         rows = restored.all(

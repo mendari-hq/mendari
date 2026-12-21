@@ -483,9 +483,11 @@ def capture(name: str) -> str:
     return f"site-cut/2 {key} {marks} {audit} {registry} {origin} {peer}"
 
 
-def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
+def erased_again(kept: Any, db: Any, since: int, end: str) -> tuple[bool, dict[str, Any]]:
     """Whether the restored database still keeps what the replaced one had erased, and its last
-    event, once every event after the sign-out is one of those erasures. A backup of another
+    event, once every event after the sign-out is one of those erasures. `end`, the backup's last
+    event, is where the two are compared from, as the command and the last check are told: another
+    event of the replaced trail can be on a damaged page. A backup of another
     database (a new machine's first restore) shares no history with the replaced one, which then
     says nothing of it, and so does one whose audit trail cannot be read: a damaged database is a
     reason to restore, and must not keep the restore from ending. No event may then follow the
@@ -499,8 +501,8 @@ def erased_again(kept: Any, db: Any, since: int) -> tuple[bool, dict[str, Any]]:
     last = db.one("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
     try:
         try:
-            erasures.only_these(kept, db, since)
-            return bool(erasures.compare(kept, db).pending), last
+            erasures.only_these(kept, db, since, end)
+            return bool(erasures.compare(kept, db, end).pending), last
         except erasures.KeptSaysNothing:
             erasures.only_these(None, db, since)
             return False, last
@@ -603,7 +605,7 @@ def next_step(
     )
     if plan.again != "-":
         with replaced() as kept:
-            pending, last = erased_again(kept, db, last["seq"])
+            pending, last = erased_again(kept, db, last["seq"], plan.audit)
         if pending:
             return "erasures", hold
     checkpoint = db.one("SELECT hash FROM audit_checkpoints WHERE seq = ?", (last["seq"],))

@@ -343,6 +343,10 @@ def test_a_restore_erases_again_what_the_replaced_database_had_erased(tmp_path: 
     (path,) = site.backups.glob(".restore-*.json")
     receipt = json.loads(path.read_text())
     assert receipt["plan"]["again"] == "erasures"
+    apply = site.lines()[order[3]]
+    assert "--anchor" in apply and f"BACKUP_END={receipt['plan']['audit']}" in apply
+    # The two commands can fail where nothing before had to read what is damaged.
+    assert "Where one fails" in done.stdout and "go by your own record" in done.stdout
     steps = [one["next"] for one in receipt["progress"]]
     assert steps[-3:] == ["erasures", "checkpoint", "ready"]
     assert receipt["progress"][-1]["audit"].startswith("11:")
@@ -384,8 +388,6 @@ def test_a_restore_made_because_the_database_is_damaged_ends(tmp_path: Path, tab
     assert any("erasures --apply" in line for line in site.lines()) is not silent
     assert ("WHAT WAS ERASED AFTER THE BACKUP IS BACK" in done.stdout) is silent
     assert ("THE DATABASE THAT WAS KEPT IS DAMAGED" in done.stdout) is not silent
-    assert ("The database that was kept lists them" in done.stdout) is not silent
-    assert ("go by your own record" in done.stdout) is silent
 
 
 @pytest.mark.parametrize(

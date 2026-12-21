@@ -367,7 +367,9 @@ erasure to an engine, or a command, that has no `MENDARI_RECOVERY_*` settings. T
 custodian, set up another one, set its address in `.env` with the same two keys, stop the engine, and
 say that the first is gone: `mendari recovery erasures --db "$DATABASE_URL" --acknowledge no_journal
 --by <you>`, run as in step 3. Then make a backup and delete the older ones, as in step 4: the new
-journal does not have what the first one had. Only if the keys are lost make new ones. A backup from
+journal does not have what the first one had. An older backup, restored, is erased again from what
+the new one has, and the command and the end of the restore say that it is from before that journal
+was begun. Only if the keys are lost make new ones. A backup from
 before that is then refused as `another_deployment`, until you acknowledge that too.
 
 1. On the second machine, make a folder with a certificate for its name, and run the custodian

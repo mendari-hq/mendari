@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from mendari import Agent
-from mendari.core.recovery import erasures
+from mendari.core.recovery import erasures, lane
 from mendari.core.recovery.lane import ErasureLane
 from mendari.core.recovery.records import Recorded
 from mendari.evals.written import WrittenRun
@@ -90,6 +90,20 @@ def test_a_fault_in_reading_the_database_kept_is_found(
             kept_history(tmp_path / str(seed), "sqlite", parts, seed)
 
 
+def test_a_search_for_what_the_backup_ended_at_is_found(
+    tmp_path: Path, triage_agent: Agent, writer_agent: Agent, the_run: WrittenRun,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The last event both chains hold is searched for though it is known: an older page of the
+    kept trail is then read, and it can be damaged."""
+    whole = erasures.shared
+    monkeypatch.setattr(erasures, "shared", lambda kept, mine, _=None: whole(kept, mine))
+    parts = Parts(triage_agent, writer_agent, the_run)
+    with pytest.raises(Violation, match=r"^[KE]: "):
+        for seed in range(60):
+            kept_history(tmp_path / str(seed), "sqlite", parts, seed)
+
+
 def test_a_seed_is_a_history(
     tmp_path: Path, triage_agent: Agent, writer_agent: Agent, the_run: WrittenRun
 ) -> None:
@@ -98,15 +112,20 @@ def test_a_seed_is_a_history(
     assert once == again and len(once) > 50
 
 
-# Three rules taken away, each quick to find: the model can still fail. The proof with the
+# Rules taken away, each quick to find: the model can still fail. The proof with the
 # faults two reviews found is in the plan (notes/plans/e7-erasure-after-restore.md).
-PLANTED: dict[str, tuple[type, str, Callable[..., Any]]] = {
+PLANTED: dict[str, tuple[Any, str, Callable[..., Any]]] = {
     "what the renewals left out is not looked for": (
         ErasureLane,
         "_named",
         lambda since: list(since[0].operations),
     ),
     "what a stopped process left is never ended": (ErasureLane, "settle", lambda *_: 0),
+    "a generation's number says whose journal a store is in": (
+        lane,
+        "_own",
+        lambda row, _: 0 if row is None else row["generation"],
+    ),
     "a process with no settings erases unheard": (Recorded, "opened", lambda *_: None),
 }
 

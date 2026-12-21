@@ -472,6 +472,28 @@ def test_a_database_that_was_itself_put_back_does_not_say_all_that_was_erased(
         assert "does not have all that was erased" in capsys.readouterr().out
 
 
+def test_a_kept_database_put_back_to_before_the_backup_gives_what_it_has(
+    filled: Filled, db_target: str, tmp_path: Path
+) -> None:
+    """It lacks the backup's last event, with nothing in it that says so: what it erased is erased
+    again from the last event both hold, and it is not taken for the store's last history."""
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    with _backups(db_target, tmp_path / "one") as first:
+        filled.store.record_feedback(filled.letter, rating="up", reporter="rater")
+        last = chain(filled.store)[-1]
+        with (
+            _backups(db_target, tmp_path / "two") as second,
+            encrypted_store(first[0]) as kept,
+            encrypted_store(second[0]) as restored,
+        ):
+            kept.erase_input(filled.case, erased_by="operator", reason="request")
+            for anchor in (None, f"{last['seq']}:{last['hash']}"):
+                found = compared(kept, restored, anchor)
+                assert {one.subject for one in found.lost} == {filled.case}
+                assert found.history == ("went_on" if anchor is None else "put_back")
+
+
 def site_plan(restore: dict[str, Any], restored: AuditStore) -> tuple[Any, str]:
     """The plan a site's restore of this copy confirms, and the copy's marks."""
     with restored._db.snapshot() as db:
@@ -801,10 +823,10 @@ def test_a_restore_from_a_damaged_database_ends(
 
 
 @contextmanager
-def first_page_damaged(target: str, tmp_path: Path) -> Iterator[str]:
-    """A copy of this database in whose files the first page of `audit_events` is overwritten.
-    Postgres reads it by its indexes, as where the trail is long, so that all but that page is
-    read still."""
+def page_damaged(target: str, tmp_path: Path, seq: int) -> Iterator[str]:
+    """A copy of this database in whose files the page of `audit_events` that holds this event is
+    overwritten. Postgres reads it by its indexes, as where the trail is long, so that all but that
+    page is read still."""
     if not target.startswith("postgresql://"):
         copy = tmp_path / "damaged.sqlite"
         with closing(sqlite3.connect(target)) as source, closing(sqlite3.connect(copy)) as made:
@@ -815,10 +837,18 @@ def first_page_damaged(target: str, tmp_path: Path) -> Iterator[str]:
                 "SELECT rootpage FROM sqlite_master WHERE name = 'audit_events'"
             ).fetchone()
         data = bytearray(copy.read_bytes())
-        while data[(page - 1) * size] == 5:  # an interior page: its first cell names the first leaf
+        while data[(page - 1) * size] == 5:  # an interior page: each cell a page and its last key
             at = (page - 1) * size
-            cell = int.from_bytes(data[at + 12 : at + 14], "big")
-            page = int.from_bytes(data[at + cell : at + cell + 4], "big")
+            page = int.from_bytes(data[at + 8 : at + 12], "big")
+            for n in reversed(range(int.from_bytes(data[at + 3 : at + 5], "big"))):
+                cell = at + int.from_bytes(data[at + 12 + 2 * n : at + 14 + 2 * n], "big")
+                key, byte = 0, 128
+                for byte in data[cell + 4 : cell + 13]:
+                    key = key << 7 | byte & 127
+                    if byte < 128:
+                        break
+                if key >= seq:
+                    page = int.from_bytes(data[cell : cell + 4], "big")
         data[(page - 1) * size : page * size] = b"\xff" * size
         copy.write_bytes(data)
         yield str(copy)
@@ -833,6 +863,12 @@ def first_page_damaged(target: str, tmp_path: Path) -> Iterator[str]:
     )
     with a_new_database() as whole:
         subprocess.run([restore, "--no-owner", f"--dbname={whole}", str(archive)], check=True)
+        with psycopg.connect(whole) as made:
+            at = made.execute(
+                f"SELECT (ctid::text::point)[0]::int FROM {schema}.audit_events WHERE seq = %s",
+                (seq,),
+            ).fetchone()
+            assert at is not None
         with psycopg.connect(POSTGRES_URL, autocommit=True) as server:
             try:
                 # Files copied and read by nobody yet: no page of them is in memory.
@@ -848,34 +884,38 @@ def first_page_damaged(target: str, tmp_path: Path) -> Iterator[str]:
                     assert found is not None
                 server.execute(
                     f"COPY (SELECT 1) TO PROGRAM 'cat > /dev/null; "
-                    f"dd if=/dev/urandom of={found[0]} bs=8192 count=1 conv=notrunc'"
+                    f"dd if=/dev/urandom of={found[0]} bs=8192 count=1 seek={at[0]} conv=notrunc'"
                 )
                 yield f"{own}?options=-csearch_path%3D{schema}%20-cenable_seqscan%3Doff"
             finally:
                 server.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
+@pytest.mark.parametrize("page", ["first", "middle"])
 def test_a_restore_ends_whichever_page_of_the_kept_trail_is_damaged(
     filled: Filled,
     db_target: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    page: str,
 ) -> None:
-    """The first page of it, lost on the disk, holds nothing that was chained since the backup:
-    the step of the site's restore reads the rest, and so does the command it asks for."""
+    """A page of it from before the backup, lost on the disk, holds nothing that was chained since:
+    the step of the site's restore reads the rest, and so does the command it asks for. The one in
+    the middle is where a search for the last event both hold begins."""
     encrypt_mode(monkeypatch)
     restore = site_scripts(tmp_path, monkeypatch)
     for _ in range(40):
         filled.store.record_feedback(filled.letter, rating="up", reporter="rater")
+    lost = 1 if page == "first" else (chain(filled.store)[-1]["seq"] + 3) // 2
     with _backups(db_target, tmp_path) as copies:
         by_hand("input")(filled)
         with (
-            first_page_damaged(db_target, tmp_path) as kept,
+            page_damaged(db_target, tmp_path, lost) as kept,
             encrypted_store(copies[0]) as restored,
         ):
             with pytest.raises((sqlite3.DatabaseError, psycopg.Error)), schema_snapshot(kept) as db:
-                db.all("SELECT payload FROM audit_events WHERE seq = 1")
+                db.all("SELECT payload FROM audit_events WHERE seq = ?", (lost,))
             plan, marks = site_plan(restore, restored)
             restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
             hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
@@ -892,6 +932,7 @@ def test_a_restore_ends_whichever_page_of_the_kept_trail_is_damaged(
 
             assert step() == "erasures"
             command = ["recovery", "erasures", "--from", kept, "--db", str(copies[0])]
+            command += ["--anchor", plan.audit]
             assert main([*command, "--apply"]) == 0, capsys.readouterr().err
             assert step() == "checkpoint"
             assert live(restored) == live(filled.store)

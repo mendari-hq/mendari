@@ -9,6 +9,7 @@ operations, drawn from the seed: decisions, notes, grading rounds; every erasure
 close); backups, and the restore of any
 of them, under the running processes, with everything stopped, or as another database that they
 leave, and come back to later, the journal gone on with the other; an empty database in its place;
+the custodian gone for good, another begun with the same keys and a person's acknowledgement;
 an erasure by a process that has no journal's settings, over an enrolled store; enrolments, renewals
 and recoveries, two at once too; requests and the guard's turns; the custodian gone and back; a
 release that refuses the rounds' closes; a round's report that takes minutes; time, from a second
@@ -38,7 +39,8 @@ with what a store that answers requests still has.
   item came back (`EVERY_S`, 5 s); and where another process made the erasure after the server last
   asked the journal, or its store had no event then, until the custodian next answers it. A round
   whose close cannot be made again is withheld: its texts are shown to nobody, and count as not
-  served.
+  served. What only a journal lost for good had is served where a person was told that it is not
+  known, on that database or on the one its backup is of, and never before.
 - **L, nothing is refused for nothing.** A store that was never restored, once enrolled, is served
   by every request the custodian answers, whatever is being renewed, cut or erased beside it. Nor
   is it ever taken for one put back, whatever is being written to it. No erasure is asked for before
@@ -58,8 +60,8 @@ with what a store that answers requests still has.
 At the end of a history every backup a person could still restore is restored in turn: refused or
 clean (S), then, where it is refused, recovered (R).
 
-**What it does not cover.** The custodian's folder put back or altered, keys changed, and a person's
-acknowledgement (`tests/test_recovery_lane.py` has each); erasures made before the enrolment; the
+**What it does not cover.** The custodian's folder put back or altered, and keys changed
+(`tests/test_recovery_lane.py` has each); erasures made before the enrolment; the
 site's scripts; a restore seen half done (one is a single step here); two databases
 served at once under one journal; engines whose wall clocks are apart (all read one clock here:
 `tests/test_recovery_lane.py` sets two apart); an enrolment beside an engine still running; what a
@@ -140,6 +142,7 @@ class Place:
         self.enrolled: int | None = None  # since when its row says it is in a journal
         self.left = tick  # when another was last used in its place
         self.restored: list[tuple[int, int]] = []  # (when, when the backup was made)
+        self.told = 0  # how many of the journals lost somebody was told of, on this store
         self.writer: _Baton | None = None  # its lock, as the model's workers wait for it
         self._version: Any = None
         self.look(tick)
@@ -196,6 +199,11 @@ class Place:
         """Whether whoever may read the store is shown this item, which it keeps."""
         return one[0] != "written_item" or self.round_of[one[1]] not in self.withheld
 
+    @property
+    def end(self) -> str:
+        rows = self.reader.all("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+        return f"{rows[0]['seq']}:{rows[0]['hash']}" if rows else "0:-"
+
     def has(self, event: tuple[int, str]) -> bool:
         rows = self.reader.all("SELECT hash FROM audit_events WHERE seq = ?", (event[0],))
         return bool(rows) and rows[0]["hash"] == event[1]
@@ -207,6 +215,7 @@ class Backup:
     tick: int
     content: Any
     place: str
+    told: int = 0
 
 
 class Databases:
@@ -306,6 +315,7 @@ class Block:
     at: int = 0  # when it was told
     unheard: bool = False  # refused, and neither the journal nor the store says so
     aside: bool = False  # refused, and only the database it was asked of says so
+    lost: int = 0  # which of the journals lost had it, from 1
 
     def names(self, one: Target) -> Intent | None:
         return next((intent for intent in self.intents if one in intent.targets), None)
@@ -376,9 +386,15 @@ class Process:
         world, mine = self.world, self.lane
         recording, intent, mark = mine.recording, mine._intent, mine._mark
 
-        def marked(store: AuditStore, generation: int, judged: lane._Judged) -> None:
+        def marked(store: AuditStore, row: dict[str, Any], judged: lane._Judged) -> None:
+            with store._db.snapshot() as db, world.quiet():
+                before = lane.enrolment(db)
+            if world.losses and (before is None or before["journal"] != row["journal"]):
+                if isinstance(self, Server):
+                    raise world.violated("S", f"{self.name} takes a store no person was told of")
+                self.place.told = world.losses  # the command says what the journal cannot have
             try:
-                mark(store, generation, judged)
+                mark(store, row, judged)
             except Moved:
                 if self.place.pristine:
                     raise world.violated(
@@ -652,6 +668,8 @@ class World:
         self.unset = random.Random(f"unset/{seed}")
         self.sources = random.Random(f"sources/{seed}")
         self.reports = random.Random(f"reports/{seed}")
+        self.loses = random.Random(f"loses/{seed}")
+        self.losses = 0  # journals lost for good, each followed by another with the same keys
         # Of a lane in one answer: others may add to it between two.
         self.answer = random.Random(f"answers/{seed}").choice((1 << 20, 1 << 20, 2000))
         self.scheduler = Scheduler(seed, held=self._held, seen=self.seen)
@@ -1113,7 +1131,7 @@ class World:
     ) -> Iterator[tuple[Target, int, bool]]:
         """What this erasure is to have taken and the store keeps: since when it is owed, and
         whether this server knows with the custodian away."""
-        if block.said in ("refused", "nothing"):
+        if block.said in ("refused", "nothing") or 0 < block.lost <= place.told:
             return
         for intent in block.intents:
             if block.said != "made" and intent.operation not in self.held_by_journal:
@@ -1319,12 +1337,14 @@ class World:
     def backup(self) -> None:
         n = len(self.backups) + 1
         content = self.databases.backup(self.place.target, n)
-        self.backups.append(Backup(n, self.tick, content, self.place.name))
+        self.backups.append(Backup(n, self.tick, content, self.place.name, self.place.told))
         self.say(f"backup {n} of {self.place.name}")
 
     def do_restore(self, how: str = "") -> None:
         self.unwritten("a restore")
         if how == "" and self.returns.random() < 0.15 and self.come_back():
+            return
+        if how == "" and self.loses.random() < 0.1 and self.lose_journal():
             return
         found = self.backups  # older than the horizon too: what a renewal left out is still kept
         if found:
@@ -1358,6 +1378,7 @@ class World:
             if backup is not None:
                 self.databases.restore(backup.content, place.target)
                 place.restored.append((self.tick, backup.tick))
+                place.told = backup.told
             place.look(self.tick, restored=True)
             for one in self.places:
                 self.forget(one)
@@ -1385,6 +1406,46 @@ class World:
             self.places.append(place)
             place.pristine = False
         self.say(f"{place.name} is the database in use again")
+        self.start()
+        return True
+
+    def lose_journal(self) -> bool:
+        """The custodian is gone for good. With everything stopped a person sets up another with
+        the same keys, and says so on the database in use (as one act here, which is cut before
+        the store's row now and then). What the lost journal had is known to nobody."""
+        if self.place.enrolled is None:
+            return False
+        with self.quiet():
+            self.observe(self.op())
+            for server in self.servers:
+                server.dead = True
+            self.servers.clear()
+            for op in self.ops.values():
+                if op.process is not None:
+                    op.process.dead = True
+            self.losses += 1
+            self.kept = self.custodian.kept = FolderCustodian(
+                self.folder / f"custodian-{self.losses + 1}"
+            )
+            self._checker = self._reader()
+            self.held_by_journal.clear()
+            for block in self.blocks:
+                block.lost = block.lost or self.losses
+            answers = self.unsent, self.lost
+            self.unsent, self.lost, self.down, self.deaf = 0.0, 0.0, False, False
+            by = Process(self, self.place, "acknowledge")
+            detail = by.lane.status(by.store).detail
+            if self.loses.random() < 0.3:
+                self.place.pristine = False  # it is refused until it is recovered
+                with (
+                    mock.patch.object(by.lane, "_mark", side_effect=failpoints.Crash("cut")),
+                    suppress(failpoints.Crash),
+                ):
+                    by.lane.enrol(by.store, acknowledged=(detail, "ops"))
+            else:
+                by.lane.enrol(by.store, acknowledged=(detail, "ops"))
+            self.unsent, self.lost = answers
+        self.say(f"journal {self.losses} was lost ({detail}), and another begun")
         self.start()
         return True
 
@@ -1490,6 +1551,11 @@ class World:
                     self.served(server, "L")
             if not place.pristine and (self._refused() or self.draw.random() < 0.5):
                 self.once(place, self.servers)
+            if self.loses.random() < 0.2 and self.lose_journal():
+                for server in self.servers:
+                    self.turns(server)
+                if self._refused():
+                    self.once(self.place, self.servers)
             self.draw.shuffle(self.backups)
             for backup in list(self.backups):
                 self.restore(backup, self.draw.choice(("under", "elsewhere")))
@@ -1583,13 +1649,18 @@ def history(folder: Path, kind: str, parts: Parts, seed: int, size: int = 24) ->
 
 class Damaged:
     """A session that cannot read one table, as where a page of it is damaged: the driver's own
-    error, which on Postgres ends the transaction."""
+    error, which on Postgres ends the transaction. Or (`an older page`) no event before `end`."""
 
-    def __init__(self, db: Any, table: str):
-        self._db, self._table = db, table
+    def __init__(self, db: Any, table: str, end: int = 0):
+        self._db, self._table, self._end = db, table, end
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        sql = sql.replace(f"FROM {self._table} ", "FROM synthetic_damaged ")
+        if self._table == "an older page":
+            if "FROM audit_events WHERE seq = ?" in sql and params[0] < self._end:
+                sql = "SELECT seq FROM synthetic_damaged"
+                params = ()
+        else:
+            sql = sql.replace(f"FROM {self._table} ", "FROM synthetic_damaged ")
         rows: list[dict[str, Any]] = self._db.all(sql, params)
         return rows
 
@@ -1729,18 +1800,21 @@ class KeptWorld:
         self.databases.restore(content, target)
         place = Place("restored", target, 0, pristine=False)
         stack.callback(place.reader.close)
-        damage = self.draw.choice(("", "", "", *ROWS, "audit_events"))
+        ended = place.end
+        damage = self.draw.choice(("", "", "", *ROWS, "audit_events", "an older page"))
+        # As the site gives it, and as a person may.
+        end = ended if damage == "an older page" or self.draw.random() < 0.5 else None
         self.steps.append(
             f"-- the backup of step {step} is restored, {damage or 'nothing'} damaged"
         )
 
         def compared(store: AuditStore) -> tuple[again.Comparison, int]:
             with self.store._db.snapshot() as kept, store._db.snapshot() as mine:
-                read: Any = Damaged(kept, damage) if damage else kept
-                found = again.compare(read, mine)
+                read: Any = Damaged(kept, damage, again.placed(ended)[0]) if damage else kept
+                found = again.compare(read, mine, end)
                 last = again.placed(found.anchor)[0]
             with self.store._db.snapshot() as kept, store._db.snapshot() as mine:
-                again.only_these(kept, mine, last)
+                again.only_these(kept, mine, last, end)
             return found, last
 
         with encrypted_store(target) as store:
@@ -1754,7 +1828,9 @@ class KeptWorld:
             if damage == "audit_events":
                 raise self.violated("K", "a chain that cannot be read was read")
             again.apply(store, found.lost)
-            if damage:  # what is erased by now is not asked for: more of the rest may be read
+            if (
+                damage and damage != "an older page"
+            ):  # what is erased by now is not asked for: more of the rest may be read
                 again.apply(store, compared(store)[0].lost)
             place.look(1)
             with self.store._db.snapshot() as db:
@@ -1776,7 +1852,9 @@ class KeptWorld:
                     raise self.violated("A", f"{one} was erased again, and nobody had erased it")
             listed = {(what, key) for what, key in found.unexplained}
             lost = {one for one in place.since if one in self.lost and one[0] != "round"}
-            if listed - set(place.since) or (not damage and not lost <= listed):
+            if listed - set(place.since) or (
+                damage in ("", "an older page") and not lost <= listed
+            ):
                 raise self.violated("A", f"{lost ^ listed} are not listed as what was lost")
             try:
                 more, _ = compared(store)

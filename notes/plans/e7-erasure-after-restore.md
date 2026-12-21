@@ -41,10 +41,13 @@ Where the code differs from this page, the code's facts were followed:
 - **A round whose close is refused again** is put in the state `closing` that exists, which hands no
   text to a grader, and a settings row marks it. No route had to change.
 
-- **The site's step passes no anchor; its last check does.** The restore's own anchor may not be in the replaced database: a
-  backup taken before an earlier restore belongs to a history that restore left. So the last
-  event both hold is searched for, which is the anchor wherever it is shared. The last check gives
-  the backup's last event, because only a database that has it, went on from it and was not put back
+- **The site gives the backup's last event wherever it compares** (`next_step`, the step's command and
+  the last check). Where the replaced database has it, no other event before it is read: the search
+  for the last event both hold read pages nothing else needs, and one of them damaged brought back
+  what was erased, though the events that erased it could be read. It may not be in the replaced
+  database: a backup taken before an earlier restore belongs to a history that restore left. The last
+  event both hold is then searched for, and that database counts as put back, because only one that
+  has the backup's last event, went on from it and was not put back
   since can be said to hold all that was erased. Otherwise (`kept_is_whole` false in the JSON)
   the restore ends by saying that the rest is to be erased by hand. A database `recover` made again
   from the archive never counts as whole: the archive can lack the last moments.
@@ -134,8 +137,9 @@ Where the code differs from this page, the code's facts were followed:
 - **The site passes the backup's last event to the last `--check`.** A backup from before the
   enrolment lacks what was erased between the two, which no journal has. With it the command says
   `journal begun after the backup`, and the restore does not end with "erased again". Without it,
-  that is said only until the store is recovered: the generation then begun in it has an event of
-  it, and so has every later backup. It decides a warning alone, so an older generation that
+  that is said only until the store is recovered: its row then says from which event on the journal
+  is its own (`since`). The events the generations began at do not say it: one begun in a copy that
+  had nothing to erase began at an event later backups of the lost history have too. It decides a warning alone, so an older generation that
   cannot be read stops no command: `it cannot be told` is then said.
 - **The store refuses an erasure no journal would hear of.** An engine started before the enrolment, or
   a process with no settings, cannot know of it beforehand. The read is one of those the session
@@ -148,6 +152,17 @@ Where the code differs from this page, the code's facts were followed:
 - **A backup from before the key was changed has an end**: acknowledged as `another_deployment`, its row
   is written for the journal there is now, of generation 0, as for a copy from before an enrolment.
   Without it neither `--apply` nor an acknowledgement was accepted.
+- **A journal has an id of its own** (`journal` in each generation's start and in the store's row, drawn
+  when it is begun). The guide replaces a lost custodian with the same keys, and the new journal's
+  generations then count from 1 under the same deployment. By the number alone a backup of the lost
+  journal's generation 3 was "older" for good, with no way out, and one of its generation 2 could pass
+  for the new one's and was served. Such a row now counts as none: the store is recovered by every
+  generation of the journal there is, and said to be from before it.
+- **No server takes a store into the journal by itself** (`finish`), but one whose own enrolment was
+  cut. A copy from before the journal can hold what was erased before it was begun, and only the
+  command says so. It used to be served without a word where the journal had nothing against it.
+- **The restore's end always says what to do where the two export commands fail.** A damaged page of
+  the kept trail can be one no comparison had to read, so nothing before knows of it.
 - **The custodian's absence is said while the store is served** (`ErasureGuard.away`): the System view's
   database check asks for attention, and readiness stays `ready` with `checks.journal` `unavailable`.
   The site's `status` and the jobs read that key. A release that keeps no journal has no such key, and
