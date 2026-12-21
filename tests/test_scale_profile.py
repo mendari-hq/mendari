@@ -18,6 +18,9 @@ from tests.support import bench_scale_profile as profiles
 from tests.support.bench_scale_profile import Profile, Soak, commitment, moved, shortfalls
 
 FOLDER = bench.ROOT / "tests/baselines/scale-profiles"
+# The bytes the owner approved on 2026-12-19, before any run. A change of the profile is another
+# one: it goes back to `approved: null` and `proposed` until the owner approves it.
+APPROVED = "8b7b10bbf2b293788ea1cd6b8845e3852d75f0bff7b3eeadd2b10d51d0f6e2cb"
 KEPT = {name: (FOLDER / f"{name}.json").read_bytes() for name in ("qualifying", "rehearsal")}
 
 
@@ -36,10 +39,10 @@ def changed(kind: str, *edits: tuple[str, Any]) -> dict[str, Any]:
     return dict(data)
 
 
-def test_the_committed_profiles_say_the_plan_and_wait_for_its_owner() -> None:
+def test_the_committed_profile_says_the_plan_and_is_the_one_its_owner_approved() -> None:
     profile = Profile.read(KEPT["qualifying"])
-    assert profile.kind == "qualifying" and not profile.approved
-    assert profile.data["ceilings"]["status"] == "proposed"
+    assert profile.kind == "qualifying"
+    assert profile.sha256 == APPROVED if profile.approved else profile.sha256 != APPROVED
     assert "ADR-0041" in profile.data["ceilings"]["source"]
     assert profile.sha256 == bench.digest(KEPT["qualifying"])
     for tier, count in (("pilot", 0), ("first", 12), ("last", 13)):
@@ -67,8 +70,10 @@ def test_a_rehearsal_is_short_and_can_never_be_approved() -> None:
 def test_an_approval_covers_the_ceilings_and_names_who_and_when() -> None:
     approval = {"by": "the owner", "on": "2026-12-19"}
     both = (("approved", approval), ("ceilings.status", "approved"))
+    neither = (("approved", None), ("ceilings.status", "proposed"))
     assert read(changed("qualifying", *both)).approved
-    for edits in (both[:1], both[1:]):
+    assert not read(changed("qualifying", *neither)).approved
+    for edits in ((both[0], neither[1]), (neither[0], both[1])):
         with pytest.raises(ValueError, match="proposed until"):
             read(changed("qualifying", *edits))
     for wrong in ({"by": " ", "on": "2026-12-19"}, {"by": "x", "on": "soon"}, {"by": "x"}):
