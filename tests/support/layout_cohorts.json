@@ -1288,6 +1288,8 @@
   "reason": "A script of the repository runs as a command, and opens no store.",
   "nodes": [
    "tests/test_cds_feedback.py::test_the_override_reasons_are_published_with_displays",
+   "tests/test_coverage_floors.py::test_a_worker_killed_as_it_ends_loses_no_measurement[as coverage.py alone]",
+   "tests/test_coverage_floors.py::test_a_worker_killed_as_it_ends_loses_no_measurement[saved]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing0]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing1]",
    "tests/test_coverage_floors.py::test_the_check_refuses_to_run_with_python_s_optimizations_on[optimizing2]",

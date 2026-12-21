@@ -4150,6 +4150,66 @@ def test_the_threshold_s_evidence_is_read_only_with_the_package_on_disk_as_head(
     ), said
 
 
+@pytest.mark.parametrize("saved", [True, False], ids=["saved", "as coverage.py alone"])
+def test_a_worker_killed_as_it_ends_loses_no_measurement(tmp_path: Path, saved: bool) -> None:
+    """pytest-xdist kills a worker that is still ending ten seconds after the run, and coverage.py
+    writes as the last thing a process does. So a worker writes before it says it is done
+    (`child_env.save_measured`, called by `tests/conftest.py`): here one is killed as it starts to
+    end, before coverage.py's own turn, and what its test ran is kept. Without that call it is
+    lost, and the run still passes."""
+    (tmp_path / "doses.py").write_text("def dose():\n    return 1\n")
+    (tmp_path / "conftest.py").write_text(
+        "from tests.support.child_env import save_measured\n\n"
+        "def pytest_sessionfinish(session):\n"
+        f"    if {saved} and hasattr(session.config, 'workerinput'):\n"
+        "        save_measured()\n"
+    )
+    (tmp_path / "test_doses.py").write_text(
+        "import atexit, os, signal\n\nimport doses\n\n"
+        "def test_dose():\n"
+        "    assert doses.dose() == 1\n"
+        "    atexit.register(os.kill, os.getpid(), signal.SIGKILL)\n"
+    )
+    (tmp_path / "coveragerc").write_text(
+        "[run]\nbranch = true\nparallel = true\nsource = .\npatch = subprocess\n"
+    )
+    environment = {
+        n: v for n, v in os.environ.items() if not n.startswith(("COVERAGE_", "PYTEST_"))
+    }
+    environment["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(tmp_path)])
+
+    def ran(*arguments: str) -> str:
+        done = subprocess.run(
+            [sys.executable, "-m", "coverage", *arguments],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+
+    said = ran(
+        "run",
+        "--rcfile=coveragerc",
+        "-m",
+        "pytest",
+        "-n1",
+        "-p",
+        "no:cacheprovider",
+        "-c",
+        os.devnull,
+        "--rootdir=.",
+        "test_doses.py",
+    )
+    assert "1 passed" in said
+    ran("combine", "--rcfile=coveragerc")
+    ran("json", "--rcfile=coveragerc", "-o", "report.json")
+    files = json.loads((tmp_path / "report.json").read_text())["files"]
+    assert files["doses.py"]["missing_lines"] == ([] if saved else [1, 2])
+
+
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:
     """A floor only rises: one lowered since the merge base (with each branch this change is to
     merge into: its own base, and main; `tests/support/merge_base.py`) fails here, unless the
