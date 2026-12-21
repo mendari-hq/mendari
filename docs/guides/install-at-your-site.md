@@ -453,8 +453,9 @@ restoring one. If the journal is lost for good, the
 
 Say how old your oldest backup can be (`MENDARI_RECOVERY_HORIZON_DAYS`). With that, a nearly full
 journal begins again without the erasures no backup can undo. Without it nothing is ever left out,
-and after about 32,000 erasures the next one is refused. A database you stopped using counts too, such
-as one a restore kept: do not go back to one left longer ago than that.
+and after about 32,000 erasures the next one is refused. An older backup, or a database left longer
+ago than that, is still recovered whole: the parts of the journal before are kept in the custodian's
+folder. Delete none of them. If one cannot be read, the restore says that it cannot tell.
 
 ### Recover from the archive
 

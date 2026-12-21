@@ -647,6 +647,57 @@ def test_what_no_backup_is_from_before_is_left_out_by_a_renewal_alone(
             assert mine.status(restored).state == "ok"
 
 
+def test_a_backup_older_than_the_horizon_is_recovered_from_what_renewals_left_out(
+    enrolled: Filled, line: Line, db_target: str, tmp_path: Path,
+    clock_override: Callable[..., None], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """The number given was too low. The older generations still have the erasures, one each,
+    and every such restore is made whole from them, a second one too. Where one of them
+    cannot be read, that is said."""
+    encrypt_mode(monkeypatch)
+    monkeypatch.setattr(lane, "FULL", 1)
+    monkeypatch.setattr(lane, "configured", lambda: line.lane(days=7))
+    store, mine = enrolled.store, line.lane(days=7)
+    store.recovery = mine
+    end = f"{chain(store)[-1]['seq']}:{chain(store)[-1]['hash']}"
+    for name in ("one", "two", "three"):
+        (tmp_path / name).mkdir()
+
+    def ran(how: str, copy: str, *more: str) -> str:
+        capsys.readouterr()
+        code = main(["recovery", "erasures", how, "--db", copy, *more])
+        said = capsys.readouterr()
+        assert code == 0, said.err
+        return said.out
+
+    with (
+        _backups(db_target, tmp_path / "one") as first,
+        _backups(db_target, tmp_path / "two") as second,
+        _backups(db_target, tmp_path / "three") as third,
+    ):
+        by_hand("input")(enrolled)
+        days_later(clock_override, 9)
+        assert mine.renew(store) and operations(line) == []
+        by_hand("round")(enrolled)
+        days_later(clock_override, 19)
+        assert mine.renew(store) and operations(line) == []
+        for copies in (first, second):
+            copy = str(copies[0])
+            assert "cannot be told" not in ran("--apply", copy)
+            assert "recovery journal: ok" in ran("--check", copy, "--anchor", end)
+            with restored_from(copy, line.lane(days=7)) as restored:
+                assert live(restored) == live(store)
+                assert restored.verify(notes=True)["ok"]
+        (path,) = (tmp_path / "custodian").glob("*/00000002/ordinary.jsonl")
+        path.write_bytes(path.read_bytes()[:-40])
+        copy = str(third[0])
+        assert "cannot be told whether the journal was begun" in ran("--apply", copy)
+        assert "so is what only that generation has" in ran("--check", copy, "--anchor", end)
+        with restored_from(copy, line.lane(days=7)) as restored:
+            assert enrolled.case not in live(restored)["input"]  # the first generation's
+
+
 def test_an_erasure_finished_late_is_as_old_as_when_it_was_made(
     enrolled: Filled, line: Line, db_target: str, tmp_path: Path,
     clock_override: Callable[..., None], monkeypatch: pytest.MonkeyPatch,
@@ -2155,6 +2206,41 @@ def test_the_command_serves_the_journals_over_tls(enrolled: Filled, tmp_path: Pa
         assert again.status(store).state == "ok"
         found = again.follow()
         assert found is not None and [one.state for one in found.operations] == ["committed"]
+
+
+def test_erasures_asked_for_at_once_are_all_made_and_confirmed(
+    enrolled: Filled, line: Line, triage_agent: Agent
+) -> None:
+    """Each reads the lane's end and appends there, and only the first of those that read one end
+    is taken. The custodian takes a while, as over a network."""
+    store = enrolled.store
+    decide = Decision(triage_agent, store=store)
+    cases = [decide(message(f"synthetic {n}")).id for n in range(32)]
+
+    class Far(FolderCustodian):
+        def trusted(self, *asked: Any) -> bytes | None:
+            time.sleep(0.005)
+            return super().trusted(*asked)
+
+    mine = store.recovery = ErasureLane(Far(line.kept.folder), KEY, TAG_KEY)
+    together = threading.Barrier(16)
+    failed: list[BaseException] = []
+
+    def erase(own: list[str]) -> None:
+        together.wait()
+        for case in own:
+            try:
+                store.erase_input(case, erased_by="operator", reason="request")
+            except MendariError as error:
+                failed.append(error)
+
+    workers = [threading.Thread(target=erase, args=(cases[n::16],)) for n in range(16)]
+    for one in workers:
+        one.start()
+    for one in workers:
+        one.join()
+    assert not failed
+    assert operations(line) == [("committed", 1)] * 32 and mine.status(store).state == "ok"
 
 
 def test_a_connection_is_not_used_as_the_custodian_closes_it(

@@ -122,7 +122,12 @@ is the design.
   not. `written.erased` gives a round and a count, so where the rows are gone and the count is not
   the whole round's, the round is named and its texts are left to a person or the next retention run.
 - A damaged kept database never keeps a restore from ending. Its audit trail is used where it can be
-  read, whatever else cannot; where it cannot, the restore says that what was erased is back.
+  read, whatever else cannot; where it cannot, the restore says that what was erased is back. The
+  site's step and the command it runs read the same of it, so that neither asks for what the other
+  cannot do.
+- A renewal leaves out what is older than the horizon, and no erasure is lost by a horizon set too
+  low: a restored store is judged and recovered by every generation since the one its row names,
+  and the custodian keeps them all. One that cannot be read is said.
 - A store found behind is unavailable, not merely unready, until re-applied.
 - A re-closed round reports the grades the restored history holds; its report can differ from
   the one lost with the suffix, and so can whether the judge's figure is shown. A refused re-close

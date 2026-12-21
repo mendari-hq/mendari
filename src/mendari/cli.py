@@ -4385,7 +4385,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
 
     shown = _servers_database(args.db, used=False, tables=_EVERY_RELEASE)
     if args.kept is not None:
-        kept_shown = _servers_database(args.kept, used=False, tables=_EVERY_RELEASE)
+        kept_shown = _shown(args.kept)
         if args.kept == args.db:
             raise MendariError("--from is the database the restore replaced, not the restored one")
     if (args.by is None) is (args.acknowledge is not None):
@@ -4393,7 +4393,12 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
 
     found, applied, done = None, None, None
     changes = args.apply or args.acknowledge is not None
-    with AuditStore(args.db, phi=phi_policy()) if changes else _read_store(args.db) as store:
+    with (
+        # Opened first: a mistyped one is refused before anything is done. No row of it is asked
+        # for here: what of it cannot be read is `compare`'s to tell, as the site's restore does.
+        contextlib.nullcontext() if args.kept is None else _read_store(args.kept) as kept,
+        AuditStore(args.db, phi=phi_policy()) if changes else _read_store(args.db) as store,
+    ):
         journal, status = store.recovery, lane.status_of(store, store.recovery)
         if args.kept is None and journal is None and args.anchor is not None:
             raise MendariError("--anchor is of both databases: give --from too")
@@ -4419,21 +4424,20 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
                 "give --from, the database the restore replaced: this one is in no recovery "
                 "journal that says what was erased"
             )
-        if args.kept is not None:
-            with _read_store(args.kept) as kept:
+        if kept is not None:
 
-                def compared() -> erasures.Comparison:
-                    with (
-                        store._db.snapshot(long=True) as restored,
-                        kept._db.snapshot(long=True) as before,
-                    ):
-                        return erasures.compare(before, restored, args.anchor)
+            def compared(kept: AuditStore = kept) -> erasures.Comparison:
+                with (
+                    store._db.snapshot(long=True) as restored,
+                    kept._db.snapshot(long=True) as before,
+                ):
+                    return erasures.compare(before, restored, args.anchor)
 
+            found = compared()
+            if args.apply:
+                if found.lost:
+                    applied = erasures.apply(store, found.lost)
                 found = compared()
-                if args.apply:
-                    if found.lost:
-                        applied = erasures.apply(store, found.lost)
-                    found = compared()
     lost = () if found is None else found.lost
     pending = () if found is None else found.pending
     unexplained = () if found is None else found.unexplained
@@ -4518,7 +4522,7 @@ def cmd_recovery_erasures(args: argparse.Namespace) -> int:
             print(
                 "it cannot be told whether the journal was begun after the backup: an older "
                 "generation of it cannot be read. If it was, what was erased between the two is "
-                "here until it is erased again by hand"
+                "here until it is erased again by hand, and so is what only that generation has"
             )
         if missing:
             print(

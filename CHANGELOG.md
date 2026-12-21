@@ -44,7 +44,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   Once the journal is lost, acknowledge that first and erase by hand after it: until then every
   erasure is refused ([the order](docs/operations/incident-runbook.md#backup-and-restore)). What was
   erased between a backup and the enrolment is in no journal, and `--check`, `--apply` and the
-  site's restore say when a backup is that old. `./mendari-site` says so too when the engine is up and
+  site's restore say when a backup is that old. One older than
+  `MENDARI_RECOVERY_HORIZON_DAYS` is recovered whole too, from the journal's earlier generations. `./mendari-site` says so too when the engine is up and
   answers nothing because of the journal, and when a rollback goes to a release that keeps none.
   While a restored
   database still holds what was erased, or while nobody can tell, its engine answers `503` to

@@ -75,6 +75,7 @@ again=
 unexplained=
 uncounted=
 damaged=
+unread=
 unrecorded=
 # The way on when a resume of a change of mark, or the check after its backup, finds a writer
 # or a client, at the old marks: the backup can lack what it wrote.
@@ -1829,7 +1830,10 @@ EOF
                 engine_options="-e REPLACED=$before -e BACKUP_END=$backup_end"
                 said=$(
                     in_engine 'mendari recovery erasures --check --db "$DATABASE_URL" --anchor "$BACKUP_END" --from "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${REPLACED}"'
-                ) || again=unrelated
+                ) || {
+                    again=unrelated
+                    unread=yes
+                }
                 engine_options=
                 case $said in *"no event there names them"*) unexplained=yes ;; esac
                 case $said in *"which cannot be told"*) uncounted=yes ;; esac
@@ -1940,8 +1944,8 @@ say_restored() {
         if [ "$again" = partly ]; then
             say "  - THIS BACKUP IS FROM BEFORE THE RECOVERY JOURNAL WAS BEGUN. What was erased between the"
         else
-            say "  - THIS BACKUP MAY BE FROM BEFORE THE RECOVERY JOURNAL WAS BEGUN: an older part of the"
-            say "    journal cannot be read. If it is, what was erased between the"
+            say "  - THIS BACKUP MAY BE FROM BEFORE THE RECOVERY JOURNAL WAS BEGUN: a part of the journal"
+            say "    cannot be read, and what only that part has is back. If it is, what was erased between the"
         fi
         say "    two is in no journal, and is back until you erase it again: do that first. What the"
         say "    journal has was erased again."
@@ -1962,7 +1966,14 @@ say_restored() {
         say "    each takes)."
         ;;
     esac
-    say "    The database that was kept lists them; in this folder:"
+    if [ -n "$unread" ]; then
+        say "    The database that was kept may list them. Where the two commands below fail, or list none"
+        say "    of it, nothing on this machine does: go by your own record of what was asked to be erased"
+        say "    and revoked, or by a copy of the trail exported since the backup and kept elsewhere."
+        say "    In this folder:"
+    else
+        say "    The database that was kept lists them; in this folder:"
+    fi
     if [ -n "$rollback_from" ]; then
         say "    (with $rollback_from, the image that wrote the newer database and its retry records)"
     fi

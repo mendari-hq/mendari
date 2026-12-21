@@ -101,7 +101,11 @@ def test_a_seed_is_a_history(
 # Three rules taken away, each quick to find: the model can still fail. The proof with the
 # faults two reviews found is in the plan (notes/plans/e7-erasure-after-restore.md).
 PLANTED: dict[str, tuple[type, str, Callable[..., Any]]] = {
-    "a generation that is not whole passes for whole": (ErasureLane, "_short", lambda *_: False),
+    "what the renewals left out is not looked for": (
+        ErasureLane,
+        "_named",
+        lambda since: list(since[0].operations),
+    ),
     "what a stopped process left is never ended": (ErasureLane, "settle", lambda *_: 0),
     "a process with no settings erases unheard": (Recorded, "opened", lambda *_: None),
 }

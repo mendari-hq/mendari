@@ -369,6 +369,9 @@ After a restore, **before serving from it**:
      again over the grades the restored database holds, so its report can differ. It stops and
      erases nothing when the two databases are not the same one's history (`erasures_unknown`), or
      when the incident's audit trail cannot be read: erase again by hand then what was erased since.
+     `mendari audit export` cannot list it either then: go by your own record of the requests, or by
+     a trail exported since the backup and kept elsewhere. The next retention run takes what is
+     past its days.
      Its audit trail is what counts: an item it says was erased is erased again although the
      incident's database has since lost the row. Where it is damaged, and only some rows cannot be
      read, the command says so and goes by the audit trail (`kept_is_damaged` with `--json`).
@@ -419,8 +422,8 @@ After a restore, **before serving from it**:
      **A backup from before the journal was begun** lacks more than the journal knows: what was
      erased between the two is in no journal. `--check` and `--apply` say `journal begun after the
      backup` then, before the database is recovered or with the backup's last event (`--anchor`), and
-     so does the end of the site's restore. `it cannot be told` means that an older part of the journal
-     cannot be read: act as if it was begun after the backup. Erase that again by hand, from the
+     so does the end of the site's restore. `it cannot be told` means that a part of the journal
+     since the backup cannot be read: act as if it was begun after the backup. Erase that again by hand, from the
      incident's database if you have it (`--from`);
    - with no incident's database left, or a release without that command (0.6.0 and earlier):
      erase each again by hand (`mendari phi erase --decision <id>`, `mendari notes erase --id <id>`,

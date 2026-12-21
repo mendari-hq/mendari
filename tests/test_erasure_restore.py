@@ -8,18 +8,26 @@ from __future__ import annotations
 import json
 import runpy
 import shutil
+import sqlite3
+import subprocess
 import sys
+import time
+import uuid
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
+from mendari.core import clock
 from mendari.core import written as written_store
 from mendari.core.audit import ENGINE_SCHEMA
+from mendari.core.db import schema_snapshot
 from mendari.core.recovery import erasures
 from mendari.core.recovery.records import RESTORE_ID, RESTORED, Erasure
 from mendari.core.written import CLOSED, CLOSING, WrittenStore
@@ -27,12 +35,13 @@ from mendari.errors import ErasuresUnproven, MendariError, NoteError, StoreBusy
 from mendari.evals import resolve_dataset, written
 from mendari.evals.written import WrittenRun
 from mendari.providers.judge import Judge
-from tests.conftest import encrypt_mode, encrypted_store, message
+from tests.conftest import POSTGRES_URL, encrypt_mode, encrypted_store, message
 from tests.sim.erasure_model import Damaged
 from tests.support.data_lifetime_scan import inspect_store
 from tests.test_data_lifetime_media import _backups
 from tests.test_deploy import SITE
 from tests.test_held_texts import ARGUMENT, LETTER, REPLY, writing
+from tests.test_restore import a_new_database
 from tests.test_written_store import CLINIC, MINI, RUBRIC, graders
 
 INPUT, NOTE, LATER = "synthetic-entrée-71", "synthetic-première-72", "synthetic-suivante-73"
@@ -665,6 +674,53 @@ def test_a_rounds_erasure_that_only_a_count_tells_of_is_named(
         assert f"retention erased texts of round {filled.round} there" in capsys.readouterr().out
 
 
+def test_a_text_whose_emptied_row_is_there_is_erased_again_with_its_own_days(
+    filled: Filled, db_target: str, tmp_path: Path
+) -> None:
+    """Two retention runs, of other days, took a text and then two of four, and one of the rows
+    they emptied is lost: only that one's text cannot be told."""
+    store = filled.store
+    with _backups(db_target, tmp_path) as copies:
+        with store._db.session(exclusive=True) as db:
+            ids = [row["id"] for row in db.all("SELECT id FROM written_items ORDER BY id")]
+
+        def aged(items: Sequence[str]) -> None:
+            with store._db.session(exclusive=True) as db:
+                for one in ids:
+                    day = "2001" if one in items else "2999"
+                    db.all(
+                        "UPDATE written_items SET created_at = ? WHERE id = ?",
+                        (f"{day}-01-01T00:00:00+00:00", one),
+                    )
+
+        aged(ids[:1])
+        assert store.purge_written(30) == 1
+        aged(ids[1:3])
+        a_day_later = datetime.now(UTC) + timedelta(days=1)
+        with clock.override(
+            utc=lambda: a_day_later, monotonic=time.monotonic, chain_uses_clock=True
+        ):
+            assert store.purge_written(7) == 2
+        with store._db.session(exclusive=True) as db:
+            db.all("DELETE FROM written_items WHERE id = ?", (ids[2],))
+        for copy in copies:
+            with encrypted_store(copy) as restored:
+                found = compared(store, restored)
+                assert {(one.id, one.retention_days) for one in found.lost} == {
+                    (ids[0], 30),
+                    (ids[1], 7),
+                }
+                assert found.uncounted == (filled.round,)
+                assert found.unexplained == (("written_item", ids[2]),)
+                erasures.apply(restored, found.lost)
+                assert live(restored)["item"] == set(ids[2:])
+                assert restored.verify(notes=True)["ok"]
+        with store._db.session(exclusive=True) as db:  # and a row that was never erased
+            db.all("DELETE FROM written_items WHERE id = ?", (ids[3],))
+        with encrypted_store(copies[-1]) as restored:
+            assert compared(store, restored).uncounted == (filled.round,)
+
+
 def damaged(db: Any, table: str) -> Any:
     return Damaged(db, table)
 
@@ -742,3 +798,113 @@ def test_a_restore_from_a_damaged_database_ends(
             assert "is damaged: some of its rows cannot be read" in capsys.readouterr().out
             assert step() == "checkpoint"
             assert live(restored) == live(filled.store)
+
+
+@contextmanager
+def first_page_damaged(target: str, tmp_path: Path) -> Iterator[str]:
+    """A copy of this database in whose files the first page of `audit_events` is overwritten.
+    Postgres reads it by its indexes, as where the trail is long, so that all but that page is
+    read still."""
+    if not target.startswith("postgresql://"):
+        copy = tmp_path / "damaged.sqlite"
+        with closing(sqlite3.connect(target)) as source, closing(sqlite3.connect(copy)) as made:
+            source.backup(made)
+            made.execute("PRAGMA journal_mode = DELETE")
+            (size,) = made.execute("PRAGMA page_size").fetchone()
+            (page,) = made.execute(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'audit_events'"
+            ).fetchone()
+        data = bytearray(copy.read_bytes())
+        while data[(page - 1) * size] == 5:  # an interior page: its first cell names the first leaf
+            at = (page - 1) * size
+            cell = int.from_bytes(data[at + 12 : at + 14], "big")
+            page = int.from_bytes(data[at + cell : at + cell + 4], "big")
+        data[(page - 1) * size : page * size] = b"\xff" * size
+        copy.write_bytes(data)
+        yield str(copy)
+        return
+    schema = target.rpartition("%3D")[2]
+    dump, restore = shutil.which("pg_dump"), shutil.which("pg_restore")
+    assert dump is not None and restore is not None  # `_backups` asked for them
+    archive, name = tmp_path / "damaged.dump", f"damaged_{uuid.uuid4().hex[:12]}"
+    subprocess.run(
+        [dump, "--format=custom", f"--schema={schema}", f"--file={archive}", POSTGRES_URL],
+        check=True,
+    )
+    with a_new_database() as whole:
+        subprocess.run([restore, "--no-owner", f"--dbname={whole}", str(archive)], check=True)
+        with psycopg.connect(POSTGRES_URL, autocommit=True) as server:
+            try:
+                # Files copied and read by nobody yet: no page of them is in memory.
+                server.execute(
+                    f'CREATE DATABASE "{name}" TEMPLATE "{whole.rpartition("/")[2]}" '
+                    "STRATEGY FILE_COPY"
+                )
+                own = f"{whole.rpartition('/')[0]}/{name}"
+                with psycopg.connect(own) as made:
+                    found = made.execute(
+                        "SELECT pg_relation_filepath(%s::regclass)", (f"{schema}.audit_events",)
+                    ).fetchone()
+                    assert found is not None
+                server.execute(
+                    f"COPY (SELECT 1) TO PROGRAM 'cat > /dev/null; "
+                    f"dd if=/dev/urandom of={found[0]} bs=8192 count=1 conv=notrunc'"
+                )
+                yield f"{own}?options=-csearch_path%3D{schema}%20-cenable_seqscan%3Doff"
+            finally:
+                server.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_a_restore_ends_whichever_page_of_the_kept_trail_is_damaged(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first page of it, lost on the disk, holds nothing that was chained since the backup:
+    the step of the site's restore reads the rest, and so does the command it asks for."""
+    encrypt_mode(monkeypatch)
+    restore = site_scripts(tmp_path, monkeypatch)
+    for _ in range(40):
+        filled.store.record_feedback(filled.letter, rating="up", reporter="rater")
+    with _backups(db_target, tmp_path) as copies:
+        by_hand("input")(filled)
+        with (
+            first_page_damaged(db_target, tmp_path) as kept,
+            encrypted_store(copies[0]) as restored,
+        ):
+            with pytest.raises((sqlite3.DatabaseError, psycopg.Error)), schema_snapshot(kept) as db:
+                db.all("SELECT payload FROM audit_events WHERE seq = 1")
+            plan, marks = site_plan(restore, restored)
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
+
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(
+                        restore["next_step"](
+                            db, plan, marks, plan.final_log, lambda: schema_snapshot(kept)
+                        )[0]
+                    )
+
+            assert step() == "erasures"
+            command = ["recovery", "erasures", "--from", kept, "--db", str(copies[0])]
+            assert main([*command, "--apply"]) == 0, capsys.readouterr().err
+            assert step() == "checkpoint"
+            assert live(restored) == live(filled.store)
+
+
+def test_a_mistyped_kept_database_is_refused_before_anything_is_done(
+    filled: Filled, db_target: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = chain(filled.store)
+    with closing(sqlite3.connect(tmp_path / "other.sqlite")) as other:
+        other.execute("CREATE TABLE synthetic (id)")
+    for name in ("none.sqlite", "other.sqlite"):
+        command = ["recovery", "erasures", "--apply", "--db", db_target]
+        assert main([*command, "--from", str(tmp_path / name)]) == 1
+        assert "error: " in capsys.readouterr().err
+    assert chain(filled.store) == before and not (tmp_path / "none.sqlite").exists()

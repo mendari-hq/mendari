@@ -25,6 +25,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core.recovery.records import (
@@ -383,10 +384,11 @@ def _written(
     add: Callable[[What, str, str, str, dict[str, Any] | None], None],
 ) -> list[str]:
     """The grading items, a round at a time. Their events name a round and a count, so a round's
-    items, in the order they were erased, are shared out among its events in theirs. Where its
-    rows are gone, or cannot be read, an event says it of an item only if it took the whole round:
-    its close, or the last of as many texts erased since as the round had then. The rounds of
-    which the events say less than that are returned."""
+    items, in the order they were erased, are shared out among its events in theirs. Where some of
+    its rows are gone, one still there goes by when it was erased; one that is not, or that cannot
+    be read, only by an event that took the whole round: its close, or the last of as many texts
+    erased since as the round had then. The rounds of which the events say less than that are
+    returned."""
     rounds: dict[str, list[str]] = defaultdict(list)
     for page in live_rows(
         restored, "SELECT id, round_id FROM written_items WHERE body IS NOT NULL AND"
@@ -417,7 +419,7 @@ def _written(
         events = [event for event in here if event[0] <= seq] + later  # the kept chain's
         counts = [_count(payload) for _, _, payload in events]
         gone = kept.rows(
-            "SELECT id FROM written_items WHERE round_id = ? AND body IS NULL "
+            "SELECT id, erased_at FROM written_items WHERE round_id = ? AND body IS NULL "
             "ORDER BY erased_at, id",
             (round_id,),
         )
@@ -432,12 +434,15 @@ def _written(
         whole = next((event for event in later if event[1] == ROUND_CLOSED), None)
         if whole is None and later and sum(_count(event[2]) for event in later) >= held_then:
             whole = later[-1]
-        if whole is None and later and sum(counts) != len(gone):
+        there = {str(row["id"]): str(row["erased_at"]) for row in gone}
+        if whole is None and later and sum(counts) != len(gone) and not there.keys() >= {*keys}:
             uncounted.append(round_id)
         for key in keys:
             event = by_item.get(key)
             if event is None or event[0] <= seq:
                 event = whole
+            if event is None and later and key in there:  # live here, so it was erased since
+                event = _by_then(kept, later, there[key])
             add(
                 "written_item",
                 key,
@@ -445,6 +450,21 @@ def _written(
                 *((WRITTEN_ERASED, None) if event is None else event[1:]),
             )
     return uncounted
+
+
+def _by_then(kept: _Kept, later: Sequence[_Event], erased_at: str) -> _Event:
+    """The event of a text erased at this time: the nearest, since the engine's clock and the
+    chain's can be of two machines."""
+    if len(later) == 1:
+        return later[0]
+    marks = ", ".join("?" for _ in later)
+    rows = kept.all(
+        f"SELECT seq, created_at FROM audit_events WHERE seq IN ({marks})",
+        tuple(event[0] for event in later),
+    )
+    then = datetime.fromisoformat(erased_at)
+    apart = {int(row["seq"]): abs(datetime.fromisoformat(row["created_at"]) - then) for row in rows}
+    return min(later, key=lambda event: apart[event[0]])
 
 
 def _count(payload: dict[str, Any]) -> int:

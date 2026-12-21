@@ -24,7 +24,8 @@ lane nearly full (`renew`), or an intent left with no end (`settle`), whose eras
 No later word could end that intent in its own generation: a database put back meanwhile has
 events of its own, and one that had nothing to erase cannot speak for a backup that has.
 Erasures wait for the store's row. `finish` goes on with a change that was cut. Only a renewal
-leaves out what is older than any backup.
+leaves out what is older than any backup, as the settings give it. The generations before are kept,
+and an older database is judged and recovered by all since the one its row names (`_since`).
 
 **Enrolment** (`enrol`) is a person's: the journal's first entry, then the store's row. From then
 on a store with the row and no journal it can read is refused, never read as "nothing was erased".
@@ -113,6 +114,7 @@ FULL = 3 * (journal.MAX_LANE_ENTRIES // 4)  # entries past which a lane is renew
 MAX_LANE_BYTES = 1 << 28  # read of one, at most
 ROOM = 1024  # entries a lane keeps for the ends of what is under way, and for its seal
 TRIES = 8  # a batch signed again at the lane's new end, when other writers were first
+WAIT_S = 5.0  # between two of them, at most: an erasure has `ERASE_PREPARED_S` in all
 EVENTS = 500  # looked up in the store's chain at a time
 MOST_DAYS = 36_500  # settings.MAX_RETENTION_DAYS
 TAIL = 100  # the last events whose links are checked before any is looked up
@@ -370,14 +372,16 @@ class ErasureLane:
     def _put(self, generation: int, entries: Sequence[Entry]) -> None:
         """`entries` at the end of `ordinary`, in one batch, wherever that end is by then: `Moved`
         where the generation ended, or is being ended."""
-        for _ in range(TRIES):
+        for n in range(TRIES):
+            began = clock.monotonic()
             held = self._held()
             if held is None or held.generation != generation:
                 raise Moved
             try:
                 return self._send(generation, self._batch(held, ORDINARY, held.fence, entries))
-            except Moved:
-                continue
+            except Moved:  # not together again, however long one try takes and however many try
+                tried = clock.monotonic() - began
+                clock.sleep(ids.jitter(min(tried * 2 ** (n + 1), WAIT_S)))
         raise Moved  # others were always first, or the lane is sealed
 
     # -- one erasure ---------------------------------------------------------------------------
@@ -578,31 +582,49 @@ class ErasureLane:
         where it is known, is the backup's last event. Without it this is told only before the store
         is recovered, whose own generation then begins in it. A backup that has the event any
         generation began at was made under the journal, or after a recovery that said this of the
-        one before. None: an older generation that could say cannot be read."""
+        one before. None: a generation since, or one that could say, cannot be read."""
         with store._db.snapshot() as db:
             row = enrolment(db)
         if row is None or not row["generation"]:
             return True
-        last = None if end is None else erasures.placed(end)[0]
-        unread = False
         try:
-            held = self._held()
-            for generation in range(0 if held is None else held.generation, 0, -1):
-                try:
-                    found = self.follow(generation)
-                except JournalRefused:
-                    found = None
-                if found is None:
-                    unread = True
-                    continue
-                began = str(found.start["anchor"])
-                if last is None or erasures.placed(began)[0] <= last:
-                    with store._db.snapshot() as db:
-                        if _has(db, began):
-                            return False
+            since, reached = self._since(store, end)
         except (JournalRefused, JournalUnreachable):
-            unread = True
-        return None if unread else True
+            return None
+        return None if None in since else not reached
+
+    def _since(
+        self, store: AuditStore, end: str | None = None
+    ) -> tuple[list[Followed | None], bool]:
+        """The generations from this one back to the one `store`'s row is of and to the one its
+        backup was made under, the newest first, None for one that cannot be read; and whether
+        there is that last one. A store lacked nothing when its row was written, so what a
+        backup of it lacks is in these, what the renewals since left out too."""
+        with store._db.snapshot() as db:
+            row = enrolment(db)
+        own = 0 if row is None else row["generation"]
+        last = None if end is None else erasures.placed(end)[0]
+        since: list[Followed | None] = []
+        reached, held = False, self._held()
+        for generation in range(0 if held is None else held.generation, 0, -1):
+            try:
+                found = self.follow(generation)
+            except JournalRefused:
+                found = None
+            since.append(found)
+            began = None if found is None else str(found.start["anchor"])
+            if began is not None and (last is None or erasures.placed(began)[0] <= last):
+                with store._db.snapshot() as db:
+                    reached = reached or _has(db, began)
+            if reached and generation <= own:
+                break
+        return since, reached
+
+    @staticmethod
+    def _named(since: Sequence[Followed | None]) -> list[Operation]:
+        """What these generations hold. The newest to hold an operation says how it ended."""
+        held = [one for found in reversed(since) if found is not None for one in found.operations]
+        return list({one.operation: one for one in held}.values())
 
     def _has_witness(self, db: Session) -> bool:
         """Whether the store has the event `witness` names. No later one takes its place while it
@@ -720,7 +742,10 @@ class ErasureLane:
                 if self._tell_refused(store, found):
                     continue
                 if kept is None or judged != found.generation:
-                    kept = self._live(store, [*found.operations, *self._left(found)])
+                    since, _ = self._since(store)
+                    if None in since:
+                        return False
+                    kept = self._live(store, self._named(since))
                     if any(
                         status.detail != "sealed" or one.state != "open" for one, _ in kept.items
                     ):
@@ -773,7 +798,7 @@ class ErasureLane:
                 # what the store keeps is what says whether it lacks an erasure.
                 kept = None
                 if not (unended or found.sealed or self._behind(store, found)):
-                    kept = self._live(store, found.operations)
+                    kept = self._live(store, self._named(self._since(store)[0]))
                 if kept is not None and not kept.items:
                     self._mark(store, found.generation, kept.judged)  # only its row is missing
                     continue
@@ -812,7 +837,11 @@ class ErasureLane:
         sealed = self.follow(found.generation)  # what landed before the seal is in it
         if sealed is None:
             raise Moved
-        kept = self._live(store, sealed.operations)
+        # A backup older than the horizon lacks what the renewals since left out, and the
+        # generations that had it are still kept. None of it is carried: another such backup is
+        # read with them again.
+        operations = self._named(self._since(store)[0]) if stopped else sealed.operations
+        kept = self._live(store, operations)
         now = self._held()
         if now is None or now.generation != found.generation:
             raise Moved  # the next one says what was refused, and the store no longer does

@@ -384,6 +384,8 @@ def test_a_restore_made_because_the_database_is_damaged_ends(tmp_path: Path, tab
     assert any("erasures --apply" in line for line in site.lines()) is not silent
     assert ("WHAT WAS ERASED AFTER THE BACKUP IS BACK" in done.stdout) is silent
     assert ("THE DATABASE THAT WAS KEPT IS DAMAGED" in done.stdout) is not silent
+    assert ("The database that was kept lists them" in done.stdout) is not silent
+    assert ("go by your own record" in done.stdout) is silent
 
 
 @pytest.mark.parametrize(

@@ -571,7 +571,8 @@ THEMES: dict[str, dict[str, Any]] = {
         "under": 0.9, "serves": 0.9, "last": 0.7, "seconds": (1, 4, 6, 6, 6), "full": (10_000,),
         "scenes": (("backup", "erase", "restore", "time", "request"),),
     },
-    # Days, and lanes renewed as they pass: what may be left out of the next generation.
+    # Days, and lanes renewed as they pass: what may be left out of the next generation, with
+    # backups from before the horizon among them.
     "aged": {
         "weights": {"decide": 5, "erase": 6, "erase_note": 3, "purge": 1, "backup": 4,
                     "turn": 2, "renew": 4, "time": 2},
@@ -579,6 +580,8 @@ THEMES: dict[str, dict[str, Any]] = {
         "scened": 0.6,
         "seconds": (DAY_S // 2, DAY_S, 3 * DAY_S, 3 * DAY_S),
         "scenes": (("erase", "time", "backup", "renew"),
+                   # A backup older than the horizon, once the renewals left out what came after it.
+                   ("decide", "backup", "erase", "time", "time", "renew", "renew"),
                    ("decide", "erase dies at a write", "time", "backup", "renew"),
                    # A backup of a restored store that nobody recovered for days.
                    ("decide", "backup", "erase", "restore", "time", "backup", "recover")),
@@ -1319,16 +1322,11 @@ class World:
         self.backups.append(Backup(n, self.tick, content, self.place.name))
         self.say(f"backup {n} of {self.place.name}")
 
-    def restorable(self) -> list[Backup]:
-        """Those as old as the deployment says its backups get, at most."""
-        oldest = self.tick - self.horizon * DAY_S * 1000 if self.horizon else -1
-        return [one for one in self.backups if one.tick >= oldest]
-
     def do_restore(self, how: str = "") -> None:
         self.unwritten("a restore")
         if how == "" and self.returns.random() < 0.15 and self.come_back():
             return
-        found = self.restorable()
+        found = self.backups  # older than the horizon too: what a renewal left out is still kept
         if found:
             how = how or ("under" if self.draw.random() < self.under else "")
             how = how or self.draw.choice(("stopped", "elsewhere"))
@@ -1370,8 +1368,7 @@ class World:
     def come_back(self) -> bool:
         """The database in use is left for one that was left before it, as it is: everything on both
         stopped, as the runbook says."""
-        oldest = self.tick - self.horizon * DAY_S * 1000 if self.horizon else -1
-        left = [one for one in self.places[:-1] if one.left >= oldest]  # no older than a backup
+        left = self.places[:-1]
         if not left:
             return False
         with self.quiet():
@@ -1495,8 +1492,6 @@ class World:
                 self.once(place, self.servers)
             self.draw.shuffle(self.backups)
             for backup in list(self.backups):
-                if backup not in self.restorable():
-                    continue  # it grew too old meanwhile
                 self.restore(backup, self.draw.choice(("under", "elsewhere")))
                 for server in self.servers:
                     self.turns(server)
@@ -1762,10 +1757,16 @@ class KeptWorld:
             if damage:  # what is erased by now is not asked for: more of the rest may be read
                 again.apply(store, compared(store)[0].lost)
             place.look(1)
+            with self.store._db.snapshot() as db:
+                rows = {str(row["id"]) for row in db.all("SELECT id FROM written_items")}
             for one in place.since:
                 if one[0] == "round":
                     continue  # open again, and it holds no text but its items'
-                said = one[0] == "written_item" and place.round_of[one[1]] in found.uncounted
+                said = (  # a text whose emptied row is there is known to be erased
+                    one[0] == "written_item"
+                    and place.round_of[one[1]] in found.uncounted
+                    and (one[1] not in rows or found.damaged)
+                )
                 if self.erased.get(one, 0) > step and not said:
                     raise self.violated("K", f"{one} is served, erased at step {self.erased[one]}")
             taken = before - set(place.since)

@@ -183,6 +183,13 @@ Where the code differs from this page, the code's facts were followed:
   any out, and only one that erases nothing: what is erased again was in that very database until
   then. One a generation was begun with is left out
   once the generation is older than the horizon, since only that bounds when it was made.
+- **What a renewal left out is still found** (`ErasureLane._since`). The custodian deletes no generation, so
+  a store is judged and recovered by all of them from the one its row names, not by the current one
+  alone. The row is the measure and not the anchors: a recovery that had nothing to erase begins
+  its generation at an event other histories have too. An unreadable one stops no recovery and is
+  said (`it cannot be told`); a server does not serve by itself a store that needs it.
+- **Writers that start together wait before they try again** (`_put`): each time up to twice as long,
+  by what a try took, 5 s at most. No lock: other processes add to the same lane.
 - **No cut is published as a document of its own.** The custodian's marks are read, then the lanes
   up to them. What other writers add in between is left for the next reading. Each process verifies
   a batch once, and the lane again from its start only where the bytes it read have changed.
@@ -299,7 +306,7 @@ nothing wrong in the code: it was the pages that did not say it. The others are 
 leaves out: the site's scripts, the wire, an old generation's file altered, clocks apart.
 With both, seeds 0 to 3,999 broke nothing on SQLite (2026-12-19). A first run of 3,000 stopped at five:
 four were the model's own accounts of what it had added, and one was a page that did not say that a
-database left for longer than the horizon is as old a copy as a backup of that age. The guide says it.
+database left for longer than the horizon is as old a copy as a backup of that age. Both are recovered whole since the fifth review.
 
 With main's retention rules the model also draws, aside, notes about a decision whose input went and
 the retention of them. Seeds 0 to 1,999 broke nothing on SQLite (2026-12-20); 62 of the 162 sweeps in
@@ -316,6 +323,16 @@ table of the kept database, or its audit trail, unreadable in about half of the 
 invariants (K, A, E). With events whose note's row is gone passed over, K breaks within the first 60
 seeds, which the suite plants. Seeds 0 to 3,999 broke nothing on SQLite and 0 to 39 on Postgres
 (2026-12-21). The damage is an error raised by the statement, not a damaged page.
+
+A fifth review found six more. Three of them were outside what was run: the first page of the kept
+trail damaged on the disk, which the site's step never read and its command did; a backup older than the
+horizon, which the model never restored; and a round with some of its emptied rows lost, whose texts
+the model let pass once the round was named. The model now restores every backup whatever its age, and lets
+pass only the texts whose rows are gone. The first seeds broke S at once, by the anchors
+(above). The suite plants the first of the two in place of the generation that is not whole, which no
+invariant sees any more, since the generation before is read too: `tests/test_recovery_lane.py` holds
+that one. The damaged page is a test on both databases (`tests/test_erasure_restore.py`), with the page
+overwritten in the file. Seeds 0 to 3,999 broke nothing on SQLite (2026-12-21).
 
 What needs the mark after `/6`, and is not built:
 
