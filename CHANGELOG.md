@@ -89,10 +89,33 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   process, so that the first does not slow the second. No decision is refused for want of a turn,
   each wait is bounded, and it never automates a decision. On a machine short of processor time it
   lowers what the process can do, and both organizations are then refused sooner.
-  Unset, nothing waits and nothing is different. Its trial
+  Unset, no organization is put before another: all share the next entry's limit. Its trial
   (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
   slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
   See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **A process works on 8 decisions at once, by default.** It still admits 32
+  (`MENDARI_MAX_DECISIONS`), and the ones past 8 wait in their slots, 1 s at a time and 5 s a
+  decision at most. A decision waiting for its agent does not count.
+  - **What you see:** under overload, a refused request gets its `503` soon, on slow machines too.
+    In the trial, refusals were too late in 26 of 126 runs without the limit and in none with it.
+    `mendari.turns.waited`, `mendari.turns.wait_ms` and `mendari.turns.forced` count the waits.
+    The wait as a decision starts is in the request's latency, not in the decision's recorded one.
+    No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2` (1 by
+    default): a wait beside a parallel call is taken from the time left for the next, which may
+    then be cut sooner, and the decision goes to review. It is taken from the time left to
+    record the decision too.
+    Every organization the process serves shares the 8, so one's decisions can wait behind
+    another's.
+  - **What it costs:** at full load, 2 to 5% of the decisions a second (2% on one process beside its
+    database, 5% on two processes with the database 5 ms away).
+  - **To turn it off:** `MENDARI_DECISIONS_AT_WORK=0`, and restart. It is off already where
+    `MENDARI_MAX_DECISIONS` is 0.
+  - **To choose another number:** raise it where the database is far away and the processor idle, or
+    where `mendari.turns.forced` counts more than a few. It is never more than
+    `MENDARI_MAX_DECISIONS`, and a lower one there lowers this default with it.
+    See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
+- **`mendari serve` names asyncio as its event loop.** It took uvloop wherever that was installed,
+  which Mendari's own lockfile never does.
 - **A failed evaluation job no longer repeats an error written for another reader.** The
   reason a job of the agent store failed is kept on its row and shown to everyone in the
   organization who may read the job, and it was the text of any error of Mendari's own, a

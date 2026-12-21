@@ -126,7 +126,9 @@ class BodyCap:
     what is left of `within_s` (on the engine's clock, which the simulator moves), in the
     route's own task (`asyncio.timeout`), and past it the body stops with a `408`, whether the
     client sends a byte at a time or stops sending (httpx's and uvicorn's timeouts bound
-    neither: the server's, between requests only). Once the body is whole, what the route waits
+    neither: the server's, between requests only). A wait for the request's turn after a part
+    (`core/turns.py`, `Turns.receiving`) is this process's, not the caller's: outside that
+    timeout, and `within_s` moves by it. Once the body is whole, what the route waits
     for after it (a client gone, `http.disconnect`) passes untouched. Once the answer has begun
     (a route that streams it without reading its body, whose wait for the client's going reads
     it), a body past its time or its size is the client gone (`http.disconnect`): a status can
@@ -168,6 +170,7 @@ class BodyCap:
         received = 0
         depth = TextDepth()
         deadline: float | None = None
+        arrived = 0.0  # when the last part did
         whole = False
         started = False  # the answer has begun: a status can no longer be sent
 
@@ -176,20 +179,31 @@ class BodyCap:
                 return {"type": "http.disconnect"}
             raise StarletteHTTPException(status, detail, CLOSE)  # answered by `_http_error`
 
+        async def arriving() -> Message:
+            """The next part, within the time the body has left."""
+            nonlocal arrived
+            assert deadline is not None
+            async with asyncio.timeout(deadline - clock.monotonic()):
+                message = await receive()
+            arrived = clock.monotonic()
+            return message
+
+        turn = TURN.get()
+        next_part = arriving if turn is None else turn.turns.receiving(turn, arriving)
+
         async def counted() -> Message:
             nonlocal received, deadline, whole
             if whole:  # the body is in: a wait for the client's going, never bounded here
                 return await receive()
             if deadline is None:
                 deadline = clock.monotonic() + self.within_s
-            left = deadline - clock.monotonic()
-            if left <= 0:
+            if deadline <= clock.monotonic():
                 return refused(408, self.late)
             try:
-                async with asyncio.timeout(left):
-                    message = await receive()
+                message = await next_part()
             except TimeoutError:
                 return refused(408, self.late)
+            deadline += clock.monotonic() - arrived  # a wait for a turn is not the caller's
             if message["type"] == "http.request":
                 part = message.get("body", b"")
                 received += len(part)
@@ -310,10 +324,11 @@ def add_guard(
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
     it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
     slots for work that calls a model, and `threads` is the thread pool's size. `turns` is None
-    unless the deployment set `MENDARI_TURNS` (`core/turns.py`). `keyed` looks a request's
-    idempotency key up (`server/idempotency.py` `look_up_first`): a replay, or a request whose
-    key another holds, is let through without a slot, a rate unit or a cap unit
-    (ADR-0037, section 2, point 6)."""
+    where `MENDARI_DECISIONS_AT_WORK` is 0 (set so, or the slots are off) and no `MENDARI_TURNS`
+    is set (`core/turns.py`).
+    `keyed` looks a request's idempotency key up (`server/idempotency.py` `look_up_first`): a
+    replay, or a request whose key another holds, is let through without a slot, a rate unit or a
+    cap unit (ADR-0037, section 2, point 6)."""
 
     seen = Seen()  # each credential's last organization, a hint `reserve` may refuse by
 
@@ -442,17 +457,20 @@ def add_guard(
         request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
     ) -> None:
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
-        if reserved is not None and reserved.likely is not None:
-            await take_turn(request, reserved.likely, reserved.kept)  # holding no thread
+        # Between organizations (`MENDARI_TURNS`) a known key's piece waits before sign-in, holding
+        # no thread. With `MENDARI_DECISIONS_AT_WORK` alone, as by default, it waits once it is
+        # admitted (below), so that a replay, or a refusal in `admit`, never waits behind the
+        # decisions at work.
+        early = turns is not None and turns.pair > 0
+        if early and reserved is not None and reserved.likely is not None:
+            await take_turn(request, reserved.likely, reserved.kept)
         refused = await refusal(request)
         if refused is not None:
             await refused(scope, receive, send)
             return
         slot: Slot | None = getattr(request.state, "model_slot", None)
         if slot is not None:  # as sign-in says whose it is, whatever the key's hint said
-            turn = await take_turn(request, slot.org, slot.kept)
-            if turns is not None and turn is not None:
-                receive = turns.receiving(turn, receive)
+            await take_turn(request, slot.org, slot.kept)
         principal = getattr(request.state, "principal", None)
         # Who asked, as the chain names them, rides along with the organization (open mode: none,
         # but for a CDS client's verified token, which is `default`'s).
@@ -469,18 +487,18 @@ def add_guard(
         with acting, keeping():
             await app_(scope, receive, send)
 
-    async def take_turn(request: Request, org: str, kept: bool) -> Turn | None:
+    async def take_turn(request: Request, org: str, kept: bool) -> None:
         """The request's turn, as a piece of `org`'s work (`core/turns.py`): the one it has, or
-        one asked for now and waited for. None where turns are off or its work takes none."""
+        one asked for now and waited for; none where turns are off or its work takes none. The
+        body's waits give it up (`BodyCap`)."""
         kind = model_work(request.method, request.url.path)
         if turns is None or kind is None or not takes_turn(kind, request.url.path):
-            return None
+            return
         turn: Turn | None = getattr(request.state, "model_turn", None)
         if turn is None or turn.org != org:
             end_turn(request)
             turn = request.state.model_turn = await turns.start(org, kept=kept)
             TURN.set(turn)  # this request's own task: its threads see it, and no other request
-        return turn
 
     def pre_thread_refusal(request: Request) -> Response | None:
         """Checks that need no thread and no database, answered directly on the event loop

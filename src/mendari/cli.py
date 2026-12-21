@@ -1415,6 +1415,9 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
         host=host,
         port=port,
         log_level="info",
+        # Named, since uvicorn takes uvloop wherever it is installed: which loop refuses work
+        # under overload is measured (the load job), never an accident of the environment.
+        loop="asyncio",
         timeout_graceful_shutdown=round(drain_s + DRAIN_MARGIN_S) if drain_s else None,
         **options,
     )

@@ -211,6 +211,8 @@ _OWN: ContextVar[float] = ContextVar("deadline_mendaris_own_s", default=0.0)
 # When the block of Mendari's own under way began (`ours`), where only the agent's side counts:
 # its time so far moves the deadline's instant once it ends (`agents_left`).
 _BLOCK: ContextVar[float | None] = ContextVar("deadline_block_began", default=None)
+# The seconds this context waited for turns so far (`waited_its_turn`).
+_TURNS: ContextVar[float] = ContextVar("deadline_turns_waited_s", default=0.0)
 
 
 @contextmanager
@@ -273,12 +275,19 @@ def not_the_agents(seconds: float, cpu_s: float = 0.0) -> None:
 
 def waited_its_turn(seconds: float) -> None:
     """The decision waited `seconds` for its turn at this process's own work
-    (`core/turns.py`, off by default), which is no remote call: its deadline moves by them, so
-    that a turn takes nothing from a call still to come. One decision's waits are 5 s at most in
-    all, and a stop's drain is never moved."""
+    (`core/turns.py`), which is no remote call: its deadline moves by them, so that a turn takes
+    nothing from a call still to come. One decision's waits are 5 s at most in all, and a stop's
+    drain is never moved."""
+    _TURNS.set(_TURNS.get() + max(0.0, seconds))
     instant = _DEADLINE.get()
     if instant is not None and seconds > 0:
         _DEADLINE.set(instant + seconds)
+
+
+def turns_waited_s() -> float:
+    """The seconds this context waited for turns so far (`waited_its_turn`). An instant kept
+    outside the deadline's block, for a block still to open, moves by those since it was fixed."""
+    return _TURNS.get()
 
 
 def agents_left() -> float | None:

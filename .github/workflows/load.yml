@@ -1,7 +1,7 @@
 name: load
 # Each experiment's dispatches are found by their title (tests/support/isolation_calibration.py
 # reads its own by it); a dispatch of none is `load`.
-run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_calibration && 'load: isolation calibration (mendari-isolation-aa/1)' || inputs.matched_cap && 'load: matched cap pairs (mendari-matched-cap/1)' || inputs.org_isolation && 'load: organization isolation pairs (mendari-org-isolation/1)' || inputs.gil_sampling && 'load: GIL sampling' || inputs.late_refusal && 'load: late refusal runs') || 'load' }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_calibration && 'load: isolation calibration (mendari-isolation-aa/1)' || inputs.matched_cap && 'load: matched cap pairs (mendari-matched-cap/1)' || inputs.org_isolation && 'load: organization isolation pairs (mendari-org-isolation/1)' || inputs.late_cure == 'batch' && 'load: late cure runs (mendari-late-cure/1)' || inputs.late_cure == 'pilot' && 'load: late cure pilot, not read' || inputs.gil_sampling && 'load: GIL sampling' || inputs.late_refusal && 'load: late refusal runs') || 'load' }}"
 
 # Statement 5 of the engineering standard under load (docs/engineering-standard.md; E3's batch
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the
@@ -15,8 +15,9 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 # stopped outside the lock: B never refused, its p99 not moved by the stopped writer, and the
 # chain's lock never waiting for that row. Each server's connections, counted in the process by
 # opener (and PgBouncer's `SHOW CLIENTS`), held to the formula (tests/support/
-# connection_budget.py). B's p99 beside A against B alone is reported, not held
-# (`NOT_YET_HELD`). A lock held longer on every write is not this job's to catch: the bench's
+# connection_budget.py). The server is given no limit of its own: it runs what ships, 8 decisions
+# at work included, and the report's `turns` says so. B's p99 beside A against B alone is reported,
+# not held (`NOT_YET_HELD`). A lock held longer on every write is not this job's to catch: the bench's
 # --check in ci.yml's `round-trips` is.
 #
 # Called by ci.yml (its job `load`: the install's shape, straight to Postgres, about 3 minutes
@@ -24,9 +25,9 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 # 1 or 5 ms away over two processes) or through PgBouncer, with nothing else of ci.yml. Not a
 # required check.
 #
-# By hand, five experiments beside the ordinary job, each run on a runner of its own at the
-# install's shape straight to Postgres whatever the other inputs say, reported and never judged
-# (notes/plans/e3-trials/load-diagnostics.md):
+# By hand, six experiments beside the ordinary job, each run on a runner of its own at the
+# install's shape (the last at two more too) straight to Postgres whatever the other inputs say,
+# reported and never judged (notes/plans/e3-trials/load-diagnostics.md):
 # - `late_refusal`: ten runs of the overload part in which, at 30 s, the same rate passes to
 #   callers that have never connected (tests/support/late_refusal.py). Both trials that read such
 #   runs are over, so these are read by no rule: they are for the record.
@@ -44,6 +45,14 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.isolation_cal
 #   MENDARI_TURNS=1 (src/mendari/core/turns.py), read by a rule written before any run (tests/
 #   support/org_isolation.py). Not a lost repeat again. Beside either of the two above it runs
 #   nothing, for the same reason.
+# - `late_cure`: which setting keeps late refusals out of this job (tests/support/late_cure.py; the
+#   rule, written before any run: notes/plans/e3-trials/late-cure.md). Over since 2026-12-21, its
+#   verdict there: do not run it again. Its `shipped` is the server before MENDARI_DECISIONS_AT_WORK
+#   was 8 by default, as is what the two above call shipped (`load_job.TRIAL_SETTINGS`).
+#   `pilot`: one job, to check the harness, read for no result. `batch`: 42 jobs of fifteen runs, whose last job says only how
+#   many were on slow machines, and on ones it cannot place: a second batch at the same commit if
+#   fewer than 11 were slow, never a third. Not a lost job again. Beside any of the three above it
+#   runs nothing, for the same reason.
 on:
   workflow_call:
     inputs:
@@ -90,6 +99,11 @@ on:
         description: Ten pairs of the job, as shipped and with turns (mendari-org-isolation/1)
         type: boolean
         default: false
+      late_cure:
+        description: Runs as shipped, at 12 slots and at 8 at work (mendari-late-cure/1)
+        type: choice
+        options: ["no", pilot, batch]
+        default: "no"
 
 permissions:
   contents: read
@@ -673,3 +687,128 @@ jobs:
           mkdir -p org-isolation-reports
           uv run --frozen python -m tests.support.org_isolation org-isolation-reports --this-dispatch \
             --summary "$GITHUB_STEP_SUMMARY"
+
+  late-cure:
+    if: github.event_name == 'workflow_dispatch' && (inputs.late_cure == 'pilot' || inputs.late_cure == 'batch') && !inputs.isolation_calibration && !inputs.matched_cap && !inputs.org_isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: ${{ fromJSON(inputs.late_cure == 'pilot' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]') }}
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_LATE_CURE_REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Pull images from a public cache of Docker Hub first (each is pinned by its digest)
+        run: bash scripts/ci_docker_mirror.sh
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: |
+          docker network create mendari-load
+          docker run -d --rm --name mendari-pg --network mendari-load \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --rm --name mendari-pgbouncer --network mendari-load \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - run: uv sync --locked
+      - name: Fifteen runs on this runner, in the order the repeat sets
+        # Less than the job's own limit, so that a slow machine still keeps what it made.
+        timeout-minutes: 26
+        run: |
+          # Every run's output goes to a file: this log is public, and no figure is said here.
+          cpus=$(uv run --frozen python -c 'from tests.support.load_job import install_cpus; print(install_cpus())')
+          docker update --cpuset-cpus="$cpus" mendari-pg mendari-pgbouncer
+          for service in mendari-pg mendari-pgbouncer; do
+            test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$cpus"
+          done
+          export MENDARI_TEST_LOAD_CPUS="$cpus"
+          status=0
+          uv run --frozen python -m tests.support.late_cure make "$MENDARI_LATE_CURE_REPEAT" late-cure \
+            install agent300 || status=1
+          # The last shape is two processes on every processor, as a run of it by hand is.
+          unset MENDARI_TEST_LOAD_CPUS
+          every="0-$(($(nproc --all) - 1))"
+          docker update --cpuset-cpus="$every" mendari-pg mendari-pgbouncer
+          for service in mendari-pg mendari-pgbouncer; do
+            test "$(docker inspect --format '{{.HostConfig.CpusetCpus}}' "$service")" = "$every"
+          done
+          uv run --frozen python -m tests.support.late_cure make "$MENDARI_LATE_CURE_REPEAT" late-cure \
+            two-5ms || status=1
+          exit "$status"
+      - name: Keep the database's log with the runs'
+        if: always()
+        run: |
+          mkdir -p late-cure
+          docker logs mendari-pg > late-cure/postgres.log 2>&1 || true
+      - name: Keep the job's reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # The attempt too: a job run again never replaces the reports of its first.
+          name: late-cure-${{ github.run_attempt }}-${{ matrix.repeat }}
+          path: late-cure/
+          if-no-files-found: ignore
+
+  late-cure-count:
+    needs: late-cure
+    if: always() && github.event_name == 'workflow_dispatch' && (inputs.late_cure == 'pilot' || inputs.late_cure == 'batch') && !inputs.isolation_calibration && !inputs.matched_cap && !inputs.org_isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: late-cure-*
+          path: late-cure-reports
+      - name: How many were on slow machines (or, of the pilot, whether the harness held)
+        env:
+          LATE_CURE: ${{ inputs.late_cure }}
+        run: |
+          mkdir -p late-cure-reports
+          if [ "$LATE_CURE" = pilot ]; then
+            uv run --frozen python -m tests.support.late_cure pilot late-cure-reports \
+              --summary "$GITHUB_STEP_SUMMARY"
+          else
+            uv run --frozen python -m tests.support.late_cure read late-cure-reports --this-dispatch \
+              --summary "$GITHUB_STEP_SUMMARY"
+          fi

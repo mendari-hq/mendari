@@ -50,6 +50,7 @@ x-engine: &engine
     #   MENDARI_MAX_DECISIONS=32          work that calls a model at once (at most threads less 8)
     #   MENDARI_MAX_DECISIONS_PER_ORG=16  one organization's share of it (half, unless set)
     #   MENDARI_TURNS=0                   a trial, off: a busy organization's work waits for another's
+    #   MENDARI_DECISIONS_AT_WORK=8       of those, decisions run at once, the rest wait (0: no limit)
     #   MENDARI_DRAIN_S=30                at the stop signal the engine takes no new connection,
     #                                     and every decision in flight ends by this many seconds
     #                                     from then, recorded: set SITE_ENGINE_STOP_GRACE (the

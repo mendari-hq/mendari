@@ -283,10 +283,11 @@ def _serve(port: int, database: str, env: dict[str, str], control: Connection, l
     raise SystemExit(cli.main(["serve", "--db", database, "--port", str(port)]))
 
 
-def _agent(port: int, env: dict[str, str], log: str) -> None:
+def _agent(port: int, env: dict[str, str], log: str, delay_ms: float = 0.0) -> None:
     """A live agent service for the demo agent: a routine refill, confidently, for any case,
     with symptoms in the one whose message has them (`URGENT`), each call metered
-    (`tests/support/metered.py`)."""
+    (`tests/support/metered.py`), and each answered `delay_ms` later (none in the bench: the load
+    job's `--late-cure` asks for a slow one)."""
     _own_settings(env, log)
     urgent = json.loads(_message(URGENT))["message"]["body"]
     import uvicorn
@@ -295,6 +296,8 @@ def _agent(port: int, env: dict[str, str], log: str) -> None:
 
     def handler(case: Case) -> dict[str, Any]:
         symptoms = "yes" if case.input["message"]["body"] == urgent else "no"
+        if delay_ms:
+            time.sleep(delay_ms / 1000)  # in a thread of the service: its other calls go on
         return respond(
             case,
             {"request": ("refill", 0.96), "urgent_symptoms": (symptoms, 0.98)},
@@ -372,11 +375,12 @@ def _servers(count: int, database: str, env: dict[str, str], logs: Path) -> Iter
 
 
 @contextmanager
-def _agent_service(logs: Path) -> Iterator[dict[str, str]]:
-    """The live agent service, and the settings that point a server at it."""
+def _agent_service(logs: Path, delay_ms: float = 0.0) -> Iterator[dict[str, str]]:
+    """The live agent service, each answer `delay_ms` late, and the settings that point a server
+    at it."""
     port, token, log = _free_port(), secrets.token_urlsafe(24), str(logs / "agent.log")
     context = multiprocessing.get_context("spawn")
-    process = context.Process(target=_agent, args=(port, {"AGENT_TOKEN": token}, log))
+    process = context.Process(target=_agent, args=(port, {"AGENT_TOKEN": token}, log, delay_ms))
     process.start()
     try:
         _wait_until_up(f"http://127.0.0.1:{port}/health", process, log)
@@ -1047,9 +1051,10 @@ def _machine() -> dict[str, Any]:
 def server_settings(log_batch_ms: int | None = None) -> dict[str, str]:
     """What every server measured is given, beside its agent service: sign-in, PHI mode
     `encrypt` with keys of its own, and rate limits nobody reaches. Nothing of the work it runs
-    at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`): those
-    stay the install's defaults, which `INSTALL_CALLERS` follows. With `log_batch_ms`, the log's
-    key, its name and its batch: every server runs the integrator (ADR-0039)."""
+    at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`,
+    `MENDARI_DECISIONS_AT_WORK`): those stay the install's defaults, which `INSTALL_CALLERS`
+    follows. With `log_batch_ms`, the log's key, its name and its batch: every server runs the
+    integrator (ADR-0039)."""
     settings = {
         "MENDARI_OIDC_ISSUER": "https://idp.example.org",
         "MENDARI_OIDC_CLIENT_ID": "mendari",
