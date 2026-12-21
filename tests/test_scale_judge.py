@@ -426,7 +426,9 @@ def test_every_reason_alone_keeps_a_run_from_qualifying() -> None:
 
 
 def test_an_unapproved_profile_and_a_rehearsal_never_qualify() -> None:
-    proposed = Profile.read(RAW)
+    data = json.loads(RAW)
+    data["approved"], data["ceilings"]["status"] = None, "proposed"
+    proposed = Profile.read(json.dumps(data).encode())
     records = passing(proposed)
     found = verdict(proposed, identity(proposed), records, checks(proposed, records))
     assert found == ["the profile is not approved"]

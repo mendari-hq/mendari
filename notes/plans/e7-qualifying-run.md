@@ -9,8 +9,9 @@ while building it. **No qualifying run has been made.** Nothing here ran at a mi
 
 1. The owner reads `tests/baselines/scale-profiles/qualifying.json`: the machine, the ceilings, the
    durations and the most hours the last size may take, which the run holds to. Its ceilings are
-   [ADR-0041's proposals](../../docs/decisions/ADR-0041-organization-data-and-scale.md#proposed-acceptance-budgets)
-   and are marked `proposed`.
+   [ADR-0041's proposals](../../docs/decisions/ADR-0041-organization-data-and-scale.md#proposed-acceptance-budgets).
+   **The owner approved them on 19 December 2026**, before any run, and step 2 is done. A profile
+   changed since must be approved again.
 2. To approve, change two fields and **commit**: `approved` from `null` to
    `{"by": "...", "on": "2026-12-31"}`, and `ceilings.status` to `approved`. The commit must be
    on a branch the server can fetch. Any other edit makes another profile.

@@ -479,16 +479,17 @@ def test_a_run_that_could_never_qualify_is_refused_before_any_work(
         if name.startswith(bench.SETTINGS):
             monkeypatch.delenv(name)
     work = tmp_path / "run"
-    asked = ["run", "--profile", str(QUALIFYING), "--work", str(work)]
+    data = json.loads(QUALIFYING.read_bytes())
+    data["approved"], data["ceilings"]["status"] = None, "proposed"
+    (proposed := tmp_path / "proposed.json").write_text(json.dumps(data))
+    asked = ["run", "--profile", str(proposed), "--work", str(work)]
     assert main(asked) == scale.MACHINE_CODES["refused"]
     said = capsys.readouterr().err
     assert "could never qualify" in said and "the profile is not approved" in said
     assert {p.name for p in work.iterdir()} == {"lock"}  # nothing is left of it
     # With the approval and the machine, the same start is taken: here its profile is another's.
-    data = json.loads(QUALIFYING.read_bytes())
-    data["approved"] = {"by": "the owner", "on": "2026-12-19"}
-    data["ceilings"]["status"] = "approved"
-    profile = Profile.read(json.dumps(data).encode())
+    profile = Profile.read(QUALIFYING.read_bytes())
+    assert profile.approved
     monkeypatch.setattr(scale, "shortfalls", lambda *_: [])
     ready = {"profile_committed": True, "clean": True, "committed_at": 1, "started_at": 2}
     monkeypatch.setattr(scale, "commitment", lambda *_: ready)
