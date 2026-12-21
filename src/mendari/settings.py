@@ -276,11 +276,13 @@ def decisions_at_work(total: int, threads: int) -> int:
     """How many of the decisions the slots admit run in this process's own code at once
     ($MENDARI_DECISIONS_AT_WORK; 8, 0: no limit; `core/turns.py`, `alone`). The rest wait, and
     one waiting for its agent is not counted. Never more than the work at once (`total`): unset,
-    whichever is less."""
+    whichever is less, and none where that has no bound (0). Without slots no thread is kept free,
+    so decisions coming back from their agents could hold every thread as they wait, while those
+    let start wait for a thread: neither goes on until a wait runs out."""
     most = total or threads - THREADS_KEPT
     raw = os.environ.get("MENDARI_DECISIONS_AT_WORK", "").strip()
     if not raw:
-        return min(DEFAULT_DECISIONS_AT_WORK, most)
+        return min(DEFAULT_DECISIONS_AT_WORK, total)
     if not _is_whole(raw) or int(raw) > most:
         raise MendariError(
             f"MENDARI_DECISIONS_AT_WORK is a whole number, 0 (off) to {most}: the work that calls "

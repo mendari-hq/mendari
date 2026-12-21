@@ -67,7 +67,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   process, so that the first does not slow the second. No decision is refused for want of a turn,
   each wait is bounded, and it never automates a decision. On a machine short of processor time it
   lowers what the process can do, and both organizations are then refused sooner.
-  Unset, no organization waits for another's turn. Its trial
+  Unset, no organization is put before another: all share the next entry's limit. Its trial
   (`tests/support/org_isolation.py`) missed its 20% margin, so it stays off: a busy organization
   slowed the other's slowest decisions by a median of 1.28 times with it and 17.8 times without.
   See [Limits and quotas](docs/deploying-with-phi.md#4-limits-and-quotas).
@@ -80,10 +80,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
     The wait as a decision starts is in the request's latency, not in the decision's recorded one.
     No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2` (1 by
     default): a wait beside a parallel call is taken from the time left for the next, which may
-    then be cut sooner, and the decision goes to review.
+    then be cut sooner, and the decision goes to review. It is taken from the time left to
+    record the decision too.
+    Every organization the process serves shares the 8, so one's decisions can wait behind
+    another's.
   - **What it costs:** at full load, 2 to 5% of the decisions a second (2% on one process beside its
     database, 5% on two processes with the database 5 ms away).
-  - **To turn it off:** `MENDARI_DECISIONS_AT_WORK=0`, and restart.
+  - **To turn it off:** `MENDARI_DECISIONS_AT_WORK=0`, and restart. It is off already where
+    `MENDARI_MAX_DECISIONS` is 0.
   - **To choose another number:** raise it where the database is far away and the processor idle, or
     where `mendari.turns.forced` counts more than a few. It is never more than
     `MENDARI_MAX_DECISIONS`, and a lower one there lowers this default with it.

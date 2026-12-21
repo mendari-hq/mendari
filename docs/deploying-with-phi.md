@@ -1033,7 +1033,7 @@ The security log says which: `store.busy` (with the wait that ran out: `lock`, `
 | `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before it is counted against its rate limit or its daily cap: sent with an API key this process has seen sign in (keyed or not), before the key is looked up, and so is one more of an organization that holds its share, as its key names it; with any other credential, after sign-in, and a credential that signs in as nobody holds no slot while it is looked up |
 | `MENDARI_MAX_DECISIONS_PER_ORG` | half of them; none where the work at once is off, unless set | 0 | Where more than one organization asks for work, the most one holds at once. Never more than the work at once (or, with that off, than it may be): such a share could never be reached, and stops the server at startup |
 | `MENDARI_TURNS` | 0 | 0 | **A trial, off by default.** Where more than one organization asks a process for decisions, how many of the busy ones' it works on at once. It starts none while a lightly loaded one's runs, and the rest wait their turn (so does a lightly loaded one's burst past that many), 1 s at a time and 5 s a decision at most, then go on without it. No decision is refused for want of a turn, but the slots can fill sooner ([below](#4-limits-and-quotas)), and it never automates a decision. Never more than `MENDARI_DECISIONS_AT_WORK`, or where that is 0 than the work at once |
-| `MENDARI_DECISIONS_AT_WORK` | 8, never more than the work at once | 0 | How many of the decisions a process has admitted it works on at once, whoever asked, so that refusing one more does not wait behind 32. The rest keep their slots and wait, 1 s at a time and 5 s a decision at most, then go on past the limit. One waiting for its agent is not counted ([what else is not](#4-limits-and-quotas)). No decision is refused for want of a turn, but the slots can fill sooner, and it never automates a decision. It costs 2 to 5% of what a process can do at full load |
+| `MENDARI_DECISIONS_AT_WORK` | 8, never more than the work at once; none where that is off, unless set | 0 | How many of the decisions a process has admitted it works on at once, whoever asked, so that refusing one more does not wait behind 32. The rest keep their slots and wait, 1 s at a time and 5 s a decision at most, then go on past the limit. One waiting for its agent is not counted ([what else is not](#4-limits-and-quotas)). No decision is refused for want of a turn, but the slots can fill sooner, and it never automates a decision. It costs 2 to 5% of what a process can do at full load |
 | `MENDARI_DRAIN_S` | 30 s | 0 | A stop: from the signal the server takes no new connection, and each decision in flight ends by then, recorded. At least the longest call an agent served here may make (held to the decision's deadline) and the longest wait on the database: `mendari serve` refuses a shorter one you set, and says when the default is shorter. Give the container this plus ten seconds |
 
 Each is set in the environment of every instance. Off is no bound of Mendari's: the database's
@@ -1103,7 +1103,7 @@ How to choose them:
   own starts at once, and they give way as each next opens the database. A wait moves the time a
   decision's calls share. One does not: beside a call made at draw width 2
   (`MENDARI_PROVIDER_DRAW_WIDTH`, 1 by default). A later call may then be cut sooner, and the
-  decision goes to review. The next point says which waits the recorded latency holds.
+  decision goes to review; there is as much less time to record it on a busy store. The next point says which waits the recorded latency holds.
 - **Decisions at work at once.** The slots admit 32 decisions, whose work runs in threads that
   share one interpreter with the part of the server that refuses the next. With all 32 at work,
   that part waits behind them. `MENDARI_DECISIONS_AT_WORK` lets 8 run at once and has the rest wait
@@ -1122,14 +1122,19 @@ How to choose them:
   `mendari.turns.wait_ms` shows long waits while the processor is idle. If `mendari.turns.forced`
   counts more than a few, decisions are waiting out their second: raise it, or add a process. Where
   the work at once is 8 or less, nothing waits. **To turn it off,** set it to 0 and restart: every
-  admitted decision then runs at once, as before.
+  admitted decision then runs at once, as before. Where `MENDARI_MAX_DECISIONS` is 0 there is no
+  limit here unless you set one, and you should not: no thread is kept free then, so decisions
+  coming back from their agents can hold every thread as they wait, while those let start wait for
+  a thread. In a local test 120 decisions sent at once took about three times as long.
 
   It is a limit on starts, not a strict bound. A replay of a keyed request, or a refusal at
   sign-in, by a rate limit or by the daily cap, does not wait behind it. **Not counted towards
   it:** sign-in and those checks; a decision
-  while its agent or its caller's body is awaited; one in a slot CDS Hooks keep; one whose wait
-  ran out; and work that is no request for a decision (evaluations, a job's slices, a draft's
-  tests, connection checks). **The longest it can add** to one decision is 5 s in all: each wait
+  while its agent or its caller's body is awaited; and work that is no request for a decision
+  (evaluations, a job's slices, a draft's tests, connection checks). **Never waiting, but counted
+  while they run:** a decision in a slot CDS Hooks keep, and one whose wait ran out. Each takes a
+  place from the others, so with four hooks running, 4 of the 8 are left. All the organizations a
+  process serves share the 8. **The longest it can add** to one decision is 5 s in all: each wait
   ends after 1 s, there can be one as the decision starts and one each time it comes back from its
   agent (or an EHR's linked record), and past 5 s it waits no more. The time its remote calls share
   moves by it, but for the one wait named above. A wait as it comes back from its agent is in the
@@ -1732,7 +1737,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_COUNTERS`, `MENDARI_DB_UNCHAINED`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2, 2, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads, for writes to the chain, for counters and for unchained writes kept together, and how long it waits for one (a counter: the lock's bound at most) | 4 |
 | `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off; with the work at once off, none unless set) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
 | `MENDARI_TURNS` | 0 (off) | A trial: how many decisions of busy organizations a process works on at once while another organization is at work there; the rest wait their turn ([Limits and quotas](#4-limits-and-quotas)) | 4 |
-| `MENDARI_DECISIONS_AT_WORK` | 8 (at most the work at once; 0: off) | How many of the decisions a process has admitted it works on at once; the rest wait, 5 s a decision at most ([Limits and quotas](#4-limits-and-quotas)) | 4 |
+| `MENDARI_DECISIONS_AT_WORK` | 8 (at most the work at once; 0: off; with the work at once off, none unless set) | How many of the decisions a process has admitted it works on at once; the rest wait, 5 s a decision at most ([Limits and quotas](#4-limits-and-quotas)) | 4 |
 | `MENDARI_PROVIDER_DRAW_WIDTH` | 1 | Serial by default. Width 2 allows pairs within eligible repeated calls and keeps primary and checker in separate phases. | 4 |
 | `MENDARI_PROVIDER_BREAKER` | `off` | `on` enables the experimental per-worker circuit for repeated full provider timeouts on served caller decisions. Independent of draw width. | 4 |
 | `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server takes no new connection and each decision in flight ends by then; at least the longest call an agent here may make and the longest wait on the database, which `mendari serve` checks; give the container ten seconds more | 4 |

@@ -1109,6 +1109,13 @@ class Decision:
         # Until when its record is tried (`_record`): the decision's deadline, an instant of
         # `time.monotonic`, which starts at the provider loop when nothing started it before.
         record_until = due_at if due_at is not None else due(self.deadline_s)
+
+        def record_by() -> float | None:
+            """`record_until`, moved by the waits for turns since it was fixed (`turns_before`)."""
+            if record_until is None:
+                return None
+            return record_until + deadline.turns_waited_s() - turns_before
+
         manifest = self.agent.manifest
         if self.store is not None:
             # A store that writes nothing (ADR-0028: an older schema not migrated, or a newer
@@ -1217,8 +1224,8 @@ class Decision:
                         if due_at is None:
                             due_at = record_until = due(self.deadline_s)
                         else:  # what it waited for turns since is not its calls' (`core/turns.py`)
-                            due_at += deadline.turns_waited_s() - turns_before
-                            record_until = due_at
+                            due_at = record_until = record_by()
+                        turns_before = deadline.turns_waited_s()
                         if claim is not None:
                             claim.upstream = True  # its row is given back, never forgotten
                         # Only the deployment supplies these controls. Settle all upstreams
@@ -1431,7 +1438,7 @@ class Decision:
                 inputs,
                 store_input=manifest.audit.store_input,
                 answering=answering,
-                until=record_until,
+                until=record_by(),
                 attempt=attempt,
                 stops=None
                 if policed is None
@@ -1444,7 +1451,7 @@ class Decision:
             # that could have committed (including its unfenced usage) owns those calls.
             if live and self.store is not None and attempt.pending and meter.calls():
                 try:
-                    _keep_usage(self.store, meter.totals(), record_until)
+                    _keep_usage(self.store, meter.totals(), record_by())
                 except Exception as failed:
                     raise error from failed  # preserve the original failure and the ledger's
             raise

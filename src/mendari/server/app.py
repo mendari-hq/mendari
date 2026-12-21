@@ -369,8 +369,9 @@ def create_app(
     width = settings.provider_draw_width()
     breaker = settings.provider_breaker()
     provider_http.size_pools(most_calls(most_work, threads, width))
-    # How many decisions run at once, in all (`MENDARI_DECISIONS_AT_WORK`, 8) and between
-    # organizations (`MENDARI_TURNS`, a trial, off): none where both are 0 (`core/turns.py`).
+    # How many decisions run at once, in all (`MENDARI_DECISIONS_AT_WORK`, 8, or none where the
+    # slots are off) and between organizations (`MENDARI_TURNS`, a trial, off): none where both
+    # are 0 (`core/turns.py`).
     alone = settings.decisions_at_work(most_work, threads)  # likewise
     pair = settings.turns(alone or most_work, threads)  # likewise
     turns = Turns(alone=alone, pair=pair) if alone or pair else None

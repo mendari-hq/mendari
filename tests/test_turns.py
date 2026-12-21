@@ -36,7 +36,7 @@ from mendari.core import turns as module
 from mendari.core.audit import AuditStore
 from mendari.core.db import Bounds, PostgresBackend
 from mendari.core.turns import TURN, Turn, Turns, away, holding, step
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, StoreBusy
 from mendari.providers import deadline, http
 from mendari.server.app import create_app
 from mendari.server.capacity import model_work, takes_turn
@@ -212,12 +212,14 @@ def test_eight_decisions_are_at_work_unless_set_and_tied_to_the_pools(
         assert settings.decisions_at_work(32, 40) == AT_WORK
         # Never more than the work at once, so that a small limit still starts a server.
         for total, threads, at_work in ((12, 20, 8), (8, 40, 8), (4, 40, 4), (1, 9, 1),
-                                        (0, 40, 8), (0, 12, 4), (0, 9, 1)):  # fmt: skip
+                                        (0, 40, 0), (0, 9, 0)):  # fmt: skip
+            # With no slots, none: decisions coming back from their agents could hold every thread
+            # while those with the places wait for one to start on.
             assert settings.decisions_at_work(total, threads) == at_work
     monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "0")
     assert settings.decisions_at_work(32, 40) == 0
     monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", "3")
-    assert settings.decisions_at_work(32, 40) == 3
+    assert settings.decisions_at_work(32, 40) == settings.decisions_at_work(0, 40) == 3
     for value, total, most in (("33", 32, 32), ("-1", 32, 32), ("1.5", 32, 32), ("5", 4, 4)):
         monkeypatch.setenv("MENDARI_DECISIONS_AT_WORK", value)
         with pytest.raises(
@@ -232,7 +234,9 @@ def test_eight_decisions_are_at_work_unless_set_and_tied_to_the_pools(
         ({}, 8, 0),
         ({"MAX_DECISIONS": "4"}, 4, 0),
         ({"MAX_DECISIONS": "1", "THREADS": "9"}, 1, 0),
-        ({"MAX_DECISIONS": "0"}, 8, 0),
+        ({"MAX_DECISIONS": "0"}, None, None),
+        ({"MAX_DECISIONS": "0", "TURNS": "12"}, 0, 12),
+        ({"MAX_DECISIONS": "0", "DECISIONS_AT_WORK": "8"}, 8, 0),
         ({"TURNS": "8"}, 8, 8),
         ({"DECISIONS_AT_WORK": "0", "TURNS": "12"}, 0, 12),
         ({"DECISIONS_AT_WORK": "0"}, None, None),
@@ -955,6 +959,57 @@ def test_a_wait_takes_nothing_from_the_decisions_deadline(patient: None) -> None
         turn.end()
 
 
+def test_a_wait_after_the_agents_call_takes_nothing_from_the_time_to_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
+) -> None:
+    """An agent's 4 s of a deadline of 10, 4.5 s waited for a turn as it answers, then a store
+    busy for 4 s: the decision is recorded, as with no limit, since 6 s were left for it."""
+    now = [1000.0]
+    clock_override(monotonic=lambda: now[0])
+    monkeypatch.setattr("mendari.core.ids.jitter", lambda _: 0.0)
+    turns = Turns(alone=1)
+    others: list[Turn] = []
+
+    def ran_out(_: Turn) -> float:
+        now[0] += 4.5
+        return 0.0
+
+    monkeypatch.setattr(turns, "_patience", ran_out)
+    with AuditStore(str(tmp_path / "busy.db")) as store:
+        decision = Decision(load_agent(TRIAGE_DIR), store=store, deadline_s=10)
+        provider = next(iter(decision.providers.values()))
+        answer, record = provider.answer, store.record
+        refused: list[float] = []
+
+        def called(inputs: Any) -> Any:
+            with away():  # the piece is out, and another takes the one place
+                now[0] += 4.0
+                others.append(asyncio.run(_held(turns)))
+            return answer(inputs)
+
+        def busy(*args: Any, **given: Any) -> Any:
+            if len(refused) < 4:
+                now[0] += 1.0
+                refused.append(now[0])
+                raise StoreBusy("lock")
+            return record(*args, **given)
+
+        monkeypatch.setattr(provider, "answer", called)
+        monkeypatch.setattr(store, "record", busy)
+
+        def work() -> Any:
+            TURN.set(turn)
+            return decision.decide(message("a refill please"))
+
+        turn = asyncio.run(_held(turns))
+        result = contextvars.copy_context().run(work)
+        assert turn.waited_s == 4.5 and len(refused) == 4
+        assert store.get(result.id) is not None
+    for each in (turn, *others):
+        each.end()
+    assert turns.counts() == IDLE and not turns._said
+
+
 @pytest.mark.parametrize("bound", ["the decision's deadline", "the reads' seconds"])
 def test_a_wait_after_a_linked_read_takes_nothing_from_what_follows(
     tmp_path: Path,
@@ -1303,6 +1358,18 @@ def test_a_stop_releases_whoever_waits_for_the_limit(patient: None) -> None:
         d.start("a").end()
         for each in queued:
             each.result().end()
+
+
+def test_the_servers_own_stop_ends_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `mendari serve` begins at the signal reaches the turns of the server it stops."""
+    monkeypatch.delenv("MENDARI_DECISIONS_AT_WORK", raising=False)
+    monkeypatch.setattr(deadline, "_STOP", None)  # the process's, given back after the test
+    app = create_app(db_path=tmp_path / "stops.db", agents_paths=[TRIAGE_DIR])
+    assert app.state.turns.alone == AT_WORK and not app.state.turns.opened
+    app.state.stop.begin()
+    assert app.state.turns.opened
 
 
 # -- served ------------------------------------------------------------------------------------
@@ -1671,7 +1738,19 @@ def test_the_pages_say_what_the_limit_does() -> None:
     assert "One organization alone is never limited" not in guide
     assert "One organization alone meets `MENDARI_DECISIONS_AT_WORK` only." in guide
     assert "is in the request's latency and in `mendari.turns.wait_ms` only" in guide
+    # Never waiting is not the same as not counted (`test_a_kept_hook_never_waits_for_the_limit`,
+    # `test_a_wait_for_the_limit_that_runs_out_runs_and_is_counted`).
+    assert "**Never waiting, but counted while they run:** a decision in a slot CDS Hooks keep" in (
+        guide
+    )
+    assert "Where `MENDARI_MAX_DECISIONS` is 0 there is no limit here unless you set one" in guide
+    record = page("docs/decisions/ADR-0029-every-wait-is-bounded.md")
+    assert "A hook in a slot kept for it never waits, but counts while it runs" in record
     changes = page("CHANGELOG.md")
+    assert "no organization waits for another's turn" not in changes
+    assert "Unset, no organization is put before another: all share the next entry's limit" in (
+        changes
+    )
     assert "No decision's outcome changes, but for one case at `MENDARI_PROVIDER_DRAW_WIDTH=2`" in (
         changes
     )

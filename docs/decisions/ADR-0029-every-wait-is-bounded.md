@@ -477,10 +477,13 @@ Read from the code and measured on 2026-11-28:
      refusals' limit failed in 26 of 126 runs without it and in none with it, for 98.1% of the
      throughput, or 95.4% over two processes with the database 5 ms away. Fewer slots (12) cured
      it as well, and accepted 38% of the work when the agent answered 300 ms later.
-     A remote call, a hook in a slot kept for it and work that is no request for a decision do not
-     count towards the 8, nor do sign-in and the checks after it, so that a replay or a refusal
-     there does not wait. With `MENDARI_TURNS` set, one whose key the process has seen does, before
-     sign-in, 1 s at most.
+     A remote call and work that is no request for a decision do not count towards the 8, nor do
+     sign-in and the checks after it, so that a replay or a refusal there does not wait. With
+     `MENDARI_TURNS` set, one whose key the process has seen does, before sign-in, 1 s at most.
+     A hook in a slot kept for it never waits, but counts while it runs, and so does a decision
+     whose wait ran out. With the slots off (`MENDARI_MAX_DECISIONS=0`) there is no limit unless
+     one is set: no thread is kept free then, and those waiting to go on could hold the threads
+     that those let start need.
    - A slot is given back when its work ends, however the request ends: answered, as its
      answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
      cut. A client that goes away does not end it: a thread cannot be stopped, so the slot
