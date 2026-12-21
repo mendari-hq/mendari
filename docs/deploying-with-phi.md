@@ -99,6 +99,10 @@ MENDARI_OIDC_ORG_CLAIM=org          # only if one deployment serves several orga
 MENDARI_PUBLIC_URL=https://mendari.example.org
 ```
 
+The role claim (`MENDARI_OIDC_ROLE_CLAIM`, default `roles`) must hold a text or a list. A claim of
+any other shape, such as an object whose names are the roles, gives no role: have the provider send
+a list.
+
 **With an identity provider that has no roles, such as Google**, map people one by one from
 their email. Mendari gives a role to an email only when the provider says it is verified
 (`email_verified`), and Google's token and key endpoints are on other hosts than its issuer, so

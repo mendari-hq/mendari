@@ -198,15 +198,17 @@ def readme(out: Path, debian: list[tuple[str, str]], lists: list[dict[str, Any]]
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--out", type=Path, required=True, help="the directory to fill")
+    parser.add_argument(
+        "--out", type=Path, required=True, help="the directory to fill, new or empty"
+    )
     parser.add_argument("--sboms", type=Path, help="a directory whose *.spdx.json to add")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("lists", type=Path, nargs="+", help="check_image_licences --sources-out")
     args = parser.parse_args(argv)
     lists = [json.loads(path.read_text()) for path in args.lists]
     debian, files = merged(lists)
-    if args.out.exists():
-        shutil.rmtree(args.out)
+    if args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
+        raise SystemExit(f"{args.out} is not an empty directory: give a new one, or empty it")
     for folder in ("debian", "components", "sbom"):
         (args.out / folder).mkdir(parents=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

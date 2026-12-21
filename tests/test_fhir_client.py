@@ -171,19 +171,26 @@ NEXT = f"{EHR}/Observation?page=2"
         ({"link": "next"}, "not_r4"),
         ({"link": ["next"]}, "not_r4"),
         ({"link": {"relation": "next", "url": NEXT}}, "not_r4"),
+        ({"link": {}}, "not_r4"),
+        ({"link": [{"relation": "next"}]}, "not_r4"),
+        ({"link": [{"relation": "next", "url": None}]}, "not_r4"),
+        ({"link": [{"relation": "next", "url": ""}]}, "not_r4"),
+        ({"link": [{"relation": "next", "url": " "}]}, "not_r4"),
         ({"link": [{"relation": "next", "url": 5}]}, "not_r4"),
         ({"link": [{"relation": "next", "url": [NEXT]}]}, "not_r4"),
         ({"link": [{"relation": "next", "url": f"{NEXT}\x01"}]}, "not_r4"),
         ({"link": [{"relation": "next", "url": "https://[ehr.example.org/fhir/x"}]}, "off_server"),
         ({"entry": 5}, "not_r4"),
+        ({"entry": {}}, "not_r4"),
         ({"entry": {"resource": {"resourceType": "Observation"}}}, "not_r4"),
     ],
 )
 def test_a_search_page_that_is_not_r4_is_a_fhir_error_never_a_crash(
     page: dict[str, Any], reason: str
 ) -> None:
-    """A search page whose `link` is not a list of objects, whose `next` URL is not printable
-    text (or does not parse), or whose `entry` is not a list fails with its reason in every
+    """A search page whose `link` is not a list of objects, whose `next` link has no URL (it says
+    there is more, so its entries are not the whole search), or one that is not printable text
+    (or does not parse), or whose `entry` is not a list fails with its reason in every
     mode (LP-23d), where it crashed before with an error a hook did not catch (a `500`)."""
     first = {"resourceType": "Bundle", "type": "searchset", **page}
     with client(lambda r: fhir_json(first)) as fhir:
@@ -191,6 +198,21 @@ def test_a_search_page_that_is_not_r4_is_a_fhir_error_never_a_crash(
             with pytest.raises(FhirError) as error:
                 fhir.read("Observation?patient=p1", complete=complete)
             assert error.value.reason == reason
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {},
+        {"link": None, "entry": None},
+        {"link": [], "entry": []},
+        {"link": [{"relation": "self", "url": NEXT}]},
+    ],
+)
+def test_a_search_page_that_names_no_next_page_is_the_whole_search(page: dict[str, Any]) -> None:
+    only = {"resourceType": "Bundle", "type": "searchset", **page}
+    with client(lambda r: fhir_json(only)) as fhir:
+        assert fhir.read("Observation?patient=p1", complete=True)["entry"] == []
 
 
 @pytest.mark.parametrize(

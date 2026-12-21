@@ -37,6 +37,7 @@ from mendari.server.auth import (
     auth_settings,
     permission_for,
     read_body,
+    roles_from,
 )
 from mendari.server.backend_services import check_jwks, default_scope
 from mendari.server.cds_clients import CdsClient, CdsOpenMode, CdsRegistry
@@ -1066,6 +1067,44 @@ def test_a_role_from_an_email_needs_the_provider_to_have_verified_it(
         assert owner.status_code == 302
         me = app.get("/api/auth/me").json()
         assert me["signed_in"] and me["principal"]["roles"] == ["admin"]
+
+
+@pytest.mark.parametrize(
+    ("claim", "roles"),
+    [
+        ("admin", {"admin"}),
+        (["admin", "viewer"], {"admin", "viewer"}),
+        ([42], {"reviewer"}),  # a group's id, by the role map
+        ([True, None, {"admin": True}, ["admin"]], set()),
+        ({"admin": False}, set()),
+        ({"admin": {"1": "clinic"}}, set()),
+        (True, set()),
+        (42, set()),
+        (None, set()),
+    ],
+)
+def test_roles_come_from_a_text_or_a_list_and_no_other_shape(claim: Any, roles: set[str]) -> None:
+    """An object's names were read as roles (`{"admin": false}` made an administrator), and a
+    number stopped the sign-in with an error."""
+    settings = AuthSettings(
+        issuer=IDP,
+        client_id=CLIENT,
+        client_secret=None,
+        role_claim="roles",
+        role_map={"42": "reviewer", "True": "admin"},
+        org_claim=None,
+        public_url=None,
+    )
+    assert roles_from({"roles": claim}, settings) == roles
+
+
+def test_a_role_claim_that_is_an_object_signs_nobody_in(
+    tmp_path: Path, idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with signing_in_with(idp, tmp_path, monkeypatch) as app:
+        assert sign_in(app, idp, roles={"admin": False}).status_code == 403
+        assert sign_in(app, idp, roles=42).status_code == 403
+        assert sign_in(app, idp, roles=["admin"]).status_code == 302
 
 
 def test_the_providers_endpoints_on_other_hosts_must_be_listed(
