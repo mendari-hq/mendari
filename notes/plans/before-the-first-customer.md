@@ -19,6 +19,7 @@ before every item marked "before patient data" is done.**
 | A healthcare lawyer confirms six years for the audit history and signed reports, and the other retention periods | 11 | Yes |
 | A busy organization slows another by no more than 20%. It was 14 to 29 times at 32 slots and 4 to 8 times at 12 ([load-diagnostics.md](e3-trials/load-diagnostics.md)). A design review of 19 December 2026 found that two processors cannot give 20% on every run: with turns (`MENDARI_TURNS=1`) and fewer decisions at work, the median might be 1.25 to 1.3 times, and a reliable 20% needs a third processor or a process and database for each organization. | 5 | When two organizations share a deployment |
 | A credential that reads the log alone | 6 | No |
+| Work that grows faster than the data. Three causes in retention are fixed and measured on the branch `eng/scale-growth` (`283dfb1b`), which still needs a clean review and the whole suite. The registry's fixture build is quadratic, and its fix needs a schema change. | 14 | No |
 
 ## Paid, or resting on something paid
 
