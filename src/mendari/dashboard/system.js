@@ -270,7 +270,7 @@ function erasePanel(health) {
 function eraseText(id) {
   return `<p>What decision <code class="break-anywhere">${esc(id)}</code> keeps of its input is deleted for good:
       nobody can read it here again, a reviewer included. If it still waits for its review, the
-      actions it holds can then never be released.</p>
+      actions and the drafts it holds can then never be released.</p>
     <p>Backups made before now still hold it until they are dropped, and so does anything already
       exported. The erasure, its reason and who asked are kept in the audit trail.</p>`;
 }

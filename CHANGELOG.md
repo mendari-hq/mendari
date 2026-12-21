@@ -24,6 +24,28 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   is empty with no erasure in the trail is now `missing`, not `erased`. **While 0.6.0 runs
   beside this version on one database, a review sent to it still follows the old rule**: finish
   the rollout first.
+- **A review releases nothing it kept that nobody can read.** The rule above was for an action
+  whose text was erased. It now covers two more cases. (1) A held action whose text was kept and
+  that this deployment cannot open: its PHI key is gone, an encrypted database is served under PHI
+  mode `hash` or `off`, or its note was removed or changed in the database. A review that names it
+  in `release_actions` is refused (`409`), and so is one that confirms the label without naming it
+  in `deny_actions`: the text may open again once the key is back, and a review is final, so it is
+  neither released nor denied unsaid. (2) A draft the agent wrote that was erased before its
+  review, or that cannot be opened: `release` is refused (`409`) and `withhold` is taken. Nothing
+  is recorded by a refusal, and its words say what to do. Text that is never kept (PHI mode
+  `hash`, an agent that keeps only hashes) is reviewed as before. The queue and the record say
+  `unreadable` for what was kept and cannot be opened, to whoever asks, where they said `sealed`,
+  failed, or showed a note changed in the database. The same goes for a decision's input: it is
+  withheld with `input_status: "unreadable"`, where one input under a lost key answered a signed-in
+  reviewer `400` for the whole queue. Feedback lists and dataset exports still fail on one, so that
+  no case is left out unsaid. A rating's note that does not open no longer fails them: each rating
+  in an export now has `note_status`, which tells `unreadable` or `erased` from no note at all. A held text whose note is empty with no erasure in the trail is `missing`, not
+  `erased`. The console offers no release for any of these, says why and what to do, and tells a screen
+  reader what confirming still waits for. On an encrypted server without sign-in, where a kept text is
+  `sealed` for everyone, a review can still release it: turn sign-in on. **If you confirm reviews over the
+  API**, send `withhold` for a text that is `erased`, `unreadable` or `missing`. Nothing new is
+  written to the audit trail and no writer mark changes; 0.6.0 beside this version still follows
+  its own rule.
 - **The log's second verifier checks an export in memory that does not follow its size.**
   `verify-dir` (`verifiers/log/`) reads a tile and a bundle at a time and keeps neither: a million
   leaves take 93 to 100 MiB at the peak, where they took 669 to 888, and ten million 193 to 220. It

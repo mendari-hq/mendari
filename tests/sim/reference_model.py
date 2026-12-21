@@ -156,6 +156,7 @@ class Expected:
     override: bool | None = None
     observed: str | None = None
     ratings: list[str] = field(default_factory=list)
+    texts_erased: bool = False  # its held texts are gone: nobody can read them
 
     @property
     def refused_before(self) -> bool:
@@ -309,8 +310,9 @@ class Model:
     # -- erasures ---------------------------------------------------------------------------
 
     def erase(self, decision_id: str) -> None:
-        """What the decision keeps apart from the chain is erased: the text of every action it
-        has now, and of none asked for later."""
+        """What the decision keeps apart from the chain is erased: its held texts, and the text
+        of every action it has now, and of none asked for later."""
+        self.decisions[decision_id].texts_erased = True
         for action in self.decisions[decision_id].actions:
             action.erased = True
 
@@ -328,8 +330,8 @@ class Model:
         """A reviewer's label for a decision that awaits one, with a verdict (`release` or
         `withhold`) on each held text, and the held actions it names to release or to deny (by
         position). Refused, and nothing changed: a decision that awaits no review, verdicts
-        that are not exactly the held texts', an action named that is not held, or named twice,
-        or one named to release whose text was erased."""
+        that are not exactly the held texts', a held text released that was erased, an action
+        named that is not held, or named twice, or one named to release whose text was erased."""
         decision = self.decisions[decision_id]
         named, denied = set(release), set(deny)
         if decision.status != "pending":
@@ -337,6 +339,8 @@ class Model:
         given = dict(texts or {})
         if set(given) != set(decision.texts) or set(given.values()) - {"release", "withhold"}:
             return Refused("review", "texts gives each held text a verdict and names no other")
+        if decision.texts_erased and "release" in given.values():
+            return Refused("review", "a text is released that was erased")
         held = set(decision.held())
         if (named | denied) - held:
             return Refused("review", "an action is named that the decision does not hold")

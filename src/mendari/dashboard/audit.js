@@ -32,6 +32,7 @@ const EVENT_TEXT = {
 // A note is kept apart from the chain and shown only to those who may read inputs.
 const NOTE_STATUS = {
   sealed: "Note (only reviewers and admins can read it)",
+  unreadable: "Note (kept, but this deployment cannot open it)",
   erased: "Note (erased)",
   missing: "Note (missing: verify the chain with --notes)",
 };
@@ -333,7 +334,7 @@ async function openRecord(id) {
       ${workflowRunContext(found)}
       ${sameAgent ? "" : recordAgentNote(recordAgent)}
       ${guardrailTrace(r)}
-      ${inputView(r.input, { restricted: found.input_restricted })}
+      ${inputView(r.input, { restricted: found.input_restricted, status: found.input_status })}
       ${r.fallback ? `<p class="mt-3"><b>Fallback:</b> ${esc(r.fallback)}</p>` : ""}
       ${r.reasons?.length ? `<ul class="reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${r.data_coverage ? coveragePanel(id, r.data_coverage, r.ehr_declaration) : ""}

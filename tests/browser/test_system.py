@@ -459,7 +459,9 @@ def test_erasing_a_decisions_kept_input_asks_first_and_is_chained(
         ).to_be_visible()
         expect(asked).to_contain_text(decision)
         expect(asked).to_contain_text("deleted for good")
-        expect(asked).to_contain_text("the actions it holds can then never be released")
+        expect(asked).to_contain_text(
+            "the actions and the drafts it holds can then never be released"
+        )
         expect(asked).to_contain_text("Backups made before now still hold it")
         asked.get_by_role("button", name="Cancel").click()
         assert chained(site, "input.erased") == []  # cancelled: nothing happened

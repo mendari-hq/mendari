@@ -52,6 +52,7 @@ views.feedback = async (main) => {
 function noteText(item) {
   if (item.note_status === "open") return `<p><b>Note:</b> ${esc(item.note)}</p>`;
   if (item.note_status === "sealed") return `<p class="muted">Note: only reviewers and admins can read it.</p>`;
+  if (item.note_status === "unreadable") return `<p class="muted">Note: kept, but this deployment cannot open it.</p>`;
   if (item.note_status === "erased") return `<p class="muted">Note: erased.</p>`;
   return "";
 }

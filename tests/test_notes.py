@@ -169,14 +169,20 @@ def test_the_api_answers_a_note_under_hash_with_422(
 
 def test_a_sealed_note_opens_only_as_itself(db_target: str, triage_agent: Agent) -> None:
     """The associated data names a note's kind, id and decision: a ciphertext moved to another
-    note, or between notes and inputs, does not open."""
+    note, or between notes and inputs, does not open. A note that does not open is shown to
+    nobody (`unreadable`), and the rest of its decision still is."""
+
+    def stands(decision_id: str) -> list[tuple[str, str | None]]:
+        item = store.get(decision_id, reader="rn-7")
+        assert item is not None
+        return [(e["note_status"], e["note"]) for e in with_note(item["events"])]
+
     store = keeping(db_target)
     first, second = reviewed(store, triage_agent), reviewed(store, triage_agent, note="other")
     with store._db.session(exclusive=True) as db:
         notes = db.all("SELECT id, decision_id, sealed FROM notes ORDER BY created_at, event DESC")
         db.all("UPDATE notes SET sealed = ? WHERE id = ?", (notes[0]["sealed"], notes[2]["id"]))
-    with pytest.raises(MendariError, match="a stored note does not decrypt"):
-        store.get(second, reader="rn-7")
+    assert ("unreadable", None) in stands(second)
     assert store.verify(notes=True)["ok"] is False  # verify reports it too
     with store._db.session(exclusive=True) as db:
         db.all("UPDATE notes SET sealed = ? WHERE id = ?", (notes[2]["sealed"], notes[2]["id"]))
@@ -186,8 +192,7 @@ def test_a_sealed_note_opens_only_as_itself(db_target: str, triage_agent: Agent)
             "UPDATE decision_inputs SET ciphertext = ? WHERE decision_id = ?",
             (notes[3]["sealed"], second),
         )
-    with pytest.raises(MendariError, match="a stored note does not decrypt"):
-        store.get(first, reader="rn-7")  # an input as a note
+    assert ("unreadable", None) in stands(first)  # an input as a note
     with pytest.raises(MendariError, match="a stored input does not decrypt"):
         store.reveal_inputs([{"id": second, "record": {}}], "rn-7")  # a note as an input
 
@@ -352,7 +357,7 @@ def test_the_cli_erases_a_note_and_verify_notes_fails_on_a_change(
     assert main(["audit", "verify", "--db", str(path), "--notes"]) == 1
 
 
-def test_a_sealed_note_without_the_key_is_unchecked_and_stays_sealed(
+def test_a_sealed_note_without_the_key_is_unchecked_and_unreadable(
     tmp_path: Path, triage_agent: Agent
 ) -> None:
     """After a switch from encrypt to off, a sealed note can be neither read nor checked."""
@@ -360,7 +365,7 @@ def test_a_sealed_note_without_the_key_is_unchecked_and_stays_sealed(
     switched = keeping(tmp_path / "a.db", "off")
     item = switched.get(decision_id, reader="rn-7")
     assert item is not None
-    assert [e["note_status"] for e in with_note(item["events"])] == ["sealed", "sealed"]
+    assert [e["note_status"] for e in with_note(item["events"])] == ["unreadable", "unreadable"]
     assert switched.verify(notes=True)["notes"] == {"checked": 0, "erased": 0, "unchecked": 2}
 
 

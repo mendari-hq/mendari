@@ -92,10 +92,20 @@ def test_a_ciphertext_only_opens_for_its_own_decision(tmp_path: Path, triage_age
             (stolen["ciphertext"], second.id),
         )
     with pytest.raises(MendariError, match="does not decrypt"):
-        store.get(second.id, reader="Nurse Kim")
+        store.reveal_inputs([{"id": second.id, "record": {}}], "Nurse Kim")
+    assert_unreadable(store, second.id)
     wrong_key = AuditStore(tmp_path / "a.db", phi=PhiPolicy(mode="encrypt", key=os.urandom(32)))
     with pytest.raises(MendariError, match=r"sealed under key \w+, which this deployment lacks"):
-        wrong_key.get(first.id, reader="Nurse Kim")
+        wrong_key.reveal_inputs([{"id": first.id, "record": {}}], "Nurse Kim")
+    assert_unreadable(wrong_key, first.id)
+
+
+def assert_unreadable(store: AuditStore, decision_id: str) -> None:
+    """The decision is given to a reader, its input is not, and no reading is chained."""
+    item = store.get(decision_id, reader="Nurse Kim")
+    assert item is not None and item["record"]["input"] is None
+    assert (item["input_restricted"], item["input_status"]) == (True, "unreadable")
+    assert "input.read" not in [event["event"] for event in item["events"]]
 
 
 def test_retention_purges_inputs_and_keeps_the_chain(tmp_path: Path, triage_agent: Agent) -> None:

@@ -7,7 +7,7 @@ and does in the queue before such a decision is resolved, and what the queue say
 - each text takes a verdict, "Release as written" or "Withhold", with neither chosen at first,
   and the labels that resolve the review wait for every verdict, saying why;
 - a held action is released by its tick: one whose arguments can hold free text starts
-  unticked, each text withheld unticks every one, and one whose text was erased has none;
+  unticked, each text withheld unticks every one, and one whose text nobody can read has none;
 - the review sends each verdict (`texts`), the ticks that need a name (`release_actions`) and
   the refusals (`deny_actions`), never both for one action;
 - afterwards the queue lists what the review did to each text and action, as the server
@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -57,6 +58,7 @@ from tests.browser.held_site import (
     drawer,
     elapse,
     erase,
+    garble,
     held_ids,
     record,
     release_box,
@@ -77,9 +79,34 @@ FREE_TEXT = "Its arguments can hold free text: read them before releasing."
 WITHHELD = "A text is withheld: no held action is released unless you tick it."
 OFF = "Will not be released."
 ELSEWHERE = "Read the draft where your own system shows it, then give your verdict."
+UNREADABLE = (
+    "Kept, but this deployment cannot open it: the PHI key or the PHI mode it was kept under is "
+    "not here, or it is damaged."
+)
+PUT_BACK = (
+    "Ask an administrator to put back the PHI key or the PHI mode it was kept under, or its note "
+    "where that is gone or damaged, and review it then"
+)
+CLOSED = f"Nobody can read it, so it cannot be released. {PUT_BACK}, or withhold it."
+GONE = (
+    "Nobody can read it, so it cannot be released: withhold it. If it is still needed, ask the "
+    "agent for a new decision."
+)
+UNOPENED = (
+    "Cannot be released: its text was kept and cannot be opened here, so nobody can read what it "
+    f"would do. {PUT_BACK}, or deny it."
+)
+DENY = "Deny when I confirm"
+DENIED = "Each action that cannot be opened here is denied: you can resolve this review."
+TWO_CLOSED = "2 actions cannot be opened here: deny each before you can confirm."
+ONE_CLOSED = "1 action cannot be opened here: deny it before you can confirm."
 ERASED = (
     "Cannot be released: its text was erased before this review, so nobody can read what it "
     "would do. Confirming the recommendation denies it."
+)
+UNSHOWN = (
+    "Not recorded: the agent was asked for another action after this card was opened, and nobody "
+    "can read it here. Reload this page to see it and deny it: you then choose again on this card."
 )
 TEXT_ERASED = "not released: its text was erased before the review"
 NOT_NAMED = "not released: the review did not name it"
@@ -445,8 +472,11 @@ def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
         expect(row.locator(".release-erased")).to_have_text(ERASED)
         expect(row.locator(".release-erased")).to_be_visible()
     expect(held.get_by_role("checkbox")).to_have_count(0)
-    verdict(held, "chart_note", RELEASE)
-    verdict(held, "reply_draft", WITHHOLD)
+    for name in ("chart_note", "reply_draft"):
+        text = text_of(held, name)
+        expect(text.locator(".text-missing")).to_contain_text(GONE)
+        expect(text.get_by_role("radio", name=RELEASE)).to_have_count(0)
+        verdict(held, name, WITHHOLD)
     # Nothing here can be ticked, so nothing speaks of a tick.
     expect(held).not_to_contain_text("ticked")
     expect(held).not_to_contain_text("unless you tick it")
@@ -473,10 +503,10 @@ def test_an_action_whose_text_was_erased_has_no_tick_and_is_denied(
 def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
     browser: Browser, held_server: str
 ) -> None:
-    """The card was drawn while the text was there. The review that names the action is refused
-    and nothing is recorded. The card says why by the action's name, with no id and no field of
-    the API, and draws both actions again: no tick, no old arguments. The verdicts are kept, and
-    confirming again is taken as the card stands."""
+    """The card was drawn while the texts were there. The review that releases them is refused
+    and nothing is recorded. The card says why by name, with no id and no field of the API, and
+    draws both actions and the draft it released again: no release, nothing of the old text. The
+    verdict that stands is kept, and confirming again is taken as the card stands."""
     decided = decide(held_server, WRITER, LETTER)
     with window(browser, held_server) as page:  # its own: a refusal is a console error
         page.clock.install()
@@ -489,10 +519,9 @@ def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
         confirm(held, "Refill").click()
         elapse(page, decided["id"])
         expect(held.locator(".review-error")).to_have_text(
-            'Not recorded: "Assign queue", "Send reply" can no longer be released: their texts '
-            "were erased while this card was open, so nobody can read what releasing them would "
-            "do. Your other choices are kept: confirm again to record them and deny them. If "
-            "still needed, ask the agent for a new decision."
+            'Not recorded: "Assign queue", "Send reply", "Chart note", "Reply draft" can no '
+            "longer be released: since this card was opened, nobody can read them. Their rows "
+            "say why, and what to do. Your other choices are kept."
         )
         assert record(held_server, decided["id"])["review_status"] == "pending"
         for name in ("Assign queue", "Send reply"):
@@ -502,9 +531,12 @@ def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
         expect(held).not_to_contain_text(ARGUMENT)
         expect(held.get_by_role("checkbox")).to_have_count(0)
         expect(held.locator(".release-rule")).to_be_hidden()
+        expect(held).not_to_contain_text(REPLY)
+        expect(confirm(held, "Refill")).to_have_attribute("aria-disabled", "true")
         for name in ("chart_note", "reply_draft"):
-            expect(text_of(held, name).get_by_role("radio", name=RELEASE)).to_be_checked()
-        verdict(held, "reply_draft", WITHHOLD)
+            expect(text_of(held, name).locator(".text-missing")).to_contain_text(GONE)
+            expect(text_of(held, name).get_by_role("radio", name=RELEASE)).to_have_count(0)
+            verdict(held, name, WITHHOLD)
         expect(held.locator(".withheld-note")).to_be_hidden()
         confirm(held, "Refill").click()
         elapse(page, decided["id"])
@@ -513,6 +545,312 @@ def test_a_text_erased_after_the_card_was_read_refuses_the_tick_and_says_why(
             READ,
             ("assign_queue", "denied", "text_erased"),
             ("send_reply", "denied", "text_erased"),
+        ]
+
+
+def unopened(route: Route) -> None:
+    """The queue as a store that cannot open an input or an action's arguments answers it."""
+    queue = route.fetch().json()
+    for item in queue:
+        item["record"]["input"] = None
+        item.update(input_restricted=True, input_status="unreadable")
+        for action in item.get("actions", []):
+            if action["disposition"] == "held":
+                status = "missing" if action["name"] == "send_reply" else "unreadable"
+                action.update(arguments_status=status, arguments=None)
+    route.fulfill(json=queue)
+
+
+def test_an_action_that_cannot_be_opened_here_waits_to_be_denied(
+    held_console: Page, held_server: str
+) -> None:
+    """The queue's answer says the store cannot open the actions' arguments (Playwright routing:
+    tests/test_unreadable_texts.py makes the state itself). Each row says why and what to do,
+    and offers no release. Confirming waits until each is denied, since the server denies none
+    unsaid; another label does not. What it waits for is said to a screen reader as it changes,
+    and never that the review can be resolved before it can. The review then names both in
+    `deny_actions`."""
+    decided = decide(held_server, WRITER, LETTER)
+    held_console.route("**/api/review?*", unopened)
+    sent = reviews(held_console, decided["id"])
+    held_console.clock.install()
+    open_agent(held_console, WRITER, "review")
+    held = card(held_console, decided["id"])
+    said = held_console.locator("#announce-status")
+    expect(held.locator(".message").first).to_have_text(f"Input k{UNREADABLE[1:]}")
+    for name in ("Assign queue", "Send reply"):
+        row = action_of(held, name)
+        expect(row.locator(".release-erased")).to_have_text(UNOPENED)
+        expect(row.get_by_role("checkbox", name="Release when I confirm")).to_have_count(0)
+        expect(row.get_by_role("checkbox", name=DENY)).to_have_accessible_description(UNOPENED)
+    expect(held.locator(".release-rule")).to_have_count(0)
+    expect(confirm(held, "Refill")).to_have_accessible_description(
+        f"{WAITS.format('2 texts need')} {TWO_CLOSED}"
+    )
+    verdict(held, "chart_note", RELEASE)
+    expect(said).to_have_text(f"{WAITS.format('1 text needs')} {TWO_CLOSED}")
+    verdict(held, "reply_draft", RELEASE)
+    expect(said).to_have_text(TWO_CLOSED)
+    button = confirm(held, "Refill")
+    expect(button).to_have_attribute("aria-disabled", "true")
+    expect(held.locator(".deny-gate")).to_have_text(TWO_CLOSED)
+    expect(held.get_by_role("button", name="Appointment")).not_to_have_attribute(
+        "aria-disabled", "true"
+    )
+    button.click(force=True)  # reachable, and it says what it waits for
+    first = action_of(held, "Assign queue").get_by_role("checkbox", name=DENY)
+    expect(first).to_be_focused()
+    first.check()
+    expect(held.locator(".deny-gate")).to_have_text(ONE_CLOSED)
+    expect(said).to_have_text(ONE_CLOSED)
+    second = action_of(held, "Send reply").get_by_role("checkbox", name=DENY)
+    second.check()
+    expect(held.locator(".deny-gate")).to_be_hidden()
+    expect(said).to_have_text(DENIED)
+    expect(button).not_to_have_attribute("aria-disabled", "true")
+    button.click()
+    for box in (first, second):  # what the bar says is what is sent
+        expect(box).to_be_disabled()
+    held.get_by_role("button", name="Undo").click()
+    for box in (first, second):
+        expect(box).to_be_enabled()
+    button.click()
+    elapse(held_console, decided["id"])
+    ids = [a["id"] for a in decided["actions"] if a["disposition"] == "held"]
+    assert [(s.get("release_actions"), s.get("deny_actions")) for s in sent] == [(None, ids)]
+    assert acted(record(held_server, decided["id"])) == [
+        READ,
+        ("assign_queue", "denied", "reviewer_denied"),
+        ("send_reply", "denied", "reviewer_denied"),
+    ]
+
+
+def test_another_label_waits_for_no_action_that_cannot_be_opened(
+    held_console: Page, held_server: str
+) -> None:
+    """It denies them all, whatever is ticked, so it names none."""
+    decided = decide(held_server, WRITER, LETTER)
+    held_console.route("**/api/review?*", unopened)
+    sent = reviews(held_console, decided["id"])
+    held_console.clock.install()
+    open_agent(held_console, WRITER, "review")
+    held = card(held_console, decided["id"])
+    action_of(held, "Assign queue").get_by_role("checkbox", name=DENY).check()
+    for name in ("chart_note", "reply_draft"):
+        verdict(held, name, WITHHOLD)
+    held.get_by_role("button", name="Appointment", exact=True).click()
+    elapse(held_console, decided["id"])
+    assert [set(s) for s in sent] == [{"final_label", "reviewer", "texts"}]
+    assert acted(record(held_server, decided["id"])) == [
+        READ,
+        ("assign_queue", "denied", "overridden"),
+        ("send_reply", "denied", "overridden"),
+    ]
+
+
+def test_a_refused_review_that_named_no_action_draws_again_what_went(
+    browser: Browser, held_server: str
+) -> None:
+    """On a card with nothing to tick, both actions unreadable when it was drawn, a draft goes
+    while it is open: the review names no action, its refusal still draws the draft again, and
+    the card can still be used."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.route("**/api/review?*", unopened)
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        for name in ("Assign queue", "Send reply"):
+            action_of(held, name).get_by_role("checkbox", name=DENY).check()
+        verdict(held, "chart_note", WITHHOLD)
+        verdict(held, "reply_draft", RELEASE)
+        erase(held_server, decided["id"])
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_contain_text('"Reply draft" can no longer be')
+        expect(text_of(held, "reply_draft").locator(".text-missing")).to_contain_text(GONE)
+        verdict(held, "reply_draft", WITHHOLD)  # the other's still stands
+        expect(confirm(held, "Refill")).to_be_enabled()
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held).to_have_count(0)
+        assert record(held_server, decided["id"])["review_status"] == "resolved"
+
+
+def test_what_no_longer_opens_is_drawn_again_from_the_record_and_keeps_what_still_stands(
+    browser: Browser, held_server: str, held_root: Path
+) -> None:
+    """Every note is damaged in the server's database while the card is open: the record can be
+    read, and says so of each. Both actions and both drafts are drawn again with no release and
+    what to do. The text the reviewer withheld stays withheld, since the server still takes
+    that, and the review is taken once the rest is chosen."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        verdict(held, "chart_note", WITHHOLD)
+        verdict(held, "reply_draft", RELEASE)
+        release_box(held, "Send reply").check()
+        garble(held_root, decided["id"])
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_have_text(
+            'Not recorded: "Assign queue", "Send reply", "Chart note", "Reply draft" can no '
+            "longer be released: since this card was opened, nobody can read them. Their rows "
+            "say why, and what to do. Your other choices are kept."
+        )
+        for name in ("Assign queue", "Send reply"):
+            row = action_of(held, name)
+            expect(row.locator(".release-erased")).to_have_text(UNOPENED)
+            expect(row.get_by_role("checkbox", name="Release when I confirm")).to_have_count(0)
+            expect(row.get_by_role("checkbox", name=DENY)).not_to_be_checked()
+        for name in ("chart_note", "reply_draft"):
+            expect(text_of(held, name).locator(".text-missing")).to_contain_text(CLOSED)
+            expect(text_of(held, name).get_by_role("radio", name=RELEASE)).to_have_count(0)
+        expect(text_of(held, "chart_note").get_by_role("radio", name=WITHHOLD)).to_be_checked()
+        expect(held.locator(".review-gate")).to_have_text(WAITS.format("1 text needs"))
+        verdict(held, "reply_draft", WITHHOLD)
+        for name in ("Assign queue", "Send reply"):
+            action_of(held, name).get_by_role("checkbox", name=DENY).check()
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held).to_have_count(0)
+        assert acted(record(held_server, decided["id"])) == [
+            READ,
+            ("assign_queue", "denied", "reviewer_denied"),
+            ("send_reply", "denied", "reviewer_denied"),
+        ]
+
+
+def test_an_action_the_review_denied_by_name_stays_denied_once_it_no_longer_opens(
+    browser: Browser, held_server: str, held_root: Path
+) -> None:
+    """The reviewer took the tick off an action of enumerated arguments, which denies it by
+    name; the free-text one was never ticked, which says nothing of it, so it still waits."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        for name in ("chart_note", "reply_draft"):
+            verdict(held, name, RELEASE)
+        release_box(held, "Assign queue").uncheck()
+        garble(held_root, decided["id"])
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        queue, reply = (
+            action_of(held, name).get_by_role("checkbox", name=DENY)
+            for name in ("Assign queue", "Send reply")
+        )
+        expect(queue).to_be_checked()
+        expect(reply).not_to_be_checked()
+        expect(held.locator(".deny-gate")).to_have_text(ONE_CLOSED)
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["record read", "record not read"])
+def test_an_action_this_card_never_showed_and_that_does_not_open_sends_the_reviewer_to_it(
+    browser: Browser, held_server: str, held_root: Path, readable: bool
+) -> None:
+    """It was asked for after the card was drawn, and its note was lost before the review. The
+    refusal is said without its id or a field of the API, whether or not the record can be read,
+    and the way on works: the queue, read again, shows the action and takes its denial."""
+    decided = decide(held_server, WRITER, PLAIN)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        expect(held).to_be_visible()
+        ask(held_server, WRITER, decided["id"], "assign_queue", queue="front_desk")
+        garble(held_root, decided["id"])
+        url = f"**/api/audit/{decided['id']}"
+        if not readable:
+            page.route(url, lambda route: route.fulfill(status=503))
+        confirm(held, "Other").click()
+        expect(held.locator(".review-error")).to_have_text(UNSHOWN)
+        assert record(held_server, decided["id"])["review_status"] == "pending"
+        page.reload()
+        action_of(held, "Assign queue").get_by_role("checkbox", name=DENY).check()
+        confirm(held, "Other").click()
+        expect(held).to_have_count(0)
+        assert acted(record(held_server, decided["id"])) == [
+            ("assign_queue", "denied", "reviewer_denied")
+        ]
+
+
+def test_a_card_that_must_be_read_again_says_that_before_what_went_of_its_own(
+    browser: Browser, held_server: str, held_root: Path
+) -> None:
+    """Its own actions no longer open, and nor does one asked for since, which it never showed.
+    Its rows are drawn again, but denying those alone would be refused again: what the reviewer
+    is told is the way on, reading the queue again."""
+    decided = decide(held_server, WRITER, LETTER)
+    with window(browser, held_server) as page:  # its own: a refusal is a console error
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        for name in ("chart_note", "reply_draft"):
+            verdict(held, name, WITHHOLD)
+        ask(held_server, WRITER, decided["id"], "assign_queue", queue="front_desk")
+        garble(held_root, decided["id"])
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_have_text(UNSHOWN)
+        for name in ("Assign queue", "Send reply"):
+            expect(action_of(held, name).locator(".release-erased")).to_have_text(UNOPENED)
+
+
+def test_a_card_whose_record_cannot_be_read_still_denies_what_the_server_names(
+    browser: Browser, held_server: str
+) -> None:
+    """The actions' notes are lost while the card is open, and the record's read fails too (both
+    by Playwright routing: the refusal has the server's own words, tests/test_unreadable_texts.py).
+    The card says which by name, with no id and no field of the API, takes their ticks off, and
+    confirming again denies both by name, which the server takes."""
+    decided = decide(held_server, WRITER, LETTER)
+    ids = {a["name"]: a["id"] for a in decided["actions"] if a["disposition"] == "held"}
+    detail = (
+        "this decision holds an action whose text was kept and cannot be opened here "
+        f"({', '.join(ids.values())}), so nobody can read what it would release. Put back the "
+        "PHI key, or name it in deny_actions and leave it out of release_actions."
+    )
+
+    def refuse(route: Route) -> None:
+        body = json.loads(route.request.post_data or "{}")
+        if set(body.get("deny_actions", [])) == set(ids.values()):
+            route.continue_()
+        else:
+            route.fulfill(status=409, json={"error": "ReviewError", "detail": detail})
+
+    with window(browser, held_server) as page:
+        page.clock.install()
+        open_agent(page, WRITER, "review")
+        held = card(page, decided["id"])
+        page.route(f"**/api/audit/{decided['id']}", lambda route: route.fulfill(status=503))
+        page.route(f"**/api/review/{decided['id']}", refuse)
+        sent = reviews(page, decided["id"])
+        for name in ("chart_note", "reply_draft"):
+            verdict(held, name, WITHHOLD)
+        release_box(held, "Assign queue").check()
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held.locator(".review-error")).to_have_text(
+            'Not recorded: "Assign queue", "Send reply" can no longer be released: since this '
+            "card was opened, nobody can read them. Confirm again to deny them. If only the PHI "
+            "key or the PHI mode is gone, an administrator can put it back: review then. Your "
+            "other choices are kept."
+        )
+        for name in ("Assign queue", "Send reply"):
+            expect(release_box(held, name)).not_to_be_checked()
+            expect(action_of(held, name).locator(".release-off")).to_have_text(OFF)
+        confirm(held, "Refill").click()
+        elapse(page, decided["id"])
+        expect(held).to_have_count(0)
+        assert set(sent[-1]["deny_actions"]) == set(ids.values())
+        assert "release_actions" not in sent[-1]
+        assert acted(record(held_server, decided["id"])) == [
+            READ,
+            ("assign_queue", "denied", "reviewer_denied"),
+            ("send_reply", "denied", "reviewer_denied"),
         ]
 
 
@@ -894,11 +1232,12 @@ def test_a_text_that_is_not_kept_says_why_and_still_takes_its_verdict(
 @pytest.mark.parametrize(
     ("status", "phi_mode", "why"),
     [
-        ("sealed", "off", "Kept sealed under a key this deployment does not hold."),
+        ("unreadable", "off", UNREADABLE),
         (
             "sealed",
             "encrypt",
-            "Kept sealed: reviewers and administrators can read it, and each read is logged.",
+            "Kept sealed: only signed-in reviewers and administrators can read it, and each read "
+            "is logged.",
         ),
         ("erased", "off", "Erased, with what this decision kept of its input."),
         ("missing", "off", "Missing: verify the chain with --notes."),
@@ -908,11 +1247,11 @@ def test_a_text_that_is_not_kept_says_why_and_still_takes_its_verdict(
 def test_a_text_that_cannot_be_shown_says_why_in_words(
     held_console: Page, held_server: str, status: str, phi_mode: str, why: str
 ) -> None:
-    """A text sealed for this reader, sealed under a key the deployment no longer holds, erased
-    or missing, and one PHI mode `hash` never kept. The server here makes none of these: the
+    """A text sealed for this reader, one this deployment cannot open, one erased or missing,
+    and one PHI mode `hash` never kept. The server here makes none of these: the
     queue's answer and the deployment's PHI mode are changed on their way to the page
-    (Playwright routing). The words say which, the verdict is still asked for, and the real
-    server takes it."""
+    (Playwright routing). The words say which and what to do, the verdict is still asked for,
+    and the real server takes it. What was kept and nobody can read may only be withheld."""
     decided = decide(held_server, WRITER, ALONE)
 
     def unshown(route: Route) -> None:
@@ -932,13 +1271,16 @@ def test_a_text_that_cannot_be_shown_says_why_in_words(
     open_agent(held_console, WRITER, "review")
     held = card(held_console, decided["id"])
     text = text_of(held, "reply_draft")
-    expect(text.locator(".text-missing")).to_have_text(f"{why} {ELSEWHERE}")
+    advice = {"erased": GONE, "unreadable": CLOSED, "missing": CLOSED}.get(status)
+    expect(text.locator(".text-missing")).to_have_text(f"{why} {advice or ELSEWHERE}")
     expect(text.locator(".text-body")).to_have_count(0)
     expect(held).not_to_contain_text(ALONE_TEXT)
-    verdict(held, "reply_draft", RELEASE)
+    expect(text.get_by_role("radio", name=RELEASE)).to_have_count(0 if advice else 1)
+    verdict(held, "reply_draft", WITHHOLD if advice else RELEASE)
     confirm(held, "Refill").click()
     elapse(held_console, decided["id"])
-    assert texts(record(held_server, decided["id"])) == [("reply_draft", "released")]
+    stands = "withheld" if advice else "released"
+    assert texts(record(held_server, decided["id"])) == [("reply_draft", stands)]
 
 
 def test_a_text_named_as_a_built_in_still_waits_for_its_verdict(

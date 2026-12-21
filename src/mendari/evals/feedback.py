@@ -45,7 +45,9 @@ def feedback_dataset(
     Decisions whose input was stored only as a hash cannot be exported and are counted in
     `skipped`, and so are encrypted inputs without a `reader`. A question is labelled only when
     every rating that answers it gives the same label; a disagreement stays visible in the
-    record's `feedback` list for a person to settle."""
+    record's `feedback` list for a person to settle. There each rating's `note_status` says why
+    a note that was written is not in `note` (`unreadable`, `erased`); it is None where no note
+    is stored (a row removed from the database is for `verify --notes` to report)."""
     by_decision: dict[str, dict[str, Any]] = {}
     skipped: set[str] = set()
     # An export: a named long read (ADR-0029).
@@ -71,6 +73,7 @@ def feedback_dataset(
             {
                 "rating": item["rating"],
                 "note": item["note"],
+                "note_status": item["note_status"],
                 "reporter": item["reporter"],
                 "created_at": item["created_at"],
                 "expected": item["expected"],

@@ -113,7 +113,15 @@ def test_an_input_outside_the_schema_is_blocked_not_sent(server: McpServer) -> N
     assert shown["outcome"] == "BLOCK" and shown["answers"] == {}
 
 
-def test_the_review_queue_never_shows_the_input(server: McpServer) -> None:
+def test_the_review_queue_never_shows_the_input(
+    server: McpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor opens one: it answers from the decisions' rows alone."""
+
+    def forbidden(*args: Any, **options: Any) -> Any:
+        raise AssertionError("the tool shows nothing that was kept")
+
+    monkeypatch.setattr(AuditStore, "reveal_inputs", forbidden)
     call(server, "decide", {"agent": AGENT, "input": URGENT})
     pending = call(server, "review_queue", {"limit": 5})["structuredContent"]["pending"]
     assert len(pending) == 1 and set(pending[0]) == set(QUEUE_FIELDS)

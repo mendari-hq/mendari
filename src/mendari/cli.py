@@ -4318,7 +4318,9 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
         "history and earlier exports still hold them"
     )
     if erased["notes"]:
-        print("an action of it that still waited for its review can no longer be released")
+        print(
+            "an action or a draft of it that still waited for its review can no longer be released"
+        )
     if erased["still_in_chain"]:
         print(
             "its chained record or events still hold input, evidence or note text: only "
@@ -6311,7 +6313,8 @@ def build_parser() -> argparse.ArgumentParser:
         "erase",
         help="erase one decision's kept input, evidence and notes, on request",
         description="Erase one decision's kept input, evidence and notes, on request. If it "
-        "still waits for its review, the actions it holds can then never be released.",
+        "still waits for its review, the actions and the drafts it holds can then never be "
+        "released.",
     )
     phi_erase.add_argument(
         "--db", default="var/mendari.db", help="SQLite path or postgresql:// URL"
@@ -6330,8 +6333,8 @@ def build_parser() -> argparse.ArgumentParser:
         "erase",
         help="erase a note (its chained commitment stays, and verifies)",
         description="Erase a note (its chained commitment stays, and verifies). An action "
-        "whose arguments the note keeps, and that still waits for its review, can then never "
-        "be released.",
+        "whose arguments the note keeps, or a draft, that still waits for its review can then "
+        "never be released.",
     )
     erase.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     erase.add_argument("--id", required=True, help="the note's id (its event's note_ref.id)")

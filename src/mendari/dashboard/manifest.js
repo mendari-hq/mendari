@@ -3,7 +3,7 @@
 
 import { chartHtml } from "./charts.js";
 import { recordHtml } from "./record.js";
-import { esc, legible, may, num, pct, signedIn, slotText, state } from "./ui.js";
+import { esc, legible, num, pct, slotText, state } from "./ui.js";
 
 // An agent's words for its questions and labels (spec §4.3 `display`, `names`), else the key as
 // words, spelled as the server spells it (core/spec.py `readable`). An agent's names are its
@@ -142,8 +142,10 @@ export const defaultAgent = (agents) => (agents.find((p) => p.origin === "mainta
 export const isMessageAgent = () => Boolean(state.detail.input_schema?.properties?.message);
 
 // `restricted`: PHI mode `encrypt` kept the input, but this role may not read it (the server says).
-export function inputView(input, { restricted = false } = {}) {
-  if (restricted) return `<div class="message muted">Input kept encrypted (PHI mode): reviewers and administrators can read it, and each read is logged.</div>`;
+// `status`: "unreadable" where this deployment cannot open it, whatever the role.
+export function inputView(input, { restricted = false, status = "" } = {}) {
+  if (status === "unreadable") return `<div class="message muted">Input kept, but ${CANNOT_OPEN}</div>`;
+  if (restricted) return `<div class="message muted">Input kept encrypted (PHI mode): only signed-in reviewers and administrators can read it, and each read is logged.</div>`;
   if (!input) {
     const why = state.phiMode === "off" ? "the agent keeps only its hash (audit.store_input)" : "PHI mode keeps only its hash";
     return `<div class="message muted">Input not stored: ${why}.</div>`;
@@ -240,7 +242,8 @@ const ACTION_REASON = {
   text_erased: "not released: its text was erased before the review",
 };
 const ARGUMENTS_STATUS = {
-  sealed: "Arguments kept sealed: reviewers and administrators can read them, and each read is logged.",
+  sealed: "Arguments kept sealed: only signed-in reviewers and administrators can read them, and each read is logged.",
+  unreadable: "Arguments kept, but this deployment cannot open them.",
   erased: "Arguments erased.",
   missing: "Arguments missing: verify the chain with --notes.",
   not_kept: "Arguments not kept: only their hash is.",
@@ -270,7 +273,7 @@ function actionArguments(action) {
 }
 
 // `choose`: a reviewer picks which held actions confirming releases, each by its tick
-// (`releaseChoice`); one whose text was erased has none, since no review releases it.
+// (`releaseChoice`); one whose text nobody can read has none, since no review releases it.
 // `brief`: what became of each, without its arguments (a review's answer has none).
 export function actionsList(actions, { choose = false, brief = false } = {}) {
   if (!actions?.length) return "";
@@ -290,6 +293,13 @@ const askedLater = (action) => action.source === "request";
 // why one starts unticked.
 export const NOT_RELEASED = "Will not be released.";
 const ERASED_UNREAD = "Cannot be released: its text was erased before this review, so nobody can read what it would do. Confirming the recommendation denies it.";
+// What was kept and nobody can read (ADR-0027): erased, or not opened by this deployment, which
+// may open it again once its key or its note is put back. No review releases either.
+const UNOPENED = ["unreadable", "missing"];
+export const unread = (status) => status === "erased" || UNOPENED.includes(status);
+const CANNOT_OPEN = "this deployment cannot open it: the PHI key or the PHI mode it was kept under is not here, or it is damaged.";
+const PUT_BACK = "Ask an administrator to put back the PHI key or the PHI mode it was kept under, or its note where that is gone or damaged, and review it then";
+const UNOPENED_ACTION = `Cannot be released: its text was kept and cannot be opened here, so nobody can read what it would do. ${PUT_BACK}, or deny it.`;
 const FREE_TEXT = "Its arguments can hold free text: read them before releasing.";
 
 // A held action's tick. Ticked, the action is released when the reviewer confirms the
@@ -297,11 +307,16 @@ const FREE_TEXT = "Its arguments can hold free text: read them before releasing.
 // unticked and says why: nobody releases what they have not read. Any other starts ticked, as
 // it always did. One asked for after the decision (`data-asked`) is on this screen, so its
 // tick names it in the review. One whose text was erased while it waited has no tick: the
-// server releases it for nobody, so the card says why instead. The tick is described by what
-// it is told, so a screen reader says it too.
+// server releases it for nobody, so the card says why instead. Nor has one that cannot be
+// opened here: its tick denies it (`data-deny`), since confirming never does that unsaid. The
+// tick is described by what it is told, so a screen reader says it too.
 function releaseChoice(action) {
   if (action.arguments_status === "erased") return `<p class="release-erased">${ERASED_UNREAD}</p>`;
   const id = esc(action.id);
+  if (UNOPENED.includes(action.arguments_status)) {
+    return `<p class="release-erased" id="unopened-${id}">${UNOPENED_ACTION}</p>
+    <div class="release-choice"><label class="pick"><input type="checkbox" data-deny="${id}" aria-describedby="unopened-${id}"> Deny when I confirm</label></div>`;
+  }
   const free = action.free_text === true;
   return `<div class="release-choice">
       <label class="pick"><input type="checkbox" data-release="${id}"${askedLater(action) ? " data-asked" : ""}${free ? ` data-free-text aria-describedby="why-${id} off-${id}"` : " checked"}> Release when I confirm</label>
@@ -326,18 +341,12 @@ export const textStateBadge = (stands) =>
 // A text by the name its manifest declares for the output.
 export const textName = (name) => named(readable(name), name);
 
-// Whoever reads this decision reads what it keeps: anyone under PHI mode off, else someone
-// signed in who may read inputs. A text still sealed for them is one the deployment's keys do
-// not open.
-const readsInputs = () => state.phiMode === "off" || (signedIn() && may("read_input"));
-
 // Why a held text is not on the screen, in words.
 function textUnshown(status) {
   if (status === "sealed") {
-    return readsInputs()
-      ? "Kept sealed under a key this deployment does not hold."
-      : "Kept sealed: reviewers and administrators can read it, and each read is logged.";
+    return "Kept sealed: only signed-in reviewers and administrators can read it, and each read is logged.";
   }
+  if (status === "unreadable") return `Kept, but ${CANNOT_OPEN}`;
   if (status === "erased") return "Erased, with what this decision kept of its input.";
   if (status === "missing") return "Missing: verify the chain with --notes.";
   if (status !== "not_kept") return "Not shown here.";
@@ -348,17 +357,26 @@ function textUnshown(status) {
     : "Not kept here: this agent keeps only a hash of its input (audit.store_input).";
 }
 
+// What a reviewer who owes a verdict does about a text that is not on the screen. One that was
+// kept and nobody can read is never released.
+function unshownAdvice(status) {
+  if (status === "erased") return "Nobody can read it, so it cannot be released: withhold it. If it is still needed, ask the agent for a new decision.";
+  if (UNOPENED.includes(status)) return `Nobody can read it, so it cannot be released. ${PUT_BACK}, or withhold it.`;
+  return "Read the draft where your own system shows it, then give your verdict.";
+}
+
 // The text in a box of its own that scrolls (a text can be 8,000 characters), in the tab order
 // so the keyboard scrolls it; or why there is none. `choose`: the verdict is still owed.
 function textBody(text, choose) {
   if (text.text_status === "open" && typeof text.text === "string") {
     return `<div class="message text-body" tabindex="0" role="group" aria-label="${esc(readable(text.name))}: the text">${legible(text.text)}</div>`;
   }
-  return `<p class="muted text-missing">${esc(textUnshown(text.text_status))}${choose ? " Read the draft where your own system shows it, then give your verdict." : ""}</p>`;
+  return `<p class="muted text-missing">${esc(textUnshown(text.text_status))}${choose ? ` ${unshownAdvice(text.text_status)}` : ""}</p>`;
 }
 
-// The two verdicts of one text, neither chosen: the reviewer says which.
-const verdictChoice = (id, name) => `<div class="label-options">${VERDICTS.map(([verdict, words]) =>
+// The two verdicts of one text, neither chosen: the reviewer says which. A text nobody can read
+// may only be withheld.
+const verdictChoice = (id, { name, text_status: status }) => `<div class="label-options">${VERDICTS.filter(([verdict]) => verdict !== "release" || !unread(status)).map(([verdict, words]) =>
   `<label class="label-option"><input type="radio" name="verdict-${esc(id)}-${esc(name)}" value="${verdict}" data-verdict="${esc(name)}"> <span>${words}</span></label>`).join("")}</div>`;
 
 // A decision's texts (`outputs`: each one's `name`, `state` and, where it is shown, `text`).
@@ -373,7 +391,7 @@ export function textsList(outputs, { choose = false, id = "", described = true, 
     const what = described ? own(state.detail?.manifest?.outputs, text.name)?.description : null;
     const body = brief ? "" : `${what ? `<p class="muted">${esc(what)}</p>` : ""}${textBody(text, asked)}`;
     return `<li data-output="${esc(text.name)}" data-state="${esc(text.state)}">${asked
-      ? `<fieldset class="text-verdict"><legend>${head}</legend>${body}${verdictChoice(id, text.name)}</fieldset>`
+      ? `<fieldset class="text-verdict"><legend>${head}</legend>${body}${verdictChoice(id, text)}</fieldset>`
       : `${head}${body}`}</li>`;
   }).join("")}</ul>`;
 }
