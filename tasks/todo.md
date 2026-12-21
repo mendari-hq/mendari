@@ -29,6 +29,24 @@ else waits for the first customer, and is listed with its statement, its price a
 must come before patient data in
 [before-the-first-customer.md](../notes/plans/before-the-first-customer.md).
 
+**Where the five stand (2026-12-21).**
+- [x] (1) No release of text nobody can read: #566.
+- [x] (2) The erasure journal: #568 ([ADR-0042](../docs/decisions/ADR-0042-erasures-survive-a-restore.md)).
+- [x] (3) Refusals on time under overload, eight decisions at work: #567. `load` passed on it.
+- [x] (4) Production converted to `/6`, by the steps of `deploy/vercel/README.md`: the release
+  deployed by hand from `c3891e44`, which answered `not_migrated` and wrote nothing; a backup
+  taken then, restored to an empty server, its counts and its audit chain the same as
+  production's; the copy migrated first; production migrated; the same release deployed again.
+  Readiness says `ok` for the database, the agents and the registry, and the chain has the head
+  it had before. No request was outstanding, for it held no decision.
+  A preview's database is its own: one still said `not_migrated` after production was converted.
+- [ ] (4) The deployments before the conversion deleted, and `MENDARI_MIGRATE` taken out of the
+  project's settings: Vercel asks the owner's word for each.
+- [x] (5) The full restore: a backup of the converted database restored to an empty server, the
+  engine started on it `ready` with the kept keys, the audit and registry chains verified, 21 s
+  from the start of the backup.
+- [ ] (5) This page and the test race the last run found merged: the final review's own change.
+
 **State on 2026-12-12.** Release 0.5.0 is on `main` at `99732607` (#475).
 The release and documentation workflows succeeded. The hosted engine and registry
 report 0.5.0. The authenticated engine head still needs independent confirmation.

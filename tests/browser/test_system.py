@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -282,6 +283,13 @@ def test_verifying_the_audit_trail_from_the_system_view(
         check = row(page, "audit_chain")
         expect(check.locator(".check-state")).to_have_text("Needs attention")
         expect(check).to_contain_text("has not been verified on this deployment yet")
+        # The page reads the agent's detail beside the checks, and the first read of an agent
+        # chains its deployment once: on a slow machine that read was still under way here, and
+        # its event was counted as the verification's (run 50772105464).
+        deadline = time.monotonic() + 30
+        while not chained(site, "deployment.recorded"):
+            assert time.monotonic() < deadline, "the agent's first read chained no deployment"
+            time.sleep(0.02)
         before = site.store.verify()["events"]
         button = check.get_by_role("button", name="Verify now")
         button.focus()
