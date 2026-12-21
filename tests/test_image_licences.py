@@ -955,3 +955,21 @@ def test_a_component_file_must_match_its_pin(tmp_path: Path) -> None:
     assert sources.component_file(item, tmp_path, {item["url"]: b"x"}.get).read_bytes() == b"x"
     with pytest.raises(SystemExit, match="pinned SHA-256"):
         sources.component_file(item, tmp_path, {item["url"]: b"y"}.get)
+
+
+def test_the_sources_go_in_a_new_or_empty_directory_only(tmp_path: Path) -> None:
+    """The directory named was emptied first, whatever it held."""
+    listing = tmp_path / "one.sources.json"
+    listing.write_text(json.dumps({"image": "engine", "arch": "arm64", "sources": []}))
+    out = tmp_path / "out"
+    out.mkdir()
+    kept = out / "kept.txt"
+    kept.write_text("mine")
+    for target in (out, kept):
+        with pytest.raises(SystemExit, match="not an empty directory"):
+            sources.main(["--out", str(target), str(listing)])
+        assert kept.read_text() == "mine"
+    kept.unlink()
+    for target in (out, tmp_path / "new"):
+        assert sources.main(["--out", str(target), str(listing)]) == 0
+        assert (target / "README.md").is_file()

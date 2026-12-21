@@ -131,7 +131,8 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
 
 
 def test_every_container_on_kubernetes_runs_with_no_privilege_to_gain() -> None:
-    """The engine, its daily jobs and the migration: the same image, held the same way."""
+    """The engine, its daily jobs and the migration: the same image, held the same way, with no
+    token for the cluster's API, which none of them calls."""
     pods = {}
     for file in ("mendari.yaml", "migrate.yaml"):
         for item in yaml.safe_load_all((DEPLOY / "kubernetes" / file).read_text()):
@@ -142,6 +143,8 @@ def test_every_container_on_kubernetes_runs_with_no_privilege_to_gain() -> None:
     assert set(pods) == {"Deployment", "CronJob", "Job"}
     for kind, pod in pods.items():
         assert pod["securityContext"]["runAsNonRoot"] is True, kind
+        assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}, kind
+        assert pod["automountServiceAccountToken"] is False, kind
         for container in pod["containers"]:
             held = container["securityContext"]
             assert held["allowPrivilegeEscalation"] is False, kind
@@ -290,6 +293,16 @@ def test_every_setting_the_templates_use_is_documented() -> None:
 # -- the on-prem template: nothing passed over ----------------------------------------------------
 
 
+def test_the_onprem_password_is_never_part_of_the_databases_address() -> None:
+    """In the address, a password with `@`, `/` or `%` is read as part of it."""
+    services = yaml.safe_load((DEPLOY / "onprem" / "docker-compose.yml").read_text())["services"]
+    password = services["postgres"]["environment"]["POSTGRES_PASSWORD"]
+    for name in ("migrate", "engine", "jobs"):
+        given = services[name]["environment"]
+        assert given["DATABASE_URL"] == "postgresql://mendari@postgres:5432/mendari", name
+        assert given["PGPASSWORD"] == password, name
+
+
 def test_the_onprem_services_restart_and_its_jobs_never_drop_a_failure() -> None:
     """Each service comes back with the machine. A daily job that fails is named on stderr and
     turns the jobs' container unhealthy; with CRON_SECRET the checkpoint is the engine's own
@@ -367,7 +380,11 @@ def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_ne
     config = {"configMapRef": {"name": "mendari-config"}}
     assert container["envFrom"] == [config, {"secretRef": {"name": "mendari-secrets"}}]
     assert container["securityContext"] == engine["securityContext"]
-    assert spec["template"]["spec"]["securityContext"] == {"runAsNonRoot": True, "runAsUser": 10001}
+    assert spec["template"]["spec"]["securityContext"] == {
+        "runAsNonRoot": True,
+        "runAsUser": 10001,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
     # The order, where the Job is applied and where the templates are introduced.
     steps = (
         "kubectl patch cronjob mendari-daily",

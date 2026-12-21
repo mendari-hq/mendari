@@ -6,8 +6,9 @@ As the registry's operator, on its database (`--db`, as `mendari registry ...` a
 shared administrator token since LP-19g): claims the `mendari` namespace for the `mendari`
 organization and mints an owned publisher token. Then, over HTTP as that publisher, registers a
 signing key and signs and pushes every bundled agent; then approves the claim, which lists the
-namespace, and records it as a verified publisher. Prints the token and key id; with `--key-out`
-it keeps the key pair for later pushes. With `--hostile-example` it also publishes, as a
+namespace, and records it as a verified publisher. Prints the key id and revokes the tokens it
+minted, which it never shows; with `--key-out` it keeps the key pair for later pushes, whose token
+is `mendari registry token`'s. With `--hostile-example` it also publishes, as a
 community publisher, an agent whose text tries to run a script and a `javascript:` link (the
 Hub's tests check it is shown as inert text, ADR-0012). With `--sites` two synthetic sites
 (LP-22) evaluate the demo agent on its synthetic test cases and share signed counts, so
@@ -27,6 +28,8 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
@@ -54,9 +57,10 @@ HOSTILE_MARKDOWN = (
 )
 
 
-def namespace(store: RegistryStore, name: str, display_name: str) -> str:
+@contextmanager
+def publisher(store: RegistryStore, name: str, display_name: str) -> Iterator[str]:
     """Claim a namespace for the organization of the same name, as the operator (a reserved name
-    too), unless it exists; return a new owned token for it."""
+    too), unless it exists; a new owned token for it, revoked at the end, whatever happened."""
     if not _exists(store, name):
         store.claim(
             name,
@@ -67,10 +71,15 @@ def namespace(store: RegistryStore, name: str, display_name: str) -> str:
             reason="seeded by scripts/hub_seed.py",
         )
     minted = store.mint_token(
-        name, org=name, owner="operator", name="hub_seed", days=30, by=OPERATOR,
+        name, org=name, owner="operator", name="hub_seed", days=1, by=OPERATOR,
         reason="seeded by scripts/hub_seed.py",
     )  # fmt: skip
-    return str(minted["token"])
+    try:
+        yield str(minted["token"])
+    finally:
+        store.revoke_token(
+            str(minted["id"]), org=None, by=OPERATOR, reason="scripts/hub_seed.py has finished"
+        )
 
 
 def _exists(store: RegistryStore, name: str) -> bool:
@@ -239,12 +248,13 @@ def main() -> int:
 
 
 def seed(args: argparse.Namespace, store: RegistryStore) -> None:
-    token = namespace(store, args.namespace, "Mendari")
-    hostile = (
-        namespace(store, HOSTILE_ID.split("/")[0], "Hub test publisher")
-        if args.hostile_example
-        else None
-    )
+    with publisher(store, args.namespace, "Mendari") as token:
+        key_id = publish(args, store, token)
+    print(f"key {key_id}")
+
+
+def publish(args: argparse.Namespace, store: RegistryStore, token: str) -> str:
+    """Publish what `args` asks for, as the publisher of `token`; its key's id."""
     private, public = archive.generate_key()
     if args.key_out:
         out = Path(args.key_out)
@@ -262,13 +272,14 @@ def seed(args: argparse.Namespace, store: RegistryStore) -> None:
             published = registry.push(agent, key)
             print(f"published {published['id']}@{published['version']}")
     listed(store, args.namespace, "verified")
-    if hostile is not None:
-        hostile_example(args.registry, hostile, store)
+    if args.hostile_example:
+        with publisher(store, HOSTILE_ID.split("/")[0], "Hub test publisher") as hostile:
+            hostile_example(args.registry, hostile, store)
     if args.sites:
         sites_example(args.registry, store)
     if args.evaluations and args.namespace == DEMO_AGENT.split("/")[0]:
         evaluations_example(args.registry, token, key)
-    print(f"token {token}\nkey {key_id}")
+    return key_id
 
 
 if __name__ == "__main__":

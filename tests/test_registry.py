@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -459,6 +460,33 @@ def test_the_registry_publishes_the_reference_agents_of_its_own_release(
         published = registry.publish(agent)
         assert published.status_code == 201, (agent.id, published.text)
         assert published.json()["engine"] == "maintained", agent.id
+
+
+def test_the_seed_scripts_token_works_only_while_it_runs(registry: Registry) -> None:
+    """It printed a token that published for 30 days, into a terminal or a CI log."""
+    path = Path(__file__).parent.parent / "scripts" / "hub_seed.py"
+    spec = importlib.util.spec_from_file_location("hub_seed", path)
+    assert spec is not None and spec.loader is not None
+    seed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed)
+
+    def answered(token: str) -> int:
+        """What adding a key answers: `422` for one that is no key, to a token that works."""
+        return registry.client.post(
+            "/v1/namespaces/seeded/keys",
+            json={"public_pem": "no key"},
+            headers={"authorization": f"Bearer {token}"},
+        ).status_code
+
+    with seed.publisher(registry.operator, "seeded", "Seeded") as token:
+        while_it_runs = answered(token)
+    assert while_it_runs not in (401, 403) and answered(token) in (401, 403)
+    with (
+        pytest.raises(RuntimeError),
+        seed.publisher(registry.operator, "seeded", "Seeded") as other,
+    ):
+        raise RuntimeError
+    assert answered(other) in (401, 403)
 
 
 def _registry_card(root: Path) -> str:

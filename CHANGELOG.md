@@ -8,6 +8,22 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Fixed: a role claim that is an object gave its names as roles.** An identity provider that
+  sends `{"admin": false}` made that person an administrator. The role claim
+  (`MENDARI_OIDC_ROLE_CLAIM`) is now read only as a text or a list, and any other shape gives no
+  role. A provider that sends roles as an object must be set to send a list, or nobody whose roles
+  come from it can sign in.
+- **Fixed: a FHIR search that said it had another page without its address was read as whole.**
+  Such a page is now refused as `not_r4`, as other malformed pages are, and so is one whose
+  `entry` or `link` is anything but a list: a decision abstains rather than read a record cut
+  short, and any other search Mendari makes fails rather than show a part. What an EHR sends
+  with a CDS Hooks request (its prefetch) is not covered.
+- **On premises, the database's password may hold any character.** `deploy/onprem` gives it beside
+  the database's address, where one with `@`, `/` or `%` broke the address. Take the new
+  `docker-compose.yml`. The password itself does not change, unless `.env` holds it
+  percent-encoded (`p%40ss`) to get round this: write it there as it is (`p@ss`).
+- **Kubernetes: the pods hold no service account token and run under the runtime's default
+  seccomp profile.** Apply `deploy/kubernetes/mendari.yaml` again.
 - **Fixed: a Bulk FHIR dataset could put another person's records in a patient's case.**
   `mendari bulk dataset` read an absolute reference to a patient (`https://other.example/fhir/Patient/1`)
   as the patient of that id in the export. Such a resource is now left out and counted (`other

@@ -79,9 +79,11 @@ spec:
     metadata:
       labels: {app: mendari}
     spec:
+      automountServiceAccountToken: false  # Mendari never calls the cluster's API
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
       # A stop (ADR-0029): the wait before the signal (preStop, below), then the engine's drain
       # (MENDARI_DRAIN_S, 30 s unless set) and ten seconds more, for the decisions in flight to
       # end recorded. Change the three together. `exec`, so the signal reaches the engine.
@@ -151,9 +153,11 @@ spec:
           labels: {app.kubernetes.io/component: mendari-daily}
         spec:
           restartPolicy: Never
+          automountServiceAccountToken: false  # Mendari never calls the cluster's API
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
+            seccompProfile: {type: RuntimeDefault}
           containers:
             - name: jobs
               image: ghcr.io/mendari-hq/mendari-engine:RELEASE

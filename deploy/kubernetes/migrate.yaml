@@ -53,9 +53,11 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      automountServiceAccountToken: false  # Mendari never calls the cluster's API
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: migrate
           image: ghcr.io/mendari-hq/mendari-engine:RELEASE

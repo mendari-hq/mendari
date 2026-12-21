@@ -802,10 +802,16 @@ def permission_for(method: str, path: str, *, registry: bool = True) -> str:
 
 
 def roles_from(claims: Mapping[str, Any], settings: AuthSettings) -> frozenset[str]:
+    """The roles a person's claims give: from a text, or a list of texts or numbers (group ids).
+    A claim of any other shape gives none: the names of an object are not a list of roles
+    (`{"admin": false}`)."""
     if settings.role_claim == "email" and claims.get("email_verified") is not True:
         return frozenset()  # anyone can claim an address they have not proven
-    raw = claims.get(settings.role_claim) or []
-    values = [raw] if isinstance(raw, str) else [str(v) for v in raw if isinstance(v, str | int)]
+    raw = claims.get(settings.role_claim)
+    if not isinstance(raw, str | list):
+        return frozenset()
+    given = [raw] if isinstance(raw, str) else raw
+    values = [str(v) for v in given if isinstance(v, str | int) and not isinstance(v, bool)]
     mapped = {settings.role_map.get(v, v) for v in values}
     return frozenset(role for role in mapped if role in ROLES)
 

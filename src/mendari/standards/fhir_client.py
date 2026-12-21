@@ -305,7 +305,7 @@ class FhirClient:
         of them after the first. With `complete` (a decision's record, LP-23d), a search with
         more pages than that is a `FhirError` (`cap`) rather than its first pages, and so is a
         page that is not a Bundle (`operation_outcome`, `not_r4`): a record cut short is not
-        read. A page whose `entry` or `link` is not R4's shape, or whose `next` link is not a
+        read. A page whose `entry` or `link` is not R4's shape, or whose `next` link has no
         URL, is a `FhirError` (`not_r4`) in every mode, never a crash."""
         result = self._http.get_json(self.url_of(relative), self._headers)
         if result.get("resourceType") != "Bundle":
@@ -375,25 +375,31 @@ def _traced(request: httpx.Request) -> None:
 
 
 def _entries(bundle: Mapping[str, Any]) -> list[Any]:
-    """A Bundle page's entries (none when `entry` is absent or empty); any other `entry` that is
-    not a list is not R4."""
-    entries = bundle.get("entry") or []
+    """A Bundle page's entries (none when `entry` is absent, null or empty); any other `entry`
+    that is not a list is not R4."""
+    entries = bundle.get("entry")
+    if entries is None:
+        return []
     if not isinstance(entries, list):
         raise FhirError("a page of the search has an entry that is not a list", reason="not_r4")
     return list(entries)
 
 
 def _next(bundle: Mapping[str, Any]) -> str | None:
-    """A Bundle page's `next` link, if it has one (none when `link` or its URL is absent or
-    empty). A `link` that is not a list of objects, or a `next` URL that is not printable text,
-    is not R4, and could not be sent."""
-    links = bundle.get("link") or []
+    """A Bundle page's `next` link, if it has one (none when `link` is absent, null or empty). A
+    `link` that is not a list of objects is not R4. Nor is a `next` link whose URL is absent,
+    blank or not printable text: the server says there is more, so the pages read so far are
+    never taken for the whole search."""
+    links = bundle.get("link")
+    if links is None:
+        return None
     if not isinstance(links, list) or not all(isinstance(x, Mapping) for x in links):
         raise FhirError("a page of the search has a link that is not R4", reason="not_r4")
-    url = next((x.get("url") for x in links if x.get("relation") == "next"), None)
-    if not url:
+    following = next((x for x in links if x.get("relation") == "next"), None)
+    if following is None:
         return None
-    if not isinstance(url, str) or not url.isprintable():
+    url = following.get("url")
+    if not isinstance(url, str) or not url.strip() or not url.isprintable():
         raise FhirError("a page of the search has a next link that is not a URL", reason="not_r4")
     return url
 
