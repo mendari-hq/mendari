@@ -773,7 +773,9 @@ copies still need separate cleanup.
 To evaluate reviewer corrections, set `dataset` to `{"id": "<dataset-id>"}` using the
 improvement dataset's id.
 The store refuses recognizable corrections and feedback exports in ordinary uploads,
-agent files and named datasets, including edits and versions already stored.
+agent files and named datasets, including edits and versions already stored. It takes a
+dataset `mendari bulk dataset` built, which is a site's own to evaluate on in its own store; an
+agent that holds one is still refused by `mendari archive build`, `mendari push` and a registry.
 Each attempted case on reviewed inputs is attributed to the person running the job.
 If an improvement step expires without confirmation, advancing it may repeat paid
 calls. Send `{"pay_again": true}` only when you accept that cost.

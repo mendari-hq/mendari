@@ -14,8 +14,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   server`). `mendari bulk export` records the server it read beside its files; for files that came
   another way and name their patient by an absolute URL, say which server with `--fhir-base`.
 - **A Bulk FHIR export lands whole, in a folder of its own.** `mendari bulk export` refuses a
-  folder that already holds anything, where it mixed the new files with the old, and one that
-  fails or is stopped leaves no file behind.
+  folder that already holds anything, where it mixed the new files with the old. One that fails
+  leaves no file behind, and what a killed one leaves is never read as an export.
 - **What `mendari bulk dataset` writes says it is a site's cases** (`attributes.built_by`).
   `mendari archive build`, `mendari push` and a registry refuse an agent that holds one, as they
   refuse a feedback export. A dataset built before has no mark: build it again, or keep it outside

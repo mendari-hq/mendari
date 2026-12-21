@@ -168,7 +168,8 @@ def bulk_export(
     client_id = inputs["client_id"]
     base = f"{INFERNO_HOST}/custom/{session.suite}"
     args = [
-        "mendari", "bulk", "export", "--fhir", f"{base}/fhir", "--out", "/tmp/inferno-bulk-export",
+        "mendari", "bulk", "export", "--fhir", f"{base}/fhir",
+        "--out", f"/tmp/inferno-bulk-export-{session.id}",
         "--client-id", client_id, "--key-id", session.bulk_key.kid, "--scope", "system/*.rs",
     ]  # fmt: skip
     if session.engine.run(args, {BULK_ENV: session.bulk_key.pem()}) != 0:

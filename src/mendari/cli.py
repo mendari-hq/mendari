@@ -2625,6 +2625,12 @@ def cmd_bulk_dataset(args: argparse.Namespace) -> int:
     _write_jsonl(Path(args.out), records)
     left = ", ".join(f"{n} {why.replace('_', ' ')}" for why, n in skipped.items() if n)
     print(f"{len(records)} cases written to {args.out}" + (f" (left out: {left})" if left else ""))
+    if skipped["other_server"]:
+        print(
+            f"The resources left out name a patient of another FHIR server than {base}. If it is "
+            "the same server by another address, these cases lack them.",
+            file=sys.stderr,
+        )
     print(BUILT_CASES)
     return 0
 

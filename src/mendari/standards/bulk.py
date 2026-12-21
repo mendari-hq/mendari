@@ -138,14 +138,14 @@ def export(
     max_wait: float = MAX_WAIT_SECONDS,
 ) -> dict[str, Any]:
     """Run an export to completion; the files land in `out`, a new or empty folder, all of them
-    or none. Returns the server's manifest, with
-    each output's local `file` and line `count`, and what became of the request to delete the
-    export on the server (`delete`, one of `DELETE_OUTCOMES`)."""
+    or none. Returns the server's manifest, with each output's local `file` and line `count`, and
+    what became of the request to delete the export on the server (`delete`, one of
+    `DELETE_OUTCOMES`)."""
     base = fhir.rstrip("/")
     if group is not None and not set(group) <= _ID_CHARS:
         raise BulkError("the group id is not a FHIR id")
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
-        raise _not_empty(out)
+    out.mkdir(parents=True, exist_ok=True)  # refused here, before the server works for nothing
+    _check_empty(out)
     url = f"{base}/Group/{group}/$export" if group else f"{base}/Patient/$export"
     params = {"_outputFormat": "application/fhir+ndjson"}
     if types:
@@ -167,16 +167,12 @@ def export(
         # Every file's origin before any download: a manifest naming another server fails whole.
         for output in outputs:
             _check_token_origin(output["url"], origin, auth, "file")
+    _check_empty(out)  # filled while the server worked
     stage = out / STAGE
-    out.mkdir(parents=True, exist_ok=True)
+    stage.mkdir()  # one export at a time writes here
     try:
-        stage.mkdir()  # one export at a time writes here
-    except FileExistsError:
-        raise _not_empty(out) from None
-    try:
-        if any(path != stage for path in out.iterdir()):  # filled while the server worked
-            raise _not_empty(out)
         _download(outputs, stage, http=http, auth=auth if needs_token else {})
+        _check_empty(out, but=STAGE)  # filled while the files came
         (stage / SOURCE).write_text(json.dumps({"fhir_base": base}) + "\n", encoding="utf-8")
     except BaseException:  # a stop from the keyboard too: no part of an export is left
         shutil.rmtree(stage)
@@ -189,10 +185,19 @@ def export(
     return manifest
 
 
-def _not_empty(out: Path) -> BulkError:
-    return BulkError(
-        f"{out} is not a new or empty folder: an export's files are never mixed with others"
-    )
+def _check_empty(out: Path, *, but: str | None = None) -> None:
+    """A `BulkError` when a folder holds anything `but` this: every NDJSON file beside an
+    export's would be read as one of its own. What macOS puts in a folder it shows is nothing."""
+    held = {path.name for path in out.iterdir()} - {but, ".DS_Store"}
+    if STAGE in held:
+        raise BulkError(
+            f"another export into {out} is running, or was stopped and left {out / STAGE}: use a "
+            "new folder, and delete that one if nothing is running"
+        )
+    if held:
+        raise BulkError(
+            f"{out} is not a new or empty folder: an export's files are never mixed with others"
+        )
 
 
 def _download(
@@ -426,13 +431,20 @@ def dataset(
     """Cases for the agent: each focus resource with its patient's record, labelled by the
     identifier (in `key_system`) of the focus or, failing that, of its patient. Returns the
     labelled cases and counts of what was left out. `base` is the FHIR server the resources came
-    from. A resource about a patient of another server is left out (`other_server`), and without
-    `base` an absolute reference to a patient is a `BulkError`: whose it is cannot be told."""
+    from. A resource about a patient of another server is left out (`other_server`). Without
+    `base` an absolute reference to a patient is a `BulkError`, since whose it is cannot be told;
+    so are resources that all name other servers' patients, for `base` is then another address of
+    the server they came from, and every case would be made without its record."""
     server = None if base is None else _server(base)
     if base is not None and server is None:
         raise BulkError("a FHIR base is an http(s) URL with no user name in it")
     here = [r for r in resources if not _elsewhere(r, server)]
     skipped = {"unlabelled": 0, "no_key": 0, "other_server": len(resources) - len(here)}
+    if skipped["other_server"] and not any(_patient_of(r) for r in here):
+        raise BulkError(
+            f"no resource is about a patient of {base}: they name their patients on another "
+            "server. If that is the same server by another address, give it as --fhir-base"
+        )
     resources = here
     patients = {i: r for r in resources if r["resourceType"] == "Patient" and (i := _id(r))}
     by_patient: dict[str, list[Mapping[str, Any]]] = defaultdict(list)

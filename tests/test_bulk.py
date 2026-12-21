@@ -517,6 +517,7 @@ def test_backend_services_signs_an_assertion_for_the_token_endpoint(
 # -- a folder holds one whole export, or none ---------------------------------------------------
 
 PATIENTS = {"Patient": [{"resourceType": "Patient", "id": "p1"}]}
+NOT_EMPTY = "not a new or empty folder|another export into .* is running, or was stopped"
 
 
 def test_an_export_leaves_its_files_and_where_they_came_from(tmp_path: Path) -> None:
@@ -527,19 +528,25 @@ def test_an_export_leaves_its_files_and_where_they_came_from(tmp_path: Path) -> 
     assert [r["id"] for r in bulk.read_ndjson(out)] == ["p1"]
 
 
+def test_what_finder_leaves_in_a_folder_is_not_a_file_of_it(tmp_path: Path) -> None:
+    (tmp_path / ".DS_Store").write_bytes(b"x")
+    run(FakeBulk(PATIENTS, pending=0), tmp_path)
+    assert [r["id"] for r in bulk.read_ndjson(tmp_path)] == ["p1"]
+
+
 @pytest.mark.parametrize("held", ["Patient.002.ndjson", "notes.txt", bulk.STAGE])
 def test_an_export_is_never_mixed_with_what_a_folder_holds(tmp_path: Path, held: str) -> None:
     """An earlier export's files would be read with this one's (`read_ndjson` reads them all):
     refused before the server is asked for anything, and the folder is as it was."""
     (tmp_path / held).write_text("kept")
     fake = FakeBulk(PATIENTS)
-    with pytest.raises(BulkError, match="not a new or empty folder"):
+    with pytest.raises(BulkError, match=NOT_EMPTY):
         run(fake, tmp_path)
     assert fake.requests == []
     assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [(held, "kept")]
-    file = tmp_path / held
-    with pytest.raises(BulkError, match="not a new or empty folder"):
-        run(fake, file)
+    with pytest.raises(FileExistsError):  # a file, not a folder
+        run(fake, tmp_path / held)
+    assert fake.requests == []
 
 
 @pytest.mark.parametrize("held", ["Patient.001.ndjson", bulk.STAGE])
@@ -553,10 +560,25 @@ def test_a_folder_filled_while_the_server_worked_is_left_as_it_is(
         (out / held).mkdir(exist_ok=True)
 
     fake = FakeBulk(PATIENTS, pending=1)
-    with http_for(fake) as http, pytest.raises(BulkError, match="not a new or empty folder"):
+    with http_for(fake) as http, pytest.raises(BulkError, match=NOT_EMPTY):
         bulk.export(FHIR, out, http=http, sleep=fill)
     assert [p.name for p in out.iterdir()] == [held]
     assert not [r for r in fake.requests if "/files/" in str(r.url) or r.method == "DELETE"]
+
+
+@pytest.mark.parametrize("name", ["Patient.001.ndjson", "Condition.001.ndjson"])
+def test_a_file_put_there_while_the_files_came_is_neither_replaced_nor_joined(
+    tmp_path: Path, name: str
+) -> None:
+    class Busy(FakeBulk):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if "/files/" in str(request.url):
+                (tmp_path / name).write_text("theirs")
+            return super().__call__(request)
+
+    with pytest.raises(BulkError, match=NOT_EMPTY):
+        run(Busy(PATIENTS, pending=0), tmp_path)
+    assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [(name, "theirs")]
 
 
 @pytest.mark.parametrize("stop", [httpx.ReadError("cut"), KeyboardInterrupt()])
@@ -701,6 +723,9 @@ def test_the_sandbox_bulk_check_compares_the_export_with_the_file(
         asked.append(kwargs["types"])
         out.mkdir(parents=True)
         chart_export(out, cases)
+        for path in out.iterdir():  # a server may name its patients by its own whole URL
+            text = path.read_text()
+            path.write_text(text.replace('"Patient/', f'"{fhir}/Patient/'))
         return {
             "output": [{"type": p.name.split(".")[0], "count": 1} for p in out.glob("*.ndjson")]
         }
@@ -943,6 +968,25 @@ def test_every_way_to_name_the_patient_here_joins_their_record(reference: str) -
 
 
 @pytest.mark.usefixtures("on_the_day")
+def test_a_server_known_by_another_address_makes_no_case_without_its_record() -> None:
+    """A server behind a proxy may write its patients' URLs with an address of its own. A Patient
+    names no patient, so each case was made still, labelled, with nothing in its chart."""
+    cases = records.cases("test")[:2]
+    inside = "http://ehr.internal/fhir"
+    resources = json.loads(
+        json.dumps([r for case in cases for r in case.resources(records.TODAY)]).replace(
+            '"Patient/', f'"{inside}/Patient/'
+        )
+    )
+    adapter = FhirAdapter.for_agent(resolve_agent(CHART))
+    labels = {case.id: case.labels for case in cases}
+    with pytest.raises(BulkError, match=r"no resource is about a patient of .*--fhir-base"):
+        bulk.dataset(adapter, resources, labels, key_system=CASE_SYSTEM, base=FHIR)
+    made, _ = bulk.dataset(adapter, resources, labels, key_system=CASE_SYSTEM, base=inside)
+    assert made == made_with(cases, base=None)[0]
+
+
+@pytest.mark.usefixtures("on_the_day")
 def test_an_absolute_reference_needs_the_server_the_files_came_from(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -966,6 +1010,8 @@ def test_an_absolute_reference_needs_the_server_the_files_came_from(
     assert "left out" not in capsys.readouterr().out
     (folder / bulk.SOURCE).write_text(json.dumps({"fhir_base": "https://other.example.org/fhir"}))
     assert main(argv) == 0
-    assert "(left out: 1 other server)" in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert "(left out: 1 other server)" in printed.out
+    assert "another FHIR server than https://other.example.org/fhir" in printed.err
     assert main([*argv, "--fhir-base", FHIR]) == 0  # what a person says goes first
     assert "left out" not in capsys.readouterr().out
