@@ -667,7 +667,9 @@ task: {code_text: ..., performer_system: ..., performer: ..., description: ...}
 
 The input MAY be a Bundle, a single resource, or a CDS Hooks prefetch object whose values are
 resources or search Bundles. All are flattened, and resources are de-duplicated by type and id.
-Only the focus must be unique. The mapping is YAML held to §3.2: among other rules, no mapping
+Only the focus must be unique. A search Bundle with a `next` link, anywhere in the input, is only
+part of a list: the decision is `ABSTAIN` with `could not read <key>: not_fetched`, the key being
+the agent's own prefetch key that holds it, or `record` when none does. The mapping is YAML held to §3.2: among other rules, no mapping
 in it gives a key twice. It is checked whenever it is read: when an agent the deployment does
 not own loads, when a decision reads FHIR, and by `mendari validate`.
 
@@ -985,7 +987,9 @@ made from FHIR records what the mapping looked for and found, as counts (`data_c
 
 For the order hooks (`order-select`, `order-sign`), the orders come in `context.draftOrders`:
 every draft order that is a focus resource gets its own decision, with the prefetched record,
-and its own card. A draft with none of them returns no cards.
+and its own card. A draft with none of them returns no cards. A `draftOrders` Bundle with a `next`
+link is only part of a list: the orders sent are decided, and a last card, a warning with no
+suggestion, says that not every order was checked, whatever `show` says.
 
 The EHR MAY send back what the clinician did with each card
 (`POST /cds-services/{id}/feedback`), which is chained on the decision as codes and ids, never a

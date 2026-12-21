@@ -132,6 +132,58 @@ def test_fhir_endpoint_returns_task(client: TestClient) -> None:
     assert missing.status_code == 422
 
 
+NEXT_PAGE = {"relation": "next", "url": "https://ehr.example.org/fhir/Communication?page=2"}
+
+
+@pytest.mark.parametrize(
+    "following", [NEXT_PAGE, {"relation": "next"}, {**NEXT_PAGE, "relation": "Next"}]
+)
+@pytest.mark.parametrize(
+    ("shape", "key"),
+    [("bundle", "record"), ("nested", "record"), ("prefetch", "communication"), ("own", "record")],
+)
+def test_fhir_decide_never_reads_a_search_page_as_the_whole_record(
+    client: TestClient, following: dict[str, Any], shape: str, key: str
+) -> None:
+    """A search Bundle with a `next` link is part of a record: the decision abstains, whatever
+    holds it, and names the agent's own prefetch key or `record`, never a key the client made
+    up or the link."""
+    page = {**BUNDLE, "type": "searchset", "link": [following]}
+    record: dict[str, Any] = {
+        "bundle": page,
+        "nested": {"resourceType": "Bundle", "type": "collection", "entry": [{"resource": page}]},
+        "prefetch": {"communication": page},
+        "own": {"made-up-key": [page]},
+    }[shape]
+    response = client.post(f"{AGENT}/fhir/decide", json=record)
+    assert response.status_code == 200, response.text
+    decision, task = response.json()["decision"], response.json()["task"]
+    assert decision["outcome"] == "ABSTAIN"
+    assert decision["reasons"] == [f"could not read {key}: not_fetched"]
+    assert decision["answers"] == {}  # no provider was asked
+    assert decision["data_coverage"]["unreadable"] == {"not_fetched": 1}
+    assert decision["data_coverage"]["prefetch"][key]["reason"] == "not_fetched"
+    assert task["focus"]["reference"].startswith("Communication/")  # a person has its focus
+    assert "page=2" not in response.text and "made-up-key" not in response.text
+
+
+def test_a_list_that_names_a_key_beside_a_page_abstains() -> None:
+    """A list has no keys (the command line takes one): its page is `record`'s, never a crash."""
+    page = {**BUNDLE, "link": [NEXT_PAGE]}
+    given: Any = ["communication", page]
+    result, _ = Decision(load_agent(TRIAGE_DIR)).decide_fhir(given)
+    assert result.reasons == ("could not read record: not_fetched",)
+
+
+def test_fhir_decide_reads_a_last_page_as_before(client: TestClient) -> None:
+    """Links that name no further page cut nothing short."""
+    links = [{"relation": name, "url": NEXT_PAGE["url"]} for name in ("self", "previous")]
+    whole = client.post(f"{AGENT}/fhir/decide", json=BUNDLE).json()["decision"]
+    last = client.post(f"{AGENT}/fhir/decide", json={**BUNDLE, "link": links}).json()["decision"]
+    assert (last["outcome"], last["reasons"]) == (whole["outcome"], whole["reasons"])
+    assert last["outcome"] != "ABSTAIN" and last["data_coverage"] == whole["data_coverage"]
+
+
 def test_cds_hooks_endpoints(client: TestClient) -> None:
     services = {s["id"]: s for s in client.get("/cds-services").json()["services"]}
     # Every bundled agent that declares a CDS hook, and no other (read from their manifests).

@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """CDS Hooks 2.0: expose each agent that declares `cds_hooks` as a CDS service.
 
-The EHR sends the data via `prefetch` (resources or search Bundles), and for order hooks the
-orders in `context.draftOrders`. A prefetch key the EHR left out is fetched from the request's
-`fhirServer` with its `fhirAuthorization` token, using the agent's own prefetch template, but only
-when that server is on the deployment's allow-list (`MENDARI_FHIR_ALLOWED_SERVERS`, empty by
-default; see `fhir_client`). A key sent empty (`{}`, `[]`, `""`) counts as left out, as before. A
-key left out with no `fhirServer` is a `412` (`PrefetchRequired`), as CDS Hooks 2.0 says; a key
-whose value is null is "no data" and is not fetched, and one whose value is neither null nor a
-resource cannot be read. Nor can a search Bundle sent with a `next` link: it is only part of the
-list, its other pages are not read, and the part sent is not used (`not_fetched`). What the client
-sent goes through the structural R4 check, every value of it and the draft orders (a `400`), before
-any of it is set aside and before anything is fetched for the request.
+The EHR sends the data via `prefetch` (resources or search Bundles), and for order hooks the orders
+in `context.draftOrders`; when those say they are only a page of a list, the ones sent are decided
+and a last card says that others are missing (`more_orders`). A prefetch key the EHR left out is
+fetched from the request's `fhirServer` with its `fhirAuthorization` token, using the agent's own
+prefetch template, but only when that server is on the deployment's allow-list
+(`MENDARI_FHIR_ALLOWED_SERVERS`, empty by default; see `fhir_client`). A key sent empty (`{}`,
+`[]`, `""`) counts as left out, as before. A key left out with no `fhirServer` is a `412`
+(`PrefetchRequired`), as CDS Hooks 2.0 says; a key whose value is null is "no data" and is not
+fetched, and one whose value is neither null nor a resource cannot be read. Nor can a search Bundle
+sent with a `next` link: it is only part of the list, its other pages are not read, and the part
+sent is not used (`not_fetched`). What the client sent goes through the structural R4 check, every
+value of it and the draft orders (a `400`), before any of it is set aside and before anything is
+fetched for the request.
 
 The hook always answers (LP-23d). A key that could not be read (each read on its own: a failed
 fetch, an OperationOutcome, a resource or search page Mendari fetched that is not R4, a page
@@ -90,7 +92,7 @@ from mendari.errors import (
 from mendari.standards import fhir_structure
 from mendari.standards.data_coverage import source_type
 from mendari.standards.ehr_declarations import EhrDeclaration
-from mendari.standards.fhir import FhirAdapter, SiteCodes
+from mendari.standards.fhir import FhirAdapter, SiteCodes, cut_short
 from mendari.standards.fhir_client import FhirClient, check_allowed
 from mendari.standards.linked import Linker, reads_links
 from mendari.standards.terminology import (
@@ -159,6 +161,14 @@ NOT_WRITTEN_DETAIL = (
     "request (its operator is told why): it decided {decided} of {orders}, and made no "
     "recommendation for the orders below, nor recorded anything about them. A person decides "
     "them. Not decided:"
+)
+# What an order hook says when the draft orders it was sent are one page of a list (a `next` link):
+# fixed words, about no order in particular, since the others are not known.
+MORE_ORDERS_SUMMARY = "Not every order was checked: the list sent was incomplete"
+MORE_ORDERS_DETAIL = (
+    "The list of draft orders sent to Mendari says that it has more orders than were sent with "
+    "it. Mendari looked only at the orders it was sent, and recorded nothing about the others. A "
+    "person checks them; asked again with every order, Mendari checks them then."
 )
 # A card with suggestions lets the clinician take at most one (CDS Hooks 2.0).
 SELECTION_BEHAVIOR = "at-most-one"
@@ -345,7 +355,7 @@ def invoke(
         if key in hooks.prefetch and _outcome(value):
             unreadable[key] = "operation_outcome"  # the client's own read failed
             continue
-        if key in hooks.prefetch and _cut_short(value):
+        if key in hooks.prefetch and _resource(value) and cut_short(value):
             # The rest is held only by the link: the part sent is set aside, as the pages read
             # are when a later one fails, never decided on as the whole list.
             unreadable[key] = "not_fetched"
@@ -410,7 +420,25 @@ def invoke(
         cards.append(
             not_decided_card(decision.agent, left, start + len(decided), links, busy=written)
         )
-    return {"cards": cards}
+    return {"cards": [*cards, *more_orders(request)]}
+
+
+def more_orders(request: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The warning card, last of an order hook's, when its draft orders are only part of a list
+    (`fhir.cut_short`); none otherwise. The orders sent are decided all the same. It is the
+    request's alone (no agent, version or link), so that a retry gives it again as it was."""
+    context = request.get("context")
+    drafts = context.get("draftOrders") if isinstance(context, Mapping) else None
+    if request.get("hook") not in ORDER_HOOKS or not cut_short(drafts):
+        return []
+    return [
+        {
+            "summary": MORE_ORDERS_SUMMARY,
+            "indicator": "warning",
+            "detail": f"*{notices.NOTICE}*\n\n{MORE_ORDERS_DETAIL}",
+            "source": {"label": "Mendari"},
+        }
+    ]
 
 
 def targeted(request: Mapping[str, Any], refs: Mapping[str, Any], *, order: bool) -> bool:
@@ -605,30 +633,15 @@ def _left_out(sent: Mapping[str, Any], key: str) -> bool:
 
 def _no_data(value: Any) -> bool:
     """A value that holds no data: null (CDS Hooks 2.0's "no data"), or a Bundle with no
-    entries that names no further page (`_cut_short`)."""
+    entries that names no further page (`cut_short`)."""
     if value is None:
         return True
     return (
         isinstance(value, Mapping)
         and value.get("resourceType") == "Bundle"
         and not value.get("entry")
-        and not _cut_short(value)
+        and not cut_short(value)
     )
-
-
-def _cut_short(value: Any) -> bool:
-    """A search Bundle the client sent that says it has another page (a `next` link, with an
-    address or without), or a Bundle that holds one: only part of what was asked for."""
-    left = [value]
-    while left:
-        bundle = left.pop()
-        if not isinstance(bundle, Mapping) or bundle.get("resourceType") != "Bundle":
-            continue
-        # What was sent passed the structural R4 check: `link` and `entry` are lists of objects.
-        if any(link.get("relation") == "next" for link in bundle.get("link") or ()):
-            return True
-        left.extend(entry.get("resource") for entry in bundle.get("entry") or ())
-    return False
 
 
 def _require_one_patient(

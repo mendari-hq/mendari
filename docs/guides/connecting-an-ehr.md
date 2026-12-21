@@ -234,6 +234,10 @@ the hook still answers `200`: the decision is ABSTAIN, its reasons say `could no
 field>: <reason>`, it is recorded with its `data_coverage` record, and its card is an `info` card
 that names what was not read.
 
+An order hook decides the draft orders it is sent. When their Bundle has a `next` link, others were
+left out: the cards end with a warning that not every order was checked. Send every order in
+`context.draftOrders`.
+
 ### Linked data
 
 An agent can read a note that is only a link to a Binary, and what a reference points to: the

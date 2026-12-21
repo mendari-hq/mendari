@@ -193,7 +193,8 @@ def measure(
     is marked `not_offered: true` (its counts are 0: it was not read, not read and empty), and its
     list names the types it was read without (`not_offered`). `statuses` is the HTTP status of
     each unreadable key whose read failed with one. The `prefetch` section, when there is any,
-    names each prefetch key that could not be read or was not offered: the resource type its
+    names each prefetch key that could not be read or was not offered (`record` for a record sent
+    as a search's page: `Decision.decide_fhir`): the resource type its
     template reads, its reason, and for `unauthorized` and `http_status` the status number."""
     unknown = sorted(set(unreadable.values()) - READ_REASONS)
     if unknown:
@@ -284,7 +285,8 @@ def recorded_unreadable(
     for key, item in coverage.get("prefetch", {}).items():
         if reason := item.get("reason"):
             found.add((key, reason))
-            failed.setdefault(item["resource"], Counter())[reason] += 1
+            if "resource" in item:  # none for a record sent as a search's page
+                failed.setdefault(item["resource"], Counter())[reason] += 1
     for name, spec in mapping.fields.items():
         counts = Counter(coverage["fields"][name]["unreadable"])
         for kind in _types(spec, None):

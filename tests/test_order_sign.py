@@ -8,6 +8,7 @@ Synthetic test data, not clinically reviewed."""
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import pytest
@@ -82,6 +83,30 @@ def test_two_referrals_give_two_cards(twin: Decision) -> None:
     focused = [c["suggestions"][0]["actions"][0]["resource"]["focus"] for c in cards]
     assert focused == [{"reference": "ServiceRequest/o1"}, {"reference": "ServiceRequest/o2"}]
     assert len({c["uuid"] for c in cards}) == 2
+
+
+def test_draft_orders_sent_cut_short_say_so(twin: Decision) -> None:
+    """Draft orders that name a next page: the orders sent are decided as before, and a last
+    warning, with no suggestion, says others are missing. So it does when none of those sent is
+    the agent's to check. The link is never repeated."""
+    more = [{"relation": "next", "url": "https://ehr.example.org/fhir/ServiceRequest?page=2"}]
+    whole = order_hook(SHOWCASE, checked("o1", "0DJD8ZZ"), checked("o2", "0DJ08ZZ"))
+    expected = [c["summary"] for c in cds_hooks.invoke(twin, whole)["cards"]]
+    cut = order_hook(SHOWCASE, checked("o1", "0DJD8ZZ"), checked("o2", "0DJ08ZZ"))
+    cut["context"]["draftOrders"]["link"] = more
+    answer = cds_hooks.invoke(twin, cut)
+    *cards, warning = answer["cards"]
+    assert [c["summary"] for c in cards] == expected and len(cards) == 2
+    assert warning["summary"] == cds_hooks.MORE_ORDERS_SUMMARY
+    assert warning["indicator"] == "warning" and "suggestions" not in warning
+    assert len(warning["summary"]) <= 140 and "page=2" not in json.dumps(answer)
+    other = order_hook(SHOWCASE, lab("lab-1"))
+    other["context"]["draftOrders"]["link"] = more
+    assert cds_hooks.invoke(twin, other)["cards"] == [warning]
+    # Links of another shape, or to no further page, name none: no warning, and no crash.
+    for link in ("next", 5, ["next"], [{"relation": 5}], [{"relation": "self"}], [], None):
+        whole["context"]["draftOrders"]["link"] = link
+        assert len(cds_hooks.invoke(twin, whole)["cards"]) == 2, link
 
 
 def test_urgent_marking_and_no_referral(twin: Decision) -> None:

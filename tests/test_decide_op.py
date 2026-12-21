@@ -447,3 +447,20 @@ def test_a_decision_whose_provenance_cannot_be_read_back_is_answered_without_it(
     assert f"/fhir/Provenance?target=Task/{decision_id}" in issue["diagnostics"]
     searched = client.get(f"/fhir/Provenance?target=Task/{decision_id}").json()
     assert [e["resource"]["resourceType"] for e in searched["entry"]] == ["Provenance"]
+
+
+@pytest.mark.parametrize("name", sorted(AGENTS))
+def test_a_search_page_as_data_abstains(client: TestClient, name: str) -> None:
+    """`data` that is a search's page with a `next` link is part of a record: `$decide` answers
+    an ABSTAIN that says so, and never repeats the link."""
+    link = {"relation": "next", "url": "https://ehr.example.org/fhir/Condition?page=2"}
+    page = {**load(name), "type": "searchset", "link": [link]}
+    response = client.post("/fhir/$decide", json=parameters(AGENTS[name], page))
+    assert response.status_code == 200, response.text
+    given = {p["name"]: p for p in entries(response.json())["Parameters"]["parameter"]}
+    assert "page=2" not in response.text
+    [event] = client.get("/api/audit").json()
+    item = client.get(f"/api/audit/{event['id']}").json()
+    assert item["outcome"] == "ABSTAIN", given
+    assert item["record"]["reasons"] == ["could not read record: not_fetched"]
+    assert "could not read record: not_fetched" in response.text
