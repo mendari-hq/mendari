@@ -696,6 +696,30 @@ def test_a_rounds_erasure_that_only_a_count_tells_of_is_named(
         assert f"retention erased texts of round {filled.round} there" in capsys.readouterr().out
 
 
+def two_retention_runs(store: AuditStore, second: int) -> list[str]:
+    """One of the round's texts erased at 30 days and, a day later, the next `second` at 7. Returns
+    the ids of them all, in that order."""
+    with store._db.session(exclusive=True) as db:
+        ids = [str(row["id"]) for row in db.all("SELECT id FROM written_items ORDER BY id")]
+
+    def aged(items: Sequence[str]) -> None:
+        with store._db.session(exclusive=True) as db:
+            for one in ids:
+                day = "2001" if one in items else "2999"
+                db.all(
+                    "UPDATE written_items SET created_at = ? WHERE id = ?",
+                    (f"{day}-01-01T00:00:00+00:00", one),
+                )
+
+    aged(ids[:1])
+    assert store.purge_written(30) == 1
+    aged(ids[1 : 1 + second])
+    a_day_later = datetime.now(UTC) + timedelta(days=1)
+    with clock.override(utc=lambda: a_day_later, monotonic=time.monotonic, chain_uses_clock=True):
+        assert store.purge_written(7) == second
+    return ids
+
+
 def test_a_text_whose_emptied_row_is_there_is_erased_again_with_its_own_days(
     filled: Filled, db_target: str, tmp_path: Path
 ) -> None:
@@ -703,26 +727,7 @@ def test_a_text_whose_emptied_row_is_there_is_erased_again_with_its_own_days(
     they emptied is lost: only that one's text cannot be told."""
     store = filled.store
     with _backups(db_target, tmp_path) as copies:
-        with store._db.session(exclusive=True) as db:
-            ids = [row["id"] for row in db.all("SELECT id FROM written_items ORDER BY id")]
-
-        def aged(items: Sequence[str]) -> None:
-            with store._db.session(exclusive=True) as db:
-                for one in ids:
-                    day = "2001" if one in items else "2999"
-                    db.all(
-                        "UPDATE written_items SET created_at = ? WHERE id = ?",
-                        (f"{day}-01-01T00:00:00+00:00", one),
-                    )
-
-        aged(ids[:1])
-        assert store.purge_written(30) == 1
-        aged(ids[1:3])
-        a_day_later = datetime.now(UTC) + timedelta(days=1)
-        with clock.override(
-            utc=lambda: a_day_later, monotonic=time.monotonic, chain_uses_clock=True
-        ):
-            assert store.purge_written(7) == 2
+        ids = two_retention_runs(store, 2)
         with store._db.session(exclusive=True) as db:
             db.all("DELETE FROM written_items WHERE id = ?", (ids[2],))
         for copy in copies:
@@ -741,6 +746,53 @@ def test_a_text_whose_emptied_row_is_there_is_erased_again_with_its_own_days(
             db.all("DELETE FROM written_items WHERE id = ?", (ids[3],))
         with encrypted_store(copies[-1]) as restored:
             assert compared(store, restored).uncounted == (filled.round,)
+
+
+@pytest.mark.parametrize("erased_at", [None, "2026-12-21 05:00:00"], ids=["no time", "no offset"])
+def test_a_restore_ends_where_a_text_was_emptied_by_hand_at_no_time_that_can_be_read(
+    filled: Filled,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    erased_at: str | None,
+) -> None:
+    """Two retention runs each took a text of the round since the backup, and somebody emptied a
+    third with SQL. Theirs are erased again; that one, which no event is known to have erased, is
+    listed, and the site's restore goes on."""
+    encrypt_mode(monkeypatch)
+    restore = site_scripts(tmp_path, monkeypatch)
+    with _backups(db_target, tmp_path) as copies:
+        ids = two_retention_runs(filled.store, 1)
+        with filled.store._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE written_items SET body = NULL, erased_at = ? WHERE id = ?",
+                (erased_at, ids[2]),
+            )
+        with encrypted_store(copies[0]) as restored:
+            plan, marks = site_plan(restore, restored)
+            restored.reopen_log(plan.origin, by="operator", engines_stopped=True)
+            hold: dict[str, Any] = {"org": None, "agent_id": None, "agent_digest": None}
+            restored.hold_automation(**hold, reason=restore["REASON"], set_by="operator")
+            restored.end_sessions("all", ended_by="operator", reason=restore["REASON"])
+
+            def step() -> str:
+                with restored._db.snapshot() as db:
+                    return str(
+                        restore["next_step"](
+                            db, plan, marks, plan.final_log, lambda: schema_snapshot(db_target)
+                        )[0]
+                    )
+
+            assert step() == "erasures"
+            command = ["recovery", "erasures", "--from", db_target, "--db", str(copies[0])]
+            capsys.readouterr()
+            code = main([*command, "--anchor", plan.audit, "--apply", "--json"])
+            told = capsys.readouterr()
+            assert code == 0, told.err
+            assert json.loads(told.out)["unexplained"] == [{"what": "written_item", "id": ids[2]}]
+            assert step() == "checkpoint"
+            assert live(restored)["item"] == set(ids[2:])
 
 
 def damaged(db: Any, table: str) -> Any:

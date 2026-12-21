@@ -25,9 +25,9 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from mendari.core.clock import UncomparableTime, _instant
 from mendari.core.recovery.records import (
     ENROLMENT,
     ERASURE_KINDS,
@@ -455,9 +455,10 @@ def _written(
     return uncounted
 
 
-def _by_then(kept: _Kept, later: Sequence[_Event], erased_at: str) -> _Event:
+def _by_then(kept: _Kept, later: Sequence[_Event], erased_at: str) -> _Event | None:
     """The event of a text erased at this time: the nearest, since the engine's clock and the
-    chain's can be of two machines."""
+    chain's can be of two machines. None where a time cannot be read: a row that somebody emptied
+    by hand can have none, or one with no offset, and no event is known to be its own."""
     if len(later) == 1:
         return later[0]
     marks = ", ".join("?" for _ in later)
@@ -465,8 +466,11 @@ def _by_then(kept: _Kept, later: Sequence[_Event], erased_at: str) -> _Event:
         f"SELECT seq, created_at FROM audit_events WHERE seq IN ({marks})",
         tuple(event[0] for event in later),
     )
-    then = datetime.fromisoformat(erased_at)
-    apart = {int(row["seq"]): abs(datetime.fromisoformat(row["created_at"]) - then) for row in rows}
+    try:
+        then = _instant(erased_at)
+        apart = {int(row["seq"]): abs(_instant(row["created_at"]) - then) for row in rows}
+    except UncomparableTime:
+        return None
     return min(later, key=lambda event: apart[event[0]])
 
 
