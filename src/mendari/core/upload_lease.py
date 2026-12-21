@@ -61,18 +61,19 @@ def lifetime(store: AuditStore) -> str:
     return f"({_expires(store)} > {store.idempotency._now})"
 
 
-def sweep(store: AuditStore, limit: int) -> Read:
-    """Skip uploads still owned at the retention boundary, including during assembly."""
+def sweep(store: AuditStore, limit: int, after: str = "") -> Read:
+    """Skip uploads still owned at the retention boundary, including during assembly.
+    `after`: only those past this id, for a sweep that goes on from its last batch."""
     now = store.idempotency._now
     return Read(
-        "SELECT u.id FROM store_uploads u WHERE "
+        "SELECT u.id FROM store_uploads u WHERE u.id > ? AND "
         f"(NOT {lifetime(store)} OR EXISTS (SELECT 1 FROM idempotency_keys t "
         "WHERE t.org=u.org AND t.principal=? || u.id AND t.key_hash=? AND t.state='committed')) "
         "AND NOT EXISTS "
         "(SELECT 1 FROM idempotency_keys k WHERE k.org=u.org AND k.principal=? || u.id "
         f"AND k.key_hash=? AND k.state='reserved' AND k.lease_until>{now}) "
         f"ORDER BY u.id LIMIT {limit}",
-        (_PREFIX, _KEY, _PREFIX, _KEY),
+        (after, _PREFIX, _KEY, _PREFIX, _KEY),
         lock=True,
         skip=True,
     )

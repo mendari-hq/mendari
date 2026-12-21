@@ -56,22 +56,38 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
 # What erasing a note sets on its row (`notes`), in order after its id.
 _ERASED = ("sealed", "erased_at", "erased_by")
 
-# That a note's decision had its input erased or purged: its source is gone.
+# That a note's decision had its input erased or purged: its source is gone. One value for each
+# note, not `EXISTS`: Postgres turns that into a join, and reads every erasure the chain holds
+# for each page of notes while its figures are behind, as they are right after a large sweep.
+# And `|| ''` on purpose: with figures behind it would read the same erasures again for each note,
+# through the index on `event`; so it has only the one on `decision_id`
+# (tests/test_retention_growth.py).
 _SOURCE_GONE = (
-    "EXISTS (SELECT 1 FROM audit_events e WHERE e.decision_id = n.decision_id "
-    "AND e.event IN ('input.erased', 'input.purged'))"
+    "(SELECT 1 FROM audit_events e WHERE e.decision_id = n.decision_id "
+    "AND e.event || '' IN ('input.erased', 'input.purged') LIMIT 1) IS NOT NULL"
 )
 
 # The notes that go with their source: all but an action's arguments while the decision still
 # awaits its review. That review may release the action by name (ADR-0027), so whoever makes it
 # can still read what the action does.
 _FOLLOWS = (
-    f"({_SOURCE_GONE} AND NOT (n.event = 'action.proposed' AND EXISTS (SELECT 1 "
-    "FROM decisions p WHERE p.id = n.decision_id AND p.review_status = 'pending')))"
+    f"({_SOURCE_GONE} AND NOT (n.event = 'action.proposed' AND COALESCE((SELECT "
+    "p.review_status FROM decisions p WHERE p.id = n.decision_id), '') = 'pending'))"
 )
+
+# Where a purge begins: before every `(created_at, id)`.
+_START = ("", "")
 
 
 class _Retention(_Replays):
+    def _still_due(self, table: str, where: str, cutoff: str) -> bool:
+        """Whether a purge that found nothing more past the last row it took has one behind it,
+        committed while it ran. Read from the start, so outside the chain's lock: Postgres may
+        have to pass over every row the purge deleted (an export's old snapshot keeps them)."""
+        with self._db.session(exclusive=False) as db:
+            sql = f"SELECT 1 AS due FROM {table} WHERE {where} ORDER BY created_at LIMIT 1"
+            return db.one(sql, (cutoff,)) is not None
+
     def erase_note(
         self, note_id: str, *, erased_by: str, reason: str, truncate: bool = True
     ) -> dict[str, Any]:
@@ -110,37 +126,45 @@ class _Retention(_Replays):
 
     def purge_notes(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention, with inputs (`purge`): erase notes older than N days, in batches of
-        `PURGE_BATCH`, each chained with its `note.erased` events."""
+        `PURGE_BATCH`, each chained with its `note.erased` events and read on from the last one
+        (`_still_due`)."""
         cutoff = _before(older_than_days, _at)
         retention = {"reason": "retention", "retention_days": older_than_days}
-        total = 0
+        total, after = 0, _START
         while True:
             read = Read(
-                "SELECT n.id, n.decision_id, d.org FROM notes n "
+                "SELECT n.id, n.created_at, n.decision_id, d.org FROM notes n "
                 "LEFT JOIN decisions d ON d.id = n.decision_id "
-                "WHERE n.created_at < ? AND n.sealed IS NOT NULL "
-                "ORDER BY n.created_at, n.id LIMIT ?",
-                (cutoff, PURGE_BATCH),
+                "WHERE n.created_at < ? AND (n.created_at, n.id) > (?, ?) "
+                "AND n.sealed IS NOT NULL ORDER BY n.created_at, n.id LIMIT ?",
+                (cutoff, *after, PURGE_BATCH),
             )
             # A batch in the opening; its erasure and its events in one write sent with its
             # COMMIT (ADR-0038).
             with self._db.session(exclusive=True, reads=[read]) as db:
                 doomed = db.found[0]
-                if not doomed:
-                    return total
-                at = _now()
-                rows = tuple((row["id"], None, at, "retention") for row in doomed)
-                gone = Update("notes", ("id",), _ERASED, rows)
-                erased = [
-                    (
-                        row["decision_id"],
-                        self._bound({"note_id": row["id"], **retention}, row["org"]),
-                    )
-                    for row in doomed
-                ]
-                self._append_many(db, "note.erased", erased)
-                db.commit_with([gone], "")
-            total += len(doomed)
+                if doomed:
+                    at = _now()
+                    rows = tuple((row["id"], None, at, "retention") for row in doomed)
+                    gone = Update("notes", ("id",), _ERASED, rows)
+                    erased = [
+                        (
+                            row["decision_id"],
+                            self._bound({"note_id": row["id"], **retention}, row["org"]),
+                        )
+                        for row in doomed
+                    ]
+                    self._append_many(db, "note.erased", erased)
+                    db.commit_with([gone], "")
+            if doomed:
+                total += len(doomed)
+                after = (doomed[-1]["created_at"], doomed[-1]["id"])
+            elif after == _START or not self._still_due(
+                "notes", "created_at < ? AND sealed IS NOT NULL", cutoff
+            ):
+                return total
+            else:
+                after = _START
 
     def erase_input(
         self, decision_id: str, *, erased_by: str, reason: str, truncate: bool = True
@@ -489,35 +513,38 @@ class _Retention(_Replays):
     def purge_inputs(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
         batches of `PURGE_BATCH`, each chained with its `input.purged` events; the chain is
-        untouched. Notes have their own purge (`purge_notes`); `purge` runs both."""
+        untouched. Each batch is read on from the last one (`_still_due`). Notes have their own
+        purge (`purge_notes`); `purge` runs both."""
         cutoff = _before(older_than_days, _at)
         purged = {"retention_days": older_than_days}
-        total = 0
+        total, after = 0, _START
         while True:
             read = Read(
-                "SELECT i.decision_id, d.org FROM decision_inputs i "
+                "SELECT i.decision_id, i.created_at, d.org FROM decision_inputs i "
                 "LEFT JOIN decisions d ON d.id = i.decision_id WHERE i.created_at < ? "
+                "AND (i.created_at, i.decision_id) > (?, ?) "
                 "ORDER BY i.created_at, i.decision_id LIMIT ?",
-                (cutoff, PURGE_BATCH),
+                (cutoff, *after, PURGE_BATCH),
             )
             # A batch in the opening; its deletion and its events in one write sent with its
             # COMMIT (ADR-0038).
             with self._db.session(exclusive=True, reads=[read]) as db:
-                rows = db.found[0]
-                doomed = [row["decision_id"] for row in rows]
-                if not doomed:
-                    return total
-                gone = Delete("decision_inputs", ("decision_id",), tuple((d,) for d in doomed))
-                self._append_many(
-                    db,
-                    "input.purged",
-                    [
-                        (
-                            row["decision_id"],
-                            self._bound(purged, row["org"]),
-                        )
-                        for row in rows
-                    ],
-                )
-                db.commit_with([gone], "")
-            total += len(doomed)
+                doomed = db.found[0]
+                if doomed:
+                    keys = tuple((row["decision_id"],) for row in doomed)
+                    gone = Delete("decision_inputs", ("decision_id",), keys)
+                    self._append_many(
+                        db,
+                        "input.purged",
+                        [(row["decision_id"], self._bound(purged, row["org"])) for row in doomed],
+                    )
+                    db.commit_with([gone], "")
+            if doomed:
+                total += len(doomed)
+                after = (doomed[-1]["created_at"], doomed[-1]["decision_id"])
+            elif after == _START or not self._still_due(
+                "decision_inputs", "created_at < ?", cutoff
+            ):
+                return total
+            else:
+                after = _START

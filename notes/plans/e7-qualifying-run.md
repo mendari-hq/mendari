@@ -141,7 +141,7 @@ and 100,000 events, seed 41, on a shared Mac. Counts are SQLite's own.
 | Full check | 0.87 to 9.4 (10.9) | 10.1 | none | 13.4 |
 | Sweep (the `purge` job's timed part) | 0.22 to 4.7 (21) | 10.2 (with its checks) | **24** | 15.2 (with its checks) |
 
-**No step reads or computes more than its share.** Instructions follow the data exactly, so there is no
+**No step of these three reads or computes more than its share.** Instructions follow the data exactly, so there is no
 hidden scan and no query to mend. What grows is the pages each row touches. The write-ahead log of one
 sweep, unfolded, by what each page belongs to:
 
@@ -175,6 +175,71 @@ changed, and neither change is recommended now:
    one. Its cost is a page a row. Giving that up would need another guard, a new mark and a migration.
 3. *Ids in the order of time* for decisions would put new rows side by side in both other indexes. An id
    would then tell when its decision was made. That is a choice for its own record, with a new mark.
+
+### Looked at again on 2026-12-20, to 300,000 events
+
+Counts at 10,000, 30,000, 100,000 and 300,000 events, both databases, seed 41, on the same shared Mac:
+SQLite's instructions and page misses, Postgres's rows and pages read. Nothing larger was built, so every
+figure below for a million or more is reckoned. The table above holds for the engine on SQLite. Three
+things in the product did grow faster than the data, all in retention, and are mended:
+
+| What grew | Why | Now |
+|---|---|---|
+| **The notes that follow an erased input** (`erase_later_notes`), on Postgres | Its `EXISTS` became a join. With figures behind, as they are right after a large sweep, every page of notes read every erasure on the chain, mostly under the chain's lock. | One look by decision for each note |
+| **A sweep's batches** (`purge_inputs`, `purge_notes`), on Postgres while a long export or a dump runs | Each batch began again at the first row, and passed over all those already deleted, under the lock. | Each batch goes on from the last. The look from the start again is made once, outside the lock |
+| **The sweep of abandoned uploads**, on both | Each batch passed over every live upload again. | Each batch goes on from the last |
+
+Pages read before and after. The chain ends at the same hash either way, at each size on both databases:
+
+| Step | | 10,000 | 30,000 | 100,000 | 300,000 |
+|---|---|---:|---:|---:|---:|
+| Later notes, Postgres | before | 37,081 | 274,004 | 3,418,142 | 5,152,716 |
+| | after | 29,085 | 90,381 | 319,821 | 952,802 |
+| Inputs, Postgres, an old snapshot held | before | 20,455 | 76,490 | 321,770 | 1,337,251 |
+| | after | 20,115 | 71,471 | 257,908 | 741,100 |
+| Inputs, Postgres, none held | before | 19,918 | 71,532 | 258,976 | 750,898 |
+| | after | 19,615 | 71,252 | 257,898 | 741,108 |
+| Notes, Postgres, none held | before | 13,026 | 38,899 | 155,706 | 455,325 |
+| | after | 13,039 | 38,849 | 155,330 | 470,618 |
+
+| Uploads, half of them live | | 2,000 | 6,000 | 20,000 |
+|---|---|---:|---:|---:|
+| SQLite | before | 38,603 | 220,784 | 1,817,492 |
+| | after | 25,046 | 90,553 | 332,386 |
+| Postgres | before | 34,934 | 133,639 | 907,147 |
+| | after | 30,824 | 93,656 | 413,933 |
+
+The 300,000 on Postgres is a copy of SQLite's rows. The later notes' old figure there is smaller than its
+growth foretold: how bad that plan was depended on what Postgres knew at the time. The notes' 3% more is a
+parallel plan it chose for eight of the 31 batches, whose workers read ahead by some 370 rows, whatever the backlog. On SQLite inputs, notes and later notes write the
+same pages as before and take 5%, 4% and 21% more instructions.
+
+`tests/test_retention_growth.py` holds all three by those counts. The `retention` figure times `purge`
+alone, so it never held the first and the third: `mendari phi purge` and the scheduled job run them after it.
+
+**What was found and not mended:**
+
+- **The registry's build is truly quadratic, in the product's own writes, and stands in the way of the
+  run.** 45 million, 486 million and 5,686 million instructions at 10,000, 30,000 and 100,000 events. A
+  review reads its version's whole history and then all reviews for the next number, a token counts all
+  tokens and a ticket reads all tickets, for want of an index, the last three under the chain's lock. The
+  seed would take about 15 hours at a million, where a worker has 8, and cannot reach ten. A trial with six indexes and
+  two narrower reads made the same bytes in proportion to the data (81 million at 100,000, 247 million at
+  300,000). It needs a new registry mark and a migration, and `hub/registry.py` is in `SOURCES`, so it is
+  proposed here for the next mark and not made: indexes on `hub_reviews (namespace, name, version,
+  ordinal)` and `(ordinal)`, `hub_publisher_tokens (org, created_at)` and `(org, namespace, expires_at)`
+  where `revoked_at` is null, `hub_tickets (site, commitment)`, and `hub_site_reports (site)` and
+  `(supersedes)`. The harness does not add them by itself: it would hide what a large registry costs.
+- **The registry's full check may pass its 1,024 MiB at ten million.** It keeps a key and a hash for
+  every row: 135 MiB at a million and some 1,480 at ten, by a simulation of that dictionary. It also lies in
+  `hub/registry.py`. Checking the reviews in a further pass of the chain should bring it to about 820. The
+  time is in proportion (about 400 s of 3,000).
+- **The engine's check, the export and both verifiers** grow with the data, on both databases.
+- **The engine's sweep on SQLite** has no query to mend, as said above. At 300,000 events a batch writes 694,
+  623 and 441 pages of those three indexes for its 500 rows, so it can hardly grow further.
+  Reckoned at 1,050 to 1,150 s of 1,200 at ten million, it is the ceiling with the least to spare.
+- **The queue's page for no organization** (open mode) on Postgres sorts every decision: 11,206 pages at
+  100,000 events. An organization's page is flat. The mend is in `core/audit/_decisions.py`, in `SOURCES`.
 
 ## What the queue stage's failure was
 
@@ -213,6 +278,9 @@ Known before it starts, so that nobody is surprised by it after two weeks:
   record says what it came to. The remedy would be the product's: have a server empty the file once it is
   past a bound, as it already does after an erasure (`truncate_wal` in `core/db.py`, which is in
   `SOURCES`, and `server/wal_retry.py`). It is proposed here and not made.
+- **The registry's build does not reach a million events in its 8 hours**
+  ([why](#looked-at-again-on-2026-12-20-to-300000-events)). Until the registry has its indexes, the run
+  stops at that stage.
 - **A million-event soak has never run.** Its capacity, and so its size, is not known.
 
 ## The rehearsal of 2026-12-19

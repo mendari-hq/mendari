@@ -1528,19 +1528,22 @@ class AgentStore:
         whose failure left them on the row (`JobStore._fail` empties them now). They are no
         upload and are not counted. A job that can still go on is never touched: retention ends
         an idle one in a step of its own (`end_idle_jobs`), which fails apart from this one.
+
+        Each batch goes on from the last one's ids, so that it does not pass over every live
+        upload again. After the last, it looks once more from the start, for what came or was
+        let go meanwhile.
         """
-        removed = 0
-        failed = Read(
-            "SELECT id FROM store_jobs WHERE state = 'failed' AND lines <> '[]' "
-            "ORDER BY id LIMIT ?",
-            (STALE_BATCH,),
-            lock=True,
-            skip=True,
-        )
+        removed, last_upload, last_job = 0, "", ""
         while True:
-            with self.store._db.unchained(
-                [upload_lease.sweep(self.store, STALE_BATCH), failed], after=1
-            ) as db:
+            failed = Read(
+                "SELECT id FROM store_jobs WHERE state = 'failed' AND lines <> '[]' AND id > ? "
+                "ORDER BY id LIMIT ?",
+                (last_job, STALE_BATCH),
+                lock=True,
+                skip=True,
+            )
+            stale = upload_lease.sweep(self.store, STALE_BATCH, last_upload)
+            with self.store._db.unchained([stale, failed], after=1) as db:
                 uploads, jobs = db.found
                 writes: list[Write] = []
                 if uploads:
@@ -1551,8 +1554,13 @@ class AgentStore:
                 if writes:
                     db.commit_with(writes, "")
             removed += len(uploads)
-            if max(len(uploads), len(jobs)) < STALE_BATCH:
+            if max(len(uploads), len(jobs)) == STALE_BATCH:
+                last_upload = uploads[-1]["id"] if uploads else last_upload
+                last_job = jobs[-1]["id"] if jobs else last_job
+            elif not (last_upload or last_job):
                 return removed
+            else:
+                last_upload = last_job = ""
 
     def end_idle_jobs(self) -> int:
         """Fail each evaluation job still running `IDLE_JOB_DAYS` after it was made, with the

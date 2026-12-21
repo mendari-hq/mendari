@@ -458,7 +458,7 @@ def test_a_full_sweep_fits_every_part_and_continues_in_another_transaction(db_ta
             db.commit_with([parents, parts], "")
         with sessions_opened(store) as sessions:
             assert AgentStore(store).purge_uploads() == len(uploads)
-        assert sessions == {"exclusive": 0, "unchained": 2}
+        assert sessions == {"exclusive": 0, "unchained": 3}  # the last: from the start again
         with store._db.snapshot() as db:
             assert not db.all("SELECT id FROM store_uploads")
             assert not db.all("SELECT n FROM store_upload_parts")
