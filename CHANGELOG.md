@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **The console has the design of mendari.co and the Agent Hub**: their typefaces (Public Sans and
+  IBM Plex Mono, served by Mendari itself), their colours in both themes, and their mark. So do
+  the registry's screens, the developer page, the status page and the invitation page. No screen
+  works differently. In charts a series is indigo, so that green still means automated.
 - **Fixed: a role claim that is an object gave its names as roles.** An identity provider that
   sends `{"admin": false}` made that person an administrator. The role claim
   (`MENDARI_OIDC_ROLE_CLAIM`) is now read only as a text or a list, and any other shape gives no
