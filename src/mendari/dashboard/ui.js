@@ -86,8 +86,8 @@ export function shown(p) {
 
 // The same text as HTML, the interval set smaller (its text is unchanged for screen readers).
 export function figureHtml(p) {
-  if (p === null || p === undefined || !p.n) return esc(shown(p));
-  return `${esc(p.k)} of ${esc(p.n)} <span class="interval">[${esc(bounds(p))}%]</span>`;
+  if (p === null || p === undefined || !p.n) return `<span class="figure-none">${esc(shown(p))}</span>`;
+  return `<span class="figure-k">${esc(p.k)}</span><span class="figure-of"> of ${esc(p.n)}</span> <span class="interval">[${esc(bounds(p))}%]</span>`;
 }
 
 // k / n, for sorting, tone and geometry only (never shown as a number).

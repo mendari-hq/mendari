@@ -9,9 +9,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 ## Unreleased
 
 - **The console has the design of mendari.co and the Agent Hub**: their typefaces (Public Sans and
-  IBM Plex Mono, served by Mendari itself), their colours in both themes, and their mark. So do
-  the registry's screens, the developer page, the status page and the invitation page. No screen
-  works differently. In charts a series is indigo, so that green still means automated.
+  IBM Plex Mono, served by Mendari itself), their colours in both themes, their mark, and their
+  layout. So do the registry's screens, the developer page, the status page and the invitation
+  page. In charts a series is indigo, so that green still means automated.
+- **The console draws counts as cases.** Outcomes are a dial with one spoke a decision, the days
+  one tile a decision, and critical cases one square a case, a missed one hollow. Configurations
+  are compared on one scale, each share with its interval; the weekly trend and the threshold
+  sweep shade theirs, and the calibration plot shows how far each bin was overconfident. Every
+  figure is still written as k of n. Once an agent has decided, its overview starts with its
+  figures and the adoption path follows them.
 - **Fixed: a role claim that is an object gave its names as roles.** An identity provider that
   sends `{"admin": false}` made that person an administrator. The role claim
   (`MENDARI_OIDC_ROLE_CLAIM`) is now read only as a text or a list, and any other shape gives no

@@ -20,8 +20,8 @@ from tests.browser import test_docs as reference
 pytestmark = pytest.mark.browser
 
 # The page's own colours, from style.css's tokens (--color-bg, --color-text).
-BACKGROUND = {"light": "rgb(244, 246, 250)", "dark": "rgb(9, 13, 22)"}
-TEXT = {"light": "rgb(15, 23, 42)", "dark": "rgb(237, 242, 251)"}
+BACKGROUND = {"light": "rgb(255, 255, 255)", "dark": "rgb(14, 16, 18)"}
+TEXT = {"light": "rgb(23, 29, 27)", "dark": "rgb(244, 245, 244)"}
 STEP = {step.name: step for step in snippets.load("quickstart")}
 
 

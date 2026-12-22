@@ -954,7 +954,7 @@ def test_every_chart_has_a_summary_and_its_data_table(page: Page) -> None:
             data.locator("summary").click()
             assert data.locator("tbody tr").count() > 0
             seen += 1
-    assert seen == 3  # daily, reliability, threshold sweep
+    assert seen == 5  # each view's outcome dial, daily, reliability, threshold sweep
 
 
 # The chart fixture has the longest question names (e.g. in its report's per-question stats).
@@ -1723,7 +1723,7 @@ def test_content_uses_a_wide_screen(page: Page) -> None:
     open_agent(page, TRIAGE)
     box = page.locator("main").bounding_box()
     assert box is not None and box["width"] == 1440
-    left_gap, right_gap = box["x"] - 200, 1920 - (box["x"] + box["width"])  # beside the 200 px nav
+    left_gap, right_gap = box["x"] - 232, 1920 - (box["x"] + box["width"])  # beside the 232 px nav
     assert abs(left_gap - right_gap) <= 2  # centred, not stopped at the left
 
 
@@ -1753,7 +1753,9 @@ def test_a_zoomed_rate_axis_says_where_it_starts(page: Page, served_agents: Path
     open_agent(page, TRIAGE, "evals")
     page.goto("/#evals/report")
     sweep = page.locator('figure.chart[data-chart^="sweep"]')
-    expect(sweep.locator(".chart-axis-note")).to_have_text("The vertical axis starts at 90%.")
+    expect(sweep.locator(".chart-axis-note")).to_have_text(
+        "The vertical axis starts at 80%."  # with room for the intervals
+    )
     expect(sweep.locator("path.axis-break")).to_have_count(1)
     page.select_option("#agent-select", CLINICAL)  # it automates nothing: the axis starts at 0
     expect(page.locator('figure.chart[data-chart^="sweep"] .chart-axis-note')).to_be_hidden()
@@ -2209,26 +2211,72 @@ def test_the_period_sets_the_figures_and_compares_with_the_one_before(page: Page
     expect(page.get_by_role("button", name="All")).to_have_attribute("aria-pressed", "true")
 
 
-def test_the_outcome_mix_names_segments_that_have_room(page: Page) -> None:
+def test_the_outcome_dial_has_a_spoke_a_decision_and_names_every_outcome(page: Page) -> None:
     serve_history(
         page, [{"date": eastern_days_ago(0), "AUTO": 12, "HUMAN_REVIEW": 7, "ABSTAIN": 1}]
     )
     open_agent(page, TRIAGE)
-    segment = page.locator(".stack > span")
-    expect(segment.nth(0)).to_have_class(re.compile("labelled"))
-    expect(segment.nth(0)).to_contain_text("Automated 12")
-    expect(segment.nth(0)).to_have_attribute("title", f"Automated: {shown(figures.of(12, 20))}")
-    expect(segment.nth(2)).not_to_have_class(re.compile("labelled"))  # 5%: no room
-    legend = page.locator(".stack-legend")
-    expect(legend.locator('[data-outcome="AUTO"]')).to_have_class(re.compile("sr-only"))
-    expect(legend.locator('[data-outcome="ABSTAIN"]')).to_be_visible()
-    expect(legend.locator('[data-outcome="ABSTAIN"]')).to_have_text(
-        f"Abstained {shown(figures.of(1, 20))}"
+    dial = page.locator('figure.chart[data-chart="outcomes"]')
+    expect(dial.locator("svg.chart-svg")).to_have_attribute(
+        "aria-label",
+        "Outcomes of 20 decisions: Automated 12, Human review 7, Abstained 1, Blocked 0.",
     )
-    expect(legend.locator('[data-outcome="BLOCK"]')).to_be_visible()  # 0 blocked is worth saying
-    page.set_viewport_size(PHONE)
-    expect(segment.nth(1)).to_contain_text("Human review")
-    expect(legend.locator('[data-outcome="HUMAN_REVIEW"]')).to_be_visible()  # no room on a phone
+    expect(dial).to_contain_text("Each spoke is one of the decisions.")
+    marks = dial.locator(".mark")
+    expect(marks).to_have_count(3)  # nothing is drawn for an outcome no decision had
+    spokes = dial.locator(".spoke").evaluate_all(
+        "els => els.map((e) => e.getAttribute('d').split('M').length - 1)"
+    )
+    assert spokes == [12, 7, 1]
+    expect(marks.first).to_have_attribute(
+        "aria-label", f"Automated: Count {shown(figures.of(12, 20))}"
+    )
+    marks.first.focus()
+    page.keyboard.press("End")
+    expect(dial.locator(".chart-tip")).to_contain_text("Abstained")
+    key = page.locator(".outcome-key li")
+    expect(key.nth(2)).to_have_text(re.compile(re.escape(shown(figures.of(1, 20)))))
+    expect(key.nth(3)).to_contain_text("Blocked")  # 0 blocked is worth saying
+    expect(key.nth(3)).to_contain_text(shown(figures.of(0, 20)))
+
+
+def test_the_report_draws_each_critical_case(page: Page, served_agents: Path) -> None:
+    report = json.loads(served(served_agents, TRIAGE).attestation(BENCHMARK).read_text())
+    critical = report["decisions"]["critical"][0]
+    page.add_init_script(f"localStorage.setItem('oh.agent', {json.dumps(TRIAGE)})")
+    page.goto("/#evals/report")
+    panel = page.locator(".critical-cases").first
+    expect(panel.locator(".case-caught")).to_have_count(critical["detected"])
+    missed = critical["n"] - critical["detected"]
+    assert missed  # the fixture misses some on purpose
+    expect(panel.locator(".case-missed")).to_have_count(missed)
+    expect(panel).to_contain_text(shown(figures.of(critical["detected"], critical["n"])))
+    expect(panel).to_contain_text(f"{missed} missed")
+    expect(panel).to_contain_text("None was decided without a person.")
+
+
+def test_configurations_are_compared_on_the_chosen_measure(page: Page) -> None:
+    open_agent(page, TRIAGE, "evals")
+    section = page.locator(".comparison:visible").first
+    rows = section.locator(".plot-row")
+    expect(rows.locator(".plot-dot")).to_have_count(rows.count())
+    expect(section.locator(".plot-row.deployed")).to_have_count(1)
+    expect(section).to_contain_text("Higher is better.")
+    before = section.locator(".plot-count").all_inner_texts()
+    section.get_by_label("Measure").select_option("false_automation")
+    expect(section).to_contain_text("Lower is better.")
+    assert section.locator(".plot-count").all_inner_texts() != before
+
+
+def test_one_blocked_decision_in_thousands_still_has_a_spoke(page: Page) -> None:
+    serve_history(page, [{"date": eastern_days_ago(0), "AUTO": 9_990, "ABSTAIN": 9, "BLOCK": 1}])
+    open_agent(page, TRIAGE)
+    dial = page.locator('figure.chart[data-chart="outcomes"]')
+    expect(dial).to_contain_text("240 spokes shared out in proportion between 10,000 decisions")
+    spokes = dial.locator(".spoke").evaluate_all(
+        "els => els.map((e) => e.getAttribute('d').split('M').length - 1)"
+    )
+    assert spokes == [238, 1, 1]
 
 
 def test_configurations_at_the_same_point_share_one_labelled_mark(
@@ -2317,10 +2365,10 @@ def test_empty_views_say_what_goes_there_and_offer_one_action(page: Page) -> Non
 
 def test_the_brand_is_a_mark_and_stat_labels_read_as_labels(page: Page) -> None:
     open_agent(page, TRIAGE)
-    expect(page.locator(".brand svg.logo")).to_be_visible()
+    expect(page.locator(".brand img.logo")).to_be_visible()
     expect(page.locator(".brand")).not_to_contain_text("◆")
     label = page.locator(".stats-primary .stat-label").first
-    assert label.evaluate("(el) => getComputedStyle(el).textTransform") == "uppercase"
+    assert label.evaluate("(el) => getComputedStyle(el).textTransform") == "none"
     expect(label).to_have_text("Automated")  # the words themselves are unchanged
 
 

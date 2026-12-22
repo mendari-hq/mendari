@@ -97,6 +97,10 @@ def test_an_evaluation_report_shows_its_operating_point(console: Page) -> None:
         "cases (at most 2.7%); false automation 9 of 600 labelled cases (at most 2.7%)."
     )
     expect(panel.locator(".finding")).to_have_count(2)  # the repeats, and how a bound is taken
+    # Critical cases nobody saw are said beside the drawing of those caught and missed.
+    expect(console.locator("#history-report .critical-cases").first).to_contain_text(
+        "9 decided with no person."
+    )
     # The first panel of the report: above the threshold sweep, where a threshold is looked for.
     first = console.locator("#history-report .panel").first
     expect(first).to_have_attribute("data-operating-point", "no_target")

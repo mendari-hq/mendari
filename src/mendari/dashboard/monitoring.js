@@ -132,10 +132,11 @@ function trendChart(report) {
     series: [{ key: "accuracy", label: "Observed accuracy", swatch: "c1" }, { key: "overrides", label: "Overrides", swatch: "c2", dashed: true }],
     directLabels: true,
     legend: [{ swatch: "line c1", label: "Observed accuracy" }, { swatch: "line c2 dashed", label: "Overrides" }],
-    note: "Observed accuracy compares the agent's recommendation with what a person or a downstream system said.",
+    note: "Observed accuracy compares the agent's recommendation with what a person or a downstream system said. Shaded: the intervals (95% confidence).",
     points: weeks.map((w, i) => ({
       x: i, title: `${day(w.from)} to ${day(w.to)}`,
       values: { accuracy: share(w.figures.accuracy), overrides: share(w.figures.overrides) },
+      bands: Object.fromEntries(["accuracy", "overrides"].filter((k) => known(w.figures[k])).map((k) => [k, [w.figures[k].low, w.figures[k].high]])),
       text: { accuracy: shown(w.figures.accuracy), overrides: shown(w.figures.overrides) },
       extra: [["Decisions", String(w.decisions)]],
     })),

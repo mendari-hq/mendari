@@ -7,6 +7,7 @@
 // orders what it is given.
 
 import { chartHtml } from "./charts.js";
+import { comparisonPlot, figureCell } from "./figures.js";
 import { criticalText, providerName, remoteModels, variantText } from "./manifest.js";
 import { wire } from "./router.js";
 import { tableHtml } from "./table.js";
@@ -79,7 +80,7 @@ function boardTables(board, group) {
     { key: "cost", label: "Cost / decision, $", value: (r) => r.cost_per_decision_usd, text: cost, firstDir: "ascending" },
     { key: "errors", label: "Errors", value: (r) => r.errors, text: (v) => String(v), firstDir: "ascending" },
   ].map((m) => (m.figure
-    ? { ...m, value: (r) => m.figure(r), sort: (r) => share(m.figure(r)), html: (r) => figureHtml(m.figure(r)), words: (r) => shown(m.figure(r)) }
+    ? { ...m, value: (r) => m.figure(r), sort: (r) => share(m.figure(r)), html: (r) => figureCell(m.figure(r)), words: (r) => shown(m.figure(r)) }
     : { ...m, sort: m.value, html: (r) => esc(m.text(m.value(r))), words: (r) => m.text(m.value(r)) }));
   const constantMetrics = metrics.filter((m) => same(m.value));
   const criticalKeys = [...new Set(rows.flatMap((r) => r.figures.critical.map(criticalKey)))];
@@ -116,7 +117,15 @@ function boardTables(board, group) {
   ];
   const unlabelled = rows.some((r) => r.figures.accuracy === null)
     ? `<p class="table-note">Accuracy is n/a on a row with no case labelled for the primary question.</p>` : "";
-  return (notes.length ? `<p class="table-note">${notes.join(" · ")}</p>` : "") + tableHtml({
+  const compared = comparisonPlot(`compared-${group.index}`, [
+    ...criticalKeys.map((key) => ({
+      key: `critical:${key}`, label: `${criticalText(...key.split("="))} caught`, better: "higher",
+      figure: (r) => r.figures.critical.find((x) => criticalKey(x) === key)?.detected,
+    })),
+    { key: "accuracy", label: "Accuracy", better: "higher", figure: (r) => r.figures.accuracy },
+    { key: "false_automation", label: "False automation", better: "lower", figure: (r) => r.figures.false_automation },
+  ], rows.map((r) => ({ name: configName(r, varying), deployed: isDeployed(r), row: r })));
+  return compared + (notes.length ? `<p class="table-note">${notes.join(" · ")}</p>` : "") + tableHtml({
     id: `board-${group.index}`,
     caption: `<b>${esc(group.dataset)}</b> · ${esc(group.about.join("; "))}`,
     rows,

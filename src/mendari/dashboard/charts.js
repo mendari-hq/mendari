@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Charts: four small SVG primitives (stacked columns, lines, scatter, horizontal bars), no library.
+// Charts: five small SVG primitives (stacked columns, a dial, lines, scatter, horizontal bars), no library.
 // Views build a spec, put chartHtml(spec) in the page, then call wireCharts(root).
 //
 // - SVG is drawn at the container's real width (redrawn on resize), so text is always 12 px and
@@ -15,11 +15,15 @@
 //
 //   columns  categories: [{ axis, title, values: { seriesKey: count } }], series: [{ key, label, swatch }]
 //            swatch "AUTO" colours the segment and its legend chip with the outcome tokens.
+//            Each decision is a tile of its own while a tile has room; else a segment is whole.
+//   dial     parts: [{ label, swatch, count, text }] of `total`, `unit`: a ring of spokes, one each
+//            up to 240, else 240 in proportion (and the chart says so)
 //   lines    x: { title, format }, series: [{ key, label, swatch, dashed }], marker: { x, label },
 //            directLabels (each series named at its end instead of the legend, where there is room),
 //            points: [{ x, title, values: { seriesKey: rate | null }, text: { seriesKey: words },
 //            extra: [[label, value]] }] (y values are shares from 0 to 1, for position only; each
-//            mark reads `text`, a figure as k of n, and "n/a" without one)
+//            mark reads `text`, a figure as k of n, and "n/a" without one). `bands`: { seriesKey:
+//            [low, high] }, a point's interval, shaded behind its line
 //   scatter  x, y: { kind: "rate" | "log", title, format?, from? }, diagonal, square, sizeBy, dodge,
 //            points: [{ x, y, weight?, shape?, tone?, ring?, label?, title, rows: [[label, value]] }]
 //            (label: a direct label drawn beside the point; dodge: see dodgePoints)
@@ -125,6 +129,8 @@ function drawColumns(spec, width) {
   const svgW = m.l + slot * cats.length + m.r; // a short history stays compact instead of stretching
   const y = (v) => m.t + plotH - (v / axis.max) * plotH;
   const barW = Math.min(slot * 0.7, 36);
+  const tile = plotH / axis.max;
+  const tiles = tile >= 6; // room for a tile a decision, with a gap around each
   const stride = Math.ceil((Math.max(...cats.map((c) => textWidth(c.axis))) + 8) / slot);
 
   const marks = [];
@@ -138,6 +144,12 @@ function drawColumns(spec, width) {
     const present = spec.series.filter((s) => cat.values[s.key] ?? 0);
     const segments = present.map((s, idx) => {
       const v = cat.values[s.key] ?? 0;
+      if (tiles) {
+        return Array.from({ length: v }, () => {
+          top -= tile;
+          return `<rect class="f-${esc(s.swatch)} seg" x="${px(x0 + (slot - barW) / 2)}" y="${px(top + 1)}" width="${px(barW)}" height="${px(tile - 2)}" rx="2"/>`;
+        }).join("");
+      }
       const h = (v / axis.max) * plotH;
       top -= h;
       const round = idx === present.length - 1 && h >= 4 ? ` rx="2"` : "";
@@ -153,14 +165,75 @@ function drawColumns(spec, width) {
       <rect class="hit" x="${px(x0)}" y="${m.t}" width="${px(slot)}" height="${plotH}"/></g>`;
   }).join("");
   const axisLine = `<line class="axis" x1="${m.l}" x2="${px(svgW - m.r)}" y1="${m.t + plotH}" y2="${m.t + plotH}"/>`;
-  return { marks, svg: `${svgOpen(spec, svgW, H, "group")}${decor(grid + axisLine + dayLabels)}${columns}</svg>` };
+  return {
+    marks, axisNote: tiles ? "Each tile is one decision." : "",
+    svg: `${svgOpen(spec, svgW, H, "group")}${decor(grid + axisLine + dayLabels)}${columns}</svg>`,
+  };
+}
+
+// ---- dial --------------------------------------------------------------------------------------
+
+const SPOKES = 240;
+
+// How many spokes each count gets: one each while they fit, else in proportion, and never none for
+// a count that is not zero (one blocked decision in 10,000 still shows).
+function spokesOf(counts, total) {
+  if (total <= SPOKES) return counts;
+  const exact = counts.map((c) => (c * SPOKES) / total);
+  const spokes = exact.map((e, i) => (counts[i] ? Math.max(1, Math.floor(e)) : 0));
+  const order = exact.map((e, i) => [e - Math.floor(e), i]).sort((a, b) => b[0] - a[0]).map(([, i]) => i);
+  for (let left = SPOKES - spokes.reduce((a, b) => a + b, 0), at = 0; left > 0; at = (at + 1) % order.length) {
+    if (counts[order[at]]) { spokes[order[at]] += 1; left -= 1; }
+  }
+  while (spokes.reduce((a, b) => a + b, 0) > SPOKES) spokes[spokes.indexOf(Math.max(...spokes))] -= 1;
+  return spokes;
+}
+
+function drawDial(spec, width) {
+  const size = Math.min(width, 248);
+  const c = size / 2;
+  const [outer, inner] = [c - 12, c * 0.6];
+  const spokes = spokesOf(spec.parts.map((p) => p.count), spec.total);
+  const slot = (2 * Math.PI) / spokes.reduce((a, b) => a + b, 0);
+  const gap = Math.min(slot * 0.36, 0.035);
+  const at = (angle, r) => `${px(c + r * Math.sin(angle))},${px(c - r * Math.cos(angle))}`;
+  // A sector of the ring; a whole circle cannot be one arc, so it stops a hair short.
+  const sector = (from, to, r0, r1) => {
+    const end = Math.min(to, from + 2 * Math.PI - 0.001);
+    const large = end - from > Math.PI ? 1 : 0;
+    return `M${at(from, r1)}A${px(r1)},${px(r1)} 0 ${large} 1 ${at(end, r1)}L${at(end, r0)}A${px(r0)},${px(r0)} 0 ${large} 0 ${at(from, r0)}Z`;
+  };
+  const marks = [];
+  let angle = 0;
+  const groups = spec.parts.map((part, i) => {
+    if (!spokes[i]) return "";
+    const from = angle;
+    let d = "";
+    for (let n = 0; n < spokes[i]; n++, angle += slot) d += sector(angle + gap / 2, angle + slot - gap / 2, inner, outer);
+    const middle = (from + angle) / 2;
+    const mark = { title: part.label, rows: [["Count", part.text, `bg-${part.swatch}`]] };
+    marks.push(mark);
+    const [ax, ay] = at(middle, outer).split(",").map(Number);
+    return `<g ${markAttrs(marks.length - 1, mark, ax, ay)}><path class="spoke f-${esc(part.swatch)}" d="${d}"/>
+      <path class="hit dial-ring" d="${sector(from, angle, inner - 4, outer + 4)}"/></g>`;
+  }).join("");
+  const bezel = Array.from({ length: 60 }, (_, i) => {
+    const a = (i * Math.PI) / 30;
+    return `M${at(a, c - 1)}L${at(a, c - (i % 15 ? 5 : 9))}`;
+  }).join("");
+  const words = `<path class="bezel" d="${bezel}"/><text class="dial-total" x="${px(c)}" y="${px(c + 6)}" text-anchor="middle">${spec.total.toLocaleString()}</text>
+    <text class="tick" x="${px(c)}" y="${px(c + 26)}" text-anchor="middle">${esc(spec.unit)}</text>`;
+  return {
+    marks, axisNote: spec.total > SPOKES ? `${SPOKES} spokes shared out in proportion between ${spec.total.toLocaleString()} ${spec.unit}, at least one for each outcome that occurred.` : `Each spoke is one of the ${spec.unit}.`,
+    svg: `${svgOpen(spec, size, size, "group")}${decor(words)}${groups}</svg>`,
+  };
 }
 
 // ---- lines -------------------------------------------------------------------------------------
 
 function drawLines(spec, width) {
   const H = 250;
-  const yAxis = makeAxis("rate", spec.points.flatMap((p) => spec.series.map((s) => p.values[s.key])));
+  const yAxis = makeAxis("rate", spec.points.flatMap((p) => spec.series.flatMap((s) => [p.values[s.key], ...(p.bands?.[s.key] ?? [])])));
   const xValues = [...spec.points.map((p) => p.x), spec.marker?.x].filter((v) => v !== undefined);
   const xAxis = makeAxis("number", xValues, { format: spec.x.format });
   const labelW = Math.max(...yAxis.ticks.map((t) => textWidth(yAxis.format(t)))) + 10;
@@ -186,6 +259,18 @@ function drawLines(spec, width) {
     const dots = spec.points.filter((p) => p.values[s.key] !== null && p.values[s.key] !== undefined)
       .map((p) => `<circle class="f-${esc(s.swatch)}" cx="${px(x(p.x))}" cy="${px(y(p.values[s.key]))}" r="3"/>`).join("");
     return `<path class="line st-${esc(s.swatch)}${s.dashed ? " dashed" : ""}" d="${d}"/>${dots}`;
+  }).join("");
+
+  // Each run of points with an interval, shaded from its low to its high.
+  const bands = spec.series.map((s) => {
+    const runs = [[]];
+    for (const p of spec.points) {
+      const band = p.bands?.[s.key];
+      if (band) runs[runs.length - 1].push([x(p.x), y(band[0]), y(band[1])]);
+      else if (runs[runs.length - 1].length) runs.push([]);
+    }
+    return runs.filter((run) => run.length > 1).map((run) =>
+      `<path class="band f-${esc(s.swatch)}" d="M${[...run.map(([bx, , hi]) => `${px(bx)},${px(hi)}`), ...run.reverse().map(([bx, lo]) => `${px(bx)},${px(lo)}`)].join("L")}Z"/>`).join("");
   }).join("");
 
   const marks = [];
@@ -227,7 +312,7 @@ function drawLines(spec, width) {
   }
   return {
     marks, direct, axisNote: yAxis.broken ? `The vertical axis starts at ${yAxis.format(yAxis.min)}.` : "",
-    svg: `${svgOpen(spec, width, H, "group")}${decor(grid + axisLine + axisBreak(yAxis, m.l, m.t + plotH) + xTicks + title + marker + paths + ends)}${columns}</svg>`,
+    svg: `${svgOpen(spec, width, H, "group")}${decor(grid + axisLine + axisBreak(yAxis, m.l, m.t + plotH) + xTicks + title + bands + marker + paths + ends)}${columns}</svg>`,
   };
 }
 
@@ -291,11 +376,14 @@ function drawScatter(spec, width) {
       ${p.ring ? `<circle class="ring" cx="${px(cx)}" cy="${px(cy)}" r="${px(r + 4)}"/>` : ""}
       <circle class="hit" cx="${px(cx)}" cy="${px(cy)}" r="${px(Math.max(r + 8, 12))}"/></g>`;
   }).join("");
+  // On a calibration plot, a stem from each bin to the diagonal: how far confidence was from right.
+  const stems = spec.diagonal ? placed.map(({ p, cx, cy }) =>
+    `<line class="stem${p.y < p.x ? " over" : ""}" x1="${px(cx)}" x2="${px(cx)}" y1="${px(cy)}" y2="${px(y(p.x))}"/>`).join("") : "";
   const labels = directLabels(placed, { left: m.l, right: m.l + plotW, top: m.t, bottom: m.t + plotH });
   const frameRect = `<rect class="frame" x="${m.l}" y="${m.t}" width="${px(plotW)}" height="${px(plotH)}"/>`;
   return {
     marks, axisNote: yAxis.broken ? `The vertical axis starts at ${yAxis.format(yAxis.min)}.` : "",
-    svg: `${svgOpen(spec, size, H, "group")}${decor(yGrid + xGrid + free + frameRect + diagonal + frontier + axisTitles + axisBreak(yAxis, m.l, m.t + plotH))}${dots}${decor(labels)}</svg>`,
+    svg: `${svgOpen(spec, size, H, "group")}${decor(yGrid + xGrid + free + frameRect + diagonal + stems + frontier + axisTitles + axisBreak(yAxis, m.l, m.t + plotH))}${dots}${decor(labels)}</svg>`,
   };
 }
 
@@ -380,12 +468,13 @@ function drawBars(spec, width) {
       <text class="bar-label" x="0" y="${top + 17}">${name}${fits(r.label) ? "" : `<title>${esc(r.label)}</title>`}</text>
       <rect class="track" x="${px(labelW)}" y="${top + 9}" width="${px(barW)}" height="8" rx="4"/>
       <rect class="${tone}${r.chosen ? "" : " soft"}" x="${px(labelW)}" y="${top + 9}" width="${px(Math.max(r.value * barW, r.value > 0 ? 2 : 0))}" height="8" rx="4"/>
+      <line class="notches" x1="${px(labelW + 4)}" x2="${px(labelW + barW - 2)}" y1="${top + 13}" y2="${top + 13}"/>
       <text class="bar-value" x="${px(width)}" y="${top + 17}" text-anchor="end">${esc(pct(r.value))}</text></g>`;
   }).join("");
   return { marks: [], svg: `${svgOpen(spec, width, spec.rows.length * rowH + 2, "img")}${rows}</svg>` };
 }
 
-const DRAW = { columns: drawColumns, lines: drawLines, scatter: drawScatter, bars: drawBars };
+const DRAW = { columns: drawColumns, dial: drawDial, lines: drawLines, scatter: drawScatter, bars: drawBars };
 
 // ---- sparkline ---------------------------------------------------------------------------------
 
