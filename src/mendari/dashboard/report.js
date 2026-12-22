@@ -2,6 +2,7 @@
 // Evaluation report: stats, reliability, threshold sweep, per label, confusion, subgroups.
 
 import { chartHtml } from "./charts.js";
+import { criticalCases, figureCell, outcomeDial } from "./figures.js";
 import { operatingPointView } from "./operatingpoint.js";
 import { criticalText } from "./manifest.js";
 import { tableHtml } from "./table.js";
@@ -54,6 +55,13 @@ export function reportView(r) {
     </div>
     ${operatingPointView(r)}
     <div class="grid-2">
+      <div class="panel"><h2>Case outcomes</h2>${outcomeDial(`outcomes-${id}`, f.outcomes, { unit: "cases" })}</div>
+      <div class="panel"><h2>Critical cases</h2>${criticalCases(d.critical.map((c, i) => ({
+        name: criticalText(c.question, c.label), detected: f.critical?.[i]?.detected, automated: c.auto_missed,
+        insufficient: f.critical?.[i]?.insufficient_evidence,
+      })), f.min_positives)}</div>
+    </div>
+    <div class="grid-2">
       <div class="panel"><h2>Reliability</h2>${reliabilityChart(q.calibration, f.calibration ?? [], id)}</div>
       <div class="panel"><h2>Threshold sweep</h2>${sweepChart(r.threshold_sweep, f.sweep ?? [], r.policy?.thresholds?.auto, d.outcome_rates.AUTO === 0, id)}${thresholdSimulator(r.threshold_sweep, f.sweep ?? [], r.policy?.thresholds?.auto, id)}</div>
     </div>
@@ -62,8 +70,8 @@ export function reportView(r) {
       rows: Object.entries(q.per_label).map(([label, m]) => ({ label, ...m, figures: f.per_label?.[label] ?? {} })),
       columns: [
         { key: "label", label: "Label", sort: (m) => m.label, cell: (m) => esc(m.label) },
-        { key: "precision", label: "Precision", numeric: true, sort: (m) => share(m.figures.precision), cell: (m) => figureHtml(m.figures.precision) },
-        { key: "recall", label: "Recall", numeric: true, sort: (m) => share(m.figures.recall), cell: (m) => figureHtml(m.figures.recall) },
+        { key: "precision", label: "Precision", numeric: true, sort: (m) => share(m.figures.precision), cell: (m) => figureCell(m.figures.precision) },
+        { key: "recall", label: "Recall", numeric: true, sort: (m) => share(m.figures.recall), cell: (m) => figureCell(m.figures.recall) },
         { key: "f1", label: "F1", numeric: true, sort: (m) => m.f1, cell: (m) => num(m.f1) },
         { key: "support", label: "n", numeric: true, sort: (m) => m.support, cell: (m) => String(m.support) },
       ],
@@ -80,6 +88,8 @@ function automatedFoot(f, d) {
   if (correct.n) return `correct ${esc(shown(correct))}`;
   return (f.outcomes?.AUTO?.k ?? d.outcome_counts.AUTO ?? 0) ? "correct: none of them labelled" : "nothing automated";
 }
+
+const interval = (figure) => (share(figure) === null ? null : [figure.low, figure.high]);
 
 const SMALL_N = 20;
 
@@ -151,7 +161,7 @@ function reliabilityChart(calibration, figures, id) {
       title: `Confidence ${b.low.toFixed(1)}–${b.high.toFixed(1)}`,
       rows: [["Mean confidence", num(b.confidence)], ["Correct", correct(i)]],
     })),
-    legend: [{ swatch: "dot bg-c1", label: "Confidence bin (area = cases)" }, { swatch: "diag", label: "Perfectly calibrated" }],
+    legend: [{ swatch: "dot bg-c1", label: "Confidence bin (area = cases)" }, { swatch: "diag", label: "Perfectly calibrated" }, ...(overconfident ? [{ swatch: "line over", label: "Overconfident by" }] : [])],
     data: {
       rows: bins.map((b, i) => ({ ...b, index: i })),
       columns: [
@@ -181,11 +191,12 @@ function sweepChart(sweep, figures, autoThreshold, nothingAutomated, id) {
     directLabels: true,
     legend: [{ swatch: "line c1", label: "Would be automated" }, { swatch: "line c2 dashed", label: "Of those, correct" }],
     marker: typeof autoThreshold === "number" ? { x: autoThreshold, label: `Automation threshold ${threshold(autoThreshold)}` } : null,
-    note: `Would be automated: the cases at or above the threshold, of the scored ones; correct: of those.${nothingAutomated
+    note: `Would be automated: the cases at or above the threshold, of the scored ones; correct: of those. Shaded: the intervals (95% confidence).${nothingAutomated
       ? " Nothing was automated in this run: the policy sent every case to a person. The curves show what each threshold would allow." : ""}`,
     points: rows.map((t) => ({
       x: t.threshold, title: `Automate at ≥ ${threshold(t.threshold)}`,
       values: { coverage: share(t.automated), accuracy: share(t.correct) },
+      bands: { coverage: interval(t.automated), accuracy: interval(t.correct) },
       text: { coverage: shown(t.automated), accuracy: shown(t.correct) },
     })),
     data: {

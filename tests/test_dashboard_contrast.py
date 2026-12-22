@@ -82,6 +82,11 @@ PAIRS = [
     ("color-text-muted", "color-bg", UI),  # the diagram's arrows
     # Where an agent comes from, as a badge on the surface and the page.
     ("origin-other", "origin-other-soft", TEXT),
+    # The section list, and a primary button under the pointer.
+    ("color-text", "color-nav", TEXT),
+    ("color-text-muted", "color-nav", TEXT),
+    ("color-accent", "color-nav", UI),  # the focus ring
+    ("color-on-accent", "color-accent-hover", TEXT),
 ]
 
 

@@ -2,6 +2,7 @@
 // Views and routes ("#view" or "#view/param"): rendering, focus on navigation, the review badge.
 
 import { wireCharts } from "./charts.js";
+import { wireFigures } from "./figures.js";
 import { closeDrawer } from "./drawer.js";
 import { wireSimulators } from "./report.js";
 import { skeleton } from "./skeleton.js";
@@ -118,6 +119,7 @@ function keepActiveSectionInView() {
 export const wire = (root) => {
   wireTables(root);
   wireCharts(root);
+  wireFigures(root);
   wireSimulators(root);
 };
 

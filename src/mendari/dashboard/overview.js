@@ -3,6 +3,7 @@
 
 import { adoptionPath } from "./adoption.js";
 import { chartHtml, sparkline } from "./charts.js";
+import { outcomeDial } from "./figures.js";
 import { holdNotice, originBadge, providerWords, statusNotice } from "./manifest.js";
 import { render, views, wire } from "./router.js";
 import { setupChecks, setupPanel } from "./system.js";
@@ -42,7 +43,7 @@ views.overview = async (main) => {
       </div>
       ${agentHeader(d, holds)}
     </section>
-    ${adoptionPath(stats, brief, d)}
+    ${total ? "" : adoptionPath(stats, brief, d)}
     ${total ? `
       <div class="period-row">
         <span class="muted" id="period-name">Period</span>
@@ -53,7 +54,8 @@ views.overview = async (main) => {
       <div class="panel">
         <h2>Decisions per day <span class="muted">· days in ${esc(zoneName())}</span></h2>
         ${dailyView(stats.daily)}
-      </div>` : `
+      </div>
+      ${adoptionPath(stats, brief, d)}` : `
       ${emptyState({
         icon: "inbox", title: "No decisions yet",
         text: `Decisions appear here as soon as this agent makes one: from Try it, <a href="/docs">the API</a>, a CDS Hooks call or the sandbox worker.`,
@@ -66,7 +68,7 @@ views.overview = async (main) => {
     storageSet("oh.period", button.dataset.period);
     main.querySelectorAll("[data-period]").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
     $("#period-figures").innerHTML = periodFigures(stats, chain, button.dataset.period);
-    wireStack(main);
+    wire(main);
   });
   if (brief) wireCommandCenter(main, brief, d);
   // A step of the adoption path that names a section of this view (the command center) goes
@@ -79,7 +81,6 @@ views.overview = async (main) => {
     focusHeading(main.querySelector(link.getAttribute("href")));
   });
   wire(main);
-  wireStack(main);
 };
 
 // ---- the period: 7 days, 30 days or everything, each compared with the one before it ------------
@@ -116,7 +117,7 @@ function periodFigures(stats, chain, period) {
     ${secondaryStats(stats, chain, now, before, days, trendDays)}
     <div class="panel">
       <h2>Outcome mix <span class="muted">· ${esc(scope)}</span></h2>
-      ${now.decisions ? stackBar(now) : `<p class="muted">No decisions in the ${esc(scope)}.</p>`}
+      ${now.decisions ? outcomeDial("outcomes", now.figures.outcomes) : `<p class="muted">No decisions in the ${esc(scope)}.</p>`}
     </div>`;
 }
 
@@ -179,36 +180,6 @@ function secondaryStats(stats, chain, now, before, days, trendDays) {
       foot: `<a href="#feedback">${f.down_on_auto} wrong on automated</a>`,
     })}
   </div>`;
-}
-
-// The outcome mix: segments wide enough carry their name and count inside the bar; the legend
-// gives each outcome as k of n with its interval, and shows only the segments without room (it
-// stays in the page for screen readers either way).
-function stackBar(now) {
-  const total = now.decisions;
-  const parts = OUTCOMES.filter((o) => now[o]).map((o) => `<span class="bg-${o}" data-outcome="${o}" style="width:${(100 * now[o]) / total}%" title="${outcomeText(o)}: ${esc(shown(now.figures.outcomes[o]))}">
-      <span class="stack-label" aria-hidden="true">${esc(outcomeText(o))} ${now[o]}</span></span>`).join("");
-  const keys = `<div class="legend stack-legend">${OUTCOMES.map((o) => `<span data-outcome="${o}"><i class="bg-${o}"></i>${esc(outcomeText(o))} ${figureHtml(now.figures.outcomes[o])}</span>`).join("")}</div>`;
-  return `<div class="stack">${parts}</div>${keys}`;
-}
-
-// Which segments have room for their label: measured, and again whenever the bar changes width.
-function wireStack(root) {
-  const stack = root.querySelector(".stack");
-  if (!stack || stack.dataset.wired) return;
-  stack.dataset.wired = "1";
-  const legend = stack.nextElementSibling;
-  const observer = new ResizeObserver(() => (stack.isConnected ? fit() : observer.disconnect()));
-  const fit = () => {
-    for (const segment of stack.querySelectorAll("[data-outcome]")) {
-      const label = segment.querySelector(".stack-label");
-      const fits = label.scrollWidth + 16 <= segment.clientWidth;
-      segment.classList.toggle("labelled", fits);
-      legend.querySelector(`[data-outcome="${segment.dataset.outcome}"]`).classList.toggle("sr-only", fits);
-    }
-  };
-  observer.observe(stack);
-  fit();
 }
 
 function agentHeader(d, holds) {
