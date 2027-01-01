@@ -14,7 +14,7 @@
     "test:browser": "npm run build && playwright test"
   },
   "dependencies": {
-    "@noble/post-quantum": "0.7.1"
+    "@noble/post-quantum": "0.8.1"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
