@@ -67,7 +67,7 @@ x-engine: &engine
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     # The server's log never holds a statement's text or its parameters.
     command:
       - postgres
@@ -155,7 +155,7 @@ services:
   proxy:
     # The only service the network reaches: TLS with the certificate in tls/, http redirected to
     # https, and a limit per address on sign-in (proxy.conf).
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     depends_on:
       engine:
         condition: service_healthy
@@ -194,7 +194,7 @@ services:
     # agent for drift, export the log, then back the database up (jobs.sh). In the database's
     # own image, for a pg_dump of its version. A run or an export that fails marks this
     # container unhealthy until one passes.
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     # The backups belong to whoever installed: they are in ./backups, to be copied off the machine.
     user: "${SITE_UID:-0}:${SITE_GID:-0}"
     entrypoint: ["/bin/sh", "/jobs.sh"]
@@ -238,7 +238,7 @@ services:
   # engine never waits for it, and no other service depends on it.
   archive:
     profiles: [archive]
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     user: "${SITE_UID:-0}:${SITE_GID:-0}"
     # The database container's own network, from which pg_hba.conf lets in the archive's role
     # alone, to read the log, with no password; any other role there needs one, which this is
@@ -285,7 +285,7 @@ services:
     # `./mendari-site recover`: the archive replayed inside this one container, with no network,
     # and left in ./backups as a dump. It never touches the database in use.
     profiles: [archive]
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     user: "${SITE_UID:-0}:${SITE_GID:-0}"
     network_mode: none
     entrypoint: ["/bin/sh", "/archive.sh"]
